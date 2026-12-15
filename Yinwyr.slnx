@@ -1,0 +1,10 @@
+﻿<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Yinwyr.Core/Yinwyr.Core.csproj" />
+    <Project Path="src/Yinwyr.Desktop/Yinwyr.Desktop.csproj" />
+    <Project Path="src/Yinwyr/Yinwyr.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Yinwyr.Core.Tests/Yinwyr.Core.Tests.csproj" />
+  </Folder>
+</Solution>

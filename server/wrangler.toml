@@ -1,0 +1,26 @@
+﻿name = "yinwyr-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+YINWYR_MAX_DAILY_REQUESTS = "45000"
+YINWYR_ENABLE_HISTORY = "false"
+YINWYR_RP_ID = "yinwyr.example"
+
+[[d1_databases]]
+binding = "YINWYR_ACCOUNTS"
+database_name = "yinwyr-accounts"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "YINWYR_INBOX"
+class_name = "InboxMailbox"
+
+[[durable_objects.bindings]]
+name = "YINWYR_HISTORY"
+class_name = "HistoryArchive"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxMailbox", "HistoryArchive"]

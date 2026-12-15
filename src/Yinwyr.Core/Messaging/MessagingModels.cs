@@ -1,0 +1,154 @@
+﻿using Yinwyr.Core.Encoding;
+
+namespace Yinwyr.Core.Messaging;
+
+public enum ApplicationEventKind : int
+{
+    TextMessage = 1,
+    EditMessage = 2,
+    WithdrawMessage = 3,
+    Reaction = 4,
+    DeliveryReceipt = 5,
+    CapabilityRotation = 6,
+    HistoryKeyGrant = 7
+}
+
+// Authenticated payload carried inside MLS PrivateMessage application ciphertext.
+public sealed record AuthenticatedAppEvent(
+    string EventId,
+    byte[] ConversationGroupId,
+    byte[] AuthorAccountId,
+    byte[] AuthorDeviceId,
+    long LogicalSequence,
+    ApplicationEventKind Kind,
+    string BodyText,
+    string? TargetEventId,
+    long CreatedAtUnixSeconds,
+    long? ExpiresAtUnixSeconds,
+    byte[]? BinaryPayload)
+{
+    public const int MaxBodyUtf8Bytes = 8192;
+
+    private void Validate()
+    {
+        if (ConversationGroupId.Length != 32 || AuthorAccountId.Length != 32 || AuthorDeviceId.Length != 16 ||
+            string.IsNullOrWhiteSpace(EventId) || LogicalSequence < 0 || !Enum.IsDefined(Kind))
+            throw new InvalidDataException("Invalid application event identity or type.");
+        if (CreatedAtUnixSeconds is < 0 or > 253402300799 ||
+            (ExpiresAtUnixSeconds is long expiry && (expiry <= CreatedAtUnixSeconds || expiry > 253402300799)))
+            throw new InvalidDataException("Invalid event time.");
+        if (Kind == ApplicationEventKind.DeliveryReceipt &&
+            (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
+            throw new InvalidDataException("Invalid delivery receipt.");
+    }
+
+    public byte[] Encode()
+    {
+        Validate();
+        int bodyLen = System.Text.Encoding.UTF8.GetByteCount(BodyText);
+        if (bodyLen > MaxBodyUtf8Bytes)
+            throw new InvalidDataException($"Message text exceeds {MaxBodyUtf8Bytes} UTF-8 bytes.");
+
+        var entries = new List<(byte[], byte[])>
+        {
+            (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeText(EventId)),
+            (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeBytes(ConversationGroupId)),
+            (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeBytes(AuthorAccountId)),
+            (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(AuthorDeviceId)),
+            (CborCanonicalWriter.EncodeInt(5), CborCanonicalWriter.EncodeInt(LogicalSequence)),
+            (CborCanonicalWriter.EncodeInt(6), CborCanonicalWriter.EncodeInt((int)Kind)),
+            (CborCanonicalWriter.EncodeInt(7), CborCanonicalWriter.EncodeText(BodyText)),
+            (CborCanonicalWriter.EncodeInt(9), CborCanonicalWriter.EncodeInt(CreatedAtUnixSeconds)),
+        };
+
+        if (TargetEventId is not null)
+            entries.Add((CborCanonicalWriter.EncodeInt(8), CborCanonicalWriter.EncodeText(TargetEventId)));
+        if (ExpiresAtUnixSeconds.HasValue)
+            entries.Add((CborCanonicalWriter.EncodeInt(10), CborCanonicalWriter.EncodeInt(ExpiresAtUnixSeconds.Value)));
+        if (BinaryPayload is not null)
+            entries.Add((CborCanonicalWriter.EncodeInt(11), CborCanonicalWriter.EncodeBytes(BinaryPayload)));
+
+        using var w = new CborCanonicalWriter();
+        w.WriteCanonicalMap(entries.ToArray());
+        return w.ToArray();
+    }
+
+    public static AuthenticatedAppEvent Decode(ReadOnlySpan<byte> bytes)
+    {
+        var r = new CborCanonicalReader(bytes);
+        int count = r.ReadMapHeader(16);
+
+        string? eid = null, body = null, target = null;
+        byte[]? gid = null, aid = null, did = null, bin = null;
+        long seq = 0, ts = 0, exp = 0;
+        ApplicationEventKind kind = 0;
+        bool sawSeq = false, sawKind = false, sawTs = false, sawExp = false;
+        byte[]? prevKey = null;
+
+        for (int i = 0; i < count; i++)
+        {
+            var kb = r.ReadEncodedMapKeyAndAdvance(out long key);
+            if (prevKey is not null && CborCanonicalWriter.CompareCanonicalBytes(prevKey, kb) >= 0)
+                throw new InvalidDataException("Non-canonical application event.");
+            prevKey = kb.ToArray();
+
+            switch (key)
+            {
+                case 1: eid = r.ReadText(128); break;
+                case 2: gid = r.ReadBytes(64).ToArray(); break;
+                case 3: aid = r.ReadBytes(32).ToArray(); break;
+                case 4: did = r.ReadBytes(16).ToArray(); break;
+                case 5: seq = r.ReadInt64(); sawSeq = true; break;
+                case 6: kind = (ApplicationEventKind)r.ReadInt32(); sawKind = true; break;
+                case 7: body = r.ReadText(MaxBodyUtf8Bytes); break;
+                case 8: target = r.ReadText(128); break;
+                case 9: ts = r.ReadInt64(); sawTs = true; break;
+                case 10: exp = r.ReadInt64(); sawExp = true; break;
+                case 11: bin = r.ReadBytes(32_768).ToArray(); break;
+                default: throw new InvalidDataException("Unknown field in application event.");
+            }
+        }
+        r.EnsureConsumed();
+
+        if (eid is null || gid is null || aid is null || did is null || body is null ||
+            !sawSeq || !sawKind || !sawTs)
+            throw new InvalidDataException("Incomplete application event.");
+
+        var result = new AuthenticatedAppEvent(
+            eid, gid, aid, did, seq, kind, body, target, ts, sawExp ? exp : null, bin);
+        result.Validate();
+        return result;
+    }
+}
+
+public sealed record RelayEnvelope(
+    byte[] DeliveryId,
+    long Sequence,
+    byte[] Ciphertext,
+    byte[] Digest,
+    long ExpiresAtUnixSeconds);
+
+public sealed record RelayPutResult(bool Accepted, bool IsConflict, bool IsBusy, long? RetryAfterSeconds);
+
+public interface IRelayTransport
+{
+    Task<RelayPutResult> PutInboxAsync(
+        byte[] destinationDeviceId,
+        byte[] writeCapability,
+        byte[] deliveryId,
+        byte[] ciphertext,
+        byte[] digest,
+        long expiresAtUnixSeconds,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(
+        byte[] deviceId,
+        long afterSequence,
+        int limit,
+        CancellationToken ct = default);
+
+    Task AckInboxAsync(
+        byte[] deviceId,
+        IReadOnlyList<byte[]> deliveryIds,
+        CancellationToken ct = default);
+}

@@ -1,0 +1,17 @@
+﻿{
+  "name": "yinwyr-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --pool=threads",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261214.1",
+    "typescript": "5.7.3",
+    "vitest": "5.1.2",
+    "wrangler": "4.173.1"
+  }
+}

@@ -1,0 +1,129 @@
+﻿namespace Yinwyr.Core;
+
+public enum AppSurface
+{
+    Login,
+    Lock,
+    Shell
+}
+
+public enum AppRoute
+{
+    Messages,
+    Friends,
+    Settings
+}
+
+public enum SettingsSection
+{
+    Account,
+    Privacy,
+    Devices,
+    CloudSync,
+    Notifications,
+    Appearance,
+    Storage,
+    About
+}
+
+public enum MessageDeliveryState
+{
+    Draft,
+    Queued,
+    WaitingProof,
+    Sending,
+    Sent,
+    Delivered,
+    Failed,
+    Uncertain,
+    Cancelled,
+    Expired
+}
+
+public enum FriendTrustState
+{
+    Verified,
+    PendingVerification,
+    IdentityChanged,
+    Blocked
+}
+
+public sealed record MessageEntry(
+    string Id,
+    string Author,
+    string Body,
+    string Timestamp,
+    bool IsOwn,
+    bool IsUnread,
+    MessageDeliveryState Delivery,
+    string DateGroup = "Today",
+    string? ReplyAuthor = null,
+    string? ReplyPreview = null);
+
+public sealed record ConversationEntry(
+    string Id,
+    string DisplayName,
+    string Handle,
+    string Initial,
+    string LastPreview,
+    string LastTime,
+    int UnreadCount,
+    bool IsPinned,
+    bool IsMuted,
+    bool IsArchived,
+    FriendTrustState Trust,
+    string? StatusNote,
+    IReadOnlyList<MessageEntry> Messages,
+    string? PeerAccountId = null,
+    string Draft = "")
+{
+    public string ContactId => PeerAccountId ?? Id;
+}
+
+public sealed record FriendEntry(
+    string Id,
+    string DisplayName,
+    string Handle,
+    string Initial,
+    FriendTrustState Trust,
+    string VerificationFingerprint,
+    string? AddedNote,
+    bool HasExistingChat);
+
+public sealed record FriendRequestEntry(
+    string Id,
+    string DisplayName,
+    string Handle,
+    string Initial,
+    bool IsIncoming,
+    string StatusText);
+
+public sealed record DeviceEntry(
+    string Id,
+    string Label,
+    bool IsCurrentDevice,
+    bool IsApprovingDevice,
+    string AddedDate,
+    string LastChecked,
+    bool PendingRemoval = false);
+
+public sealed record WorkspaceSnapshot(
+    string AccountHandle,
+    string AccountDisplayName,
+    bool IsOnline,
+    bool HasMissingProof,
+    IReadOnlyList<ConversationEntry> Conversations,
+    IReadOnlyList<FriendEntry> Friends,
+    IReadOnlyList<FriendRequestEntry> FriendRequests,
+    IReadOnlyList<DeviceEntry> Devices)
+{
+    public static WorkspaceSnapshot Empty { get; } = new(
+        "",
+        "",
+        IsOnline: false,
+        HasMissingProof: false,
+        Conversations: [],
+        Friends: [],
+        FriendRequests: [],
+        Devices: []);
+}

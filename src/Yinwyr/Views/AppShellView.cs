@@ -1,0 +1,1888 @@
+﻿using Avalonia.Input.Platform;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Yinwyr.Controls;
+using Yinwyr.Core;
+using Yinwyr.Core.Storage;
+
+namespace Yinwyr.Views;
+
+public sealed class AppShellView : UserControl
+{
+    private static readonly IBrush CanvasBrush = Brush("#080808");
+    private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
+    private static readonly IBrush PanelBrush = Brush("#111111");
+    private static readonly IBrush InsetBrush = Brush("#141414");
+    private static readonly IBrush RaisedBrush = Brush("#181818");
+    private static readonly IBrush SelectedBrush = Brush("#242424");
+    private static readonly IBrush DividerBrush = Brush("#222222");
+    private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
+    private static readonly IBrush StrongBorderBrush = Brush("#484848");
+    private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
+    private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
+    private static readonly IBrush MutedBrush = Brush("#787878");
+    private static readonly IBrush WarningText = Brush("#E6CF9E");
+
+    private WorkspaceSnapshot snapshot = WorkspaceSnapshot.Empty;
+    private readonly List<ConversationEntry> conversations = [];
+    private readonly List<FriendEntry> friends = [];
+    private readonly List<FriendRequestEntry> requests = [];
+    private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Vector> scrolls = new(StringComparer.Ordinal);
+
+    private readonly Grid rootOverlayGrid = new();
+    private readonly Grid shellGrid = new();
+    private readonly Grid workspaceGrid = new();
+    private readonly ColumnDefinition railCol = new(72, GridUnitType.Pixel);
+    private readonly ColumnDefinition listCol = new(320, GridUnitType.Pixel);
+    private readonly ColumnDefinition detailCol = new(1, GridUnitType.Star);
+    private readonly ColumnDefinition inspectorCol = new(0, GridUnitType.Pixel);
+    private readonly Border railContainer;
+    private readonly Border bottomBarContainer;
+    private readonly Border listContainer;
+    private readonly Border detailContainer;
+    private readonly Border inspectorContainer;
+
+    private readonly TextBlock listHeading = new()
+    {
+        Text = "Messages",
+        FontSize = 22,
+        FontWeight = FontWeight.SemiBold,
+        Foreground = PrimaryBrush,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly Button addFriendButton;
+    private readonly Button lockNowTopButton;
+    private readonly Border searchFrame;
+    private readonly TextBox searchBox;
+    private readonly Button clearSearchButton;
+    private readonly StackPanel listRows = new() { Spacing = 2, Margin = new Thickness(0, 6, 0, 12) };
+    private readonly ScrollViewer listScroll;
+
+    private readonly ChatPane chatPane = new();
+    private readonly SettingsPane settingsPane = new();
+    private readonly ContactInspectorView inspectorPane = new();
+    private readonly Border emptyDetailPane;
+    private readonly TextBlock emptyDetailTitle;
+    private readonly TextBlock emptyDetailSubtitle;
+
+    private readonly Border sheetScrim;
+    private readonly Border sheetCard;
+    private readonly TextBlock sheetTitle;
+    private readonly StackPanel sheetBody;
+    private readonly StackPanel sheetActions;
+
+    private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
+    private readonly List<(string Id, Button RowButton)> visibleRowButtons = [];
+
+    private AppRoute route = AppRoute.Messages;
+    private SettingsSection? selectedSetting;
+    private string? selectedConversationId;
+    private string? selectedFriendId;
+    private bool viewingArchived;
+    private bool compactDetailOpen;
+    private bool inspectorOpen;
+    private bool updatingSearch;
+    private double textScale = 1.0;
+    private bool enterSends = true;
+    private bool reduceMotion;
+
+    public event Action? LockRequested;
+
+    public bool Compact { get; private set; }
+    public AppRoute CurrentRoute => route;
+    public bool ChatVisible => detailContainer.IsVisible && detailContainer.Child == chatPane;
+    public bool ListVisible => listContainer.IsVisible;
+    public bool InspectorVisible => inspectorOpen && (inspectorContainer.IsVisible || detailContainer.Child == inspectorPane);
+    public bool SheetVisible => sheetScrim.IsVisible;
+    public string Draft => chatPane.CurrentDraft;
+    public IReadOnlyList<string> VisibleNames { get; private set; } = [];
+
+    private DraftSession? draftSession;
+    private EncryptedVault? localVault;
+    private Task<bool>? preferenceWrite;
+    private bool closed;
+
+    public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
+    {
+        var (session, state) = DraftSession.Open(vault);
+        var shell = new AppShellView(state) { draftSession = session, localVault = vault };
+        shell.chatPane.SetDraftPersistence(true);
+        return shell;
+    }
+
+    public async Task<bool> CloseLocalWorkspaceAsync()
+    {
+        var session = draftSession;
+        if (session is null) return true;
+        IsEnabled = false;
+        IsVisible = false;
+        closed = true;
+        localVault = null;
+        draftSession = null;
+        var pending = preferenceWrite;
+        await session.DisposeAsync();
+        if (pending is not null) await pending;
+        bool saved = await session.FlushAsync();
+        LoadSnapshot(WorkspaceSnapshot.Empty);
+        chatPane.ClearPrivateText();
+        return saved;
+    }
+
+    private async void SaveDraft(string id, string text)
+    {
+        if (closed || drafts.GetValueOrDefault(id, "") == text) return;
+        drafts[id] = text;
+        var session = draftSession;
+        if (session is null) return;
+
+        bool saved = session.Queue(id, text) && await session.FlushAsync();
+        if (!saved && ReferenceEquals(session, draftSession))
+            chatPane.SetDraftPersistence(false);
+    }
+
+    public AppShellView(WorkspaceSnapshot? initial = null)
+    {
+        Background = CanvasBrush;
+
+        // Left navigation rail (wide desktop)
+        var railMark = new WolfMark
+        {
+            Width = 30,
+            Height = 30,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 16, 0, 14)
+        };
+
+        var railNavStack = new StackPanel
+        {
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        railNavStack.Children.Add(railMark);
+        railNavStack.Children.Add(CreateNavButton(AppRoute.Messages, "Messages", Icons.Messages, vertical: true));
+        railNavStack.Children.Add(CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: true));
+        railNavStack.Children.Add(CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: true));
+
+        var railLockButton = new Button
+        {
+            Content = Icons.Stroke(Icons.Lock, 18, SecondaryBrush),
+            Width = 44,
+            Height = 44,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+        railLockButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(railLockButton, "Lock now");
+        ToolTip.SetTip(railLockButton, "Lock now (Ctrl+Shift+L)");
+        railLockButton.Click += (_, _) => LockRequested?.Invoke();
+
+        var railGrid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            Children = { railNavStack, railLockButton }
+        };
+        Grid.SetRow(railLockButton, 1);
+
+        railContainer = new Border
+        {
+            Width = 72,
+            Background = PanelBrush,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = railGrid
+        };
+
+        // Compact bottom navigation bar (3 equal full-width tabs)
+        var bottomGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
+            Height = 60
+        };
+        var msgTab = CreateNavButton(AppRoute.Messages, "Messages", Icons.Messages, vertical: false);
+        var friendsTab = CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: false);
+        var settingsTab = CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: false);
+        bottomGrid.Children.Add(msgTab);
+        Grid.SetColumn(friendsTab, 1);
+        bottomGrid.Children.Add(friendsTab);
+        Grid.SetColumn(settingsTab, 2);
+        bottomGrid.Children.Add(settingsTab);
+
+        bottomBarContainer = new Border
+        {
+            Background = PanelBrush,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = bottomGrid
+        };
+
+        // List header
+        addFriendButton = new Button
+        {
+            IsVisible = false,
+            Padding = new Thickness(11, 7),
+            MinHeight = 34,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Icons.Stroke(Icons.UserPlus, 15, PrimaryBrush),
+                    new TextBlock { Text = "Add friend", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
+        addFriendButton.Classes.Add("secondary");
+        AutomationProperties.SetName(addFriendButton, "Add friend");
+        addFriendButton.Click += (_, _) => ShowAddFriendSheet();
+
+        lockNowTopButton = new Button
+        {
+            IsVisible = false,
+            Padding = new Thickness(11, 7),
+            MinHeight = 34,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Icons.Stroke(Icons.Lock, 14, SecondaryBrush),
+                    new TextBlock { Text = "Lock now", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
+        lockNowTopButton.Classes.Add("secondary");
+        AutomationProperties.SetName(lockNowTopButton, "Lock now");
+        ToolTip.SetTip(lockNowTopButton, "Lock now (Ctrl+Shift+L)");
+        lockNowTopButton.Click += (_, _) => LockRequested?.Invoke();
+
+        var listHeaderGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(16, 16, 16, 10)
+        };
+        listHeaderGrid.Children.Add(listHeading);
+        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Children = { addFriendButton, lockNowTopButton } };
+        Grid.SetColumn(headerActionHost, 1);
+        listHeaderGrid.Children.Add(headerActionHost);
+
+        // Obsidian search bar
+        searchBox = new TextBox
+        {
+            PlaceholderText = "Search chats and friends",
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        searchBox.Classes.Add("obsidian-inner");
+        AutomationProperties.SetName(searchBox, "Search chats and friends");
+        
+        searchBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !string.IsNullOrEmpty(searchBox.Text))
+            {
+                searchBox.Text = "";
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Down && visibleRowButtons.Count > 0)
+            {
+                visibleRowButtons[0].RowButton.Focus();
+                e.Handled = true;
+            }
+        };
+
+        clearSearchButton = new Button
+        {
+            IsVisible = false,
+            Width = 26,
+            Height = 26,
+            Content = Icons.Stroke(Icons.Close, 13, SecondaryBrush)
+        };
+        clearSearchButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(clearSearchButton, "Clear search");
+        clearSearchButton.Click += (_, _) =>
+        {
+            searchBox.Text = "";
+            searchBox.Focus();
+        };
+
+        var searchInner = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8,
+            Children =
+            {
+                Icons.Stroke(Icons.Search, 15, MutedBrush),
+                searchBox,
+                clearSearchButton
+            }
+        };
+        Grid.SetColumn(searchBox, 1);
+        Grid.SetColumn(clearSearchButton, 2);
+
+        searchFrame = new Border
+        {
+            Background = RaisedBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            MinHeight = 40,
+            Padding = new Thickness(11, 4),
+            Margin = new Thickness(16, 0, 16, 8),
+            Child = searchInner
+        };
+        searchBox.TextChanged += (_, _) =>
+        {
+            clearSearchButton.IsVisible = !string.IsNullOrEmpty(searchBox.Text);
+            if (!updatingSearch) RefreshList();
+        };
+        searchBox.GotFocus += (_, _) => searchFrame.BorderBrush = StrongBorderBrush;
+        searchBox.LostFocus += (_, _) => searchFrame.BorderBrush = StrokeBrush;
+
+        listScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = listRows
+        };
+
+        var listGrid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
+            Children = { listHeaderGrid, searchFrame, listScroll }
+        };
+        Grid.SetRow(searchFrame, 1);
+        Grid.SetRow(listScroll, 2);
+
+        listContainer = new Border
+        {
+            Background = PanelBrush,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = listGrid
+        };
+
+        // Empty detail surface
+        emptyDetailTitle = new TextBlock
+        {
+            Text = "Choose a chat",
+            FontSize = 16,
+            FontWeight = FontWeight.Medium,
+            Foreground = SecondaryBrush,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        emptyDetailSubtitle = new TextBlock
+        {
+            Text = "Your messages stay in your local encrypted vault.",
+            FontSize = 13,
+            Foreground = MutedBrush,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center
+        };
+        emptyDetailPane = new Border
+        {
+            Background = CanvasBrush,
+            Child = new StackPanel
+            {
+                Spacing = 10,
+                MaxWidth = 320,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(24),
+                Children =
+                {
+                    new WolfMark { Width = 44, Height = 44, Opacity = 0.24, HorizontalAlignment = HorizontalAlignment.Center },
+                    emptyDetailTitle,
+                    emptyDetailSubtitle
+                }
+            }
+        };
+
+        detailContainer = new Border
+        {
+            Background = CanvasBrush,
+            Child = emptyDetailPane
+        };
+
+        inspectorContainer = new Border
+        {
+            IsVisible = false,
+            Background = PanelBrush,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(1, 0, 0, 0)
+        };
+
+        workspaceGrid.ColumnDefinitions.Add(railCol);
+        workspaceGrid.ColumnDefinitions.Add(listCol);
+        workspaceGrid.ColumnDefinitions.Add(detailCol);
+        workspaceGrid.ColumnDefinitions.Add(inspectorCol);
+
+        Grid.SetColumn(railContainer, 0);
+        Grid.SetColumn(listContainer, 1);
+        Grid.SetColumn(detailContainer, 2);
+        Grid.SetColumn(inspectorContainer, 3);
+
+        workspaceGrid.Children.Add(railContainer);
+        workspaceGrid.Children.Add(listContainer);
+        workspaceGrid.Children.Add(detailContainer);
+        workspaceGrid.Children.Add(inspectorContainer);
+
+        shellGrid.RowDefinitions = new RowDefinitions("*,Auto");
+        shellGrid.Children.Add(workspaceGrid);
+        Grid.SetRow(bottomBarContainer, 1);
+        shellGrid.Children.Add(bottomBarContainer);
+
+        // In-window modal sheet overlay
+        sheetTitle = new TextBlock
+        {
+            FontSize = 17,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        };
+        sheetBody = new StackPanel { Spacing = 10 };
+        sheetActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 10,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        sheetCard = new Border
+        {
+            Background = InsetBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            MaxWidth = 440,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(20),
+            Padding = new Thickness(22, 20),
+            Child = new StackPanel
+            {
+                Spacing = 14,
+                Children = { sheetTitle, sheetBody, sheetActions }
+            }
+        };
+        sheetCard.PointerPressed += (_, e) => e.Handled = true;
+
+        sheetScrim = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)),
+            Child = sheetCard
+        };
+        sheetScrim.PointerPressed += (_, _) => CloseSheet();
+
+        rootOverlayGrid.Children.Add(shellGrid);
+        rootOverlayGrid.Children.Add(sheetScrim);
+        Content = rootOverlayGrid;
+
+        WireEvents();
+        LoadSnapshot(initial ?? WorkspaceSnapshot.Empty);
+    }
+
+    private void WireEvents()
+    {
+        SizeChanged += (_, _) => ProjectLayout();
+        KeyDown += OnShellKeyDown;
+
+        chatPane.BackRequested += () => Back();
+        chatPane.DetailsRequested += () => OpenContactDetails();
+        chatPane.DraftChanged += text =>
+        {
+            if (selectedConversationId is not null)
+            {
+                SaveDraft(selectedConversationId, text);
+                RefreshList();
+            }
+        };
+        chatPane.PinToggled += c => TogglePin(c.Id);
+        chatPane.MuteToggled += c => ToggleMute(c.Id);
+        chatPane.ArchiveToggled += c => ToggleArchive(c.Id);
+        chatPane.DeleteChatRequested += c => ConfirmDeleteChat(c);
+        chatPane.CopyMessageRequested += msg => ConfirmCopyMessage(msg);
+        chatPane.MessageDetailsRequested += msg => ShowMessageDetailsSheet(msg);
+        chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
+
+        inspectorPane.CloseRequested += () =>
+        {
+            inspectorOpen = false;
+            if (Compact && route == AppRoute.Friends)
+            {
+                compactDetailOpen = false;
+            }
+            ProjectLayout();
+        };
+        inspectorPane.OpenMessageRequested += friendId => OpenChatForFriend(friendId, focusComposer: !Compact);
+        inspectorPane.PinToggled += TogglePin;
+        inspectorPane.MuteToggled += ToggleMute;
+        inspectorPane.ArchiveToggled += ToggleArchive;
+        inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
+        inspectorPane.BlockRequested += ConfirmBlockContact;
+
+        settingsPane.BackRequested += () => Back();
+        settingsPane.LockRequested += () => LockRequested?.Invoke();
+        settingsPane.PreferencesChanged += (scale, enter, motion) => SetPreferences(scale, enter, motion);
+    }
+
+    public void LoadSnapshot(WorkspaceSnapshot next)
+    {
+        if (draftSession is not null) throw new InvalidOperationException("Close this workspace before changing accounts.");
+        snapshot = next;
+        conversations.Clear();
+        conversations.AddRange(next.Conversations);
+        friends.Clear();
+        friends.AddRange(next.Friends);
+        requests.Clear();
+        requests.AddRange(next.FriendRequests);
+
+        selectedConversationId = null;
+        selectedFriendId = null;
+        selectedSetting = null;
+        viewingArchived = false;
+        compactDetailOpen = false;
+        inspectorOpen = false;
+        drafts.Clear();
+        foreach (var chat in conversations)
+            if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
+        scrolls.Clear();
+
+        RefreshList();
+        ProjectLayout();
+    }
+
+    public void SetPreferences(double scale, bool enterToSend, bool motion)
+    {
+        textScale = scale;
+        enterSends = enterToSend;
+        reduceMotion = motion;
+        chatPane.ApplyPreferences(scale, enterToSend);
+        RefreshList();
+    }
+
+    public void Navigate(AppRoute next)
+    {
+        if (route == next)
+        {
+            if (Compact && compactDetailOpen) Back();
+            return;
+        }
+
+        SaveCurrentChatState();
+        route = next;
+        viewingArchived = false;
+        compactDetailOpen = false;
+        inspectorOpen = false;
+        updatingSearch = true;
+        searchBox.Text = "";
+        clearSearchButton.IsVisible = false;
+        updatingSearch = false;
+
+        listHeading.Text = next switch
+        {
+            AppRoute.Messages => "Messages",
+            AppRoute.Friends => "Friends",
+            AppRoute.Settings => "Settings",
+            _ => "Messages"
+        };
+        searchBox.PlaceholderText = next == AppRoute.Friends ? "Search friends" : "Search chats and friends";
+
+        RefreshList();
+        ProjectLayout();
+    }
+
+    public void Search(string query)
+    {
+        searchBox.Text = query;
+        RefreshList();
+    }
+
+    public void WriteDraft(string text)
+    {
+        if (selectedConversationId is null) return;
+        SaveDraft(selectedConversationId, text);
+        var current = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
+        if (current is not null)
+        {
+            chatPane.LoadConversation(current, text, scrolls.GetValueOrDefault(current.Id), Compact);
+            RefreshList();
+        }
+    }
+
+    public void Select(string nameOrId) => SelectConversation(nameOrId);
+
+    public void SelectConversation(string nameOrId)
+    {
+        var match = conversations.FirstOrDefault(c =>
+            string.Equals(c.Id, nameOrId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(c.DisplayName, nameOrId, StringComparison.OrdinalIgnoreCase));
+
+        if (match is not null)
+        {
+            OpenConversation(match.Id, focusComposer: false);
+            return;
+        }
+
+        var friend = friends.FirstOrDefault(f =>
+            string.Equals(f.Id, nameOrId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.DisplayName, nameOrId, StringComparison.OrdinalIgnoreCase));
+
+        if (friend is not null)
+        {
+            OpenChatForFriend(friend.Id, focusComposer: false);
+            return;
+        }
+
+        throw new ArgumentException($"No conversation or friend found for '{nameOrId}'.", nameof(nameOrId));
+    }
+
+    public void SelectFriend(string nameOrId)
+    {
+        var friend = friends.FirstOrDefault(f =>
+            string.Equals(f.Id, nameOrId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.DisplayName, nameOrId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"No friend found for '{nameOrId}'.", nameof(nameOrId));
+
+        selectedFriendId = friend.Id;
+        inspectorOpen = true;
+        compactDetailOpen = true;
+        var chat = conversations.FirstOrDefault(c => c.ContactId == friend.Id);
+        inspectorPane.ShowContact(friend, chat, docked: false);
+        RefreshList();
+        ProjectLayout();
+    }
+
+    public void SelectSettings(SettingsSection section)
+    {
+        selectedSetting = section;
+        compactDetailOpen = true;
+        settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion);
+        RefreshList();
+        ProjectLayout();
+    }
+
+    public void OpenContactDetails()
+    {
+        if (selectedConversationId is null) return;
+        var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
+        if (conv is null) return;
+
+        var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
+            ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
+
+        selectedFriendId = friend.Id;
+        inspectorOpen = !inspectorOpen || Bounds.Width < 1160;
+        bool docked = Bounds.Width >= 1160;
+        inspectorPane.ShowContact(friend, conv, docked);
+        ProjectLayout();
+    }
+
+    public void Back()
+    {
+        if (sheetScrim.IsVisible) { CloseSheet(); return; }
+        if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return;
+
+        if (route == AppRoute.Messages && inspectorOpen && Bounds.Width < 1160)
+        {
+            inspectorOpen = false;
+            ProjectLayout();
+            return;
+        }
+
+        if (Compact && compactDetailOpen)
+        {
+            SaveCurrentChatState();
+            compactDetailOpen = false;
+            if (route == AppRoute.Friends) inspectorOpen = false;
+            ProjectLayout();
+            return;
+        }
+
+        if (route == AppRoute.Messages && viewingArchived)
+        {
+            viewingArchived = false;
+            listHeading.Text = "Messages";
+            RefreshList();
+            return;
+        }
+
+        if (route != AppRoute.Messages) Navigate(AppRoute.Messages);
+    }
+
+    public void ShowAddFriendSheet()
+    {
+        var info = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Friends are added with single-use, expiring invitations rather than an open public directory.",
+                    FontSize = 13.5,
+                    LineHeight = 19,
+                    Foreground = SecondaryBrush,
+                    TextWrapping = TextWrapping.Wrap
+                },
+                new Border
+                {
+                    Background = PanelBrush,
+                    BorderBrush = DividerBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 10),
+                    Child = new TextBlock
+                    {
+                        Text = "Creating and scanning invitations are disabled until identity signing, QR commitments, and local storage pass qualification.",
+                        FontSize = 12.5,
+                        LineHeight = 18,
+                        Foreground = MutedBrush,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                }
+            }
+        };
+
+        var showInvite = new Button { Content = "Show invitation", IsEnabled = AccountAvailability.CanInviteContacts };
+        showInvite.Classes.Add("secondary");
+        var importInvite = new Button { Content = "Import invitation", IsEnabled = AccountAvailability.CanInviteContacts };
+        importInvite.Classes.Add("secondary");
+        var close = new Button { Content = "Close" };
+        close.Classes.Add("primary");
+        close.Click += (_, _) => CloseSheet();
+
+        ShowSheet("Add friend", info, showInvite, importInvite, close);
+    }
+
+    public void CloseSheet()
+    {
+        sheetScrim.IsVisible = false;
+        sheetBody.Children.Clear();
+        sheetActions.Children.Clear();
+    }
+
+    private void OpenConversation(string id, bool focusComposer)
+    {
+        SaveCurrentChatState();
+        var conv = conversations.First(c => c.Id == id);
+        selectedConversationId = conv.Id;
+        compactDetailOpen = true;
+        if (route != AppRoute.Messages)
+        {
+            route = AppRoute.Messages;
+            listHeading.Text = viewingArchived ? "Archived" : "Messages";
+            searchBox.PlaceholderText = "Search chats and friends";
+        }
+
+        int idx = conversations.FindIndex(c => c.Id == conv.Id);
+        if (idx >= 0 && conv.UnreadCount > 0)
+        {
+            conversations[idx] = conv with { UnreadCount = 0 };
+            conv = conversations[idx];
+        }
+
+        string draft = drafts.GetValueOrDefault(conv.Id, "");
+        Vector scroll = scrolls.GetValueOrDefault(conv.Id);
+        chatPane.LoadConversation(conv, draft, scroll, Compact);
+
+        if (inspectorOpen)
+        {
+            var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
+                ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
+            inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160);
+        }
+
+        RefreshList();
+        ProjectLayout();
+
+        if (focusComposer)
+        {
+            Dispatcher.UIThread.Post(() => chatPane.FocusComposer(), DispatcherPriority.Loaded);
+        }
+    }
+
+    private void OpenChatForFriend(string friendId, bool focusComposer)
+    {
+        var friend = friends.First(f => f.Id == friendId);
+        var existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id);
+        if (existing is null)
+        {
+            existing = new ConversationEntry(
+                friend.Id, friend.DisplayName, friend.Handle, friend.Initial,
+                "", "", 0, false, false, false, friend.Trust, null, []);
+            conversations.Add(existing);
+        }
+        inspectorOpen = false;
+        OpenConversation(existing.Id, focusComposer);
+    }
+
+    private void SaveCurrentChatState()
+    {
+        if (selectedConversationId is null) return;
+        SaveDraft(selectedConversationId, chatPane.CurrentDraft);
+        scrolls[selectedConversationId] = chatPane.ScrollOffset;
+    }
+
+    private void RefreshList()
+    {
+        listRows.Children.Clear();
+        visibleRowButtons.Clear();
+
+        if (route == AppRoute.Settings)
+        {
+            VisibleNames = [];
+            BuildSettingsList();
+            return;
+        }
+
+        string term = searchBox.Text?.Trim() ?? "";
+        if (route == AppRoute.Friends)
+        {
+            BuildFriendsList(term);
+            return;
+        }
+
+        BuildMessagesList(term);
+    }
+
+    private void BuildMessagesList(string term)
+    {
+        var names = new List<string>();
+        bool searching = term.Length > 0;
+
+        if (!searching)
+        {
+            int archivedCount = conversations.Count(c => c.IsArchived);
+            if (viewingArchived)
+            {
+                listRows.Children.Add(CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () =>
+                {
+                    viewingArchived = false;
+                    listHeading.Text = "Messages";
+                    RefreshList();
+                }));
+            }
+            else if (archivedCount > 0)
+            {
+                listRows.Children.Add(CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () =>
+                {
+                    viewingArchived = true;
+                    listHeading.Text = "Archived";
+                    RefreshList();
+                }));
+            }
+        }
+
+        bool HasVisibleActivity(ConversationEntry c) =>
+            c.Messages.Count > 0 || !string.IsNullOrEmpty(drafts.GetValueOrDefault(c.Id, ""));
+
+        var matchedChats = conversations
+            .Where(c => searching || (c.IsArchived == viewingArchived && HasVisibleActivity(c)))
+            .Where(c => !searching ||
+                        c.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        c.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(c => c.IsPinned)
+            .ThenBy(c => conversations.IndexOf(c))
+            .ToList();
+
+        var chatIds = matchedChats.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var matchedFriends = searching
+            ? friends
+                .Where(f => !chatIds.Contains(f.Id) &&
+                            f.Trust != FriendTrustState.Blocked &&
+                            (f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                             f.Handle.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : [];
+
+        if (searching)
+        {
+            if (matchedChats.Count == 0 && matchedFriends.Count == 0)
+            {
+                listRows.Children.Add(ListEmptyMessage(
+                    "No chats or friends found on this device.",
+                    "Local search checks conversations and contacts stored here."));
+                VisibleNames = [];
+                return;
+            }
+
+            if (matchedChats.Count > 0)
+            {
+                listRows.Children.Add(GroupLabel("Chats"));
+                foreach (var c in matchedChats)
+                {
+                    listRows.Children.Add(CreateChatRow(c, showArchivedTag: c.IsArchived));
+                    names.Add(c.DisplayName);
+                }
+            }
+
+            if (matchedFriends.Count > 0)
+            {
+                listRows.Children.Add(GroupLabel("Friends"));
+                foreach (var f in matchedFriends)
+                {
+                    listRows.Children.Add(CreateFriendRow(f));
+                    names.Add(f.DisplayName);
+                }
+            }
+        }
+        else if (matchedChats.Count == 0)
+        {
+            if (viewingArchived)
+            {
+                listRows.Children.Add(ListEmptyMessage("No archived chats.", "Chats you archive stay out of Messages until you move them back."));
+            }
+            else if (friends.Count > 0)
+            {
+                listRows.Children.Add(ListEmptyMessage("Search for a friend to start a chat.", "You can also open a friend from Friends."));
+            }
+            else
+            {
+                var goFriends = new Button { Content = "Go to Friends", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+                goFriends.Classes.Add("secondary");
+                goFriends.Click += (_, _) => Navigate(AppRoute.Friends);
+                listRows.Children.Add(ListEmptyMessage("Your chats will appear here.", "Add someone with a single-use invitation to start talking.", goFriends));
+            }
+        }
+        else
+        {
+            foreach (var c in matchedChats)
+            {
+                listRows.Children.Add(CreateChatRow(c, showArchivedTag: false));
+                names.Add(c.DisplayName);
+            }
+        }
+
+        VisibleNames = names;
+    }
+
+    private void BuildFriendsList(string term)
+    {
+        var names = new List<string>();
+        bool searching = term.Length > 0;
+
+        if (!searching && requests.Count > 0)
+        {
+            listRows.Children.Add(GroupLabel($"Requests ({requests.Count})"));
+            foreach (var req in requests) listRows.Children.Add(CreateRequestRow(req));
+        }
+
+        var filtered = friends
+            .Where(f => !searching ||
+                        f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        f.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (filtered.Count == 0)
+        {
+            if (searching)
+            {
+                listRows.Children.Add(ListEmptyMessage("No friends found on this device.", null));
+            }
+            else
+            {
+                var addBtn = new Button { Content = "Add friend", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+                addBtn.Classes.Add("secondary");
+                addBtn.Click += (_, _) => ShowAddFriendSheet();
+                listRows.Children.Add(ListEmptyMessage("Add someone with an invitation.", "Single-use invitations verify keys before a conversation begins.", addBtn));
+            }
+            VisibleNames = [];
+            return;
+        }
+
+        if (!searching && requests.Count > 0) listRows.Children.Add(GroupLabel("Contacts"));
+
+        foreach (var f in filtered)
+        {
+            listRows.Children.Add(CreateFriendRow(f));
+            names.Add(f.DisplayName);
+        }
+
+        VisibleNames = names;
+    }
+
+    private void BuildSettingsList()
+    {
+        var sections = new (SettingsSection Section, string Icon, string Subtitle)[]
+        {
+            (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
+            (SettingsSection.Privacy, Icons.ShieldCheck, "Screen lock, blocks, capture"),
+            (SettingsSection.Devices, Icons.Devices, snapshot.Devices.Count == 0 ? "No linked devices" : $"{snapshot.Devices.Count} registered"),
+            (SettingsSection.CloudSync, Icons.Cloud, "Off"),
+            (SettingsSection.Notifications, Icons.Bell, "Off"),
+            (SettingsSection.Appearance, Icons.Sliders, $"Monochrome dark \u00B7 {(int)Math.Round(textScale * 100)}%"),
+            (SettingsSection.Storage, Icons.Storage, "0 B downloaded"),
+            (SettingsSection.About, Icons.Info, "Pre-qualification build")
+        };
+
+        foreach (var (section, icon, subtitle) in sections)
+        {
+            bool active = selectedSetting == section;
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("3,Auto,*"),
+                ColumnSpacing = 12,
+                Margin = new Thickness(8, 10, 12, 10)
+            };
+
+            grid.Children.Add(new Border
+            {
+                Width = 3,
+                Height = 20,
+                CornerRadius = new CornerRadius(2),
+                Background = active ? PrimaryBrush : Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var iconView = Icons.Stroke(icon, 18, active ? PrimaryBrush : SecondaryBrush);
+            Grid.SetColumn(iconView, 1);
+            grid.Children.Add(iconView);
+
+            var textStack = new StackPanel
+            {
+                Spacing = 2,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = SettingsPane.SectionTitle(section), FontSize = 14.5, FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium, Foreground = PrimaryBrush },
+                    new TextBlock { Text = subtitle, FontSize = 12, Foreground = MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis }
+                }
+            };
+            Grid.SetColumn(textStack, 2);
+            grid.Children.Add(textStack);
+
+            var btn = new Button { Content = grid, MinHeight = 56, Margin = new Thickness(8, 2) };
+            btn.Classes.Add("list-row");
+            if (active) btn.Classes.Add("active");
+            AutomationProperties.SetName(btn, $"{SettingsPane.SectionTitle(section)}, {subtitle}");
+            btn.Click += (_, _) => SelectSettings(section);
+            AttachListRowKeyboard(btn);
+
+            listRows.Children.Add(btn);
+            visibleRowButtons.Add((section.ToString(), btn));
+        }
+    }
+
+    private Button CreateChatRow(ConversationEntry c, bool showArchivedTag)
+    {
+        bool active = c.Id == selectedConversationId;
+        string draft = drafts.GetValueOrDefault(c.Id, "");
+        bool hasDraft = !string.IsNullOrEmpty(draft);
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("3,40,*"),
+            ColumnSpacing = 11,
+            Margin = new Thickness(6, 10, 12, 10)
+        };
+
+        grid.Children.Add(new Border
+        {
+            Width = 3,
+            Height = 22,
+            CornerRadius = new CornerRadius(2),
+            Background = active ? PrimaryBrush : Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var avatar = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(20),
+            Background = new SolidColorBrush(Color.Parse(active ? "#2C2C2C" : "#1C1C1C")),
+            BorderBrush = new SolidColorBrush(Color.Parse(active ? "#3E3E3E" : "#2D2D2D")),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = c.Initial,
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Grid.SetColumn(avatar, 1);
+        grid.Children.Add(avatar);
+
+        var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        if (c.IsPinned) topRight.Children.Add(Icons.Stroke(Icons.Pin, 12, MutedBrush));
+        if (showArchivedTag)
+        {
+            topRight.Children.Add(new Border
+            {
+                Background = InsetBrush,
+                BorderBrush = StrokeBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1),
+                Child = new TextBlock { Text = "Archived", FontSize = 10.5, Foreground = SecondaryBrush }
+            });
+        }
+        if (!string.IsNullOrEmpty(c.LastTime))
+        {
+            topRight.Children.Add(new TextBlock
+            {
+                Text = c.LastTime,
+                FontSize = 12,
+                Foreground = c.UnreadCount > 0 ? PrimaryBrush : MutedBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        var topLine = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        topLine.Children.Add(new TextBlock
+        {
+            Text = c.DisplayName,
+            FontSize = 15,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(topRight, 1);
+        topLine.Children.Add(topRight);
+
+        var previewText = new TextBlock
+        {
+            Text = hasDraft ? $"Draft: {draft}" : (string.IsNullOrEmpty(c.LastPreview) ? "No messages yet" : c.LastPreview),
+            FontSize = 13,
+            Foreground = hasDraft ? new SolidColorBrush(Color.Parse("#DCDCDC")) : (c.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var bottomRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.Mute, 13, MutedBrush));
+        if (c.UnreadCount > 0)
+        {
+            bottomRight.Children.Add(new Border
+            {
+                Background = c.IsMuted ? SelectedBrush : PrimaryBrush,
+                CornerRadius = new CornerRadius(999),
+                MinWidth = 20,
+                Height = 20,
+                Padding = new Thickness(6, 0),
+                Child = new TextBlock
+                {
+                    Text = c.UnreadCount.ToString(),
+                    FontSize = 11,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = c.IsMuted ? PrimaryBrush : CanvasBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+        }
+
+        var bottomLine = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        bottomLine.Children.Add(previewText);
+        Grid.SetColumn(bottomRight, 1);
+        bottomLine.Children.Add(bottomRight);
+
+        var textColumn = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { topLine, bottomLine } };
+        Grid.SetColumn(textColumn, 2);
+        grid.Children.Add(textColumn);
+
+        var btn = new Button { Content = grid, MinHeight = 66, Margin = new Thickness(8, 2) };
+        btn.Classes.Add("list-row");
+        if (active) btn.Classes.Add("active");
+        AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{c.DisplayName}, {c.UnreadCount} unread" : c.DisplayName);
+        btn.Click += (_, _) => OpenConversation(c.Id, focusComposer: false);
+        AttachListRowKeyboard(btn);
+
+        var menu = new ContextMenu();
+        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin" : "Pin" };
+        pinItem.Click += (_, _) => TogglePin(c.Id);
+        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute" : "Mute" };
+        muteItem.Click += (_, _) => ToggleMute(c.Id);
+        var archiveItem = new MenuItem { Header = c.IsArchived ? "Move to Messages" : "Archive" };
+        archiveItem.Click += (_, _) => ToggleArchive(c.Id);
+        var detailsItem = new MenuItem { Header = "Contact details" };
+        detailsItem.Click += (_, _) => { OpenConversation(c.Id, focusComposer: false); OpenContactDetails(); };
+        var deleteItem = new MenuItem { Header = "Delete chat from this device" };
+        deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
+
+        menu.Items.Add(pinItem);
+        menu.Items.Add(muteItem);
+        menu.Items.Add(archiveItem);
+        menu.Items.Add(detailsItem);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(deleteItem);
+        btn.ContextMenu = menu;
+
+        visibleRowButtons.Add((c.Id, btn));
+        return btn;
+    }
+
+    private Button CreateFriendRow(FriendEntry f)
+    {
+        bool active = route == AppRoute.Friends && selectedFriendId == f.Id;
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("3,38,*,Auto"),
+            ColumnSpacing = 11,
+            Margin = new Thickness(6, 9, 12, 9)
+        };
+
+        grid.Children.Add(new Border
+        {
+            Width = 3,
+            Height = 20,
+            CornerRadius = new CornerRadius(2),
+            Background = active ? PrimaryBrush : Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var avatar = new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(19),
+            Background = new SolidColorBrush(Color.Parse(active ? "#2C2C2C" : "#1C1C1C")),
+            BorderBrush = new SolidColorBrush(Color.Parse(active ? "#3E3E3E" : "#2D2D2D")),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = f.Initial,
+                FontSize = 14.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Grid.SetColumn(avatar, 1);
+        grid.Children.Add(avatar);
+
+        var textStack = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = f.DisplayName, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis },
+                new TextBlock { Text = $"@{f.Handle}", FontSize = 12.5, Foreground = MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis }
+            }
+        };
+        Grid.SetColumn(textStack, 2);
+        grid.Children.Add(textStack);
+
+        Control statusGlyph = f.Trust switch
+        {
+            FriendTrustState.Verified => Icons.Stroke(Icons.ShieldCheck, 15, SecondaryBrush),
+            FriendTrustState.IdentityChanged => Icons.Stroke(Icons.ShieldAlert, 15, WarningText),
+            FriendTrustState.Blocked => new TextBlock { Text = "Blocked", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center },
+            _ => new TextBlock { Text = "Pending", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center }
+        };
+        Grid.SetColumn(statusGlyph, 3);
+        grid.Children.Add(statusGlyph);
+
+        var btn = new Button { Content = grid, MinHeight = 58, Margin = new Thickness(8, 2) };
+        btn.Classes.Add("list-row");
+        if (active) btn.Classes.Add("active");
+        AutomationProperties.SetName(btn, $"{f.DisplayName}, @{f.Handle}");
+        btn.Click += (_, _) =>
+        {
+            if (route == AppRoute.Messages) OpenChatForFriend(f.Id, focusComposer: !Compact);
+            else SelectFriend(f.Id);
+        };
+        AttachListRowKeyboard(btn);
+
+        visibleRowButtons.Add((f.Id, btn));
+        return btn;
+    }
+
+    private Button CreateRequestRow(FriendRequestEntry req)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("38,*,Auto"), ColumnSpacing = 11, Margin = new Thickness(12, 9) };
+        var avatar = new Border
+        {
+            Width = 38, Height = 38, CornerRadius = new CornerRadius(19),
+            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            Child = new TextBlock { Text = req.Initial, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        grid.Children.Add(avatar);
+        var stack = new StackPanel
+        {
+            Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = req.DisplayName, FontSize = 14.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
+                new TextBlock { Text = $"{(req.IsIncoming ? "Incoming" : "Outgoing")} \u00B7 {req.StatusText}", FontSize = 12, Foreground = SecondaryBrush, TextTrimming = TextTrimming.CharacterEllipsis }
+            }
+        };
+        Grid.SetColumn(stack, 1);
+        grid.Children.Add(stack);
+        var reviewLabel = new TextBlock { Text = "Review", FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(reviewLabel, 2);
+        grid.Children.Add(reviewLabel);
+
+        var btn = new Button { Content = grid, MinHeight = 56, Margin = new Thickness(8, 2) };
+        btn.Classes.Add("list-row");
+        btn.Click += (_, _) => ShowRequestReviewSheet(req);
+        return btn;
+    }
+
+    private static Button CreateUtilityRow(string iconData, string title, string? badge, Action onClick)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10, Margin = new Thickness(14, 10) };
+        grid.Children.Add(Icons.Stroke(iconData, 16, SecondaryBrush));
+        var label = new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(label);
+        if (!string.IsNullOrEmpty(badge))
+        {
+            var badgePill = new Border
+            {
+                Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(999), Padding = new Thickness(8, 2),
+                Child = new TextBlock { Text = badge, FontSize = 11.5, Foreground = SecondaryBrush }
+            };
+            Grid.SetColumn(badgePill, 2);
+            grid.Children.Add(badgePill);
+        }
+
+        var btn = new Button { Content = grid, MinHeight = 38, Margin = new Thickness(8, 2, 8, 4) };
+        btn.Classes.Add("list-row");
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private static TextBlock GroupLabel(string title) => new()
+    {
+        Text = title.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeight.SemiBold,
+        LetterSpacing = 0.9, Foreground = MutedBrush, Margin = new Thickness(18, 12, 16, 4)
+    };
+
+    private static StackPanel ListEmptyMessage(string title, string? subtitle, Control? action = null)
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 6, Margin = new Thickness(24, 48, 24, 24), HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { new TextBlock { Text = title, FontSize = 14.5, FontWeight = FontWeight.Medium, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center } }
+        };
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            stack.Children.Add(new TextBlock { Text = subtitle, FontSize = 12.5, LineHeight = 18, Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
+        }
+        if (action is not null) stack.Children.Add(action);
+        return stack;
+    }
+
+    private async void TogglePin(string id) => await ChangeSettingsAsync(id, c => c with { IsPinned = !c.IsPinned });
+    private async void ToggleMute(string id) => await ChangeSettingsAsync(id, c => c with { IsMuted = !c.IsMuted });
+    private async void ToggleArchive(string id) => await ChangeSettingsAsync(id, c => c with { IsArchived = !c.IsArchived, IsPinned = false });
+
+    public Task<bool> SetChatSettingsAsync(string id, bool pinned, bool muted, bool archived) =>
+        ChangeSettingsAsync(id, c => c with { IsPinned = pinned, IsMuted = muted, IsArchived = archived });
+
+    private async Task<bool> ChangeSettingsAsync(string id, Func<ConversationEntry, ConversationEntry> update)
+    {
+        if (closed || preferenceWrite is not null) return false;
+        int idx = conversations.FindIndex(c => c.Id == id);
+        if (idx < 0) return false;
+        var previous = conversations[idx];
+        var next = update(previous);
+        var vault = localVault;
+        if (vault is not null)
+        {
+            preferenceWrite = Task.Run(() =>
+            {
+                try
+                {
+                    return previous.PeerAccountId is not null && vault.TryUpdateConversation(previous, next);
+                }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or InvalidOperationException)
+                {
+                    return false;
+                }
+            });
+            bool saved = await preferenceWrite;
+            preferenceWrite = null;
+            if (closed || !ReferenceEquals(localVault, vault)) return false;
+            if (!saved)
+            {
+                ShowLocalError("Couldn’t save chat settings. Reopen the workspace to check the current settings.");
+                return false;
+            }
+            idx = conversations.FindIndex(c => c.Id == id);
+            if (idx < 0) return false;
+        }
+        conversations[idx] = conversations[idx] with
+        {
+            IsPinned = next.IsPinned, IsMuted = next.IsMuted, IsArchived = next.IsArchived
+        };
+        chatPane.RefreshConversationSettings(conversations[idx]);
+        RefreshList();
+        RefreshInspectorIfOpen(id);
+        return true;
+    }
+
+    private void ShowLocalError(string message)
+    {
+        var close = new Button { Content = "Close" };
+        close.Click += (_, _) => CloseSheet();
+        ShowSheet("Local workspace", new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, close);
+        close.Focus();
+    }
+
+    private void RefreshInspectorIfOpen(string id)
+    {
+        if (!inspectorOpen) return;
+        var conv = conversations.FirstOrDefault(c => c.Id == id);
+        if (conv is null || selectedFriendId != conv.ContactId) return;
+        var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId);
+        if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160);
+    }
+
+    private void ConfirmDeleteChat(ConversationEntry c)
+    {
+        if (localVault is not null)
+        {
+            ShowLocalError("This action is unavailable in the local workspace.");
+            return;
+        }
+        var body = new TextBlock
+        {
+            Text = $"Delete your conversation with {c.DisplayName} from this device? Drafts and local messages will be removed here. {c.DisplayName} and your other devices may still keep their copies.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+
+        var confirm = new Button { Content = "Delete chat from this device" };
+        confirm.Classes.Add("primary");
+        confirm.Click += (_, _) =>
+        {
+            conversations.RemoveAll(x => x.Id == c.Id);
+            drafts.Remove(c.Id);
+            scrolls.Remove(c.Id);
+            if (selectedConversationId == c.Id)
+            {
+                selectedConversationId = null;
+                inspectorOpen = false;
+                compactDetailOpen = false;
+            }
+            CloseSheet();
+            RefreshList();
+            ProjectLayout();
+        };
+        ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
+        cancel.Focus();
+    }
+
+    private void ConfirmDeleteMessage(MessageEntry msg)
+    {
+        if (localVault is not null)
+        {
+            ShowLocalError("This action is unavailable in the local workspace.");
+            return;
+        }
+        var body = new TextBlock
+        {
+            Text = "Delete this message from this device? Other devices and recipients may still have a copy.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+
+        var confirm = new Button { Content = "Delete for me" };
+        confirm.Classes.Add("primary");
+        confirm.Click += (_, _) =>
+        {
+            if (selectedConversationId is not null)
+            {
+                int idx = conversations.FindIndex(c => c.Id == selectedConversationId);
+                if (idx >= 0)
+                {
+                    var old = conversations[idx];
+                    var kept = old.Messages.Where(m => m.Id != msg.Id).ToList();
+                    var last = kept.LastOrDefault();
+                    conversations[idx] = old with { Messages = kept, LastPreview = last?.Body ?? "", LastTime = last?.Timestamp ?? "" };
+                    chatPane.LoadConversation(conversations[idx], drafts.GetValueOrDefault(old.Id, ""), chatPane.ScrollOffset, Compact);
+                }
+            }
+            CloseSheet();
+            RefreshList();
+        };
+        ShowSheet("Delete message?", body, cancel, confirm);
+        cancel.Focus();
+    }
+
+    private void ConfirmCopyMessage(MessageEntry msg)
+    {
+        var body = new TextBlock
+        {
+            Text = "Other apps and clipboard history on this device may keep text you copy.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+
+        var copy = new Button { Content = "Copy" };
+        copy.Classes.Add("primary");
+        copy.Click += async (_, _) =>
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top?.Clipboard is not null) await top.Clipboard.SetTextAsync(msg.Body);
+            CloseSheet();
+        };
+        ShowSheet("Copy message?", body, cancel, copy);
+    }
+
+    private void ShowMessageDetailsSheet(MessageEntry msg)
+    {
+        var body = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                DetailLine("Author", msg.IsOwn ? "You" : msg.Author),
+                DetailLine("Sent time", $"{msg.DateGroup}, {msg.Timestamp}"),
+                DetailLine("Status", msg.IsOwn ? msg.Delivery.ToString() : "Received on this device")
+            }
+        };
+        var close = new Button { Content = "Close" };
+        close.Classes.Add("primary");
+        close.Click += (_, _) => CloseSheet();
+        ShowSheet("Message details", body, close);
+    }
+
+    private void ShowRequestReviewSheet(FriendRequestEntry req)
+    {
+        var body = new TextBlock
+        {
+            Text = $"{req.DisplayName} (@{req.Handle}) \u2014 {req.StatusText}. Accepting or declining invitations requires qualified contact verification and mailbox capabilities.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var close = new Button { Content = "Close" };
+        close.Classes.Add("primary");
+        close.Click += (_, _) => CloseSheet();
+        ShowSheet("Contact request", body, close);
+    }
+
+    private void ConfirmRemoveFriend(string friendId)
+    {
+        if (localVault is not null)
+        {
+            ShowLocalError("This action is unavailable in the local workspace.");
+            return;
+        }
+        var friend = friends.FirstOrDefault(f => f.Id == friendId);
+        if (friend is null) return;
+        var body = new TextBlock
+        {
+            Text = $"Remove {friend.DisplayName} from Friends on this device? Your chat stays here, and they can still contact you unless blocked.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+
+        var remove = new Button { Content = "Remove friend" };
+        remove.Classes.Add("primary");
+        remove.Click += (_, _) =>
+        {
+            friends.RemoveAll(f => f.Id == friendId);
+            if (selectedFriendId == friendId) { selectedFriendId = null; inspectorOpen = false; compactDetailOpen = false; }
+            CloseSheet();
+            RefreshList();
+            ProjectLayout();
+        };
+        ShowSheet($"Remove {friend.DisplayName}?", body, cancel, remove);
+        cancel.Focus();
+    }
+
+    private void ConfirmBlockContact(string friendId)
+    {
+        if (localVault is not null)
+        {
+            ShowLocalError("This action is unavailable in the local workspace.");
+            return;
+        }
+        var friend = friends.FirstOrDefault(f => f.Id == friendId);
+        if (friend is null) return;
+        var body = new TextBlock
+        {
+            Text = $"Stop messages and requests from {friend.DisplayName} on this device? Existing chats stay here.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+
+        var block = new Button { Content = "Block" };
+        block.Classes.Add("primary");
+        block.Click += (_, _) =>
+        {
+            int fi = friends.FindIndex(f => f.Id == friendId);
+            if (fi >= 0) friends[fi] = friends[fi] with { Trust = FriendTrustState.Blocked };
+            int ci = conversations.FindIndex(c => c.ContactId == friendId);
+            if (ci >= 0) conversations[ci] = conversations[ci] with { Trust = FriendTrustState.Blocked };
+            CloseSheet();
+            RefreshList();
+            if (ci >= 0 && selectedConversationId == conversations[ci].Id)
+            {
+                chatPane.LoadConversation(conversations[ci], drafts.GetValueOrDefault(conversations[ci].Id, ""), chatPane.ScrollOffset, Compact);
+            }
+            if (ci >= 0) RefreshInspectorIfOpen(conversations[ci].Id);
+        };
+        ShowSheet($"Block {friend.DisplayName}?", body, cancel, block);
+        cancel.Focus();
+    }
+
+    private void ShowSheet(string title, Control body, params Button[] buttons)
+    {
+        sheetTitle.Text = title;
+        sheetBody.Children.Clear();
+        sheetBody.Children.Add(body);
+        sheetActions.Children.Clear();
+        foreach (var btn in buttons) sheetActions.Children.Add(btn);
+        sheetScrim.IsVisible = true;
+    }
+
+    private static Grid DetailLine(string label, string value)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 16 };
+        grid.Children.Add(new TextBlock { Text = label, FontSize = 13, Foreground = SecondaryBrush });
+        var v = new TextBlock { Text = value, FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(v, 1);
+        grid.Children.Add(v);
+        return grid;
+    }
+
+    private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)
+    {
+        var icon = Icons.Stroke(iconData, vertical ? 20 : 19, SecondaryBrush);
+        var label = new TextBlock
+        {
+            Text = labelText, FontSize = 11, FontWeight = FontWeight.Medium,
+            Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var stack = new StackPanel
+        {
+            Spacing = vertical ? 4 : 3, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Children = { icon, label }
+        };
+        var btn = new Button
+        {
+            Content = stack,
+            Width = vertical ? 58 : double.NaN,
+            Height = vertical ? 54 : 48,
+            Margin = vertical ? new Thickness(0) : new Thickness(8, 4),
+            Padding = new Thickness(4)
+        };
+        btn.Classes.Add("nav-btn");
+        AutomationProperties.SetName(btn, labelText);
+        ToolTip.SetTip(btn, labelText);
+        btn.Click += (_, _) => Navigate(targetRoute);
+        navItems.Add((btn, targetRoute, icon, label));
+        return btn;
+    }
+
+    private void AttachListRowKeyboard(Button btn)
+    {
+        btn.KeyDown += (_, e) =>
+        {
+            int idx = visibleRowButtons.FindIndex(x => ReferenceEquals(x.RowButton, btn));
+            if (idx < 0) return;
+
+            if (e.Key == Key.Down && idx + 1 < visibleRowButtons.Count)
+            {
+                visibleRowButtons[idx + 1].RowButton.Focus();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Up)
+            {
+                if (idx > 0) visibleRowButtons[idx - 1].RowButton.Focus();
+                else searchBox.Focus();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Home && visibleRowButtons.Count > 0)
+            {
+                visibleRowButtons[0].RowButton.Focus();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.End && visibleRowButtons.Count > 0)
+            {
+                visibleRowButtons[^1].RowButton.Focus();
+                e.Handled = true;
+            }
+        };
+    }
+
+    private void OnShellKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
+        if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
+        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
+        if (e.KeyModifiers != KeyModifiers.Control) return;
+
+        switch (e.Key)
+        {
+            case Key.D1: Navigate(AppRoute.Messages); e.Handled = true; break;
+            case Key.D2: Navigate(AppRoute.Friends); e.Handled = true; break;
+            case Key.D3: Navigate(AppRoute.Settings); e.Handled = true; break;
+            case Key.K:
+                Navigate(AppRoute.Messages);
+                compactDetailOpen = false;
+                ProjectLayout();
+                searchBox.Focus();
+                e.Handled = true;
+                break;
+            case Key.F when route == AppRoute.Messages && selectedConversationId is not null:
+                chatPane.ToggleSearch();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void ProjectLayout()
+    {
+        double width = Bounds.Width > 0 ? Bounds.Width : 1040;
+        Compact = width < 760;
+        bool canDockInspector = width >= 1160;
+
+        bool hasDetail = route switch
+        {
+            AppRoute.Messages => selectedConversationId is not null,
+            AppRoute.Friends => selectedFriendId is not null && inspectorOpen,
+            AppRoute.Settings => selectedSetting is not null,
+            _ => false
+        };
+
+        bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
+        bool showDockedInspector = !Compact && canDockInspector && route == AppRoute.Messages && selectedConversationId is not null && inspectorOpen;
+
+        railContainer.IsVisible = !Compact;
+        bottomBarContainer.IsVisible = Compact && !showDetailPane;
+        listContainer.IsVisible = !Compact || !showDetailPane;
+        detailContainer.IsVisible = !Compact || showDetailPane;
+        inspectorContainer.IsVisible = showDockedInspector;
+
+        addFriendButton.IsVisible = route == AppRoute.Friends;
+        lockNowTopButton.IsVisible = route == AppRoute.Settings;
+        searchFrame.IsVisible = route != AppRoute.Settings;
+
+        void PutInspectorInDetail()
+        {
+            if (ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
+            detailContainer.Child = inspectorPane;
+        }
+
+        void PutInspectorInSideDock()
+        {
+            if (ReferenceEquals(detailContainer.Child, inspectorPane)) detailContainer.Child = null;
+            if (!ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = inspectorPane;
+        }
+
+        if (!hasDetail)
+        {
+            if (!showDockedInspector && ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
+            detailContainer.Child = emptyDetailPane;
+            (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
+            {
+                AppRoute.Friends => ("Select a contact", "View verification fingerprints or start a conversation."),
+                AppRoute.Settings => ("Select a setting", "Account, privacy, devices, and appearance preferences."),
+                _ => ("Choose a chat", "Your messages stay in your local encrypted vault.")
+            };
+        }
+        else if (route == AppRoute.Messages)
+        {
+            if (!canDockInspector && inspectorOpen)
+            {
+                PutInspectorInDetail();
+                var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
+                var friend = friends.FirstOrDefault(f => f.Id == conv?.ContactId);
+                if (conv is not null)
+                {
+                    inspectorPane.ShowContact(
+                        friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
+                        conv, docked: false);
+                }
+            }
+            else
+            {
+                if (!showDockedInspector && ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
+                detailContainer.Child = chatPane;
+                chatPane.SetCompactMode(Compact);
+                if (showDockedInspector)
+                {
+                    PutInspectorInSideDock();
+                    var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
+                    var friend = friends.FirstOrDefault(f => f.Id == conv?.ContactId);
+                    if (conv is not null)
+                    {
+                        inspectorPane.ShowContact(
+                            friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
+                            conv, docked: true);
+                    }
+                }
+            }
+        }
+        else if (route == AppRoute.Friends)
+        {
+            PutInspectorInDetail();
+            var friend = friends.FirstOrDefault(f => f.Id == selectedFriendId);
+            var conv = conversations.FirstOrDefault(c => c.ContactId == selectedFriendId);
+            if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: false);
+        }
+        else if (route == AppRoute.Settings)
+        {
+            if (ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
+            detailContainer.Child = settingsPane;
+            settingsPane.SetCompactMode(Compact);
+        }
+
+        foreach (var (btn, itemRoute, icon, label) in navItems)
+        {
+            bool active = itemRoute == route;
+            if (active && !btn.Classes.Contains("active")) btn.Classes.Add("active");
+            else if (!active) btn.Classes.Remove("active");
+
+            var brush = active ? PrimaryBrush : SecondaryBrush;
+            label.Foreground = brush;
+            if (icon is Viewbox vb && vb.Child is Avalonia.Controls.Shapes.Path path) path.Stroke = brush;
+        }
+
+        if (Compact)
+        {
+            railCol.Width = new GridLength(0);
+            listCol.Width = showDetailPane ? new GridLength(0) : GridLength.Star;
+            detailCol.Width = showDetailPane ? GridLength.Star : new GridLength(0);
+            inspectorCol.Width = new GridLength(0);
+        }
+        else
+        {
+            double listWidth = width < 960 ? 288 : Math.Clamp(width * 0.31, 304, width >= 1160 ? 372 : 356);
+            railCol.Width = new GridLength(72);
+            listCol.Width = new GridLength(listWidth);
+            detailCol.Width = GridLength.Star;
+            inspectorCol.Width = showDockedInspector ? new GridLength(304) : new GridLength(0);
+        }
+    }
+
+    private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
+}
+
+
+
+
+
+

@@ -1,0 +1,74 @@
+﻿using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using PathShape = Avalonia.Controls.Shapes.Path;
+
+namespace Yinwyr.Controls;
+
+internal static class Icons
+{
+    // Consistent 24x24 geometric strokes with rounded joins and caps.
+    public const string Messages = "M4 5.5C4 4.67 4.67 4 5.5 4H18.5C19.33 4 20 4.67 20 5.5V15.5C20 16.33 19.33 17 18.5 17H9.5L5 20.5V17H5.5C4.67 17 4 16.33 4 15.5Z";
+    public const string Friends = "M15.5 19.5V18C15.5 15.79 13.71 14 11.5 14H7.5C5.29 14 3.5 15.79 3.5 18V19.5 M9.5 11A3.5 3.5 0 1 0 9.5 4A3.5 3.5 0 1 0 9.5 11Z M17 14.5C18.93 14.95 20.5 16.58 20.5 18.7V19.5 M15.5 4.3A3.5 3.5 0 0 1 15.5 10.7";
+    public const string Settings = "M4 7H20 M4 12H20 M4 17H20 M9 4.5V9.5 M15 9.5V14.5 M10 14.5V19.5";
+    public const string Search = "M11 18A7 7 0 1 0 11 4A7 7 0 1 0 11 18Z M16.2 16.2L20 20";
+    public const string Close = "M6 6L18 18 M18 6L6 18";
+    public const string ChevronLeft = "M14.5 5.5L8 12L14.5 18.5";
+    public const string ChevronRight = "M9.5 5.5L16 12L9.5 18.5";
+    public const string ChevronUp = "M6 14.5L12 8.5L18 14.5";
+    public const string ChevronDown = "M6 9.5L12 15.5L18 9.5";
+    public const string More = "M6 12H6.01 M12 12H12.01 M18 12H18.01";
+    public const string Send = "M4.5 12L20 4.5L15.5 20L12.5 13.5L4.5 12Z M12.5 13.5L20 4.5";
+    public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
+    public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";
+    public const string Mute = "M11 5L6.5 9H3.5V15H6.5L11 19V5Z M16 9.5L20.5 14.5 M20.5 9.5L16 14.5";
+    public const string Archive = "M3.5 5.5H20.5V8.5H3.5Z M5 8.5V18.5C5 19.33 5.67 20 6.5 20H17.5C18.33 20 19 19.33 19 18.5V8.5 M10 12.5H14";
+    public const string Lock = "M6.5 10.5H17.5C18.33 10.5 19 11.17 19 12V18.5C19 19.33 18.33 20 17.5 20H6.5C5.67 20 5 19.33 5 18.5V12C5 11.17 5.67 10.5 6.5 10.5Z M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5";
+    public const string ShieldCheck = "M12 3.5L19 6.5V12C19 16.2 16 19.4 12 20.5C8 19.4 5 16.2 5 12V6.5L12 3.5Z M9 12.2L11 14.2L15.2 10";
+    public const string ShieldAlert = "M12 3.5L19 6.5V12C19 16.2 16 19.4 12 20.5C8 19.4 5 16.2 5 12V6.5L12 3.5Z M12 8.5V12.5 M12 15.5H12.01";
+    public const string UserPlus = "M14.5 19.5V18C14.5 15.79 12.71 14 10.5 14H6.5C4.29 14 2.5 15.79 2.5 18V19.5 M8.5 11A3.5 3.5 0 1 0 8.5 4A3.5 3.5 0 1 0 8.5 11Z M18.5 8V14 M15.5 11H21.5";
+    public const string Check = "M5.5 12.5L10 17L19 7.5";
+    public const string CheckDouble = "M3.5 12.5L7.5 16.5L15 8.5 M9.5 16.5L12 14 M13.5 12.5L19.5 6.5";
+    public const string Clock = "M12 20A8 8 0 1 0 12 4A8 8 0 1 0 12 20Z M12 7.5V12L15 14";
+    public const string Alert = "M12 20A8 8 0 1 0 12 4A8 8 0 1 0 12 20Z M12 8.5V12.5 M12 15.5H12.01";
+    public const string Trash = "M4.5 6.5H19.5 M9.5 6.5V4.5H14.5V6.5 M6.5 6.5L7.5 19.5H16.5L17.5 6.5";
+    public const string Copy = "M9 9H19V19H9Z M5 15V5H15";
+    public const string Info = "M12 20A8 8 0 1 0 12 4A8 8 0 1 0 12 20Z M12 11V16 M12 8H12.01";
+    public const string Devices = "M3.5 5.5H15.5V15.5H3.5Z M7.5 18.5H11.5 M15.5 9H20.5V19.5H15.5Z";
+    public const string Cloud = "M7 18H17.5A3.5 3.5 0 0 0 18 11.1A5.5 5.5 0 0 0 7.3 9.8A4 4 0 0 0 7 18Z";
+    public const string Bell = "M6 15.5H18L16.5 13.5V10A4.5 4.5 0 0 0 7.5 10V13.5L6 15.5Z M10.5 18.5A1.5 1.5 0 0 0 13.5 18.5";
+    public const string Sliders = "M4 6.5H20 M4 12H20 M4 17.5H20 M8 4.5V8.5 M16 10V14 M11 15.5V19.5";
+    public const string Storage = "M4.5 6.5C4.5 5.4 7.86 4.5 12 4.5C16.14 4.5 19.5 5.4 19.5 6.5V17.5C19.5 18.6 16.14 19.5 12 19.5C7.86 19.5 4.5 18.6 4.5 17.5Z M4.5 10.5C4.5 11.6 7.86 12.5 12 12.5C16.14 12.5 19.5 11.6 19.5 10.5 M4.5 14.5C4.5 15.6 7.86 16.5 12 16.5C16.14 16.5 19.5 15.6 19.5 14.5";
+    public const string Key = "M14 10A4 4 0 1 1 8.34 13.66L4 18V20H6.5V18.5H8V17H9.5L10.34 16.16A4 4 0 0 1 14 10Z";
+    public const string User = "M5 19.5V18C5 15.79 6.79 14 9 14H15C17.21 14 19 15.79 19 18V19.5 M12 11A3.5 3.5 0 1 0 12 4A3.5 3.5 0 1 0 12 11Z";
+
+    public static Control Stroke(string data, double size = 18, IBrush? stroke = null, double thickness = 1.75)
+    {
+        var path = new PathShape
+        {
+            Data = Geometry.Parse(data),
+            Stroke = stroke ?? Brushes.White,
+            StrokeThickness = thickness,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            Width = 24,
+            Height = 24,
+            UseLayoutRounding = false
+        };
+
+        var viewbox = new Viewbox
+        {
+            Width = size,
+            Height = size,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            Child = path
+        };
+        AutomationProperties.SetAccessibilityView(viewbox, AccessibilityView.Raw);
+        return viewbox;
+    }
+}
