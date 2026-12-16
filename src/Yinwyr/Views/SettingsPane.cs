@@ -196,7 +196,7 @@ internal sealed class SettingsPane : UserControl
         bool hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
         body.Children.Add(new TextBlock
         {
-            Text = hasIdentity ? snapshot.AccountDisplayName : "No account on this device",
+            Text = hasIdentity ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName) : "No account",
             FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
             TextWrapping = TextWrapping.Wrap
         });
@@ -233,7 +233,7 @@ internal sealed class SettingsPane : UserControl
     {
         body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
         body.Children.Add(KeyValueRow("Auto-lock", "2 minutes"));
-        body.Children.Add(Note("Also locks when you leave the app on Android or lock or suspend your computer."));
+        body.Children.Add(Note(OperatingSystem.IsAndroid() ? "Also locks when you leave the app." : "Also locks when you lock or suspend your computer."));
         body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
         body.Children.Add(new Expander
         {
@@ -244,52 +244,69 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildDevices()
     {
-        var list = new StackPanel { Spacing = 8 };
+        var list = new StackPanel { Spacing = 4 };
+        bool canManage = AccountAvailability.CanLinkDevices && serviceAuthenticated &&
+            snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
         if (snapshot.Devices.Count == 0)
+            list.Children.Add(Note("No linked devices"));
+        foreach (var d in snapshot.Devices.OrderByDescending(d => d.IsCurrentDevice))
         {
-            list.Children.Add(new TextBlock
+            var row = new Grid
             {
-                Text = "No linked devices recorded on this installation.",
-                FontSize = 13,
-                Foreground = SecondaryBrush
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 12, MinHeight = 60, Margin = new Thickness(0, 3)
+            };
+            row.Children.Add(new Border
+            {
+                Width = 42, Height = 42, CornerRadius = new CornerRadius(12),
+                Background = RaisedBrush, VerticalAlignment = VerticalAlignment.Center,
+                Child = Icons.Stroke(Icons.Devices, 21, SecondaryBrush)
             });
-        }
-        else
-        {
-            foreach (var d in snapshot.Devices)
+            var details = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            details.Children.Add(new TextBlock
             {
-                var role = d.IsApprovingDevice ? "Approving device" : "Linked device";
-                var badgeText = d.IsCurrentDevice ? $"This device \u00B7 {role}" : role;
+                Text = d.Label, FontSize = 15, FontWeight = FontWeight.Medium,
+                Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
+            });
+            var status = d.PendingRemoval ? "Removal pending" :
+                d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Can approve devices" : "This device") :
+                d.IsApprovingDevice ? "Can approve devices" : "Linked";
+            details.Children.Add(Note(status));
+            Grid.SetColumn(details, 1);
+            row.Children.Add(details);
+            var arrow = new ContentControl
+            {
+                Content = Icons.Stroke(Icons.ChevronDown, 16, SecondaryBrush),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(arrow, 2);
+            row.Children.Add(arrow);
 
-                list.Children.Add(new Border
-                {
-                    Background = PanelBrush,
-                    BorderBrush = DividerBrush,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(12, 10),
-                    Child = new Grid
-                    {
-                        ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                        RowDefinitions = new RowDefinitions("Auto,Auto"),
-                        RowSpacing = 3,
-                        Children =
-                        {
-                            new TextBlock { Text = d.Label, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-                            CreatePill(badgeText, 1),
-                            CreateSubtext($"Added {d.AddedDate} \u00B7 Last checked {d.LastChecked}", 1, 0)
-                        }
-                    }
-                });
-                if (AccountAvailability.CanLinkDevices && serviceAuthenticated && !d.IsCurrentDevice &&
-                    snapshot.Devices.Any(x=>x.IsCurrentDevice && x.IsApprovingDevice))
-                {
-                    var remove=new Button { Content="Remove "+d.Label };
-                    remove.Classes.Add("secondary");
-                    remove.Click+=(_,_)=>RevokeDeviceRequested?.Invoke(d.Id);
-                    list.Children.Add(remove);
-                }
+            var activity = new StackPanel
+            {
+                IsVisible = false, Spacing = 4, Margin = new Thickness(54, 0, 0, 12),
+                Children = { Note($"Added {d.AddedDate}"), Note($"Last checked {d.LastChecked}") }
+            };
+            var expand = new Button { Content = row, MinHeight = 64 };
+            expand.Classes.Add("list-row");
+            AutomationProperties.SetName(expand, $"{d.Label}, {status}. Show details");
+            expand.Click += (_, _) =>
+            {
+                activity.IsVisible = !activity.IsVisible;
+                arrow.Content = Icons.Stroke(activity.IsVisible ? Icons.ChevronUp : Icons.ChevronDown, 16, SecondaryBrush);
+                AutomationProperties.SetName(expand, $"{d.Label}, {status}. {(activity.IsVisible ? "Hide" : "Show")} details");
+            };
+            if (canManage && !d.IsCurrentDevice && !d.PendingRemoval)
+            {
+                var remove = new Button { Content = "Remove device", HorizontalAlignment = HorizontalAlignment.Left, MinHeight = 44 };
+                remove.Classes.Add("secondary");
+                AutomationProperties.SetName(remove, $"Remove {d.Label}");
+                remove.Click += (_, _) => RevokeDeviceRequested?.Invoke(d.Id);
+                activity.Children.Add(remove);
             }
+            list.Children.Add(expand);
+            list.Children.Add(activity);
+            list.Children.Add(new Border { Height = 1, Background = DividerBrush });
         }
 
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
@@ -309,10 +326,10 @@ internal sealed class SettingsPane : UserControl
                 join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
                 list.Children.Add(join);
             }
-            var repair=new Button{Content="Repair device connection"};
+            var repair=new Button{Content="Reconnect devices"};
             repair.Classes.Add("secondary");
             repair.Click+=(_,_)=>RepairOwnerGroupRequested?.Invoke();
-            list.Children.Add(repair);
+            list.Children.Add(new Expander { Header = "Troubleshooting", Content = repair });
         }
 
         body.Children.Add(list);
@@ -436,38 +453,13 @@ internal sealed class SettingsPane : UserControl
 
     private static Grid KeyValueRow(string key, string value)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
-        var k = new TextBlock { Text = key, FontSize = 13.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap };
-        var v = new TextBlock { Text = value, FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Right };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12, MinHeight = 40 };
+        var k = new TextBlock { Text = key, FontSize = 14, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        var v = new TextBlock { Text = value, FontSize = 13.5, Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         grid.Children.Add(k);
         Grid.SetColumn(v, 1);
         grid.Children.Add(v);
         return grid;
-    }
-
-    private static Border CreatePill(string text, int column)
-    {
-        var pill = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#1F1F1F")),
-            BorderBrush = StrokeBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(9, 3),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeight.Medium, Foreground = SecondaryBrush }
-        };
-        Grid.SetColumn(pill, column);
-        return pill;
-    }
-
-    private static TextBlock CreateSubtext(string text, int row, int column)
-    {
-        var tb = new TextBlock { Text = text, FontSize = 12, Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap };
-        Grid.SetRow(tb, row);
-        Grid.SetColumn(tb, column);
-        Grid.SetColumnSpan(tb, 2);
-        return tb;
     }
 
     private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));

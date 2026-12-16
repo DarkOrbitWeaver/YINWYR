@@ -22,6 +22,7 @@ public sealed partial class LoginView : UserControl
     public void SetAvailability(bool hasVault, bool canUnlock, bool canCreate, string message, bool canLink = false, bool canRecover = false)
     {
         AccessNotice.Text = message;
+        AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
         UnlockButton.IsVisible = hasVault;
         UnlockButton.IsEnabled = hasVault && canUnlock;
         CreateButton.IsVisible = !hasVault;

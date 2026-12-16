@@ -210,6 +210,12 @@ internal static class Program
         var snapshot = WorkspaceSnapshot.Empty with
         {
             AccountHandle = "fixture",
+            Devices =
+            [
+                new DeviceEntry("one", "Windows", true, true, "16 December", "Today"),
+                new DeviceEntry("two", "Samsung Galaxy A52", false, false, "15 December", "Yesterday"),
+                new DeviceEntry("three", "Another device", false, false, "10 December", "Yesterday", true)
+            ],
             Conversations = [sample, other],
             Friends = [new FriendEntry("mira", "Mira", "mira", "M", FriendTrustState.Verified, "fixture", null, true)]
         };
@@ -231,6 +237,31 @@ internal static class Program
         shell.SelectSettings(SettingsSection.Appearance);
         await SettleAsync(window);
         Capture(window, captures, "desktop-settings-clean.png");
+        shell.SelectSettings(SettingsSection.Devices);
+        await SettleAsync(window);
+        var devicePane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+        var deviceText = devicePane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+        Require(deviceText.Contains("Windows") && deviceText.Contains("Samsung Galaxy A52") &&
+            deviceText.Contains("Removal pending"), "Device states are represented without fabricating authorization.");
+        Require(!devicePane.GetVisualDescendants().OfType<Button>().Any(b =>
+            (AutomationProperties.GetName(b) ?? "").StartsWith("Remove ", StringComparison.Ordinal)),
+            "Unqualified device removal remains unavailable.");
+        Capture(window, captures, "desktop-devices-clean.png");
+        var deviceRow = devicePane.GetVisualDescendants().OfType<Button>().Single(b =>
+            (AutomationProperties.GetName(b) ?? "").StartsWith("Samsung Galaxy A52,", StringComparison.Ordinal));
+        deviceRow.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(devicePane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+            t.IsEffectivelyVisible && t.Text == "Added 15 December"), "Device row reveals its actual activity details.");
+        Capture(window, captures, "desktop-device-expanded.png");
+        deviceRow.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        Capture(window, captures, "compact-devices-clean.png");
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
         shell.Navigate(AppRoute.Messages);
         shell.SelectConversation("mira");
         await SettleAsync(window);
@@ -323,6 +354,18 @@ internal static class Program
                 "Unqualified unlock must stay disabled.");
             Capture(window, captures, "compact-lock.png");
             await orphan.StopAsync();
+            var mockInput = new TextBox { PlaceholderText = "Username", MaxLength = 32 };
+            mockInput.Classes.Add("login");
+            var mockName = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64 };
+            mockName.Classes.Add("login");
+            var next = new Button { Content = "Continue", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
+            next.Classes.Add("primary");
+            var back = new Button { Content = "Back" };
+            back.Classes.Add("link");
+            window.SetView(AccountHost.Page("Create an account", "", mockInput, mockName, next, back));
+            await SettleAsync(window);
+            Require(mockInput.Bounds.Width > 0 && next.Bounds.Height >= 44, "Compact account form has usable input and action sizes.");
+            Capture(window, captures, "compact-account-form-fixture.png");
             Require(File.Exists(Path.Combine(account, "orphan.vault")), "Lock must preserve interrupted data.");
         }
         finally
