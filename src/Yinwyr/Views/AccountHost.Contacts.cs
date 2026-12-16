@@ -42,7 +42,7 @@ public sealed partial class AccountHost
             await action(cancellation.Token);
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
-            InvalidOperationException or ArgumentException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException)
         {
             if(fence.IsStillValid(generation) && shell is not null)
@@ -51,7 +51,7 @@ public sealed partial class AccountHost
                 Content=shell;
                 try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
                 shell.ShowOperationError(ex is OperationCanceledException?"Cancelled.":
-                    "The operation could not be confirmed. Check your connection, current identity proof and existing local state before retrying.");
+                    "Couldn’t confirm the action. Check your connection and account before trying again.");
             }
         }
         finally
@@ -83,19 +83,19 @@ public sealed partial class AccountHost
         ClearLinkPage();
         var chain=ControlChainState.ReplayLog(vault!.LoadControlLog());
         var ownId=TransferField("Your account ID",Convert.ToHexString(chain.AccountId),true,64);
-        var ownFp=TransferField("Your root fingerprint",Convert.ToHexString(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey)),true,64);
+        var ownFp=TransferField("Your safety code",Convert.ToHexString(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey)),true,64);
         var peerId=TransferField("Contact account ID","",false,64);
-        var peerFp=TransferField("Contact root fingerprint","",false,64);
-        var check=new CheckBox{Content="I compared the entire account ID and root fingerprint directly with this person."};
-        var error=Note("");
+        var peerFp=TransferField("Contact safety code","",false,64);
+        var check=ConfirmCheck("I compared both full codes directly with this person.");
+        var error=ErrorNote();
         var next=Primary("Verify contact");
         var back=Link("Back");
         clearLinkPage=()=>{ownId.Text=ownFp.Text=peerId.Text=peerFp.Text="";check.IsChecked=false;};
         next.Click+=(_,_) =>
         {
-            if(check.IsChecked!=true){error.Text="Compare both complete records first.";return;}
+            if(check.IsChecked!=true){error.Text="Compare both full codes first.";return;}
             if(!TryHex(peerId.Text,32,out var id)||!TryHex(peerFp.Text,32,out var fingerprint))
-            {error.Text="Enter both complete 64-character hexadecimal records.";return;}
+            {error.Text="Enter both full 64-character codes.";return;}
             BeginWorkspace(async ct=>
             {
                 await lifecycle!.VerifyContactAsync(id,fingerprint,ct);
@@ -105,9 +105,9 @@ public sealed partial class AccountHost
             });
         };
         back.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Verify a contact","Compare these full records over an independently authenticated channel. A username, service lookup, or message alone does not establish identity.",
-            Note("Your account ID"),ownId,Note("Your root fingerprint"),ownFp,
-            Note("Their account ID"),peerId,Note("Their root fingerprint"),peerFp,check,error,next,back);
+        Content=Page("Verify a contact","Compare both codes in person or using a channel you already trust. A username alone is not enough.",
+            Note("Your account ID"),ownId,Note("Your safety code"),ownFp,
+            Note("Their account ID"),peerId,Note("Their safety code"),peerFp,check,error,next,back);
         Touch();
     }
 
@@ -125,17 +125,17 @@ public sealed partial class AccountHost
         if(contact?.Trust!=FriendTrustState.Verified){ReturnToWorkspace();return;}
         var own=ControlChainState.ReplayLog(vault.LoadControlLog());
         bool creator=PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId,peerId);
-        var issue=Primary("Show my delivery grant");
-        var accept=Primary("Import their delivery grant");
+        var issue=Primary("Show my connection code");
+        var accept=Primary("Enter their connection code");
         var setup=Primary(creator?"Accept conversation request":"Create conversation request");
-        var complete=Primary("Import Welcome response");
+        var complete=Primary("Finish connecting");
         complete.IsVisible=!creator;
         bool established=vault.BuildWorkspaceSnapshot(false,true).Conversations.Any(c=>!c.IsArchived&&c.PeerAccountId is not null&&string.Equals(c.PeerAccountId,Convert.ToHexString(peerId),StringComparison.OrdinalIgnoreCase));
         setup.IsVisible=!established;
         complete.IsVisible=!established&&!creator;
-        var repair=Primary("Repair established conversation");
+        var repair=Primary("Reconnect chat");
         repair.IsVisible=established;
-        var admit=Primary("Admit one of my devices");
+        var admit=Primary("Connect another device");
         admit.IsVisible=established&&own.ActiveDevices.Count>1;
         admit.Click+=(_,_)=>ShowImportContactRecord(peerId,"Admit a device",DeviceRequestPrefix,128*1024,
             "Import a request addressed to this installation from another device of your account. This changes future conversation membership; it does not transfer history.",async(record,ct)=>
@@ -149,7 +149,7 @@ public sealed partial class AccountHost
         var requestDevice=Primary("Join an existing conversation");
         requestDevice.IsVisible=!established&&own.ActiveDevices.Count>1;
         requestDevice.Click+=(_,_)=>ShowConversationDeviceRequest(peerId);
-        var importDevice=Primary("Import device admission Welcome");
+        var importDevice=Primary("Finish connecting this device");
         importDevice.IsVisible=!established&&own.ActiveDevices.Count>1;
         importDevice.Click+=(_,_)=>ShowImportContactRecord(peerId,"Join conversation",DeviceWelcomePrefix,128*1024,
             "Import the exact signed Welcome from the device you selected.",async(record,ct)=>
@@ -171,11 +171,11 @@ public sealed partial class AccountHost
         {
             byte[] grant=await lifecycle.IssueMailboxGrantAsync(peerId,ct:ct);
             try{ct.ThrowIfCancellationRequested();ShowContactRecord(peerId,"Your delivery grant",GrantPrefix,grant,
-                "Transfer only to this verified person using a private authenticated channel. This grant authorizes delivery to your device, not decryption.");}
+                "Share this code only with the verified contact, through a channel you already trust.");}
             finally{CryptographicOperations.ZeroMemory(grant);}
         });
         accept.Click+=(_,_)=>ShowImportContactRecord(peerId,"Import delivery grant",GrantPrefix,4096,
-            "Use only the grant received directly from this verified contact.",async (record,ct)=>
+            "Enter the code you received directly from this contact.",async (record,ct)=>
             {
                 await lifecycle.AcceptMailboxGrantAsync(peerId,record,ct);
                 ct.ThrowIfCancellationRequested();
@@ -190,18 +190,18 @@ public sealed partial class AccountHost
                     ct.ThrowIfCancellationRequested();
                     await shell.RefreshLocalWorkspaceAsync();
                     ShowContactRecord(peerId,"Conversation response",DirectResponsePrefix,response,
-                        "Return this exact signed response to the requesting device. It contains encrypted MLS Welcome data.");
+                        "Send this exact response privately to the device that made the request.");
                 });
             else BeginWorkspace(async ct=>
             {
                 byte[] request=await lifecycle.CreateDirectConversationRequestAsync(peerId,ct);
                 ct.ThrowIfCancellationRequested();
                 ShowContactRecord(peerId,"Conversation request",DirectRequestPrefix,request,
-                    "Send this request to the verified contact. Return here to import their signed Welcome response.");
+                    "Send this request privately to the contact, then enter their response here.");
             });
         };
         complete.Click+=(_,_)=>ShowImportContactRecord(peerId,"Complete conversation",DirectResponsePrefix,128*1024,
-            "Import the exact signed response from your verified contact.",async(record,ct)=>
+            "Enter the exact response from your verified contact.",async(record,ct)=>
             {
                 await lifecycle.CompleteDirectConversationAsync(peerId,record,ct);
                 ct.ThrowIfCancellationRequested();
@@ -210,8 +210,8 @@ public sealed partial class AccountHost
             });
         back.Click+=(_,_)=>ReturnToWorkspace();
         Content=Page("Connect "+contact.DisplayName,
-            established ? "Manage delivery grants and membership of this conversation." :
-                "Exchange delivery grants. Create a new conversation only if neither account has an existing group; otherwise join from your authorized device.",
+            established ? "" :
+                "Exchange connection codes first. If a chat already exists, connect from a device that has it.",
             issue,accept,setup,complete,requestDevice,importDevice,admit,repair,back);
         Touch();
     }
@@ -225,8 +225,8 @@ public sealed partial class AccountHost
         if(current is null || !TryHex(current.Id,16,out var ownDevice)){ReturnToWorkspace();return;}
         var devices=chain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(ownDevice)).ToArray();
         var choices=new ComboBox { ItemsSource=devices.Select(d=>d.Label+" · "+Convert.ToHexString(d.DeviceId)).ToArray() };
-        var error=Note("");
-        var next=Primary("Create admission request");
+        var error=ErrorNote();
+        var next=Primary("Continue");
         var back=Link("Back");
         next.Click+=(_,_) =>
         {
@@ -243,7 +243,7 @@ public sealed partial class AccountHost
         };
         back.Click+=(_,_)=>ShowContactSetupCore(peerId);
         clearLinkPage=()=>{choices.ItemsSource=null;choices.SelectedIndex=-1;};
-        Content=Page("Join existing conversation","Choose the installation that already has this conversation. Both devices must independently verify the contact identity. No previous messages will be restored by admission.",choices,error,next,back);
+        Content=Page("Join existing conversation","Choose a device that has this chat. Both devices must verify the contact. This will not restore older messages.",choices,error,next,back);
         Touch();
     }
 
@@ -263,16 +263,16 @@ public sealed partial class AccountHost
     {
         ClearLinkPage();
         var field=TransferField(title,"",false,180_000);
-        var check=new CheckBox{Content="I received this record through a private authenticated channel."};
-        var error=Note("");
-        var next=Primary("Verify and import");
+        var check=ConfirmCheck("I received this exact code through a channel I already trust.");
+        var error=ErrorNote();
+        var next=Primary("Continue");
         var back=Link("Back");
         clearLinkPage=()=>{field.Text="";check.IsChecked=false;};
         next.Click+=(_,_) =>
         {
-            if(check.IsChecked!=true){error.Text="Confirm the record source.";return;}
+            if(check.IsChecked!=true){error.Text="Confirm where the code came from.";return;}
             byte[]? record=ParseTransfer(field.Text,prefix,maxBytes);
-            if(record is null){error.Text="Paste the complete record.";return;}
+            if(record is null){error.Text="Enter the full code.";return;}
             BeginWorkspace(async ct=>
             {
                 try{await accept(record,ct);}
@@ -284,16 +284,16 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void RequestSendText(string peerId,string chatId,string body)
+    private void RequestSendText(string peerId,string chatId,string body,string? replyId)
     {
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
         BeginWorkspace(async ct=>
         {
-            var result=await lifecycle!.SendDirectTextAsync(id,body,ct:ct,expectedChatId:chatId);
+            var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId);
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
-            if(result.EventId.Length==0)
-                shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
+            if(result.EventId.Length!=0) shell.CompleteReply(chatId,replyId);
+            else shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
         });
     }
 
@@ -326,7 +326,7 @@ public sealed partial class AccountHost
         if(!CanUseWorkspace()||!AccountAvailability.CanInviteContacts||!TryHex(peerId,32,out var id))return;
         var contact=vault!.FindContact(id);
         if(contact is null)return;
-        var confirm=Primary("Block on this device");
+        var confirm=Primary("Block");
         var cancel=Link("Cancel");
         confirm.Click+=(_,_)=>BeginWorkspace(async ct=>
         {
@@ -336,7 +336,7 @@ public sealed partial class AccountHost
             ReturnToWorkspace();
         });
         cancel.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Block "+contact.DisplayName+"?","This stops the relationship on this device and requests revocation of its delivery grant. Other devices and already delivered copies are not affected.",confirm,cancel);
+        Content=Page("Block "+contact.DisplayName+"?","Blocks new messages on this device. Other devices and existing copies are not affected.",confirm,cancel);
         Touch();
     }
 

@@ -1,4 +1,4 @@
-﻿<Styles xmlns="https://github.com/avaloniaui"
+<Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Styles.Resources>
     <SolidColorBrush x:Key="CanvasBrush" Color="#080808"/>
@@ -249,6 +249,54 @@
     <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
   </Style>
 
+  <Style Selector="Button.picker-tab">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{StaticResource SecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0,0,0,2"/>
+    <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+  </Style>
+  <Style Selector="Button.picker-tab.active">
+    <Setter Property="Foreground" Value="#F5F5F5"/>
+    <Setter Property="BorderBrush" Value="#F5F5F5"/>
+  </Style>
+  <Style Selector="Button.picker-category">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="8"/>
+  </Style>
+  <Style Selector="Button.picker-category:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+  </Style>
+  <Style Selector="Button.picker-category.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
+  </Style>
+
+  <Style Selector="Button.call-control">
+    <Setter Property="Background" Value="#252525"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="24"/>
+    <Setter Property="Padding" Value="0"/>
+  </Style>
+  <Style Selector="Button.call-control:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#383838"/>
+  </Style>
+  <Style Selector="Button.call-control.call-selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="#F5F5F5"/>
+  </Style>
+  <Style Selector="Button.call-end">
+    <Setter Property="Background" Value="#A5383E"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="24"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.call-end:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#C24B51"/>
+  </Style>
+
   <!-- Slim monochrome ScrollBar -->
   <Style Selector="ScrollBar">
     <Setter Property="AllowAutoHide" Value="True"/>
@@ -297,6 +345,22 @@
   </Style>
   <Style Selector="ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn">
     <Setter Property="Fill" Value="#080808"/>
+  </Style>
+  <Style Selector="ComboBox, ComboBoxItem, Expander">
+    <Setter Property="CornerRadius" Value="7"/>
+  </Style>
+  <Style Selector="Button.danger">
+    <Setter Property="Background" Value="#A5383E"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+    <Setter Property="CornerRadius" Value="7"/>
+  </Style>
+  <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#C24B51"/>
+  </Style>
+  <Style Selector="Button.source-selected /template/ ContentPresenter">
+    <Setter Property="BorderBrush" Value="#C7C7C7"/>
+    <Setter Property="BorderThickness" Value="2"/>
+    <Setter Property="Background" Value="#272727"/>
   </Style>
 </Styles>
 

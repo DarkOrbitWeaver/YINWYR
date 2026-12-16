@@ -41,7 +41,9 @@ public static partial class WindowsWindowSecurity
         if (handle == nint.Zero)
             return false;
 
-        return SetWindowDisplayAffinity(handle, WdaExcludeFromCapture);
+        return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
+            SetWindowDisplayAffinity(handle, WdaExcludeFromCapture) &&
+            GetWindowDisplayAffinity(handle, out uint affinity) && affinity == WdaExcludeFromCapture;
     }
 
     public static bool TryRegisterLockNotifications(Window window, Action locked)
@@ -106,6 +108,10 @@ public static partial class WindowsWindowSecurity
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetWindowDisplayAffinity(nint hwnd, uint dwAffinity);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowDisplayAffinity(nint hwnd, out uint affinity);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

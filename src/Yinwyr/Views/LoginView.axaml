@@ -43,7 +43,7 @@
                   Spacing="22">
         <StackPanel Spacing="10" HorizontalAlignment="Center">
           <controls:WolfMark x:Name="Mark" Width="76" Height="76"/>
-          <Image Source="avares://Yinwyr/Assets/wordmark.png"
+          <Image x:Name="Wordmark" Source="avares://Yinwyr/Assets/wordmark.png"
                  Width="176"
                  Stretch="Uniform"
                  RenderOptions.BitmapInterpolationMode="HighQuality"
@@ -60,15 +60,15 @@
 
         <StackPanel Spacing="12">
           <TextBlock x:Name="AccessNotice"
-                     Text="Account access is not yet available in this build."
-                     TextWrapping="Wrap" TextAlignment="Center"/>
+                     Text="Account access is unavailable."
+                     TextWrapping="Wrap" TextAlignment="Center" FontSize="13" Foreground="{StaticResource SecondaryBrush}"/>
           <Button x:Name="UnlockButton" Classes="primary" Content="Unlock"
                   HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
           <Button x:Name="CreateButton" Classes="primary" Content="Create an account"
                   HorizontalAlignment="Stretch" IsEnabled="False"/>
-          <Button x:Name="LinkButton" Classes="secondary" Content="Link an existing account"
+          <Button x:Name="LinkButton" Classes="secondary" Content="Link a device"
                   HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
-          <Button x:Name="RecoveryButton" Classes="secondary" Content="Recover account"
+          <Button x:Name="RecoveryButton" Classes="link" Content="Recover account"
                   HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
         </StackPanel>
 

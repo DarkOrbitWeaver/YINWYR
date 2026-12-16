@@ -11,7 +11,7 @@ namespace Yinwyr.Android;
 
 internal sealed class AndroidPasskeys(Activity activity, string origin) : IAccountPasskeys
 {
-    private readonly SemaphoreSlim gate = new(1, 1);
+    private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public static IAccountPasskeys? TryCreate(Activity activity)
     {
@@ -29,6 +29,7 @@ internal sealed class AndroidPasskeys(Activity activity, string origin) : IAccou
     public async Task<PasskeyCreation> CreateAsync(string rpId, byte[] accountId, string handle, byte[] challenge, CancellationToken ct)
     {
         string result = await RunAsync(NativePasskeyJson.CreationOptions(rpId, accountId, handle, challenge), true, ct);
+        ct.ThrowIfCancellationRequested();
         try { return NativePasskeyJson.ReadCreation(result, rpId, origin, challenge); }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or KeyNotFoundException or InvalidDataException or OverflowException)
         { throw new CryptographicException("Invalid passkey creation response.", ex); }
@@ -37,6 +38,7 @@ internal sealed class AndroidPasskeys(Activity activity, string origin) : IAccou
     public async Task<PasskeyAssertion> AssertAsync(string rpId, byte[] credentialId, byte[] challenge, CancellationToken ct)
     {
         string result = await RunAsync(NativePasskeyJson.AssertionOptions(rpId, credentialId, challenge), false, ct);
+        ct.ThrowIfCancellationRequested();
         try { return NativePasskeyJson.ReadAssertion(result, rpId, origin, credentialId, challenge); }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or KeyNotFoundException or InvalidDataException or OverflowException)
         { throw new CryptographicException("Invalid passkey assertion response.", ex); }
@@ -44,12 +46,16 @@ internal sealed class AndroidPasskeys(Activity activity, string origin) : IAccou
 
     private async Task<string> RunAsync(string request, bool creation, CancellationToken ct)
     {
-        await gate.WaitAsync(ct);
+        await Gate.WaitAsync(ct);
         try
         {
             using var signal = new CancellationSignal();
             var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var registration = ct.Register(() => { signal.Cancel(); completed.TrySetCanceled(ct); });
+            using var registration = ct.Register(() =>
+            {
+                completed.TrySetCanceled(ct);
+                try { signal.Cancel(); } catch (Java.Lang.Exception) { }
+            });
             var callback = new Callback(completed);
             var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             activity.RunOnUiThread(() =>
@@ -72,14 +78,21 @@ internal sealed class AndroidPasskeys(Activity activity, string origin) : IAccou
             await launched.Task;
             string result = await completed.Task;
             GC.KeepAlive(callback);
+            ct.ThrowIfCancellationRequested();
             return result;
         }
-        finally { gate.Release(); }
+        finally { Gate.Release(); }
     }
 
     private sealed class Callback(TaskCompletionSource<string> result) : Java.Lang.Object, ICredentialManagerCallback
     {
-        public void OnError(Java.Lang.Object e) => result.TrySetException(new CryptographicException("Android passkey ceremony did not complete."));
+        public void OnError(Java.Lang.Object e)
+        {
+            if (e.Class?.Name is "androidx.credentials.exceptions.GetCredentialCancellationException" or
+                "androidx.credentials.exceptions.CreateCredentialCancellationException")
+                result.TrySetCanceled();
+            else result.TrySetException(new CryptographicException("Android passkey ceremony did not complete."));
+        }
         public void OnResult(Java.Lang.Object? value)
         {
             string? json = value switch

@@ -25,23 +25,23 @@ public sealed partial class AccountHost
     {
         if(!CanRecover() || stopped || stopping || operation is not null || locking is not null || vault?.HasAccount()==true || vault?.HasPendingDeviceLink()==true) return;
         ClearLinkPage();
-        var record=new TextBox { PlaceholderText="Offline recovery record",PasswordChar='●',MaxLength=4096,IsUndoEnabled=false };
+        var record=new TextBox { PlaceholderText="Recovery key",PasswordChar='●',MaxLength=4096,IsUndoEnabled=false };
         record.Classes.Add("login");
         TextInputOptions.SetIsSensitive(record,true);
         TextInputOptions.SetShowSuggestions(record,false);
         TextInputOptions.SetAutoCapitalization(record,false);
-        AutomationProperties.SetName(record,"Offline recovery record");
-        var check=new CheckBox { Content="I understand that this replaces every previously authorized device and does not restore messages." };
-        var error=Note("");
-        var recover=Primary("Recover identity");
+        AutomationProperties.SetName(record,"Recovery key");
+        var check=ConfirmCheck("I understand that recovery signs out every old device and does not restore messages.");
+        var error=ErrorNote();
+        var recover=Primary("Recover account");
         var back=Link("Back");
         clearLinkPage=()=>{record.Text="";check.IsChecked=false;};
         recover.Click+=(_,_)=>
         {
-            if(check.IsChecked!=true){error.Text="Confirm the consequences of recovery.";return;}
+            if(check.IsChecked!=true){error.Text="Confirm before recovering your account.";return;}
             string entered=record.Text?.Trim()??"";
             if(origin is null || !RecoveryKeyCodec.TryDecode(entered,origin.GetLeftPart(UriPartial.Authority),out var decoded) || decoded is null)
-            {error.Text="Invalid recovery record for this service.";return;}
+            {error.Text="That recovery key isn’t valid for this account service.";return;}
             decoded.Dispose();
             Begin(async ct=>
             {
@@ -54,7 +54,7 @@ public sealed partial class AccountHost
             });
         };
         back.Click+=(_,_)=>{ClearLinkPage();_=LockAsync();};
-        Content=Page("Recover your identity","Only use recovery when you no longer control an approving device. Recovery invalidates old device credentials and retires prior cloud history. Keep the offline recovery record private.",record,check,error,recover,back);
+        Content=Page("Recover account","Use this only if you’ve lost access to your trusted device. Recovery also retires previous cloud history. Keep your recovery key private.",record,check,error,recover,back);
         record.Focus();Touch();
     }
 
@@ -69,11 +69,11 @@ public sealed partial class AccountHost
     {
         if(!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
-        var account=new TextBox { PlaceholderText="Account ID (64 hexadecimal characters)",MaxLength=64,IsUndoEnabled=false };
+        var account=new TextBox { PlaceholderText="Account ID",MaxLength=64,IsUndoEnabled=false };
         account.Classes.Add("login");
         AutomationProperties.SetName(account,"Account ID");
-        var error=Note("");
-        var next=Primary("Create link request");
+        var error=ErrorNote();
+        var next=Primary("Continue");
         var back=Link("Back");
         clearLinkPage=()=>account.Text="";
         next.Click+=(_,_) =>
@@ -95,7 +95,7 @@ public sealed partial class AccountHost
             });
         };
         back.Click+=(_,_)=>{ClearLinkPage();_=LockAsync();};
-        Content=Page("Link this device","On your approving device, open Settings → Devices → Link a device. Enter the account ID shown there. Your vault and its unlock record stay separate from that account.",account,error,next,back);
+        Content=Page("Link this device","On your trusted device, open Settings → Devices → Link a device. Enter the account ID shown there.",account,error,next,back);
         account.Focus();
         Touch();
     }
@@ -104,25 +104,25 @@ public sealed partial class AccountHost
     {
         ClearLinkPage();
         var outgoing=TransferField("Link request",RequestPrefix+Convert.ToBase64String(request),readOnly:true,100_000);
-        var incoming=TransferField("Approval return","",readOnly:false,8192);
-        var confirmed=new CheckBox { Content="I received this exact return from my approving device through an independently authenticated channel." };
-        var error=Note("");
-        var finish=Primary("Verify and link");
-        var resume=Link("Retry previously verified return");
+        var incoming=TransferField("Approval code","",readOnly:false,8192);
+        var confirmed=ConfirmCheck("I received this exact approval from my device through a channel I already trust.");
+        var error=ErrorNote();
+        var finish=Primary("Link device");
+        var resume=Link("Retry approval");
         var lockNow=Link("Lock");
         finish.Click+=(_,_) =>
         {
             if(confirmed.IsChecked!=true){error.Text="Confirm where the approval came from.";return;}
             byte[]? approval=ParseTransfer(incoming.Text,ReturnPrefix,4096);
-            if(approval is null){error.Text="Paste the complete approval return.";return;}
+            if(approval is null){error.Text="Enter the full approval code.";return;}
             Begin(ct=>FinishDeviceLinkAsync(approval,ct));
         };
         resume.Click+=(_,_)=>Begin(ct=>FinishDeviceLinkAsync(null,ct));
         lockNow.Click+=(_,_)=>_=LockAsync();
         clearLinkPage=()=>{outgoing.Text=incoming.Text="";confirmed.IsChecked=false;};
         Content=Page("Approve this device",
-            "Transfer the complete request directly to your approving device. The request is valid for two minutes. If approval already committed, the same request can recover that approval. These records reveal account metadata; avoid public or untrusted transfer channels.",
-            outgoing,Note("Paste the approval return from that device."),incoming,confirmed,error,finish,resume,lockNow);
+            "Send this request privately to your trusted device. It expires in two minutes; an already approved request can still be recovered.",
+            outgoing,Note("Approval code from your trusted device"),incoming,confirmed,error,finish,resume,lockNow);
         Touch();
     }
 
@@ -142,7 +142,7 @@ public sealed partial class AccountHost
         var chain=ControlChainState.ReplayLog(vault.LoadControlLog());
         var id=TransferField("Account ID",Convert.ToHexString(chain.AccountId).ToLowerInvariant(),true,64);
         var input=TransferField("Link request","",false,100_000);
-        var error=Note("");
+        var error=ErrorNote();
         var review=Primary("Review request");
         var back=Link("Back");
         clearLinkPage=()=>{id.Text=input.Text="";};
@@ -164,22 +164,22 @@ public sealed partial class AccountHost
             ShowLinkConfirmation(request,description);
         };
         back.Click+=(_,_)=>{ClearLinkPage();Content=shell;};
-        Content=Page("Link a device","Share this account ID with the new device, then paste its complete request received through an independently authenticated channel.",id,input,error,review,back);
+        Content=Page("Link a device","Enter this account ID on your new device, then paste its request from a channel you already trust.",id,input,error,review,back);
         Touch();
     }
 
     private void ShowLinkConfirmation(byte[] request,string description)
     {
         ClearLinkPage();
-        var digest=TransferField("Request fingerprint",Convert.ToHexString(PairingCeremony.ComputeRequestCommitment(request)).ToLowerInvariant(),true,96);
-        var check=new CheckBox { Content="I verified this exact request directly with the device I intend to authorize." };
-        var error=Note("");
-        var approve=Primary("Approve or recover approval");
+        var digest=TransferField("Safety code",Convert.ToHexString(PairingCeremony.ComputeRequestCommitment(request)).ToLowerInvariant(),true,96);
+        var check=ConfirmCheck("I checked this exact request directly with the device I want to link.");
+        var error=ErrorNote();
+        var approve=Primary("Approve");
         var back=Link("Back");
         clearLinkPage=()=>{digest.Text="";check.IsChecked=false;};
         approve.Click+=(_,_) =>
         {
-            if(check.IsChecked!=true){error.Text="Verify the full request before approving.";return;}
+            if(check.IsChecked!=true){error.Text="Check the request on your new device first.";return;}
             Begin(async ct=>
             {
                 if(!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
@@ -216,7 +216,7 @@ public sealed partial class AccountHost
         });
         cancel.Click+=(_,_)=>{ ClearLinkPage(); Content=shell; };
         Content=Page("Remove "+target.Label+"?",
-            "This revokes the device’s service credentials and delivery capabilities. It cannot recall data already received. Conversations with outdated group membership remain blocked until repaired.",
+            "This device will lose account access. Copies it already received remain. Some chats may need to reconnect.",
             remove,cancel);
         Touch();
     }
@@ -224,9 +224,9 @@ public sealed partial class AccountHost
     private void ShowApprovalReturn(byte[] approval,byte[] request)
     {
         ClearLinkPage();
-        var output=TransferField("Approval return",ReturnPrefix+Convert.ToBase64String(approval),true,8192);
+        var output=TransferField("Approval code",ReturnPrefix+Convert.ToBase64String(approval),true,8192);
         var done=Primary("Done");
-        var welcome=Primary("Prepare device-group Welcome");
+        var welcome=Primary("Continue linking");
         welcome.Click+=(_,_)=>BeginWorkspace(async ct=>
         {
             byte[] record=await lifecycle!.CreateOwnerGroupWelcomeAsync(request,Protector("administrator"),ct);
@@ -241,14 +241,14 @@ public sealed partial class AccountHost
             UpdateServiceAccess();
             Content=shell;
         };
-        Content=Page("Approval recorded","Transfer this exact signed return directly to the new device. After enrollment, prepare its separate device-group Welcome. Directory approval does not grant conversations or history keys.",output,welcome,done);
+        Content=Page("Approval recorded","Send this approval code directly to the new device. Then continue linking; approval alone does not give it access to chats or history.",output,welcome,done);
         Touch();
     }
 
     private void ShowOwnerWelcome(byte[] record)
     {
         ClearLinkPage();
-        var output=TransferField("Device-group Welcome",OwnerWelcomePrefix+Convert.ToBase64String(record),true,180_000);
+        var output=TransferField("Device connection code",OwnerWelcomePrefix+Convert.ToBase64String(record),true,180_000);
         var done=Primary("Done");
         clearLinkPage=()=>output.Text="";
         done.Click+=(_,_)=>BeginWorkspace(async ct=>
@@ -256,9 +256,9 @@ public sealed partial class AccountHost
             bool ready=await SynchronizeOwnDevicesAsync(ct);
             ct.ThrowIfCancellationRequested();
             ReturnToWorkspace();
-            if(!ready)shell!.ShowOperationError("Device group prepared. Secure delivery setup continues when the other devices synchronize.");
+            if(!ready)shell!.ShowOperationError("Other devices still need to connect.");
         });
-        Content=Page("Private device group","Transfer this exact signed Welcome privately to the linked device. It must import and verify the record independently. This does not grant conversation membership or stored history.",output,done);
+        Content=Page("Finish linking","Send this code privately to your linked device. It does not restore previous chats.",output,done);
         Touch();
     }
 
@@ -266,17 +266,17 @@ public sealed partial class AccountHost
     {
         if(!CanLink()||!CanUseWorkspace())return;
         ClearLinkPage();
-        var input=TransferField("Device-group Welcome","",false,180_000);
-        var check=new CheckBox{Content="I received this record directly from my approving device."};
-        var error=Note("");
-        var join=Primary("Verify and join");
+        var input=TransferField("Device connection code","",false,180_000);
+        var check=ConfirmCheck("I received this code directly from my trusted device.");
+        var error=ErrorNote();
+        var join=Primary("Connect");
         var back=Link("Back");
         clearLinkPage=()=>{input.Text="";check.IsChecked=false;};
         join.Click+=(_,_)=>
         {
             if(check.IsChecked!=true){error.Text="Confirm the record source.";return;}
             byte[]? record=ParseTransfer(input.Text,OwnerWelcomePrefix,128*1024);
-            if(record is null){error.Text="Paste the complete signed Welcome.";return;}
+            if(record is null){error.Text="Enter the full connection code.";return;}
             BeginWorkspace(async ct=>
             {
                 await lifecycle!.CompleteOwnerGroupAdmissionAsync(record,ct);
@@ -284,11 +284,11 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
                 shell!.RefreshAccountSummary();
                 ReturnToWorkspace();
-                if(!ready)shell.ShowOperationError("Device group joined. Secure delivery setup is waiting for your other devices.");
+                if(!ready)shell.ShowOperationError("Other devices still need to connect.");
             });
         };
         back.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Join private device group","This is a separate step after service enrollment. Import the signed Welcome from your approving device.",input,check,error,join,back);
+        Content=Page("Finish linking","Enter the connection code from your trusted device.",input,check,error,join,back);
         Touch();
     }
 
@@ -302,7 +302,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             shell!.RefreshAccountSummary();
             ReturnToWorkspace();
-            if(!ready)shell.ShowOperationError("Device group repaired. Secure delivery setup is waiting for your other devices.");
+            if(!ready)shell.ShowOperationError("Other devices still need to connect.");
         });
     }
 

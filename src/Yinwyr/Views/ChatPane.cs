@@ -1,11 +1,16 @@
-﻿using System.Text;
+using System.Collections.ObjectModel;
+using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Documents;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 
@@ -28,7 +33,7 @@ internal sealed class ChatPane : UserControl
     private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
     private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
     private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#787878");
+    private static readonly IBrush MutedBrush = Brush("#969696");
     private static readonly IBrush WarningFill = Brush("#1A1610");
     private static readonly IBrush WarningBorder = Brush("#594A2E");
     private static readonly IBrush WarningText = Brush("#E6CF9E");
@@ -46,15 +51,33 @@ internal sealed class ChatPane : UserControl
     private readonly Border statusBanner;
     private readonly TextBlock statusBannerText;
     private readonly ScrollViewer historyScroll;
-    private readonly StackPanel timelineHost;
+    private readonly ItemsControl timelineHost;
+    private ObservableCollection<TimelineRow> timelineRows = [];
+    private readonly Dictionary<string, int> messageIndices = new(StringComparer.Ordinal);
+    private int historyRevision;
+    private double maxBubbleWidth = 460;
+    private HistoryPosition? resizeAnchor;
+    private Size lastMeasureSize;
+    private bool restorePending;
     private readonly TextBox composerBox;
     private readonly TextBlock byteCounterText;
     private readonly Button attachButton;
+    private readonly Button emojiButton;
+    private string? emojiTarget;
+    private MediaPicker? mediaPicker;
+    private bool mediaPickerPreview;
+    private readonly Border mobilePickerHost;
     private readonly Button sendButton;
+    private readonly VoiceComposerPreview voicePreview;
+    private bool voicePreviewEnabled;
     private readonly Border composerFrame;
     private readonly Grid timelineColumn;
     private readonly Grid composerColumn;
     private readonly TextBlock composerHintText;
+    private readonly Border replyBar;
+    private readonly TextBlock replyName;
+    private readonly TextBlock replyText;
+    private readonly Dictionary<string, string> replies = new(StringComparer.Ordinal);
 
     private ConversationEntry? current;
     private double textScale = 1.0;
@@ -62,16 +85,23 @@ internal sealed class ChatPane : UserControl
     private bool compactMode;
     private bool isNarrow;
     private string searchTerm = "";
-    private readonly List<Border> searchMatchTargets = [];
+    private readonly List<int> searchMatchTargets = [];
     private int activeMatchIndex = -1;
     private bool updatingComposer;
     private bool messagingAccess;
     private bool workspaceBusy;
+    private MenuFlyout? headerMenu;
+    private readonly Button callPreviewButton;
+    private bool callPreviewEnabled;
+    private bool callPreviewActive;
+    internal event Action<ConversationEntry, bool>? CallPreviewRequested;
+    private bool localWorkspace;
+    private bool rebuildingTimeline;
 
     public event Action? BackRequested;
     public event Action? DetailsRequested;
     public event Action<string>? DraftChanged;
-    public event Action<ConversationEntry, string>? SendRequested;
+    public event Action<ConversationEntry, string, string?>? SendRequested;
     public event Action? RefreshRequested;
     public event Action<ConversationEntry>? ManageMembershipRequested;
     public event Action<ConversationEntry>? PinToggled;
@@ -83,10 +113,62 @@ internal sealed class ChatPane : UserControl
     public event Action<MessageEntry>? DeleteMessageRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
-    public Vector ScrollOffset
+    internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);
+
+    internal HistoryPosition CaptureHistoryPosition()
     {
-        get => historyScroll.Offset;
-        set => historyScroll.Offset = value;
+        bool follow = historyScroll.Extent.Height - historyScroll.Viewport.Height - historyScroll.Offset.Y <= 24;
+        if (!follow)
+        {
+            foreach (var container in timelineHost.GetRealizedContainers().OrderBy(timelineHost.IndexFromContainer))
+            {
+                int index = timelineHost.IndexFromContainer(container);
+                if (index < 0 || index >= timelineRows.Count || timelineRows[index].Message is not { } msg) continue;
+                if (container.TranslatePoint(default, historyScroll) is { } point &&
+                    point.Y + container.Bounds.Height > 0 && point.Y < historyScroll.Viewport.Height)
+                    return new HistoryPosition(msg.Id, point.Y, false, historyScroll.Offset);
+            }
+        }
+        return new HistoryPosition(null, 0, follow, historyScroll.Offset);
+    }
+
+    private void RestoreHistoryPosition(HistoryPosition? position)
+    {
+        int revision = ++historyRevision;
+        restorePending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (revision != historyRevision) return;
+            restorePending = false;
+            if (current is null || TopLevel.GetTopLevel(this) is null) return;
+            if (position is null || position.FollowLatest)
+            {
+                if (timelineRows.Count > 0)
+                {
+                    timelineHost.ScrollIntoView(timelineRows.Count - 1);
+                    timelineHost.UpdateLayout();
+                }
+                historyScroll.ScrollToEnd();
+                return;
+            }
+            if (position.MessageId is not null && messageIndices.TryGetValue(position.MessageId, out int index))
+            {
+                var container = timelineHost.ContainerFromIndex(index);
+                if (container is null)
+                {
+                    timelineHost.ScrollIntoView(index);
+                    timelineHost.UpdateLayout();
+                    container = timelineHost.ContainerFromIndex(index);
+                }
+                if (container?.TranslatePoint(default, historyScroll) is { } point)
+                {
+                    var offset = historyScroll.Offset;
+                    historyScroll.Offset = new Vector(offset.X, offset.Y + point.Y - position.Top);
+                    return;
+                }
+            }
+            historyScroll.Offset = position.Offset;
+        }, DispatcherPriority.Loaded);
     }
 
     public ChatPane()
@@ -155,6 +237,7 @@ internal sealed class ChatPane : UserControl
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 4),
             CornerRadius = new CornerRadius(8),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -169,18 +252,27 @@ internal sealed class ChatPane : UserControl
         moreButton = IconActionButton(Icons.More, "More actions", 18);
         moreButton.Click += (_, _) => OpenHeaderMenu();
 
+        callPreviewButton = IconActionButton(Icons.Phone, "Call layout preview", 19);
+        callPreviewButton.IsVisible = false;
+        callPreviewButton.Click += (_, _) =>
+        {
+            if (callPreviewEnabled && current is { } chat) CallPreviewRequested?.Invoke(chat, false);
+        };
+
         var headerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
             ColumnSpacing = 6,
             Margin = new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
         headerGrid.Children.Add(headerIdentityButton);
-        Grid.SetColumn(searchToggleButton, 2);
+        Grid.SetColumn(callPreviewButton, 2);
+        headerGrid.Children.Add(callPreviewButton);
+        Grid.SetColumn(searchToggleButton, 3);
         headerGrid.Children.Add(searchToggleButton);
-        Grid.SetColumn(moreButton, 3);
+        Grid.SetColumn(moreButton, 4);
         headerGrid.Children.Add(moreButton);
 
         var header = new Border
@@ -202,7 +294,7 @@ internal sealed class ChatPane : UserControl
         chatSearchBox.TextChanged += (_, _) =>
         {
             searchTerm = chatSearchBox.Text?.Trim() ?? "";
-            RebuildTimeline();
+            if (!rebuildingTimeline) UpdateSearchMatches(preserveMatch: false, bringIntoView: true);
         };
         chatSearchBox.KeyDown += (_, e) =>
         {
@@ -289,10 +381,12 @@ internal sealed class ChatPane : UserControl
             Child = statusBannerText
         };
 
-        timelineHost = new StackPanel
+        timelineHost = new ItemsControl
         {
-            Spacing = 0,
-            Margin = new Thickness(24, 18, 24, 18)
+            Margin = new Thickness(24, 18, 24, 18),
+            ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
+            ItemTemplate = new FuncDataTemplate<TimelineRow>((row, _) => CreateTimelineRow(row), supportsRecycling: false),
+            ItemsSource = timelineRows
         };
 
         timelineColumn = new Grid
@@ -309,8 +403,8 @@ internal sealed class ChatPane : UserControl
         };
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
+        attachButton.IsVisible = false;
         attachButton.IsEnabled = false;
-        ToolTip.SetTip(attachButton, "Attachments are held until media decoding and quota checks qualify.");
 
         composerBox = new TextBox
         {
@@ -331,7 +425,25 @@ internal sealed class ChatPane : UserControl
             DraftChanged?.Invoke(composerBox.Text ?? "");
         };
         
-        composerBox.KeyDown += OnComposerKeyDown;
+        composerBox.AddHandler(InputElement.KeyDownEvent, OnComposerKeyDown,
+            Avalonia.Interactivity.RoutingStrategies.Tunnel);
+
+        emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
+        emojiButton.MinWidth = emojiButton.MinHeight = 44;
+        var emojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedLeft };
+        emojiFlyout.Opening += (_, _) =>
+        {
+            emojiTarget = current?.Id;
+            mediaPicker ??= new MediaPicker(InsertEmoji,
+                Math.Min(360, TopLevel.GetTopLevel(this)?.ClientSize.Width ?? 340), mediaPickerPreview);
+            emojiFlyout.Content = mediaPicker;
+            mediaPicker.ShowNotice(null);
+        };
+        emojiFlyout.Closed += (_, _) => emojiTarget = null;
+        if (OperatingSystem.IsAndroid())
+            emojiButton.Click += (_, _) => ToggleMobilePicker();
+        else emojiButton.Flyout = emojiFlyout;
+        emojiButton.IsEnabled = false;
 
         byteCounterText = new TextBlock
         {
@@ -344,8 +456,8 @@ internal sealed class ChatPane : UserControl
 
         sendButton = new Button
         {
-            Width = 34,
-            Height = 34,
+            Width = OperatingSystem.IsAndroid() ? 44 : 34,
+            Height = OperatingSystem.IsAndroid() ? 44 : 34,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             IsEnabled = false,
@@ -355,22 +467,27 @@ internal sealed class ChatPane : UserControl
         };
         sendButton.Classes.Add("primary");
         AutomationProperties.SetName(sendButton, "Send");
-        ToolTip.SetTip(sendButton, "Send message");
+        ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
 
+        voicePreview = new VoiceComposerPreview();
         var composerInnerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
-            ColumnSpacing = 8,
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"),
+            ColumnSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center
         };
         composerInnerGrid.Children.Add(attachButton);
-        Grid.SetColumn(composerBox, 1);
+        Grid.SetColumn(emojiButton, 1);
+        composerInnerGrid.Children.Add(emojiButton);
+        Grid.SetColumn(composerBox, 2);
         composerInnerGrid.Children.Add(composerBox);
-        Grid.SetColumn(byteCounterText, 2);
+        Grid.SetColumn(byteCounterText, 3);
         composerInnerGrid.Children.Add(byteCounterText);
-        Grid.SetColumn(sendButton, 3);
+        Grid.SetColumn(sendButton, 4);
         composerInnerGrid.Children.Add(sendButton);
+        Grid.SetColumn(voicePreview.Trigger, 4);
+        composerInnerGrid.Children.Add(voicePreview.Trigger);
 
         composerFrame = new Border
         {
@@ -381,7 +498,11 @@ internal sealed class ChatPane : UserControl
             Padding = new Thickness(8, 6),
             Child = composerInnerGrid
         };
-        composerBox.GotFocus += (_, _) => composerFrame.BorderBrush = new SolidColorBrush(Color.Parse("#4A4A4A"));
+        composerBox.GotFocus += (_, _) =>
+        {
+            composerFrame.BorderBrush = new SolidColorBrush(Color.Parse("#4A4A4A"));
+            if (mobilePickerHost?.IsVisible == true) ClosePicker();
+        };
         composerBox.LostFocus += (_, _) => composerFrame.BorderBrush = StrokeBrush;
 
         composerHintText = new TextBlock
@@ -392,7 +513,29 @@ internal sealed class ChatPane : UserControl
             Margin = new Thickness(4, 5, 4, 0)
         };
 
-        var composerStack = new StackPanel { Children = { composerFrame, composerHintText } };
+        replyName = new TextBlock { FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush };
+        replyText = new TextBlock { FontSize = 13, Foreground = SecondaryBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+        var clearReply = IconActionButton(Icons.Close, "Cancel reply", 18);
+        clearReply.MinWidth = clearReply.MinHeight = 44;
+        clearReply.Click += (_, _) =>
+        {
+            if (current is not null) replies.Remove(current.Id);
+            UpdateReplyBar();
+            UpdateSendButtonState();
+        };
+        var replyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("3,*,Auto"), ColumnSpacing = 10 };
+        replyGrid.Children.Add(new Border { Background = PrimaryBrush, CornerRadius = new CornerRadius(2) });
+        var replyDetails = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center,
+            Children = { replyName, replyText } };
+        Grid.SetColumn(replyDetails, 1);
+        Grid.SetColumn(clearReply, 2);
+        replyGrid.Children.Add(replyDetails);
+        replyGrid.Children.Add(clearReply);
+        replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
+            Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
+        mobilePickerHost = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+        var composerStack = new StackPanel { Children = { replyBar, voicePreview.Panel, composerFrame, composerHintText, mobilePickerHost } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -421,13 +564,36 @@ internal sealed class ChatPane : UserControl
         root.Children.Add(composerBar);
 
         Content = root;
-        SizeChanged += (_, e) => UpdateResponsiveMetrics(e.NewSize.Width);
+        SizeChanged += (_, e) =>
+        {
+            UpdateResponsiveMetrics(e.NewSize.Width);
+            if (mobilePickerHost.IsVisible) mediaPicker?.SetViewport(Math.Min(360, e.NewSize.Width - 28), e.NewSize.Height * 0.58);
+            if (resizeAnchor is { } anchor)
+            {
+                resizeAnchor = null;
+                RestoreHistoryPosition(anchor);
+            }
+        };
         UpdateComposerHint();
     }
 
-    public void LoadConversation(ConversationEntry entry, string draft, Vector savedScroll, bool compact)
+    protected override Size MeasureOverride(Size availableSize)
     {
+        if (current is not null && !restorePending && lastMeasureSize.Width > 0 &&
+            lastMeasureSize != availableSize)
+            resizeAnchor ??= CaptureHistoryPosition();
+        lastMeasureSize = availableSize;
+        return base.MeasureOverride(availableSize);
+    }
+
+    public void LoadConversation(ConversationEntry entry, string draft, HistoryPosition? savedPosition, bool compact)
+    {
+        bool sameChat = current?.Id == entry.Id;
+        bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages);
+        if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
         current = entry;
+        UpdateReplyBar();
+        emojiButton.IsEnabled = !workspaceBusy;
         compactMode = compact;
         backButton.IsVisible = compact;
 
@@ -436,31 +602,46 @@ internal sealed class ChatPane : UserControl
 
         string trustLabel = entry.Trust switch
         {
-            FriendTrustState.Verified => "Verified",
+            FriendTrustState.Verified => "",
             FriendTrustState.PendingVerification => "Unverified contact",
             FriendTrustState.IdentityChanged => "Identity changed",
             FriendTrustState.Blocked => "Blocked",
             _ => ""
         };
-        subtitleText.Text = string.IsNullOrEmpty(entry.Handle)
-            ? trustLabel
-            : $"@{entry.Handle} \u00B7 {trustLabel}";
+        subtitleText.Text = string.Join(" · ", new[] { string.IsNullOrEmpty(entry.Handle) ? "" : $"@{entry.Handle}", trustLabel }.Where(t => t.Length > 0));
 
         UpdateStatusBanner(entry);
 
-        updatingComposer = true;
-        composerBox.Text = draft;
-        composerBox.CaretIndex = draft.Length;
-        updatingComposer = false;
+        if (!sameChat || !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal))
+        {
+            // Undo must never restore text from a different chat or an already committed send.
+            updatingComposer = true;
+            composerBox.IsUndoEnabled = false;
+            composerBox.Text = draft;
+            composerBox.CaretIndex = draft.Length;
+            composerBox.SelectionStart = composerBox.SelectionEnd = draft.Length;
+            composerBox.IsUndoEnabled = true;
+            updatingComposer = false;
+        }
         UpdateByteCounter();
         UpdateSendButtonState();
 
-        searchBar.IsVisible = false;
-        chatSearchBox.Text = "";
-        searchTerm = "";
+        if (!sameChat)
+        {
+            searchBar.IsVisible = false;
+            chatSearchBox.IsUndoEnabled = false;
+            rebuildingTimeline = true;
+            chatSearchBox.Text = "";
+            searchTerm = "";
+            rebuildingTimeline = false;
+            chatSearchBox.IsUndoEnabled = true;
+        }
 
-        RebuildTimeline();
-        historyScroll.Offset = savedScroll;
+        if (messagesChanged)
+        {
+            RebuildTimeline(preserveMatch: sameChat, replaceAll: !sameChat);
+            RestoreHistoryPosition(savedPosition);
+        }
     }
 
     internal void RefreshConversationSettings(ConversationEntry updated)
@@ -476,11 +657,17 @@ internal sealed class ChatPane : UserControl
 
     public void ApplyPreferences(double scale, bool enterToSend)
     {
+        bool changed = textScale != scale;
         textScale = scale;
         enterSends = enterToSend;
         composerBox.FontSize = 15 * scale;
         UpdateComposerHint();
-        RebuildTimeline();
+        if (changed && current is not null)
+        {
+            var position = CaptureHistoryPosition();
+            RebuildTimeline(preserveMatch: true, replaceAll: true);
+            RestoreHistoryPosition(position);
+        }
     }
 
     public void ToggleSearch()
@@ -495,8 +682,40 @@ internal sealed class ChatPane : UserControl
         chatSearchBox.Focus();
     }
 
+    internal void EnableCallPreview()
+    {
+        if (localWorkspace) return;
+        callPreviewEnabled = true;
+        callPreviewButton.IsVisible = true;
+    }
+
+    internal void SetCallPreviewActive(bool active)
+    {
+        callPreviewActive = active;
+        if (active) { voicePreview.Cancel(); ClosePicker(); }
+        UpdateSendButtonState();
+    }
+
+    internal void EnableVoicePreview()
+    {
+        if (localWorkspace) return;
+        voicePreviewEnabled = true;
+        UpdateSendButtonState();
+    }
+
+    internal void EnableMediaPickerPreview()
+    {
+        if (!localWorkspace) mediaPickerPreview = true;
+    }
+
     public bool CloseTransientSearch()
     {
+        if (voicePreview.State != VoiceGestureState.Idle) { voicePreview.Cancel(); return true; }
+        if (emojiTarget is not null)
+        {
+            ClosePicker();
+            return true;
+        }
         if (!searchBar.IsVisible) return false;
         CloseSearch();
         return true;
@@ -509,7 +728,7 @@ internal sealed class ChatPane : UserControl
         searchBar.IsVisible = false;
         chatSearchBox.Text = "";
         searchTerm = "";
-        RebuildTimeline();
+        UpdateSearchMatches(preserveMatch: false, bringIntoView: false);
     }
 
     private void UpdateResponsiveMetrics(double width)
@@ -522,17 +741,11 @@ internal sealed class ChatPane : UserControl
             composerColumn.Margin = narrow ? new Thickness(14, 10, 14, 12) : new Thickness(24, 12, 24, 14);
         }
 
-        double maxBubble = narrow
+        maxBubbleWidth = narrow
             ? Math.Max(180, width - 56)
             : Math.Min(540, Math.Max(220, (Math.Min(width, 880) - 48) * 0.78));
 
-        foreach (var child in timelineHost.Children)
-        {
-            if (child is Grid row && row.Tag is Border bubble)
-            {
-                bubble.MaxWidth = maxBubble;
-            }
-        }
+        foreach (var bubble in RealizedBubbles()) bubble.MaxWidth = maxBubbleWidth;
     }
 
     private void UpdateStatusBanner(ConversationEntry entry)
@@ -558,15 +771,7 @@ internal sealed class ChatPane : UserControl
             statusBanner.Background = PanelBrush;
             statusBanner.BorderBrush = DividerBrush;
             statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "Not verified yet. Compare fingerprints in Contact details before trusting this chat.";
-            statusBanner.IsVisible = true;
-        }
-        else if (!IsMessagingEnabled())
-        {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = MutedBrush;
-            statusBannerText.Text = "Sending is unavailable. You can still write and save drafts locally.";
+            statusBannerText.Text = "Confirm this contact’s identity before sending.";
             statusBanner.IsVisible = true;
         }
         else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
@@ -583,17 +788,77 @@ internal sealed class ChatPane : UserControl
         }
     }
 
-    private void RebuildTimeline()
+    private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
+        bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false);
+
+    private IEnumerable<Border> RealizedBubbles() =>
+        timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
+            .Where(b => b.Tag is MessageEntry);
+
+    private void RebuildTimeline(bool preserveMatch = false, bool replaceAll = false)
     {
-        timelineHost.Children.Clear();
-        searchMatchTargets.Clear();
-        activeMatchIndex = -1;
-
-        if (current is null) return;
-
-        if (current.Messages.Count == 0)
+        string? previousMatch = preserveMatch ? ActiveMatchId() : null;
+        CloseMenus(closeComposer: false);
+        var rows = new List<TimelineRow>();
+        var messages = current?.Messages;
+        if (messages is { Count: > 0 })
         {
-            timelineHost.Children.Add(new StackPanel
+            string? lastDate = null;
+            bool shownUnread = false;
+            for (int i = 0; i < messages.Count; i++)
+            {
+                var msg = messages[i];
+                var prev = i > 0 ? messages[i - 1] : null;
+                var next = i + 1 < messages.Count ? messages[i + 1] : null;
+                bool newDate = msg.DateGroup != lastDate;
+                lastDate = msg.DateGroup;
+                bool firstUnread = msg.IsUnread && !shownUnread;
+                shownUnread |= firstUnread;
+                bool joinedAbove = prev is not null && prev.IsOwn == msg.IsOwn &&
+                    prev.Author == msg.Author && prev.DateGroup == msg.DateGroup && prev.IsUnread == msg.IsUnread && msg.ReplyPreview is null;
+                bool joinedBelow = next is not null && next.IsOwn == msg.IsOwn &&
+                    next.Author == msg.Author && next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
+                rows.Add(new TimelineRow(msg, newDate, firstUnread, joinedAbove, joinedBelow,
+                    !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
+                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0));
+            }
+        }
+        else if (current is not null) rows.Add(new TimelineRow(null));
+
+        messageIndices.Clear();
+        for (int i = 0; i < rows.Count; i++)
+            if (rows[i].Message is { } message) messageIndices[message.Id] = i;
+
+        if (replaceAll || timelineRows.Count == 0 || rows.Count == 0)
+        {
+            timelineRows = new ObservableCollection<TimelineRow>(rows);
+            timelineHost.ItemsSource = timelineRows;
+        }
+        else
+        {
+            // Keep unchanged containers attached so normal incoming messages don't
+            // reset the stock scroll anchor or disturb a text selection.
+            int prefix = 0;
+            while (prefix < timelineRows.Count && prefix < rows.Count && timelineRows[prefix] == rows[prefix]) prefix++;
+            int suffix = 0;
+            while (suffix < timelineRows.Count - prefix && suffix < rows.Count - prefix &&
+                timelineRows[timelineRows.Count - suffix - 1] == rows[rows.Count - suffix - 1]) suffix++;
+            int oldCount = timelineRows.Count - prefix - suffix;
+            int newCount = rows.Count - prefix - suffix;
+            int overlap = Math.Min(oldCount, newCount);
+            for (int i = 0; i < overlap; i++) timelineRows[prefix + i] = rows[prefix + i];
+            for (int i = overlap; i < oldCount; i++) timelineRows.RemoveAt(prefix + overlap);
+            for (int i = overlap; i < newCount; i++) timelineRows.Insert(prefix + i, rows[prefix + i]);
+        }
+        UpdateSearchMatches(previousMatch, bringIntoView: false);
+    }
+
+    private Control? CreateTimelineRow(TimelineRow? row)
+    {
+        if (row is null) return null;
+        if (row.Message is not { } msg)
+        {
+            return new StackPanel
             {
                 Spacing = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -607,78 +872,52 @@ internal sealed class ChatPane : UserControl
                         FontWeight = FontWeight.Medium,
                         Foreground = SecondaryBrush,
                         HorizontalAlignment = HorizontalAlignment.Center
-                    },
-                    new TextBlock
-                    {
-                        Text = "Opening a chat sends nothing to the other person.",
-                        FontSize = 13,
-                        Foreground = MutedBrush,
-                        HorizontalAlignment = HorizontalAlignment.Center
                     }
                 }
-            });
-            UpdateSearchCount();
-            return;
+            };
         }
 
-        double maxBubble = Bounds.Width > 0
-            ? (isNarrow ? Math.Max(180, Bounds.Width - 56) : Math.Min(540, Math.Max(220, (Math.Min(Bounds.Width, 880) - 48) * 0.78)))
-            : 460;
+        var panel = new StackPanel();
+        if (row.NewDate) panel.Children.Add(CreateDateDivider(msg.DateGroup, row.First ? 0 : 20));
+        if (row.FirstUnread) panel.Children.Add(CreateUnreadDivider());
+        var bubble = CreateMessageBubble(msg, row.JoinedAbove, row.JoinedBelow, row.ShowFooter,
+            maxBubbleWidth, IsMatch(msg));
+        bubble.Tag = msg;
+        ApplyMatch(bubble, msg);
+        bubble.DetachedFromVisualTree += (_, _) => bubble.ContextMenu?.Close();
+        var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { bubble } };
+        if (!msg.IsWithdrawn) AttachReplySwipe(messageRow, bubble, msg);
+        panel.Children.Add(messageRow);
+        return panel;
+    }
 
-        string? lastDate = null;
-        bool shownUnreadDivider = false;
+    private bool IsMatch(MessageEntry msg) => !msg.IsWithdrawn && searchTerm.Length > 0 &&
+        msg.Body.Contains(searchTerm, StringComparison.OrdinalIgnoreCase);
 
-        for (int i = 0; i < current.Messages.Count; i++)
+    private string? ActiveMatchId() =>
+        activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count &&
+        searchMatchTargets[activeMatchIndex] < timelineRows.Count
+            ? timelineRows[searchMatchTargets[activeMatchIndex]].Message?.Id : null;
+
+    private void UpdateSearchMatches(bool preserveMatch, bool bringIntoView) =>
+        UpdateSearchMatches(preserveMatch ? ActiveMatchId() : null, bringIntoView);
+
+    private void UpdateSearchMatches(string? previousMatch, bool bringIntoView)
+    {
+        searchMatchTargets.Clear();
+        activeMatchIndex = -1;
+        if (searchTerm.Length > 0)
         {
-            var msg = current.Messages[i];
-            var prev = i > 0 ? current.Messages[i - 1] : null;
-            var next = i + 1 < current.Messages.Count ? current.Messages[i + 1] : null;
-
-            if (msg.DateGroup != lastDate)
+            for (int i = 0; i < timelineRows.Count; i++)
+                if (timelineRows[i].Message is { } msg && IsMatch(msg)) searchMatchTargets.Add(i);
+            if (searchMatchTargets.Count > 0)
             {
-                lastDate = msg.DateGroup;
-                timelineHost.Children.Add(CreateDateDivider(msg.DateGroup, i == 0 ? 0 : 20));
+                int previousIndex = previousMatch is not null && messageIndices.TryGetValue(previousMatch, out int index)
+                    ? searchMatchTargets.BinarySearch(index) : -1;
+                activeMatchIndex = previousIndex >= 0 ? previousIndex : searchMatchTargets.Count - 1;
             }
-
-            if (msg.IsUnread && !shownUnreadDivider)
-            {
-                shownUnreadDivider = true;
-                timelineHost.Children.Add(CreateUnreadDivider());
-            }
-
-            bool sameRunPrev = prev is not null &&
-                               prev.IsOwn == msg.IsOwn &&
-                               prev.DateGroup == msg.DateGroup &&
-                               prev.IsUnread == msg.IsUnread &&
-                               msg.ReplyPreview is null;
-
-            bool sameRunNext = next is not null &&
-                               next.IsOwn == msg.IsOwn &&
-                               next.DateGroup == msg.DateGroup &&
-                               next.IsUnread == msg.IsUnread &&
-                               next.ReplyPreview is null;
-
-            double topGap = sameRunPrev ? 4 : (i == 0 || prev?.DateGroup != msg.DateGroup ? 8 : 12);
-            bool showFooter = !sameRunNext;
-            bool isMatch = searchTerm.Length > 0 &&
-                           msg.Body.Contains(searchTerm, StringComparison.OrdinalIgnoreCase);
-
-            var bubble = CreateMessageBubble(msg, sameRunPrev, sameRunNext, showFooter, maxBubble, isMatch);
-            if (isMatch) searchMatchTargets.Add(bubble);
-
-            timelineHost.Children.Add(new Grid
-            {
-                Margin = new Thickness(0, topGap, 0, 0),
-                Tag = bubble,
-                Children = { bubble }
-            });
         }
-
-        if (searchMatchTargets.Count > 0)
-        {
-            activeMatchIndex = searchMatchTargets.Count - 1;
-            HighlightActiveMatch();
-        }
+        HighlightActiveMatch(bringIntoView);
         UpdateSearchCount();
     }
 
@@ -741,7 +980,7 @@ internal sealed class ChatPane : UserControl
 
         var contentStack = new StackPanel { Spacing = 4 };
 
-        if (!string.IsNullOrWhiteSpace(msg.ReplyPreview))
+        if (!msg.IsWithdrawn && !string.IsNullOrWhiteSpace(msg.ReplyPreview))
         {
             var bar = new Border
             {
@@ -774,34 +1013,44 @@ internal sealed class ChatPane : UserControl
             });
         }
 
-        contentStack.Children.Add(new SelectableTextBlock
-        {
-            Text = msg.Body,
-            FontSize = 15 * textScale,
-            LineHeight = 21 * textScale,
-            Foreground = PrimaryBrush,
-            TextWrapping = TextWrapping.Wrap
-        });
+        Control body = msg.IsWithdrawn
+            ? new TextBlock
+            {
+                Text = "Message withdrawn", FontStyle = FontStyle.Italic,
+                FontSize = 14 * textScale, Foreground = SecondaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            }
+            : CreateMessageText(msg.Body);
 
+        bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (showFooter)
         {
-            var metaRow = new StackPanel
+            var meta = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
+                Orientation = Orientation.Horizontal, Spacing = 4,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 2, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            metaRow.Children.Add(new TextBlock
+            meta.Children.Add(new TextBlock
             {
-                Text = msg.Timestamp,
-                FontSize = 11.5,
-                Foreground = SecondaryBrush,
+                Text = msg.IsEdited && !msg.IsWithdrawn ? $"Edited · {msg.Timestamp}" : msg.Timestamp,
+                FontSize = 11.5, Foreground = SecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            if (msg.IsOwn) metaRow.Children.Add(DeliveryGlyph(msg.Delivery));
-            contentStack.Children.Add(metaRow);
+            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery));
+            if (hasReactions)
+            {
+                // Keep the reaction summary and delivery/time on the same line.
+                var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+                footer.Children.Add(CreateReactionSummary(msg.Reactions!));
+                Grid.SetColumn(meta, 1);
+                footer.Children.Add(meta);
+                contentStack.Children.Add(body);
+                contentStack.Children.Add(footer);
+            }
+            else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
+        else contentStack.Children.Add(body);
 
         var bubble = new Border
         {
@@ -810,28 +1059,236 @@ internal sealed class ChatPane : UserControl
             BorderBrush = isSearchMatch ? MatchBorder : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
             BorderThickness = new Thickness(isSearchMatch ? 1.5 : 1),
             CornerRadius = radius,
-            Padding = new Thickness(12, 8),
+            Padding = new Thickness(11, 6),
             MaxWidth = maxBubbleWidth,
             HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
         };
 
-        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {msg.Body}");
+        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
         ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
-        var copyItem = new MenuItem { Header = "Copy message" };
-        copyItem.Click += (_, _) => CopyMessageRequested?.Invoke(msg);
-        var detailsItem = new MenuItem { Header = "Message details" };
-        detailsItem.Click += (_, _) => MessageDetailsRequested?.Invoke(msg);
-        var deleteItem = new MenuItem { Header = "Delete for me" };
-        deleteItem.Click += (_, _) => DeleteMessageRequested?.Invoke(msg);
-        menu.Items.Add(copyItem);
+        var copyItem = new MenuItem { Header = "Copy", Icon = Icons.Stroke(Icons.Copy, 17, SecondaryBrush) };
+        copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
+        var detailsItem = new MenuItem { Header = "Info", Icon = Icons.Stroke(Icons.Info, 17, SecondaryBrush) };
+        detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
+        var deleteItem = new MenuItem { Header = "Delete", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+        deleteItem.Click += (_, _) => { if (!localWorkspace && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
+        if (!msg.IsWithdrawn)
+        {
+            var reply = new MenuItem { Header = "Reply", Icon = Icons.Stroke(Icons.Reply, 17, SecondaryBrush) };
+            reply.Click += (_, _) => SelectReply(msg);
+            menu.Items.Add(reply);
+            menu.Items.Add(copyItem);
+        }
         menu.Items.Add(detailsItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(deleteItem);
+        if (!localWorkspace)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(deleteItem);
+        }
         bubble.ContextMenu = menu;
 
         return bubble;
+    }
+
+    private SelectableTextBlock CreateMessageText(string text)
+    {
+        var body = new SelectableTextBlock
+        {
+            FontSize = 15 * textScale, LineHeight = 21 * textScale,
+            Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var runs = MediaPicker.TextRuns(text).ToArray();
+        if (runs.Any(r => r.Emoji))
+        {
+            foreach (var (part, emoji) in runs)
+            {
+                var run = new Run(part);
+                if (emoji) run.FontFamily = MediaPicker.EmojiFont;
+                body.Inlines!.Add(run);
+            }
+        }
+        else body.Text = text;
+        return body;
+    }
+
+    private static Border CreateReactionSummary(IReadOnlyList<string> reactions)
+    {
+        var counts = reactions.GroupBy(r => r, StringComparer.Ordinal)
+            .Select(g => (Glyph: g.Key, Count: g.Count())).OrderByDescending(g => g.Count).ToArray();
+        string glyphs = string.Join(" ", counts.Take(3).Select(g => g.Glyph));
+        var summary = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+        summary.Children.Add(new TextBlock
+        {
+            Text = glyphs, FontFamily = MediaPicker.EmojiFont, FontSize = 14, Foreground = PrimaryBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        });
+        if (reactions.Count > 1)
+        {
+            var total = new TextBlock { Text = reactions.Count.ToString(), FontSize = 12, Foreground = PrimaryBrush,
+                VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(total, 1);
+            summary.Children.Add(total);
+        }
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(11), Background = CanvasBrush,
+            BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 1), HorizontalAlignment = HorizontalAlignment.Left,
+            Child = summary
+        };
+        string detail = string.Join(", ", counts.Take(12).Select(g => $"{g.Glyph}: {g.Count}"));
+        if (counts.Length > 12) detail += $", {counts.Length - 12} more types";
+        AutomationProperties.SetName(chip, $"{reactions.Count} reactions: {detail}");
+        ToolTip.SetTip(chip, detail);
+        return chip;
+    }
+
+    // Short text and time share a line. Wrapped text retains the full bubble width.
+    private sealed class MessageBodyLayout : Panel
+    {
+        private readonly Control body;
+        private readonly Control meta;
+        private readonly double lineHeight;
+        private bool inline;
+        private const double Gap = 9;
+
+        public MessageBodyLayout(Control body, Control meta, double lineHeight)
+        {
+            this.body = body;
+            this.meta = meta;
+            this.lineHeight = lineHeight;
+            Children.Add(body);
+            Children.Add(meta);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            body.Measure(availableSize);
+            meta.Measure(availableSize);
+            var b = body.DesiredSize;
+            var m = meta.DesiredSize;
+            inline = b.Height <= lineHeight + 2 && b.Width + Gap + m.Width <= availableSize.Width;
+            return inline
+                ? new Size(b.Width + Gap + m.Width, Math.Max(b.Height, m.Height))
+                : new Size(Math.Max(b.Width, m.Width), b.Height + 2 + m.Height);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var b = body.DesiredSize;
+            var m = meta.DesiredSize;
+            double right = Math.Max(0, finalSize.Width - m.Width);
+            body.Arrange(new Rect(0, 0, inline ? Math.Max(0, right - Gap) : finalSize.Width, b.Height));
+            meta.Arrange(new Rect(right, inline ? Math.Max(0, b.Height - m.Height) : b.Height + 2,
+                Math.Min(m.Width, finalSize.Width), m.Height));
+            return finalSize;
+        }
+    }
+
+    internal void SelectReply(MessageEntry message)
+    {
+        if (current is null || workspaceBusy || message.IsWithdrawn || !IsCurrentMessage(message)) return;
+        replies[current.Id] = message.Id;
+        UpdateReplyBar();
+        UpdateSendButtonState();
+        if (!OperatingSystem.IsAndroid()) composerBox.Focus();
+    }
+
+    private void UpdateReplyBar()
+    {
+        var target = current is not null && replies.TryGetValue(current.Id, out var id)
+            ? current.Messages.FirstOrDefault(m => m.Id == id && !m.IsWithdrawn) : null;
+        replyName.Text = target is null ? "" : target.IsOwn ? "You" : target.Author;
+        replyText.Text = target?.Body ?? "";
+        replyBar.IsVisible = target is not null;
+        // Keep an invalidated selection until explicitly cancelled; never send an unquoted reply.
+        if (target is null && current is not null && replies.ContainsKey(current.Id))
+        {
+            replyName.Text = "Message unavailable";
+            replyText.Text = "Cancel reply to continue";
+            replyBar.IsVisible = true;
+        }
+    }
+
+    internal void CompleteReply(string chatId, string? replyId)
+    {
+        if (replyId is not null && replies.TryGetValue(chatId, out var selected) && selected == replyId)
+            replies.Remove(chatId);
+        if (current?.Id == chatId) { UpdateReplyBar(); UpdateSendButtonState(); }
+    }
+
+    private void AttachReplySwipe(Grid row, Border bubble, MessageEntry message)
+    {
+        IPointer? pointer = null;
+        Point start = default;
+        bool horizontal = false;
+        double distance = 0;
+        var shift = new TranslateTransform();
+        bubble.RenderTransform = shift;
+
+        void Reset()
+        {
+            pointer = null;
+            horizontal = false;
+            distance = 0;
+            shift.X = 0;
+        }
+
+        row.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (pointer is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy) return;
+            pointer = e.Pointer;
+            start = e.GetPosition(row);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        row.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var delta = e.GetPosition(row) - start;
+            if (!horizontal)
+            {
+                if (Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { Reset(); return; }
+                if (delta.X < -12) { Reset(); return; }
+                if (delta.X < 12 || delta.X < Math.Abs(delta.Y) * 1.4) return;
+                horizontal = true;
+                e.Pointer.Capture(row);
+            }
+            distance = Math.Max(0, delta.X);
+            shift.X = Math.Min(68, distance * 0.75);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        row.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            bool activate = horizontal && distance >= 56;
+            bool captured = horizontal;
+            Reset();
+            if (captured)
+            {
+                e.Pointer.Capture(null);
+                e.Handled = true;
+            }
+            if (activate) SelectReply(message);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        row.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != row) Reset(); };
+        row.DetachedFromVisualTree += (_, _) => Reset();
+    }
+
+    private bool IsCurrentMessage(MessageEntry message) => current?.Messages.Any(m => m == message) == true;
+
+    internal void SetLocalWorkspace() => localWorkspace = true;
+
+    private void CloseMenus(bool closeComposer = true)
+    {
+        if (closeComposer)
+        {
+            voicePreview.Cancel();
+            ClosePicker();
+        }
+        headerMenu?.Hide();
+        headerMenu = null;
+        foreach (var bubble in RealizedBubbles()) bubble.ContextMenu?.Close();
     }
 
     private static Control DeliveryGlyph(MessageDeliveryState state) => state switch
@@ -841,11 +1298,11 @@ internal sealed class ChatPane : UserControl
         MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
             Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
         MessageDeliveryState.Failed or MessageDeliveryState.Uncertain or MessageDeliveryState.Expired or MessageDeliveryState.Cancelled =>
-            Icons.Stroke(Icons.Alert, 13, WarningText, 1.7),
+            Icons.Stroke(Icons.Alert, 16, new SolidColorBrush(Color.Parse("#F08B90")), 1.8),
         _ => new Border()
     };
 
-    private static string DeliveryLabel(MessageEntry msg) => !msg.IsOwn ? "Received" : msg.Delivery switch
+    internal static string DeliveryLabel(MessageEntry msg) => !msg.IsOwn ? "Received" : msg.Delivery switch
     {
         MessageDeliveryState.Delivered => "Delivered to recipient",
         MessageDeliveryState.Sent => "Accepted by service",
@@ -868,17 +1325,25 @@ internal sealed class ChatPane : UserControl
         UpdateSearchCount();
     }
 
-    private void HighlightActiveMatch()
+    private void ApplyMatch(Border bubble, MessageEntry msg)
     {
-        for (int i = 0; i < searchMatchTargets.Count; i++)
+        bool match = IsMatch(msg);
+        bool active = match && msg.Id == ActiveMatchId();
+        bubble.BorderBrush = active ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
+        // A search result must not alter row measurement or the current scroll anchor.
+        bubble.BorderThickness = new Thickness(1);
+    }
+
+    private void HighlightActiveMatch(bool bringIntoView = true)
+    {
+        foreach (var bubble in RealizedBubbles())
+            if (bubble.Tag is MessageEntry msg) ApplyMatch(bubble, msg);
+        if (bringIntoView && activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count)
         {
-            var b = searchMatchTargets[i];
-            b.BorderBrush = i == activeMatchIndex ? PrimaryBrush : new SolidColorBrush(Color.Parse("#707070"));
-            b.BorderThickness = new Thickness(i == activeMatchIndex ? 2 : 1);
-        }
-        if (activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count)
-        {
-            searchMatchTargets[activeMatchIndex].BringIntoView();
+            historyRevision++;
+            restorePending = false;
+            resizeAnchor = null;
+            timelineHost.ScrollIntoView(searchMatchTargets[activeMatchIndex]);
         }
     }
 
@@ -908,10 +1373,16 @@ internal sealed class ChatPane : UserControl
         bool canSend = IsMessagingEnabled() &&
                        current is not null &&
                        current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
-                       !workspaceBusy &&
+                       !workspaceBusy && persistentDrafts != false &&
+                       (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
                        !string.IsNullOrWhiteSpace(composerBox.Text) &&
                        Encoding.UTF8.GetByteCount(composerBox.Text ?? "") <= MaxUtf8Bytes;
 
+        bool showVoice = voicePreviewEnabled && !callPreviewActive && current is not null && !workspaceBusy && string.IsNullOrWhiteSpace(composerBox.Text);
+        if (!showVoice) voicePreview.Cancel();
+        voicePreview.Trigger.IsVisible = showVoice;
+        sendButton.IsVisible = !showVoice;
+        if (sendButton.IsEnabled == canSend) return;
         sendButton.IsEnabled = canSend;
         sendButton.Content = Icons.Stroke(Icons.Send, 16, canSend ? new SolidColorBrush(Color.Parse("#080808")) : MutedBrush);
     }
@@ -922,15 +1393,62 @@ internal sealed class ChatPane : UserControl
         messagingAccess = allowed;
         workspaceBusy = busy;
         composerBox.IsReadOnly = busy;
+        emojiButton.IsEnabled = !busy && current is not null;
+        if (busy) { voicePreview.Cancel(); ClosePicker(); }
         if (current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
         UpdateSendButtonState();
     }
 
+    private void ToggleMobilePicker()
+    {
+        if (mobilePickerHost.IsVisible) { ClosePicker(); return; }
+        if (current is null || workspaceBusy) return;
+        emojiTarget = current.Id;
+        mediaPicker ??= new MediaPicker(InsertEmoji, Math.Min(360, Bounds.Width - 28), mediaPickerPreview);
+        mediaPicker.SetViewport(Math.Min(360, Bounds.Width - 28), Bounds.Height * 0.58);
+        mobilePickerHost.Child = mediaPicker;
+        mobilePickerHost.IsVisible = true;
+        emojiButton.Focus();
+    }
+
+    private void ClosePicker()
+    {
+        emojiTarget = null;
+        emojiButton.Flyout?.Hide();
+        mobilePickerHost.IsVisible = false;
+        mobilePickerHost.Child = null;
+    }
+
+    private void InsertEmoji(string glyph)
+    {
+        if (emojiTarget is null || current?.Id != emojiTarget || workspaceBusy || composerBox.IsReadOnly) return;
+        string text = composerBox.Text ?? "";
+        int first = Math.Clamp(Math.Min(composerBox.SelectionStart, composerBox.SelectionEnd), 0, text.Length);
+        int last = Math.Clamp(Math.Max(composerBox.SelectionStart, composerBox.SelectionEnd), first, text.Length);
+        string next = text[..first] + glyph + text[last..];
+        if (Encoding.UTF8.GetByteCount(next) > MaxUtf8Bytes)
+        {
+            mediaPicker?.ShowNotice("Message limit reached.");
+            return;
+        }
+        composerBox.SelectedText = glyph;
+        mediaPicker?.RecordRecent(glyph);
+        composerBox.CaretIndex = first + glyph.Length;
+        composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
+        mediaPicker?.ShowNotice(null);
+    }
+
     private void RequestSend()
     {
         if (!sendButton.IsEnabled || current is null) return;
-        SendRequested?.Invoke(current, composerBox.Text ?? "");
+        string? replyId = replies.GetValueOrDefault(current.Id);
+        if (replyId is not null && !current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn))
+        {
+            UpdateReplyBar();
+            return;
+        }
+        SendRequested?.Invoke(current, composerBox.Text ?? "", replyId);
     }
 
     private bool? persistentDrafts;
@@ -939,11 +1457,23 @@ internal sealed class ChatPane : UserControl
     {
         persistentDrafts = available;
         UpdateComposerHint();
+        UpdateSendButtonState();
     }
 
     internal void ClearPrivateText()
     {
+        CloseMenus();
         current = null;
+        voicePreview.Cancel();
+        voicePreview.Trigger.IsVisible = false;
+        sendButton.IsVisible = true;
+        replies.Clear();
+        UpdateReplyBar();
+        emojiButton.IsEnabled = false;
+        mediaPicker?.Reset();
+        if (emojiButton.Flyout is Flyout picker) picker.Content = null;
+        mediaPicker = null;
+        resizeAnchor = null;
         avatarText.Text = titleText.Text = subtitleText.Text = statusBannerText.Text = searchCountText.Text = "";
         moreButton.ContextMenu?.Close();
         composerBox.IsUndoEnabled = false;
@@ -953,75 +1483,91 @@ internal sealed class ChatPane : UserControl
         updatingComposer = false;
         chatSearchBox.Text = "";
         searchTerm = "";
-        timelineHost.Children.Clear();
+        historyRevision++;
+        restorePending = false;
+        lastMeasureSize = default;
+        resizeAnchor = null;
+        timelineRows.Clear();
+        messageIndices.Clear();
         searchMatchTargets.Clear();
     }
 
     private void UpdateComposerHint()
     {
-        composerHintText.Text = !IsMessagingEnabled()
+        ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? "Send" : enterSends ? "Send (Enter)" : "Send (Ctrl+Enter)");
+        composerHintText.IsVisible = persistentDrafts == false || !IsMessagingEnabled();
+        composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : !IsMessagingEnabled()
             ? persistentDrafts switch
             {
-                true => "Drafts are saved on this device.",
+                true => "Sending unavailable · Draft saved locally.",
                 false => "Couldn’t save the draft. Keep this window open.",
-                null => "Closing the preview discards your draft."
+                null => "Preview · Drafts aren’t saved."
             }
             : (enterSends ? "Enter to send \u00B7 Shift+Enter for new line" : "Ctrl+Enter to send \u00B7 Enter for new line");
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter) return;
+        if (e.Handled || e.Key != Key.Enter || OperatingSystem.IsAndroid()) return;
         bool sendCombo = (enterSends && e.KeyModifiers == KeyModifiers.None) || e.KeyModifiers == KeyModifiers.Control;
         if (sendCombo)
         {
             e.Handled = true;
-            RequestSend();
+            if (sendButton.IsEnabled) RequestSend();
         }
     }
 
     private void OpenHeaderMenu()
     {
         if (current is null) return;
+        headerMenu?.Hide();
+        var target = current;
         var flyout = new MenuFlyout();
+        headerMenu = flyout;
+        bool StillCurrent() => current?.Id == target.Id;
 
-        var details = new MenuItem { Header = "Contact details" };
-        details.Click += (_, _) => DetailsRequested?.Invoke();
+        var details = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
+        details.Click += (_, _) => { if (StillCurrent()) DetailsRequested?.Invoke(); };
         var refresh = new MenuItem { Header = "Check for messages", IsEnabled = IsMessagingEnabled() && !workspaceBusy };
-        refresh.Click += (_, _) => RefreshRequested?.Invoke();
-        var search = new MenuItem { Header = "Search in chat" };
-        search.Click += (_, _) => ToggleSearch();
-        var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat" };
-        pin.Click += (_, _) => PinToggled?.Invoke(current);
-        var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications" };
-        mute.Click += (_, _) => MuteToggled?.Invoke(current);
-        var archive = new MenuItem { Header = current.IsArchived ? "Move to Messages" : "Archive chat" };
-        archive.Click += (_, _) => ArchiveToggled?.Invoke(current);
+        refresh.Click += (_, _) => { if (StillCurrent()) RefreshRequested?.Invoke(); };
+        var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat", Icon = Icons.Stroke(current.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
+        pin.Click += (_, _) => { if (StillCurrent()) PinToggled?.Invoke(target); };
+        var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications", Icon = Icons.Stroke(current.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
+        mute.Click += (_, _) => { if (StillCurrent()) MuteToggled?.Invoke(target); };
+        var archive = new MenuItem { Header = current.IsArchived ? "Unarchive chat" : "Archive chat", Icon = Icons.Stroke(current.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
+        archive.Click += (_, _) => { if (StillCurrent()) ArchiveToggled?.Invoke(target); };
         var clearDraft = new MenuItem { Header = "Discard draft", IsEnabled = !string.IsNullOrEmpty(composerBox.Text) };
         clearDraft.Click += (_, _) =>
         {
-            composerBox.Text = "";
-            DraftChanged?.Invoke("");
+            if (StillCurrent()) composerBox.Text = "";
         };
-        var delete = new MenuItem { Header = "Delete chat from this device" };
-        delete.Click += (_, _) => DeleteChatRequested?.Invoke(current);
+        var delete = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+        delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
 
         flyout.Items.Add(details);
-        flyout.Items.Add(search);
-        flyout.Items.Add(refresh);
+        if (callPreviewEnabled && !localWorkspace)
+        {
+            var groupCall = new MenuItem { Header = "Group call preview", Icon = Icons.Stroke(Icons.Phone, 17, SecondaryBrush) };
+            groupCall.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
+            flyout.Items.Add(groupCall);
+        }
+        if (IsMessagingEnabled()) flyout.Items.Add(refresh);
         if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
         {
             var membership=new MenuItem { Header="Conversation devices" };
-            membership.Click+=(_,_)=>ManageMembershipRequested?.Invoke(current);
+            membership.Click+=(_,_)=> { if (StillCurrent()) ManageMembershipRequested?.Invoke(target); };
             flyout.Items.Add(membership);
         }
         flyout.Items.Add(new Separator());
         flyout.Items.Add(pin);
         flyout.Items.Add(mute);
         flyout.Items.Add(archive);
-        flyout.Items.Add(clearDraft);
-        flyout.Items.Add(new Separator());
-        flyout.Items.Add(delete);
+        if (!string.IsNullOrEmpty(composerBox.Text)) flyout.Items.Add(clearDraft);
+        if (!localWorkspace)
+        {
+            flyout.Items.Add(new Separator());
+            flyout.Items.Add(delete);
+        }
         flyout.ShowAt(moreButton);
     }
 

@@ -40,6 +40,14 @@ public sealed class NativePasskeyTests
             id = NativePasskeyJson.Base64Url(id), rawId = NativePasskeyJson.Base64Url(id),
             response = new { clientDataJSON = NativePasskeyJson.Base64Url(client),
                 authenticatorData = NativePasskeyJson.Base64Url(auth), signature = NativePasskeyJson.Base64Url(signature) } });
+        Assert.Throws<InvalidDataException>(() => NativePasskeyJson.ReadAssertion("{}", rp, origin, id, challenge));
+        Assert.Throws<InvalidDataException>(() => NativePasskeyJson.ReadAssertion("{\"type\":\"public-key\",\"type\":\"public-key\"}", rp, origin, id, challenge));
+        byte[] validClient = client;
+        client = "{"u8.ToArray();
+        Assert.Throws<InvalidDataException>(() => NativePasskeyJson.ReadAssertion(Encode(), rp, origin, id, challenge));
+        client = JsonSerializer.SerializeToUtf8Bytes(new { type = "webauthn.get", challenge = NativePasskeyJson.Base64Url(challenge), origin, crossOrigin = true });
+        Assert.Throws<InvalidDataException>(() => NativePasskeyJson.ReadAssertion(Encode(), rp, origin, id, challenge));
+        client = validClient;
         var parsed = NativePasskeyJson.ReadAssertion(Encode(), rp, origin, id, challenge);
         Assert.Equal(client, parsed.ClientData);
         Assert.Equal(auth, parsed.AuthenticatorData);

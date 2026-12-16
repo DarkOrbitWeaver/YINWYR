@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -31,6 +31,9 @@ internal sealed class SettingsPane : UserControl
     private bool enterSends = true;
     private bool reduceMotion;
     private bool serviceAvailable;
+    private bool localWorkspace;
+
+    internal void SetLocalWorkspace() => localWorkspace = true;
     private bool serviceAuthenticated;
 
     public void SetServiceAccess(bool available, bool authenticated)
@@ -93,9 +96,9 @@ internal sealed class SettingsPane : UserControl
 
         body = new StackPanel
         {
-            MaxWidth = 680,
+            MaxWidth = 520,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Spacing = 16,
+            Spacing = 12,
             Margin = new Thickness(24, 24, 24, 36)
         };
 
@@ -105,6 +108,11 @@ internal sealed class SettingsPane : UserControl
             Content = body
         };
 
+        scroll.SizeChanged += (_, e) =>
+        {
+            body.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Width = Math.Clamp(e.NewSize.Width - 48, 0, 520);
+        };
         var root = new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,*"),
@@ -136,6 +144,7 @@ internal sealed class SettingsPane : UserControl
     internal void ClearPrivateText()
     {
         snapshot = WorkspaceSnapshot.Empty;
+        localWorkspace = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
     }
@@ -149,7 +158,7 @@ internal sealed class SettingsPane : UserControl
         SettingsSection.Devices => "Devices",
         SettingsSection.CloudSync => "Cloud sync",
         SettingsSection.Notifications => "Notifications",
-        SettingsSection.Appearance => "Appearance and accessibility",
+        SettingsSection.Appearance => "Appearance",
         SettingsSection.Storage => "Storage",
         SettingsSection.About => "About",
         _ => "Settings"
@@ -189,158 +198,146 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildAccount()
     {
-        var hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
-        body.Children.Add(Card(
-            "Identity on this device",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Display name", hasIdentity ? snapshot.AccountDisplayName : "No local account"),
-                    KeyValueRow("Username", hasIdentity ? $"@{snapshot.AccountHandle}" : "Not registered"),
-                    KeyValueRow("Sign-in authority", "Passkey + local device key"),
-                    KeyValueRow("Service session", serviceAuthenticated ? "Authenticated" : "Not connected"),
-                    new TextBlock
-                    {
-                        Text = "Your account ID and recovery verification key identify you across handle and device changes. Support cannot unlock a vault or recover lost messages.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
-
+        bool hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
+        body.Children.Add(new TextBlock
+        {
+            Text = hasIdentity ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName) : "No account",
+            FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        });
         if (hasIdentity)
         {
-            var connect = new Button { Content = "Sign in", IsEnabled = serviceAvailable && !serviceAuthenticated };
-            connect.Classes.Add("secondary");
-            connect.Click += (_, _) => SignInRequested?.Invoke();
-            var signOut = new Button { Content = "Sign out and lock" };
-            signOut.Classes.Add("secondary");
-            signOut.Click += (_, _) => SignOutRequested?.Invoke();
-            body.Children.Add(Card("Service access", new StackPanel { Spacing = 8, Children = { connect, signOut } }));
+            body.Children.Add(new TextBlock { Text = $"@{snapshot.AccountHandle}", Foreground = SecondaryBrush });
+            if (!localWorkspace)
+                body.Children.Add(ActionButton("Edit profile preview", BuildProfilePreview));
+            if (serviceAvailable && !serviceAuthenticated)
+                body.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
+            if (localWorkspace)
+                body.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
+            body.Children.Add(SettingLabel("Recovery key"));
+            body.Children.Add(Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history."));
         }
-
-        body.Children.Add(Card(
-            "Recovery key",
-            new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "Your offline recovery key restores your identity and lets you reset devices. It never restores saved chat history if every device is lost.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    DisabledNotice("Account registration, handle rename, and account deletion remain disabled until protocol and vault checks qualify.")
-                }
-            }));
     }
+
+    private void BuildProfilePreview()
+    {
+        body.Children.Clear();
+        body.Children.Add(SettingLabel("Edit profile · Preview"));
+        body.Children.Add(Note("Changes in this preview are not published. Display names, usernames and avatars do not verify an identity."));
+        var name = new TextBox { Text = snapshot.AccountDisplayName, MaxLength = 64, PlaceholderText = "Display name" };
+        var handle = new TextBox { Text = snapshot.AccountHandle, MaxLength = 64, PlaceholderText = "Username" };
+        var avatar = new Border { Width = 72, Height = 72, CornerRadius = new CornerRadius(36), Background = RaisedBrush,
+            HorizontalAlignment = HorizontalAlignment.Left, Child = Icons.Stroke(Icons.User, 34, SecondaryBrush) };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (string color in new[] { "#383838", "#34444F", "#4E3D49" })
+        {
+            var option = new Button { Content = new Border { Width = 22, Height = 22, Background = Brush(color), CornerRadius = new CornerRadius(11) }, MinHeight = 44 };
+            AutomationProperties.SetName(option, "Sample avatar color " + color);
+            option.Click += (_, _) => avatar.Background = Brush(color);
+            choices.Children.Add(option);
+        }
+        body.Children.Add(avatar);
+        body.Children.Add(SettingLabel("Sample avatar"));
+        body.Children.Add(choices);
+        body.Children.Add(SettingLabel("Display name"));
+        AutomationProperties.SetName(name, "Display name");
+        body.Children.Add(name);
+        body.Children.Add(SettingLabel("Username"));
+        AutomationProperties.SetName(handle, "Username");
+        body.Children.Add(handle);
+        body.Children.Add(Note("Username availability and image upload require account services."));
+        body.Children.Add(ActionButton("Close preview", Rebuild));
+    }
+
+    private static Button ActionButton(string text, Action action)
+    {
+        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+        button.Classes.Add("secondary");
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static TextBlock Note(string text) => new()
+    {
+        Text = text, FontSize = 13, LineHeight = 19, Foreground = SecondaryBrush,
+        TextWrapping = TextWrapping.Wrap
+    };
 
     private void BuildPrivacy()
     {
-        var lockBtn = new Button
-        {
-            Content = "Lock now",
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        lockBtn.Classes.Add("secondary");
-        lockBtn.Click += (_, _) => LockRequested?.Invoke();
-
-        body.Children.Add(Card(
-            "Screen and vault lock",
-            new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "YINWYR hides conversations and closes local secrets on manual lock (Ctrl+Shift+L), OS lock, suspend, or two minutes of desktop inactivity.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    lockBtn
-                }
-            }));
-
-        body.Children.Add(Card(
-            "Capture, clipboard, and blocks",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Blocked contacts", snapshot.Conversations.Count(c => c.Trust == FriendTrustState.Blocked).ToString()),
-                    KeyValueRow("Read receipts and typing", "Always off"),
-                    new TextBlock
-                    {
-                        Text = "YINWYR never inspects your clipboard automatically. Copying a message warns that other apps or clipboard history may keep a copy.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+        body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
+        body.Children.Add(KeyValueRow("Auto-lock", "2 minutes"));
+        body.Children.Add(Note(OperatingSystem.IsAndroid() ? "Also locks when you leave the app." : "Also locks when you lock or suspend your computer."));
+        body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
+        body.Children.Add(SettingLabel("Clipboard privacy"));
+        body.Children.Add(Note("Other apps and clipboard history may retain messages you copy."));
     }
 
     private void BuildDevices()
     {
-        var list = new StackPanel { Spacing = 8 };
+        var list = new StackPanel { Spacing = 4 };
+        bool canManage = AccountAvailability.CanLinkDevices && serviceAuthenticated &&
+            snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
         if (snapshot.Devices.Count == 0)
+            list.Children.Add(Note("No linked devices"));
+        foreach (var d in snapshot.Devices.OrderByDescending(d => d.IsCurrentDevice))
         {
-            list.Children.Add(new TextBlock
+            var row = new Grid
             {
-                Text = "No linked devices recorded on this installation.",
-                FontSize = 13,
-                Foreground = SecondaryBrush
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 12, MinHeight = 60, Margin = new Thickness(0, 3)
+            };
+            row.Children.Add(new Border
+            {
+                Width = 42, Height = 42, CornerRadius = new CornerRadius(12),
+                Background = RaisedBrush, VerticalAlignment = VerticalAlignment.Center,
+                Child = Icons.Stroke(Icons.Devices, 21, SecondaryBrush)
             });
-        }
-        else
-        {
-            foreach (var d in snapshot.Devices)
+            var details = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            details.Children.Add(new TextBlock
             {
-                var role = d.IsApprovingDevice ? "Approving device" : "Linked device";
-                var badgeText = d.IsCurrentDevice ? $"This device \u00B7 {role}" : role;
+                Text = d.Label, FontSize = 15, FontWeight = FontWeight.Medium,
+                Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
+            });
+            var status = d.PendingRemoval ? "Removal pending" :
+                d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Can approve devices" : "This device") :
+                d.IsApprovingDevice ? "Can approve devices" : "Linked";
+            details.Children.Add(Note(status));
+            Grid.SetColumn(details, 1);
+            row.Children.Add(details);
+            var arrow = new ContentControl
+            {
+                Content = Icons.Stroke(Icons.ChevronDown, 16, SecondaryBrush),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(arrow, 2);
+            row.Children.Add(arrow);
 
-                list.Children.Add(new Border
-                {
-                    Background = PanelBrush,
-                    BorderBrush = DividerBrush,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(12, 10),
-                    Child = new Grid
-                    {
-                        ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                        RowDefinitions = new RowDefinitions("Auto,Auto"),
-                        RowSpacing = 3,
-                        Children =
-                        {
-                            new TextBlock { Text = d.Label, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-                            CreatePill(badgeText, 1),
-                            CreateSubtext($"Added {d.AddedDate} \u00B7 Last checked {d.LastChecked}", 1, 0)
-                        }
-                    }
-                });
-                if (AccountAvailability.CanLinkDevices && serviceAuthenticated && !d.IsCurrentDevice &&
-                    snapshot.Devices.Any(x=>x.IsCurrentDevice && x.IsApprovingDevice))
-                {
-                    var remove=new Button { Content="Remove "+d.Label };
-                    remove.Classes.Add("secondary");
-                    remove.Click+=(_,_)=>RevokeDeviceRequested?.Invoke(d.Id);
-                    list.Children.Add(remove);
-                }
+            var activity = new StackPanel
+            {
+                IsVisible = false, Spacing = 4, Margin = new Thickness(54, 0, 0, 12),
+                Children = { Note($"Added {d.AddedDate}"), Note($"Last checked {d.LastChecked}") }
+            };
+            var expand = new Button { Content = row, MinHeight = 64 };
+            expand.Classes.Add("list-row");
+            AutomationProperties.SetName(expand, $"{d.Label}, {status}. Show details");
+            expand.Click += (_, _) =>
+            {
+                activity.IsVisible = !activity.IsVisible;
+                arrow.Content = Icons.Stroke(activity.IsVisible ? Icons.ChevronUp : Icons.ChevronDown, 16, SecondaryBrush);
+                AutomationProperties.SetName(expand, $"{d.Label}, {status}. {(activity.IsVisible ? "Hide" : "Show")} details");
+            };
+            if (canManage && !d.IsCurrentDevice && !d.PendingRemoval)
+            {
+                var remove = new Button { Content = "Remove device", HorizontalAlignment = HorizontalAlignment.Left, MinHeight = 44 };
+                remove.Classes.Add("secondary");
+                AutomationProperties.SetName(remove, $"Remove {d.Label}");
+                remove.Click += (_, _) => RevokeDeviceRequested?.Invoke(d.Id);
+                activity.Children.Add(remove);
             }
+            list.Children.Add(expand);
+            list.Children.Add(activity);
+            list.Children.Add(new Border { Height = 1, Background = DividerBrush });
         }
 
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
@@ -355,79 +352,29 @@ internal sealed class SettingsPane : UserControl
         {
             if(snapshot.Devices.Any(d=>d.IsCurrentDevice && !d.IsApprovingDevice))
             {
-                var join=new Button{Content="Import device-group Welcome"};
+                var join=new Button{Content="Finish linking this device"};
                 join.Classes.Add("secondary");
                 join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
                 list.Children.Add(join);
             }
-            var repair=new Button{Content="Repair established device group"};
+            var repair=new Button{Content="Reconnect devices"};
             repair.Classes.Add("secondary");
             repair.Click+=(_,_)=>RepairOwnerGroupRequested?.Invoke();
-            list.Children.Add(repair);
+            list.Children.Add(new Expander { Header = "Troubleshooting", Content = repair });
         }
-        else list.Children.Add(DisabledNotice("Linking and removing devices require qualified MLS membership and independent freshness checks."));
-        body.Children.Add(Card("Registered installations", list));
+
+        body.Children.Add(list);
     }
 
     private void BuildCloudSync()
     {
-        body.Children.Add(Card(
-            "Cloud sync is off",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Status", "Off (not qualified)"),
-                    KeyValueRow("Saved online", "0 B"),
-                    new TextBlock
-                    {
-                        Text = "Cloud sync is optional and off by default. It is never a manual backup system.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    DisabledNotice("Cloud history sync remains hidden/disabled until key grants, deletion floors, and storage controls pass qualification.")
-                }
-            }));
-
-        body.Children.Add(Card(
-            "What stays where",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    DisclosureItem("This device", "Conversations, drafts, and downloaded media stay in your local encrypted vault."),
-                    DisclosureItem("Saved online", "When enabled on an approving device, eligible history is encrypted with keys the service never sees."),
-                    DisclosureItem("Delivery", "Temporary encrypted envelopes stay queued only until devices acknowledge delivery or expire."),
-                    DisclosureItem("Other people", "Recipients and their devices keep their own copies. Turning off sync or deleting cloud data cannot remove them.")
-                }
-            }));
+        body.Children.Add(KeyValueRow("Cloud sync", "Off"));
+        body.Children.Add(Note("Your conversations remain on this device."));
     }
 
     private void BuildNotifications()
     {
-        body.Children.Add(Card(
-            "Private alerts",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Desktop notifications", "Off"),
-                    KeyValueRow("Lock-screen content", "Hidden"),
-                    new TextBlock
-                    {
-                        Text = "When notifications are enabled in a future qualified build, locked alerts only say \"Open YINWYR to check for messages.\" without sender names or message previews.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+        body.Children.Add(KeyValueRow("Notifications", "Off"));
     }
 
     private void BuildAppearance()
@@ -435,9 +382,9 @@ internal sealed class SettingsPane : UserControl
         var enterToggle = new ToggleSwitch
         {
             IsChecked = enterSends,
-            OnContent = "Enter sends",
-            OffContent = "Ctrl+Enter sends"
+            OnContent = "", OffContent = ""
         };
+        AutomationProperties.SetName(enterToggle, "Enter to send");
         enterToggle.IsCheckedChanged += (_, _) =>
         {
             enterSends = enterToggle.IsChecked == true;
@@ -447,9 +394,9 @@ internal sealed class SettingsPane : UserControl
         var motionToggle = new ToggleSwitch
         {
             IsChecked = reduceMotion,
-            OnContent = "Reduced",
-            OffContent = "Default"
+            OnContent = "", OffContent = ""
         };
+        AutomationProperties.SetName(motionToggle, "Reduce motion");
         motionToggle.IsCheckedChanged += (_, _) =>
         {
             reduceMotion = motionToggle.IsChecked == true;
@@ -474,200 +421,64 @@ internal sealed class SettingsPane : UserControl
             scaleButtons.Children.Add(btn);
         }
 
-        body.Children.Add(Card(
-            "Theme and readability",
-            new StackPanel
-            {
-                Spacing = 14,
-                Children =
-                {
-                    KeyValueRow("Palette", "Monochrome dark (Obsidian)"),
-                    new StackPanel
-                    {
-                        Spacing = 6,
-                        Children =
-                        {
-                            new TextBlock { Text = "Message text size", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            scaleButtons
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new TextBlock { Text = "Send key on desktop", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            enterToggle
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new TextBlock { Text = "Reduce motion", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            motionToggle
-                        }
-                    }
-                }
-            }));
+        body.Children.Add(SettingLabel("Message text size"));
+        body.Children.Add(scaleButtons);
+        if (!OperatingSystem.IsAndroid())
+            body.Children.Add(SettingRow("Enter to send", enterToggle));
+        body.Children.Add(SettingRow("Reduce motion", motionToggle));
 
-        body.Children.Add(Card(
-            "Keyboard shortcuts",
-            new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    KeyValueRow("Messages / Friends / Settings", "Ctrl+1, Ctrl+2, Ctrl+3"),
-                    KeyValueRow("Search chats and friends", "Ctrl+K"),
-                    KeyValueRow("Search inside conversation", "Ctrl+F"),
-                    KeyValueRow("Lock now", "Ctrl+Shift+L"),
-                    KeyValueRow("Back / close transient panel", "Esc or Alt+Left")
-                }
-            }));
+
     }
 
     private void BuildStorage()
     {
-        body.Children.Add(Card(
-            "This device",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Encrypted local vault", "Not initialized"),
-                    KeyValueRow("Downloaded media cache", "0 B (0 files)"),
-                    new TextBlock
-                    {
-                        Text = "Clearing downloads removes cached media files only. Your messages, drafts, and encryption keys are never deleted by storage cleanup.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+        body.Children.Add(KeyValueRow("Local storage", localWorkspace ? "Encrypted" : "Not initialized"));
     }
 
     private void BuildAbout()
     {
-        body.Children.Add(Card(
-            "YINWYR",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Stage", "Desktop UI implementation (pre-qualification)"),
-                    KeyValueRow("Update checking", "Off by default (manual verification only)"),
-                    new TextBlock
-                    {
-                        Text = "Authentication, local encrypted storage, and MLS messaging remain disabled until independent cryptographic and platform checks pass.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
-
-        body.Children.Add(Card(
-            "What YINWYR can see",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    DisclosureItem("Content keys", "Your devices hold message and history keys. The service cannot decrypt message text or media."),
-                    DisclosureItem("Network metadata", "Relays observe connecting IP addresses, timing, packet sizes, and group routing identifiers."),
-                    DisclosureItem("Recipients", "People you message receive readable plaintext and may keep copies or demonstrate authorship.")
-                }
-            }));
+        body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
+        body.Children.Insert(0, new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left }); body.Children.Add(Note("Development build"));
+        body.Children.Add(SettingLabel("Privacy"));
+        body.Children.Add(Note("Your devices hold message keys. Relays can observe network metadata such as IP addresses and timing. Recipients may retain copies."));
+        if (!OperatingSystem.IsAndroid())
+        {
+            body.Children.Add(SettingLabel("Keyboard shortcuts"));
+            body.Children.Add(KeyValueRow("Messages / Friends / Settings", "Ctrl+1 / 2 / 3"));
+            body.Children.Add(KeyValueRow("Search chats and friends", "Ctrl+K"));
+            body.Children.Add(KeyValueRow("Search conversation", "Ctrl+F"));
+            body.Children.Add(KeyValueRow("Lock now", "Ctrl+Shift+L"));
+            body.Children.Add(KeyValueRow("Back / close panel", "Esc / Alt+Left"));
+        }
+        body.Children.Add(new Expander { Header = "Open-source licenses", Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org") });
     }
 
-    private static Border Card(string title, Control content) => new()
+    private static TextBlock SettingLabel(string title) => new()
     {
-        Background = RaisedBrush,
-        BorderBrush = StrokeBrush,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(18, 16),
-        Child = new StackPanel
-        {
-            Spacing = 12,
-            Children =
-            {
-                new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-                content
-            }
-        }
+        Text = title, FontSize = 14, Foreground = PrimaryBrush,
+        VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
     };
+
+    private static Grid SettingRow(string title, Control control)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinHeight = 44 };
+        row.Children.Add(SettingLabel(title));
+        control.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(control, 1);
+        row.Children.Add(control);
+        return row;
+    }
 
     private static Grid KeyValueRow(string key, string value)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
-        var k = new TextBlock { Text = key, FontSize = 13.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap };
-        var v = new TextBlock { Text = value, FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Right };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12, MinHeight = 40 };
+        var k = new TextBlock { Text = key, FontSize = 14, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        var v = new TextBlock { Text = value, FontSize = 13.5, Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         grid.Children.Add(k);
         Grid.SetColumn(v, 1);
         grid.Children.Add(v);
         return grid;
     }
 
-    private static StackPanel DisclosureItem(string title, string detail) => new()
-    {
-        Spacing = 2,
-        Children =
-        {
-            new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-            new TextBlock { Text = detail, FontSize = 12.5, LineHeight = 18, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap }
-        }
-    };
-
-    private static Border DisabledNotice(string text) => new()
-    {
-        Background = PanelBrush,
-        BorderBrush = DividerBrush,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(12, 9),
-        Child = new TextBlock
-        {
-            Text = text,
-            FontSize = 12.5,
-            LineHeight = 18,
-            Foreground = MutedBrush,
-            TextWrapping = TextWrapping.Wrap
-        }
-    };
-
-    private static Border CreatePill(string text, int column)
-    {
-        var pill = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#1F1F1F")),
-            BorderBrush = StrokeBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(9, 3),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeight.Medium, Foreground = SecondaryBrush }
-        };
-        Grid.SetColumn(pill, column);
-        return pill;
-    }
-
-    private static TextBlock CreateSubtext(string text, int row, int column)
-    {
-        var tb = new TextBlock { Text = text, FontSize = 12, Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap };
-        Grid.SetRow(tb, row);
-        Grid.SetColumn(tb, column);
-        Grid.SetColumnSpan(tb, 2);
-        return tb;
-    }
-
     private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }
-

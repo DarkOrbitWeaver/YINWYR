@@ -8,5 +8,7 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <ProjectReference Include="../Yinwyr.Core/Yinwyr.Core.csproj" />
     <AvaloniaResource Include="Assets/**" />
+    <InternalsVisibleTo Include="Yinwyr.Product.Tests" />
+    <InternalsVisibleTo Include="Yinwyr.Product.Android" />
   </ItemGroup>
 </Project>

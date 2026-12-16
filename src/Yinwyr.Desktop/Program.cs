@@ -33,7 +33,7 @@ internal static class Program
                         ? new WindowsPasskeys(handle.Handle) : null,
                     _ => null, captureProtected && lockNotifications);
                 window.SetView(host);
-                login.PlayReveal(!RecordFirstLaunch() || !WindowsWindowSecurity.AnimationsEnabled());
+                host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
             window.Closing += async (_, e) =>
             {
@@ -51,18 +51,4 @@ internal static class Program
             .StartWithClassicDesktopLifetime(args);
     }
 
-    private static bool RecordFirstLaunch()
-    {
-        try
-        {
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR");
-            Directory.CreateDirectory(root);
-            using var marker = File.Open(Path.Combine(root, "welcome.shown"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
 }

@@ -1,6 +1,9 @@
 ﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using System.Diagnostics;
 
 namespace Yinwyr.Views;
 
@@ -8,6 +11,8 @@ public sealed partial class LoginView : UserControl
 {
     private bool? compact;
     private bool skipped;
+    private DispatcherTimer? revealTimer;
+    private readonly Stopwatch revealClock = new();
 
     public event Action? CreateRequested;
     public event Action? UnlockRequested;
@@ -17,6 +22,7 @@ public sealed partial class LoginView : UserControl
     public void SetAvailability(bool hasVault, bool canUnlock, bool canCreate, string message, bool canLink = false, bool canRecover = false)
     {
         AccessNotice.Text = message;
+        AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
         UnlockButton.IsVisible = hasVault;
         UnlockButton.IsEnabled = hasVault && canUnlock;
         CreateButton.IsVisible = !hasVault;
@@ -35,23 +41,42 @@ public sealed partial class LoginView : UserControl
         LinkButton.Click += (_, _) => LinkRequested?.Invoke();
         RecoveryButton.Click += (_, _) => RecoveryRequested?.Invoke();
         SizeChanged += (_, e) => ArrangeLayout(e.NewSize);
-        PointerPressed += (_, _) => Skip();
-        KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
-            {
-                Skip();
-            }
-        };
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
+        AddHandler(InputElement.KeyDownEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
+        DetachedFromVisualTree += (_, _) => { if (revealTimer is not null) Skip(); };
     }
 
     private void Skip()
     {
         skipped = true;
-        Mark.SkipReveal();
+        revealTimer?.Stop();
+        revealTimer = null;
+        revealClock.Stop();
+        Mark.SetRevealProgress(600);
+        Wordmark.Opacity = 1;
     }
 
-    public void PlayReveal(bool reduceMotion = false) => Mark.PlayReveal(skipped || reduceMotion);
+    public void PlayReveal(bool reduceMotion = false)
+    {
+        if (skipped || reduceMotion || revealTimer is not null)
+        {
+            Skip();
+            return;
+        }
+
+        Mark.SetRevealProgress(0);
+        Wordmark.Opacity = 0;
+        revealClock.Restart();
+        revealTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        revealTimer.Tick += (_, _) =>
+        {
+            double elapsed = revealClock.Elapsed.TotalMilliseconds;
+            if (elapsed >= 600) { Skip(); return; }
+            Mark.SetRevealProgress(elapsed);
+            Wordmark.Opacity = Math.Clamp((elapsed - 360) / 240, 0, 1);
+        };
+        revealTimer.Start();
+    }
 
     private void ArrangeLayout(Size size)
     {
@@ -69,7 +94,7 @@ public sealed partial class LoginView : UserControl
         Layout.RowDefinitions = new RowDefinitions(narrow ? "Auto,Auto" : "Auto");
         Grid.SetColumn(Form, narrow ? 0 : 1);
         Grid.SetRow(Form, narrow ? 1 : 0);
-        Mark.IsVisible = !narrow;
+        Mark.Width = Mark.Height = narrow ? 46 : 76;
         WideHero.IsVisible = !narrow;
         WideFade.IsVisible = !narrow;
         CompactHero.IsVisible = narrow;

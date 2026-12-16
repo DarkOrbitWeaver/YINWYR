@@ -6,7 +6,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Yinwyr.Controls;
-using Yinwyr.Core;
 
 namespace Yinwyr.Views;
 
@@ -17,7 +16,7 @@ public sealed class LockView : UserControl
 
     public event Action? UnlockRequested;
 
-    public LockView(bool allowStudyUnlock = false)
+    public LockView(bool canUnlock, string? message = null)
     {
         Background = new SolidColorBrush(Color.Parse("#080808"));
 
@@ -34,36 +33,17 @@ public sealed class LockView : UserControl
         RenderOptions.SetBitmapInterpolationMode(wordmark, BitmapInterpolationMode.HighQuality);
         AutomationProperties.SetName(wordmark, "YINWYR");
 
-        var lockBadge = new Border
+        var lockBadge = new TextBlock
         {
-            Background = new SolidColorBrush(Color.Parse("#141414")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2A2A2A")),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(12, 5),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
-                {
-                    Icons.Stroke(Icons.Lock, 13, new SolidColorBrush(Color.Parse("#AAAAAA"))),
-                    new TextBlock
-                    {
-                        Text = "Locked",
-                        FontSize = 12.5,
-                        FontWeight = FontWeight.Medium,
-                        Foreground = new SolidColorBrush(Color.Parse("#CCCCCC")),
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                }
-            }
+            Text = "Locked", FontSize = 20, FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.Parse("#F5F5F5")),
+            HorizontalAlignment = HorizontalAlignment.Center
         };
 
         var subtitle = new TextBlock
         {
-            Text = "Conversations and contacts are hidden while this device is locked.",
+            Text = message ?? "",
+            IsVisible = !string.IsNullOrWhiteSpace(message),
             FontSize = 14,
             LineHeight = 20,
             Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),
@@ -71,7 +51,6 @@ public sealed class LockView : UserControl
             TextAlignment = TextAlignment.Center
         };
 
-        var canUnlock = AccountAvailability.CanSignIn || allowStudyUnlock;
         unlockButton = new Button
         {
             Content = "Unlock",
@@ -82,20 +61,18 @@ public sealed class LockView : UserControl
         unlockButton.Click += (_, _) => UnlockRequested?.Invoke();
         if (!canUnlock)
         {
-            ToolTip.SetTip(unlockButton, "Vault unlock is disabled until independent key protection and storage qualify.");
+            ToolTip.SetTip(unlockButton, "Unlock is unavailable.");
         }
 
         helpPanel = new Border
         {
             IsVisible = false,
-            Background = new SolidColorBrush(Color.Parse("#111111")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#282828")),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 12),
+            Padding = new Thickness(4, 0),
             Child = new TextBlock
             {
-                Text = "Unlock requires the independent record kept outside this device. Android also requires hardware authorization. Losing either required factor can make local history inaccessible. Account recovery restores identity, not this vault.",
+                Text = OperatingSystem.IsAndroid()
+                    ? "Use your saved unlock key and device authentication. Account recovery does not restore lost local chats."
+                    : "Use your saved unlock key. Account recovery does not restore lost local chats.",
                 FontSize = 12.5,
                 LineHeight = 18,
                 Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),
@@ -129,7 +106,7 @@ public sealed class LockView : UserControl
             }
         };
 
-        Content = card;
+        Content = new ScrollViewer { Content = card, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
     }
 
     public void FocusPrimary() => unlockButton.Focus();
