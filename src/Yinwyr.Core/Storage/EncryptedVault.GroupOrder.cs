@@ -292,6 +292,7 @@ public sealed partial class EncryptedVault
                 using var log=conn.CreateCommand();log.Transaction=tx;
                 log.CommandText="""
                     INSERT INTO group_order_checkpoints VALUES($gid,$epoch,$parent,$digest,$request);
+                    DELETE FROM group_order_checkpoints WHERE group_id_hex=$gid AND parent_epoch<$epoch;
                     UPDATE ordered_group_welcomes SET is_committed=1 WHERE group_id_hex=$gid AND is_committed=0 AND request_id=$request AND transition_digest=$digest;
                     DELETE FROM ordered_group_welcomes WHERE group_id_hex=$gid AND is_committed=0;
                     DELETE FROM pending_group_advances WHERE group_id_hex=$gid AND parent_epoch=$epoch;

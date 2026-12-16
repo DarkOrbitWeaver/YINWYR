@@ -618,6 +618,22 @@ public sealed partial class EncryptedVault : IDisposable
             {
                 BackfillMlsSavedKeyCounts(conn, tx);
             }
+            using (var prune = conn.CreateCommand())
+            {
+                prune.Transaction = tx;
+                // Only the immediately previous epoch can still have a receiver.
+                prune.CommandText = """
+                    DELETE FROM group_order_checkpoints AS checkpoint
+                    WHERE NOT EXISTS (SELECT 1 FROM mls_groups g WHERE g.group_id_hex = checkpoint.group_id_hex)
+                       OR EXISTS (
+                           SELECT 1 FROM group_order_checkpoints newer
+                           WHERE newer.group_id_hex = checkpoint.group_id_hex
+                             AND newer.parent_epoch > checkpoint.parent_epoch
+                       );
+                    """;
+                prune.ExecuteNonQuery();
+            }
+            PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
             tx.Commit();
         }

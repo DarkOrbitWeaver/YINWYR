@@ -1229,7 +1229,25 @@ public sealed partial class EncryptedVault
         insDup.Parameters.AddWithValue("$digest", digest);
         insDup.Parameters.AddWithValue("$st", status);
         insDup.Parameters.AddWithValue("$seq", sequence);
-        return insDup.ExecuteNonQuery() == 1;
+        if (insDup.ExecuteNonQuery() != 1) return false;
+        PruneDeliveryDedupInTx(conn, tx);
+        return true;
+    }
+
+    // Delivery IDs are relay metadata. MLS ratchets and authenticated event IDs
+    // still reject replays after transport dedup entries age out of this cache.
+    internal const int MaxDeliveryDedupEntries = 16_384;
+
+    private static void PruneDeliveryDedupInTx(SqliteConnection conn, SqliteTransaction tx)
+    {
+        using var prune = conn.CreateCommand();
+        prune.Transaction = tx;
+        prune.CommandText = """
+            DELETE FROM delivery_dedup
+            WHERE rowid <= (SELECT MAX(rowid) - $capacity FROM delivery_dedup);
+            """;
+        prune.Parameters.AddWithValue("$capacity", MaxDeliveryDedupEntries);
+        prune.ExecuteNonQuery();
     }
 
     private static void RecomputeEventDeliveryStateInternal(SqliteConnection conn, SqliteTransaction tx, string eventId)

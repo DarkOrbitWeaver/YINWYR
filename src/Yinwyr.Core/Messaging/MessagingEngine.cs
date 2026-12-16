@@ -888,26 +888,24 @@ public sealed class MessagingEngine
                         }
                         catch (InvalidDataException)
                         {
+                            appEvent = null;
+                        }
+
+                        if (appEvent is null ||
+                            !appEvent.AuthorAccountId.AsSpan().SequenceEqual(senderChain.AccountId) ||
+                            !appEvent.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity) ||
+                            !appEvent.ConversationGroupId.AsSpan().SequenceEqual(envGroupId))
+                        {
+                            string reason = appEvent is null ? "malformed_event" : "mismatched_event_identity";
                             if (vault.CommitUnsupportedEvent(
                                     env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    leaf.Credential.Identity, null, null, "malformed_event",
+                                    leaf.Credential.Identity, null, null, reason,
                                     session, meta, nowUnixSeconds, authority, token))
                             {
                                 unsupported++;
                                 quarantined++;
                             }
                             AddAckIfMissing(ackIds, env.DeliveryId);
-                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                            continue;
-                        }
-
-                        if (!appEvent.AuthorAccountId.AsSpan().SequenceEqual(senderChain.AccountId) ||
-                            !appEvent.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity) ||
-                            !appEvent.ConversationGroupId.AsSpan().SequenceEqual(envGroupId))
-                        {
-                            vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
-                            AddAckIfMissing(ackIds, env.DeliveryId);
-                            quarantined++;
                             if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
                             continue;
                         }

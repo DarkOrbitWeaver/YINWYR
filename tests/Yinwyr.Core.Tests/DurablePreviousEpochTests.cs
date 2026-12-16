@@ -745,6 +745,25 @@ public sealed class DurablePreviousEpochTests
             Assert.Single(bv.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages);
             Assert.Single(bv.GetPendingOutboxAttempts());
             Assert.Equal(0, relay.Count(bob.Account.OwnDeviceId));
+
+            ExecSql(bv, $"""
+                WITH RECURSIVE ids(n) AS (
+                    SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < {EncryptedVault.MaxDeliveryDedupEntries}
+                )
+                INSERT INTO delivery_dedup(delivery_id_hex, group_id_hex, received_at)
+                SELECT 'fixture-' || n, '', 0 FROM ids;
+                """);
+            bv.RecordQuarantinedEnvelope(RandomNumberGenerator.GetBytes(16), null, new byte[48], 1, "fixture", t);
+            Assert.Equal(EncryptedVault.MaxDeliveryDedupEntries, CountRows(bv, "SELECT COUNT(*) FROM delivery_dedup;"));
+            Assert.Null(ReadDedupStatus(bv, idGenuine0));
+
+            // Evicting a relay ID cannot resurrect a consumed MLS generation.
+            relay.Inject(bob.Account.OwnDeviceId, idGenuine0, genuine0);
+            Assert.Equal(0, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
+                Proof(bob.Chain, t), Proof(alice.Chain, t), 0, t));
+            Assert.Equal("replayed_mls", ReadDedupStatus(bv, idGenuine0));
+            Assert.Equal(prevAfterAccept, ReadBlob(bv, "mls_previous_epochs", gid));
+            Assert.Single(bv.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages);
         }
     }
 
@@ -776,7 +795,7 @@ public sealed class DurablePreviousEpochTests
 
         // Alice seals edit, reaction, withdraw, stale edit, suppressed re-send, duplicate event_id,
         // known unsupported kind (HistoryKeyGrant), unknown kind (99), and 64-bit overflow kind in epoch 1.
-        byte[] editCt, reactCt, withdrawCt, staleEditCt, suppressedCt, dupEventCt, knownUnsupCt, unknownKindCt, overflowKindCt;
+        byte[] editCt, reactCt, withdrawCt, staleEditCt, suppressedCt, dupEventCt, knownUnsupCt, unknownKindCt, overflowKindCt, wrongAuthorCt;
         using (var aSess = av.LoadMlsGroupSession(gid)!)
         {
             editCt = aSess.SealBucketedApplicationMessage(new AuthenticatedAppEvent("e-edit", gid, alice.Account.AccountId,
@@ -797,6 +816,8 @@ public sealed class DurablePreviousEpochTests
                 alice.Account.OwnDeviceId, 17, 99, "future", BaseTime + 9));
             overflowKindCt = aSess.SealBucketedApplicationMessage(EncodeRawAppEvent("e-ovf", gid, alice.Account.AccountId,
                 alice.Account.OwnDeviceId, 18, (long)int.MaxValue + 5, "", BaseTime + 9));
+            wrongAuthorCt = aSess.SealBucketedApplicationMessage(EncodeRawAppEvent("e-mismatched", gid, bob.Account.AccountId,
+                bob.Account.OwnDeviceId, 19, (int)ApplicationEventKind.TextMessage, "invalid author", BaseTime + 9));
             av.SaveMlsGroupSession(aSess, BaseTime + 9);
         }
 
@@ -836,13 +857,14 @@ public sealed class DurablePreviousEpochTests
         relay.Inject(bob.Account.OwnDeviceId, idKnown, knownUnsupCt);
         relay.Inject(bob.Account.OwnDeviceId, idUnknown, unknownKindCt);
         relay.Inject(bob.Account.OwnDeviceId, idOvf, overflowKindCt);
+        relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), wrongAuthorCt);
 
         var drain = await be.ReceiveInboxAsync(bob.Chain,
             [new PeerMessagingContext(chatId, gid, alice.Chain, Proof(alice.Chain, t))],
             Proof(bob.Chain, t), t);
         Assert.Equal(1, drain.ProcessedCount); // withdraw
-        Assert.Equal(3, drain.UnsupportedCount);
-        Assert.Equal(3, drain.QuarantinedCount); // 2 unsupported + 1 malformed overflow
+        Assert.Equal(4, drain.UnsupportedCount);
+        Assert.Equal(4, drain.QuarantinedCount);
         Assert.Equal(bobActiveBefore, ReadBlob(bv, "mls_groups", gid));
         Assert.Empty(bv.GetPendingOutboxAttempts());
 
@@ -856,8 +878,9 @@ public sealed class DurablePreviousEpochTests
         Assert.Equal("unsupported_event", ReadDedupStatus(bv, idOvf));
 
         var unsup = bv.GetUnsupportedEvents(gid);
-        Assert.Equal(3, unsup.Count);
+        Assert.Equal(4, unsup.Count);
         Assert.Contains(unsup, u => u.EventId is null && u.EventKind is null && u.Reason == "malformed_event");
+        Assert.Contains(unsup, u => u.EventId is null && u.EventKind is null && u.Reason == "mismatched_event_identity");
         Assert.Contains(unsup, u => u.EventId == "e-grant" && u.EventKind == (int)ApplicationEventKind.HistoryKeyGrant && u.Epoch == 1);
         Assert.Contains(unsup, u => u.EventId == "e-99" && u.EventKind == 99 && u.Epoch == 1);
 
@@ -867,19 +890,21 @@ public sealed class DurablePreviousEpochTests
         byte[] r3 = RandomNumberGenerator.GetBytes(16);
         byte[] r4 = RandomNumberGenerator.GetBytes(16);
         byte[] r5 = RandomNumberGenerator.GetBytes(16);
+        byte[] r6 = RandomNumberGenerator.GetBytes(16);
         relay.Inject(bob.Account.OwnDeviceId, r1, knownUnsupCt);
         relay.Inject(bob.Account.OwnDeviceId, r2, unknownKindCt);
         relay.Inject(bob.Account.OwnDeviceId, r3, staleEditCt);
         relay.Inject(bob.Account.OwnDeviceId, r4, suppressedCt);
         relay.Inject(bob.Account.OwnDeviceId, r5, overflowKindCt);
+        relay.Inject(bob.Account.OwnDeviceId, r6, wrongAuthorCt);
         var replayDrain = await be.ReceiveInboxAsync(bob.Chain,
             [new PeerMessagingContext(chatId, gid, alice.Chain, Proof(alice.Chain, t))],
             Proof(bob.Chain, t), t);
         Assert.Equal(0, replayDrain.UnsupportedCount);
-        Assert.Equal(5, replayDrain.QuarantinedCount);
-        foreach (var id in new[] { r1, r2, r3, r4, r5 })
+        Assert.Equal(6, replayDrain.QuarantinedCount);
+        foreach (var id in new[] { r1, r2, r3, r4, r5, r6 })
             Assert.Equal("replayed_mls", ReadDedupStatus(bv, id));
-        Assert.Equal(3, bv.GetUnsupportedEvents(gid).Count);
+        Assert.Equal(4, bv.GetUnsupportedEvents(gid).Count);
 
         // Verify unsupported_events is strictly bounded per group.
         using (var aSess2 = av.LoadMlsGroupSession(gid)!)
@@ -1215,6 +1240,8 @@ public sealed class DurablePreviousEpochTests
             long t3 = t2 + 30;
             AdvanceBothOrdered(av, alice, bv, bob, gid, t3);
             Assert.Equal(1, CountRows(bv, "SELECT COUNT(*) FROM mls_previous_epochs;"));
+            Assert.Equal(1, CountRows(bv, "SELECT COUNT(*) FROM group_order_checkpoints;"));
+            Assert.Equal(3, CountRows(bv, "SELECT parent_epoch FROM group_order_checkpoints;"));
             Assert.Contains(bv.GetReceiveGaps(gid), g => g.Kind == ReceiveGapKind.UnrecoverableSkippedKeys && g.Epoch == 2 && g.MissingCount == 1);
 
             byte[] e2OldId = RandomNumberGenerator.GetBytes(16);
@@ -1239,6 +1266,16 @@ public sealed class DurablePreviousEpochTests
             long rolledAdvance = t3 - 10;
             AdvanceBothOrdered(av, alice, bv, bob, gid, rolledAdvance);
             Assert.False(bv.HasPreviousReceiveState(gid));
+            ExecSql(bv, """
+                INSERT INTO group_order_checkpoints
+                SELECT group_id_hex, parent_epoch - 1, parent_digest, transition_digest, request_id
+                FROM group_order_checkpoints;
+                """);
+        }
+        using (var bv = EncryptedVault.OpenExisting(bPath, bKey))
+        {
+            Assert.Equal(1, CountRows(bv, "SELECT COUNT(*) FROM group_order_checkpoints;"));
+            Assert.Equal(4, CountRows(bv, "SELECT parent_epoch FROM group_order_checkpoints;"));
         }
     }
 
