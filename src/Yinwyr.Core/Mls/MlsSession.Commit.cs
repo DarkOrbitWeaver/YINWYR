@@ -41,6 +41,7 @@ public sealed partial class MlsGroupSession
 
         ApplyProposalsToTree(
             proposalList, nextTree, ref nextExtensions, addedLeaves, pskIds, ref pathRequired, nowUnixSeconds, rosterValidator);
+        PruneStaleNodeKeys(nextTree, nextNodeKeys, OwnLeafIndex);
 
         if (nextTree.GetLeaf(checked((int)OwnLeafIndex)) is null)
             throw new InvalidOperationException("Committer cannot remove own leaf.");
@@ -316,6 +317,7 @@ public sealed partial class MlsGroupSession
 
         ApplyProposalsToTree(
             proposalList, nextTree, ref nextExtensions, addedLeaves, pskIds, ref pathRequired, nowUnixSeconds, rosterValidator);
+        PruneStaleNodeKeys(nextTree, nextNodeKeys, OwnLeafIndex);
 
         if (nextTree.GetLeaf(checked((int)OwnLeafIndex)) is null)
             throw new InvalidOperationException("Local device was removed in this Commit.");
@@ -577,6 +579,26 @@ public sealed partial class MlsGroupSession
         return copy;
     }
 
+    private static void PruneStaleNodeKeys(RatchetTree tree, Dictionary<int, byte[]> nodeKeys, uint ownLeafIndex)
+    {
+        int maxNodes = TreeMath.NodeCount(TreeMath.PowerOfTwoLeaves(tree.LeafCount));
+        int ownNode = TreeMath.LeafToNode(checked((int)ownLeafIndex));
+        List<int>? stale = null;
+        foreach (int node in nodeKeys.Keys)
+        {
+            bool invalid = node < 0 || node >= maxNodes ||
+                (TreeMath.IsLeaf(node) ? node != ownNode : tree.GetParent(node) is null);
+            if (invalid)
+                (stale ??= []).Add(node);
+        }
+        if (stale is null) return;
+        foreach (int node in stale)
+        {
+            if (nodeKeys.Remove(node, out byte[]? key))
+                CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
     private static byte[] EncodeLeaf(MlsLeafNode leaf)
     {
         using var w = new TlsWriter();
@@ -602,7 +624,9 @@ public sealed partial class MlsGroupSession
         w.WriteVector(exporterSecret);
         w.WriteVector(resumptionPsk);
         w.WriteVector(epochAuthenticator);
-        w.WriteVector(secretTree.SerializeState());
+        byte[] serializedTree = secretTree.SerializeState();
+        try { w.WriteVector(serializedTree); }
+        finally { CryptographicOperations.ZeroMemory(serializedTree); }
         w.WriteUint32((uint)nodePrivateKeys.Count);
         foreach (var (node, key) in nodePrivateKeys)
         {
@@ -621,57 +645,119 @@ public sealed partial class MlsGroupSession
         return w.ToArray();
     }
 
-    public static MlsGroupSession ImportSnapshot(ReadOnlySpan<byte> bytes)
+    public static MlsGroupSession ImportSnapshot(ReadOnlySpan<byte> bytes) =>
+        ImportSnapshot(bytes, out _);
+
+    internal static MlsGroupSession ImportSnapshot(ReadOnlySpan<byte> bytes, out bool prunedNodeKeys)
     {
+        prunedNodeKeys = false;
         var r = new TlsReader(bytes);
         ushort suiteId = r.ReadUint16();
         var policy = (MlsSecurityPolicy)r.ReadUint8();
+        if (!Enum.IsDefined(policy))
+            throw new InvalidDataException("Invalid persisted MLS security policy.");
         var suite = MlsCipherSuite.FromId(suiteId, allowControlSuites: policy == MlsSecurityPolicy.RfcVectorConformance);
         uint ownLeaf = r.ReadUint32();
 
         var ctxReader = new TlsReader(r.ReadVector(65_536));
         var ctx = MlsGroupContext.ReadFrom(ref ctxReader);
         ctxReader.EnsureConsumed();
+        if (ctx.Version != ProtocolVersion.Mls10 || ctx.CipherSuite != suite.Id || ctx.GroupId.Length == 0)
+            throw new InvalidDataException("Invalid persisted MLS group context.");
 
         var tree = RatchetTree.DecodeRatchetTree(r.ReadVector(4_194_304));
-        byte[] sigPriv = r.ReadVector(1024).ToArray();
-        byte[] initSec = r.ReadVector(128).ToArray();
-        byte[] interim = r.ReadVector(128).ToArray();
-        byte[] senderData = r.ReadVector(128).ToArray();
-        byte[] confKey = r.ReadVector(128).ToArray();
-        byte[] memKey = r.ReadVector(128).ToArray();
-        byte[] expSec = r.ReadVector(128).ToArray();
-        byte[] resPsk = r.ReadVector(128).ToArray();
-        byte[] auth = r.ReadVector(128).ToArray();
-        var st = SecretTree.DeserializeState(suite, r.ReadVector(1_048_576));
+        if (ownLeaf >= tree.LeafCount || tree.GetLeaf((int)ownLeaf) is null)
+            throw new InvalidDataException("Invalid persisted MLS local leaf.");
 
-        int nodeKeyCount = checked((int)r.ReadUint32());
-        var nodeKeys = new Dictionary<int, byte[]>(nodeKeyCount);
-        for (int i = 0; i < nodeKeyCount; i++)
+        byte[] sigPriv = [], initSec = [], interim = [], senderData = [], confKey = [];
+        byte[] memKey = [], expSec = [], resPsk = [], auth = [];
+        SecretTree? st = null;
+        Dictionary<int, byte[]>? nodeKeys = null;
+        bool succeeded = false;
+        try
         {
-            int node = checked((int)r.ReadUint32());
-            byte[] key = r.ReadVector(256).ToArray();
-            nodeKeys[node] = key;
-        }
+            sigPriv = r.ReadVector(1024).ToArray();
+            initSec = r.ReadVector(128).ToArray();
+            interim = r.ReadVector(128).ToArray();
+            senderData = r.ReadVector(128).ToArray();
+            confKey = r.ReadVector(128).ToArray();
+            memKey = r.ReadVector(128).ToArray();
+            expSec = r.ReadVector(128).ToArray();
+            resPsk = r.ReadVector(128).ToArray();
+            auth = r.ReadVector(128).ToArray();
+            st = SecretTree.DeserializeState(suite, r.ReadVector(1_048_576));
+            if (st.LeafCount != TreeMath.PowerOfTwoLeaves(tree.LeafCount))
+                throw new InvalidDataException("Persisted MLS secret tree does not match ratchet tree.");
 
-        var staged = new Dictionary<string, (uint, Proposal)>(StringComparer.Ordinal);
-        if (r.Remaining > 0)
-        {
-            int propCount = checked((int)r.ReadUint32());
-            for (int i = 0; i < propCount; i++)
+            // Older snapshots kept keys on the local path even after a removal blanked or trimmed it.
+            // The largest padded tree accepted by the snapshot's 4 MiB ratchet tree field has 2^22 leaves.
+            const int maxSnapshotLeaves = 1 << 22;
+            int ownNode = TreeMath.LeafToNode((int)ownLeaf);
+            int[] possibleParentNodes = TreeMath.DirectPath((int)ownLeaf, maxSnapshotLeaves);
+            uint rawNodeKeyCount = r.ReadUint32();
+            if (rawNodeKeyCount > (uint)(possibleParentNodes.Length + 1) || rawNodeKeyCount > (uint)(r.Remaining / 5))
+                throw new InvalidDataException("Invalid persisted MLS node key count.");
+            int nodeKeyCount = (int)rawNodeKeyCount;
+            nodeKeys = new Dictionary<int, byte[]>(nodeKeyCount);
+            for (int i = 0; i < nodeKeyCount; i++)
             {
-                string propRef = Convert.ToHexString(r.ReadVector(128));
-                uint senderLeaf = r.ReadUint32();
-                var pr = new TlsReader(r.ReadVector(65_536));
-                var prop = Proposal.ReadFrom(ref pr);
-                pr.EnsureConsumed();
-                staged[propRef] = (senderLeaf, prop);
+                uint rawNode = r.ReadUint32();
+                if (rawNode > int.MaxValue || (rawNode != (uint)ownNode && !possibleParentNodes.Contains((int)rawNode)))
+                    throw new InvalidDataException("Invalid persisted MLS node key index.");
+                byte[] key = r.ReadVector(256).ToArray();
+                if (!nodeKeys.TryAdd((int)rawNode, key))
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                    throw new InvalidDataException("Duplicate persisted MLS node key.");
+                }
+            }
+            PruneStaleNodeKeys(tree, nodeKeys, ownLeaf);
+            prunedNodeKeys = nodeKeys.Count != nodeKeyCount;
+
+            var staged = new Dictionary<string, (uint, Proposal)>(StringComparer.Ordinal);
+            if (r.Remaining > 0)
+            {
+                uint rawPropCount = r.ReadUint32();
+                if (rawPropCount > (uint)(r.Remaining / 6))
+                    throw new InvalidDataException("Invalid persisted MLS proposal count.");
+                for (uint i = 0; i < rawPropCount; i++)
+                {
+                    string propRef = Convert.ToHexString(r.ReadVector(128));
+                    uint senderLeaf = r.ReadUint32();
+                    var pr = new TlsReader(r.ReadVector(65_536));
+                    var prop = Proposal.ReadFrom(ref pr);
+                    pr.EnsureConsumed();
+                    staged[propRef] = (senderLeaf, prop);
+                }
+            }
+            r.EnsureConsumed();
+
+            var session = new MlsGroupSession(
+                suite, policy, ctx, tree, ownLeaf, sigPriv, nodeKeys, initSec, interim,
+                st, senderData, confKey, memKey, expSec, resPsk, auth, staged);
+            succeeded = true;
+            return session;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                CryptographicOperations.ZeroMemory(sigPriv);
+                CryptographicOperations.ZeroMemory(initSec);
+                CryptographicOperations.ZeroMemory(interim);
+                CryptographicOperations.ZeroMemory(senderData);
+                CryptographicOperations.ZeroMemory(confKey);
+                CryptographicOperations.ZeroMemory(memKey);
+                CryptographicOperations.ZeroMemory(expSec);
+                CryptographicOperations.ZeroMemory(resPsk);
+                CryptographicOperations.ZeroMemory(auth);
+                st?.Dispose();
+                if (nodeKeys is not null)
+                {
+                    foreach (byte[] key in nodeKeys.Values)
+                        CryptographicOperations.ZeroMemory(key);
+                }
             }
         }
-        r.EnsureConsumed();
-
-        return new MlsGroupSession(
-            suite, policy, ctx, tree, ownLeaf, sigPriv, nodeKeys, initSec, interim,
-            st, senderData, confKey, memKey, expSec, resPsk, auth, staged);
     }
 }

@@ -94,3 +94,42 @@ public sealed record StoredSyncStageChunk(
     byte[] Ciphertext,
     byte[] Digest,
     bool Uploaded);
+
+public enum ReceiveGapKind
+{
+    MissingGenerations = 1,
+    UnrecoverableSkippedKeys = 2,
+    ForwardSkipExceeded = 3,
+    SkippedKeyBudgetExhausted = 4,
+    GenerationExhausted = 5,
+    ExpiredPreviousEpoch = 6,
+    UnavailableEpoch = 7,
+    CorruptPreviousEpoch = 8,
+    HandshakeGap = 9
+}
+
+public sealed record StoredReceiveGap(
+    long GapId,
+    byte[] GroupId,
+    ulong Epoch,
+    uint? SenderLeaf,
+    ReceiveGapKind Kind,
+    uint? FromGeneration,
+    uint? ToGeneration,
+    long MissingCount,
+    bool RequiresRejoin,
+    bool IsAuthenticated,
+    bool IsResolved,
+    long FirstSeenAtUnixSeconds,
+    long LastSeenAtUnixSeconds);
+
+public sealed record StoredUnsupportedEvent(
+    byte[] DeliveryId,
+    byte[] GroupId,
+    string ChatId,
+    ulong Epoch,
+    byte[] SenderDeviceId,
+    string? EventId,
+    int? EventKind,
+    string Reason,
+    long ReceivedAtUnixSeconds);

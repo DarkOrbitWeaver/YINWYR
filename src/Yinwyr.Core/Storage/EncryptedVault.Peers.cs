@@ -3,18 +3,18 @@ using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Storage;
 
-internal sealed record PeerCheckpoint(ulong RecoveryGeneration,ulong Sequence,ulong DeletionFloor,long WitnessTimestamp);
+internal sealed record PeerCheckpoint(ulong RecoveryGeneration,ulong Sequence,ulong DeletionFloor,long WitnessTimestamp,byte[] HeadDigest);
 
 public sealed partial class EncryptedVault
 {
     internal PeerCheckpoint? ReadPeerCheckpoint(byte[] accountId)=>RunRead(conn=>
     {
         using var cmd=conn.CreateCommand();
-        cmd.CommandText="SELECT recovery_generation,sequence,deletion_floor,witness_timestamp FROM peer_authority WHERE account_id=$id;";
+        cmd.CommandText="SELECT recovery_generation,sequence,deletion_floor,witness_timestamp,head_digest FROM peer_authority WHERE account_id=$id;";
         cmd.Parameters.AddWithValue("$id",accountId);
         using var r=cmd.ExecuteReader();
         return r.Read()?new PeerCheckpoint(checked((ulong)r.GetInt64(0)),checked((ulong)r.GetInt64(1)),
-            checked((ulong)r.GetInt64(2)),r.GetInt64(3)):null;
+            checked((ulong)r.GetInt64(2)),r.GetInt64(3),(byte[])r[4]):null;
     });
 
     internal bool SaveWitnessedPeerDirectory(byte[] expectedFingerprint,IReadOnlyList<byte[]> log,
@@ -25,15 +25,23 @@ public sealed partial class EncryptedVault
             throw new InvalidDataException("Invalid peer directory.");
         var chain=ControlChainState.ReplayLog(log);
         byte[] root=RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
-        if(!CryptographicOperations.FixedTimeEquals(root,expectedFingerprint) || !proof.IsCurrentFor(chain,now))
+        if(!CryptographicOperations.FixedTimeEquals(root,expectedFingerprint) || !proof.ConfirmsControlHead(chain,now))
             throw new CryptographicException("Peer identity or fresh witness proof does not match.");
         return RunWriteTransaction((conn,tx)=>
         {
-            using var own=conn.CreateCommand();
-            own.Transaction=tx;
-            own.CommandText="SELECT account_id FROM account_meta WHERE id=1;";
-            if(own.ExecuteScalar() is not byte[] ownId || ownId.AsSpan().SequenceEqual(chain.AccountId))
-                throw new InvalidOperationException("Cannot pin this account as a contact.");
+            byte[] ownId;
+            ulong ownGen;
+            using(var own=conn.CreateCommand())
+            {
+                own.Transaction=tx;
+                own.CommandText="SELECT account_id,hw_recovery_gen FROM account_meta WHERE id=1;";
+                using var ownRow=own.ExecuteReader();
+                if(!ownRow.Read())throw new InvalidOperationException("Cannot pin this account as a contact.");
+                ownId=(byte[])ownRow[0];
+                ownGen=checked((ulong)ownRow.GetInt64(1));
+                if(ownId.AsSpan().SequenceEqual(chain.AccountId))
+                    throw new InvalidOperationException("Cannot pin this account as a contact.");
+            }
             using var contact=conn.CreateCommand();
             contact.Transaction=tx;
             contact.CommandText="SELECT recovery_pub,trust_state FROM contacts WHERE account_id=$id;";
@@ -42,8 +50,9 @@ public sealed partial class EncryptedVault
             bool existing=row.Read();
             var trust=existing?(FriendTrustState)row.GetInt64(1):FriendTrustState.Verified;
             if(existing && (!((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey) ||
-                (trust!=FriendTrustState.Verified && !(allowNewPin && trust==FriendTrustState.IdentityChanged))))
+                (trust!=FriendTrustState.Verified && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged))))
                 throw new CryptographicException("Contact requires explicit identity resolution.");
+            if(!existing && chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
             if(!existing && !allowNewPin) throw new InvalidOperationException("Contact has not been independently verified.");
             row.Close();
             if(!existing)
@@ -69,11 +78,13 @@ public sealed partial class EncryptedVault
             prior.Parameters.AddWithValue("$id",chain.AccountId);
             using var checkpoint=prior.ExecuteReader();
             byte[]? oldHead=null;
+            ulong oldPeerGen=chain.RecoveryGeneration;
             bool reset=false;
             if(checkpoint.Read())
             {
                 oldHead=(byte[])checkpoint[0];
                 ulong generation=checked((ulong)checkpoint.GetInt64(1)),sequence=checked((ulong)checkpoint.GetInt64(2));
+                oldPeerGen=generation;
                 reset=chain.RecoveryGeneration>generation;
                 if(chain.RecoveryGeneration<generation || (chain.RecoveryGeneration==generation && chain.Sequence<sequence) ||
                     chain.DeletionFloor<checked((ulong)checkpoint.GetInt64(3)) || proof.WitnessTimestamp<checkpoint.GetInt64(4))
@@ -94,11 +105,41 @@ public sealed partial class EncryptedVault
             records.Close();
             if(oldHead is not null && (position==0 || !ControlRecordCodec.DigestOfRecord(log[position-1]).AsSpan().SequenceEqual(oldHead)))
                 throw new InvalidDataException("Stored peer checkpoint is inconsistent.");
-            if(reset)
+            bool peerDeviceRemoved=false;
+            if(!reset && position>0)
             {
+                var oldPeerChain=ControlChainState.ReplayLog(log.Take(position).ToArray());
+                peerDeviceRemoved=oldPeerChain.ActiveDevices.Any(
+                    d=>!chain.IsAuthorizedMlsLeaf(d.MlsSigningMlDsa44PublicKey,d.DeviceId));
+            }
+            if(reset || chain.IsRetired)
+            {
+                string oldGid=Convert.ToHexString(PairingCeremony.DeriveCanonicalDirectGroupId(ownId,chain.AccountId,ownGen,oldPeerGen));
+                long resetTime=Math.Max(now,proof.WitnessTimestamp);
+                DeletePreviousReceiveForPeerInternal(conn,tx,chain.AccountId,resetTime,oldPeerGen);
+                var droppedActive=new List<(string Gid,long Epoch,long Saved)>();
+                using(var activeSel=conn.CreateCommand())
+                {
+                    activeSel.Transaction=tx;
+                    activeSel.CommandText="""
+                        SELECT group_id_hex,epoch,saved_key_count FROM mls_groups
+                        WHERE (group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid)
+                          AND saved_key_count>0;
+                        """;
+                    activeSel.Parameters.AddWithValue("$id",chain.AccountId);
+                    activeSel.Parameters.AddWithValue("$oldGid",oldGid);
+                    using var ar=activeSel.ExecuteReader();
+                    while(ar.Read())droppedActive.Add((ar.GetString(0),ar.GetInt64(1),ar.GetInt64(2)));
+                }
+                foreach(var (dg,de,ds) in droppedActive)RecordDroppedSkippedKeysInTx(conn,tx,dg,de,ds,resetTime);
                 using var affected=conn.CreateCommand();affected.Transaction=tx;
-                affected.CommandText="SELECT DISTINCT o.event_id FROM outbox_attempts o JOIN conversations c ON hex(o.group_id)=c.group_id_hex WHERE c.peer_account_id=$id AND o.status IN ('Sealed','Queued','WaitingProof','Uncertain');";
+                affected.CommandText="""
+                    SELECT DISTINCT o.event_id FROM outbox_attempts o
+                    WHERE (hex(o.group_id) IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR hex(o.group_id)=$oldGid)
+                      AND o.status IN ('Sealed','Queued','WaitingProof','Uncertain');
+                    """;
                 affected.Parameters.AddWithValue("$id",chain.AccountId);
+                affected.Parameters.AddWithValue("$oldGid",oldGid);
                 var eventIds=new List<string>();
                 using(var events=affected.ExecuteReader())while(events.Read())eventIds.Add(events.GetString(0));
                 using var invalidate=conn.CreateCommand();
@@ -106,16 +147,17 @@ public sealed partial class EncryptedVault
                 invalidate.CommandText="""
                     UPDATE contacts SET trust_state=$changed WHERE account_id=$id;
                     UPDATE outbox_attempts SET status=CASE WHEN status='Uncertain' THEN 'ExpiredUncertain' ELSE 'Expired' END
-                      WHERE hex(group_id) IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id)
+                      WHERE (hex(group_id) IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR hex(group_id)=$oldGid)
                         AND status IN ('Sealed','Queued','WaitingProof','Uncertain');
                     DELETE FROM received_mailbox_capabilities WHERE peer_account_id=$id;
                     DELETE FROM direct_setup WHERE peer_account_id=$id;
-                    DELETE FROM ordered_group_welcomes WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id);
-                    DELETE FROM pending_group_advances WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id);
-                    DELETE FROM mls_groups WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id);
+                    DELETE FROM ordered_group_welcomes WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;
+                    DELETE FROM pending_group_advances WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;
+                    DELETE FROM mls_groups WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;
                     UPDATE conversations SET is_archived=1,is_pinned=0 WHERE peer_account_id=$id;
                     """;
                 invalidate.Parameters.AddWithValue("$id",chain.AccountId);
+                invalidate.Parameters.AddWithValue("$oldGid",oldGid);
                 invalidate.Parameters.AddWithValue("$changed",(int)FriendTrustState.IdentityChanged);
                 invalidate.ExecuteNonQuery();
                 foreach(var eventId in eventIds)RecomputeEventDeliveryStateInternal(conn,tx,eventId);
@@ -155,7 +197,10 @@ public sealed partial class EncryptedVault
                 append.Parameters.AddWithValue("$record",log[i]);
                 append.ExecuteNonQuery();
             }
-            return !reset;
+            if(peerDeviceRemoved)
+                DeletePreviousReceiveForPeerInternal(conn,tx,chain.AccountId,Math.Max(now,proof.WitnessTimestamp),chain.RecoveryGeneration);
+            PurgeExpiredPreviousReceiveStatesInternal(conn,tx,Math.Max(now,proof.WitnessTimestamp),observeLocalNow:now);
+            return !reset && !chain.IsRetired;
         });
     }
 }

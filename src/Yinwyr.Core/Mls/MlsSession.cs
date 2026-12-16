@@ -503,6 +503,7 @@ public sealed partial class MlsGroupSession : IDisposable
     {
         var chain = secretTree.GetChain(OwnLeafIndex, content.ContentType);
         var (generation, key, nonce) = chain.NextSenderKey();
+        ActiveStateChanged = true;
         byte[] guard = RandomNumberGenerator.GetBytes(4);
         for (int i = 0; i < 4; i++)
             nonce[i] ^= guard[i];
@@ -566,12 +567,45 @@ public sealed partial class MlsGroupSession : IDisposable
     }
 
     public AuthenticatedContent OpenPrivateMessage(ReadOnlySpan<byte> mlsMessageBytes) =>
-        OpenPrivateMessageCore(mlsMessageBytes, null);
+        OpenPrivateMessageOrThrow(mlsMessageBytes, null, null);
 
     internal AuthenticatedContent OpenPrivateMessageForReceive(ReadOnlySpan<byte> mlsMessageBytes, long now) =>
-        OpenPrivateMessageCore(mlsMessageBytes, now);
+        OpenPrivateMessageOrThrow(mlsMessageBytes, now, null);
 
-    private AuthenticatedContent OpenPrivateMessageCore(ReadOnlySpan<byte> mlsMessageBytes, long? now)
+    internal MlsOpenResult TryOpenPrivateMessageForReceive(
+        ReadOnlySpan<byte> mlsMessageBytes,
+        long? now,
+        int? maxAdditionalSkippedKeys)
+    {
+        try
+        {
+            return OpenPrivateMessageCore(mlsMessageBytes, now, maxAdditionalSkippedKeys);
+        }
+        catch (Exception ex) when (ex is CryptographicException or InvalidDataException)
+        {
+            return new MlsOpenResult(MlsOpenStatus.AuthenticationOrFormatFailed, null, default, null, ex.Message);
+        }
+    }
+
+    private AuthenticatedContent OpenPrivateMessageOrThrow(
+        ReadOnlySpan<byte> mlsMessageBytes,
+        long? now,
+        int? maxAdditionalSkippedKeys)
+    {
+        var result = OpenPrivateMessageCore(mlsMessageBytes, now, maxAdditionalSkippedKeys);
+        return result.Status switch
+        {
+            MlsOpenStatus.Opened => result.Content!,
+            MlsOpenStatus.RatchetRejected => throw new CryptographicException(result.ErrorMessage),
+            MlsOpenStatus.EpochUnavailable or MlsOpenStatus.ClockRollback => throw new InvalidDataException(result.ErrorMessage),
+            _ => throw new InvalidDataException(result.ErrorMessage ?? "PrivateMessage rejected.")
+        };
+    }
+
+    private MlsOpenResult OpenPrivateMessageCore(
+        ReadOnlySpan<byte> mlsMessageBytes,
+        long? now,
+        int? maxAdditionalSkippedKeys)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -590,9 +624,12 @@ public sealed partial class MlsGroupSession : IDisposable
         if (pm.Epoch != GroupContext.Epoch)
         {
             if (now is not long timestamp || previousReceiver is not { } retained ||
-                pm.ContentType != ContentType.Application || pm.Epoch != retained.Context.Epoch ||
-                timestamp < retained.RetainedAt || timestamp - retained.RetainedAt >= PreviousReceiveLifetimeSeconds)
-                throw new InvalidDataException("PrivateMessage epoch unavailable.");
+                pm.ContentType != ContentType.Application || pm.Epoch != retained.Context.Epoch)
+                return new MlsOpenResult(MlsOpenStatus.EpochUnavailable, null, default, null, "PrivateMessage epoch unavailable.");
+            if (timestamp < retained.RetainedAt || timestamp < retained.LastSeenAt)
+                return new MlsOpenResult(MlsOpenStatus.ClockRollback, null, default, null, "Previous receive state rejected clock rollback.");
+            if (timestamp - retained.RetainedAt >= PreviousReceiveLifetimeSeconds)
+                return new MlsOpenResult(MlsOpenStatus.EpochUnavailable, null, default, null, "PrivateMessage epoch unavailable.");
             previous = retained;
         }
         var context = previous?.Context ?? GroupContext;
@@ -621,7 +658,8 @@ public sealed partial class MlsGroupSession : IDisposable
 
         uint senderLeaf = BinaryPrimitives.ReadUInt32BigEndian(senderPlain);
         uint generation = BinaryPrimitives.ReadUInt32BigEndian(senderPlain.AsSpan(4));
-        byte[] reuseGuard = senderPlain[8..12];
+        Span<byte> reuseGuard = stackalloc byte[4];
+        senderPlain.AsSpan(8, 4).CopyTo(reuseGuard);
         CryptographicOperations.ZeroMemory(senderPlain);
 
         if ((previous is not null || policy == MlsSecurityPolicy.StrictProduction) && senderLeaf == OwnLeafIndex)
@@ -632,13 +670,31 @@ public sealed partial class MlsGroupSession : IDisposable
         var leafNode = Tree.GetLeaf((int)senderLeaf)
             ?? throw new InvalidDataException($"Sender leaf {senderLeaf} is blank.");
 
-        var currentChain = previous?.GetChain(senderLeaf) ?? secretTree.GetChain(senderLeaf, pm.ContentType);
+        var currentChain = previous is not null
+            ? previous.GetChain(senderLeaf, leafNode)
+            : secretTree.GetChain(senderLeaf, pm.ContentType);
         var stagedChain = currentChain.Clone();
         bool committed = false;
         try
         {
-            int budget = LeafRatchetChain.MaxSkippedKeys - (SavedReceiveKeyCount - currentChain.SkippedCount);
-            var (key, nonce) = stagedChain.ConsumeReceiverKey(generation, budget);
+            int groupRemaining = Math.Max(0, LeafRatchetChain.MaxSkippedKeys - SavedReceiveKeyCount);
+            int allowedAdditional = maxAdditionalSkippedKeys is int cap
+                ? Math.Min(groupRemaining, Math.Max(0, cap))
+                : groupRemaining;
+            int budget = currentChain.SkippedCount + allowedAdditional;
+            uint expectedGeneration = currentChain.NextGeneration;
+
+            if (!stagedChain.TryConsumeReceiverKey(
+                    generation, budget, out byte[] key, out byte[] nonce,
+                    out bool consumedSavedKey, out uint skippedFrom, out uint skippedCount,
+                    out MlsRatchetFailureKind failureKind, out string? failureMessage))
+            {
+                var failure = new MlsRatchetFailure(
+                    failureKind, pm.Epoch, senderLeaf, expectedGeneration, generation,
+                    failureMessage ?? "MLS ratchet rejected generation.");
+                return new MlsOpenResult(MlsOpenStatus.RatchetRejected, null, default, failure, failure.Message);
+            }
+
             for (int i = 0; i < 4; i++)
                 nonce[i] ^= reuseGuard[i];
 
@@ -677,7 +733,10 @@ public sealed partial class MlsGroupSession : IDisposable
 
                 var auth = FramedContentAuthData.ReadFrom(ref ptReader, pm.ContentType);
                 if (ptReader.RemainingSpan.IndexOfAnyExcept((byte)0) >= 0)
+                {
+                    if (appData is not null) CryptographicOperations.ZeroMemory(appData);
                     throw new InvalidDataException("Non-zero padding bytes in PrivateMessage.");
+                }
 
                 var content = new FramedContent(
                     pm.GroupId,
@@ -691,13 +750,22 @@ public sealed partial class MlsGroupSession : IDisposable
 
                 var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, auth);
                 if (!ac.VerifySignature(suite, leafNode.SignatureKey, context))
+                {
+                    if (appData is not null) CryptographicOperations.ZeroMemory(appData);
                     throw new InvalidDataException("PrivateMessage signature verification failed.");
+                }
 
+                int remainingSkipped = stagedChain.SkippedCount;
+                uint nextGeneration = stagedChain.NextGeneration;
                 if (previous is null)
+                {
                     secretTree.ReplaceChain(senderLeaf, pm.ContentType, currentChain, stagedChain);
+                    ActiveStateChanged = true;
+                }
                 else
                 {
                     previous.ReplaceChain(senderLeaf, currentChain, stagedChain);
+                    previous.LastSeenAt = Math.Max(previous.LastSeenAt, now!.Value);
                     PreviousReceiveChanged = true;
                 }
                 committed = true;
@@ -705,7 +773,11 @@ public sealed partial class MlsGroupSession : IDisposable
                 if (pm.ContentType == ContentType.Proposal && proposal is not null)
                     StageProposal(ac);
 
-                return ac;
+                var metadata = new MlsReceiveMetadata(
+                    pm.Epoch, senderLeaf, generation, nextGeneration,
+                    skippedFrom, skippedCount, remainingSkipped,
+                    previous is not null, consumedSavedKey);
+                return new MlsOpenResult(MlsOpenStatus.Opened, ac, metadata, null, null);
             }
             finally
             {
@@ -714,6 +786,7 @@ public sealed partial class MlsGroupSession : IDisposable
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(reuseGuard);
             if (!committed)
                 stagedChain.Dispose();
         }
@@ -775,6 +848,7 @@ public sealed partial class MlsGroupSession : IDisposable
         byte[] pRef = suite.RefHash("MLS 1.0 Proposal Reference", proposalAc.Encode());
         string key = Convert.ToHexString(pRef);
         pendingProposals[key] = (proposalAc.Content.Sender.LeafIndex!.Value, proposalAc.Content.Proposal!);
+        ActiveStateChanged = true;
     }
 
     public void Dispose()

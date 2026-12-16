@@ -83,7 +83,7 @@ public sealed partial class EncryptedVault
                 cmd.Parameters.AddWithValue("$delivery",envelope.DeliveryId);cmd.Parameters.AddWithValue("$ct",envelope.Ciphertext);
                 cmd.Parameters.AddWithValue("$digest",envelope.Digest);cmd.Parameters.AddWithValue("$expires",envelope.Expires);
                 cmd.ExecuteNonQuery();
-                UpdateMlsStateInternal(conn,tx,Convert.ToHexString(envelope.GroupId),checked((long)envelope.Epoch),snapshot,1,now,false);
+                PersistMlsSessionInTx(conn,tx,updated,snapshot,null,1,now,proof.WitnessTimestamp,null,requireNoPendingAdvance:true);
             });
         }
         finally{CryptographicOperations.ZeroMemory(snapshot);}
@@ -101,7 +101,7 @@ public sealed partial class EncryptedVault
     });
 
     internal void CommitOwnerGrant(ControlChainState chain,FreshnessDecision proof,byte[] local,RelayEnvelope envelope,
-        SiblingMailboxGrant grant,MlsGroupSession updated,long now)
+        SiblingMailboxGrant grant,MlsGroupSession updated,long now,MlsReceiveMetadata? metadata=null,MlsSessionToken? token=null)
     {
         if(!proof.IsCurrentFor(chain,now)||!grant.Source.AsSpan().SequenceEqual(local))
             throw new CryptographicException("Current owner grant authority required.");
@@ -116,7 +116,8 @@ public sealed partial class EncryptedVault
                 bool applied=ApplySiblingGrantInTx(conn,tx,chain,local,grant,now);
                 TryInsertDedupInternal(conn,tx,delivery,gid,envelope.Digest,envelope.Sequence,
                     applied?"owner_grant":"stale_owner_grant",now);
-                UpdateMlsStateInternal(conn,tx,gid,checked((long)updated.GroupContext.Epoch),snapshot,0,now,false);
+                PersistMlsSessionInTx(conn,tx,updated,snapshot,null,0,now,proof.WitnessTimestamp,token,requireNoPendingAdvance:true);
+                if(metadata is { } meta)ApplyReceiveMetadataGapsInTx(conn,tx,gid,meta,now);
             });
         }
         finally{CryptographicOperations.ZeroMemory(snapshot);}

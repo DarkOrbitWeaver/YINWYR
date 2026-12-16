@@ -110,9 +110,12 @@ public sealed partial class AccountLifecycle
                         throw new InvalidDataException("Invalid owner relay envelope.");
                     var dedup=vault.ClassifyDelivery(envelope.DeliveryId,gid,envelope.Digest);
                     if(dedup!=DeliveryDedupStatus.New){acks.Add(envelope.DeliveryId);continue;}
-                    using var session=vault.LoadMlsGroupSession(gid)??throw new InvalidOperationException("Owner group unavailable.");
-                    if(!SHA384.HashData(envelope.Ciphertext).AsSpan().SequenceEqual(envelope.Digest)||
-                        !PrivateMessage.TryPeekGroupId(envelope.Ciphertext,out byte[] actualGroup,out ulong epoch)||
+                    vault.PurgeExpiredPreviousReceiveStates(Math.Max(now,view.Freshness.WitnessTimestamp),now);
+                    using var loaded=vault.LoadMlsGroupSessionWithDigest(gid)??throw new InvalidOperationException("Owner group unavailable.");
+                    var session=loaded.Session;
+                    if(envelope.Ciphertext.Length is <1 or >MessagingEngine.MaxEnvelopeCiphertextBytes||
+                        !CryptographicOperations.FixedTimeEquals(SHA384.HashData(envelope.Ciphertext),envelope.Digest)||
+                        !PrivateMessage.TryPeekHeader(envelope.Ciphertext,out byte[] actualGroup,out ulong epoch,out ContentType contentType)||
                         !actualGroup.AsSpan().SequenceEqual(gid)||envelope.ExpiresAtUnixSeconds<=now)
                     {
                         vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"invalid_owner_envelope",now);
@@ -124,45 +127,95 @@ public sealed partial class AccountLifecycle
                         vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"old_owner_epoch",now);
                         acks.Add(envelope.DeliveryId);continue;
                     }
-                    byte[]? payload=null,record=null;
+                    if(contentType!=ContentType.Application)
+                    {
+                        vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"unordered_handshake",now);
+                        acks.Add(envelope.DeliveryId);continue;
+                    }
+                    int maxAdditional=vault.GetRemainingSavedKeyBudget(gid,session);
+                    var open=session.TryOpenPrivateMessageForReceive(envelope.Ciphertext,now:null,maxAdditional);
+                    if(open.Status!=MlsOpenStatus.Opened)
+                    {
+                        if(open.Status==MlsOpenStatus.RatchetRejected && open.RatchetFailure is { } rf &&
+                            rf.Kind is MlsRatchetFailureKind.ForwardSkipExceeded or MlsRatchetFailureKind.SkippedKeyBudgetExhausted)
+                        {
+                            bool isSkip=rf.Kind==MlsRatchetFailureKind.ForwardSkipExceeded;
+                            uint toGen=rf.ReceivedGeneration>0?rf.ReceivedGeneration-1:0;
+                            vault.RecordReceiveGap(gid,rf.Epoch,rf.SenderLeaf,
+                                isSkip?ReceiveGapKind.ForwardSkipExceeded:ReceiveGapKind.SkippedKeyBudgetExhausted,
+                                rf.ExpectedGeneration,toGen,(long)rf.ReceivedGeneration-rf.ExpectedGeneration,
+                                requiresRejoin:false,isAuthenticated:false,now);
+                            continue;
+                        }
+                        if(open.Status==MlsOpenStatus.RatchetRejected && open.RatchetFailure is { Kind:MlsRatchetFailureKind.GenerationExhausted } exRf)
+                        {
+                            vault.RecordQuarantinedEnvelopeWithGap(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,
+                                "generation_exhausted",exRf.Epoch,exRf.SenderLeaf,ReceiveGapKind.GenerationExhausted,
+                                exRf.ExpectedGeneration,exRf.ReceivedGeneration,1,requiresRejoin:false,isAuthenticated:false,now);
+                            acks.Add(envelope.DeliveryId);continue;
+                        }
+                        string failStatus=open.RatchetFailure?.Kind==MlsRatchetFailureKind.ReplayOrConsumed?"replayed_mls":"invalid_owner_grant";
+                        vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,failStatus,now);
+                        acks.Add(envelope.DeliveryId);continue;
+                    }
+                    var opened=open.Content!;
+                    var meta=open.Metadata;
+                    byte[]? payload=opened.Content.ApplicationData,record=null;
                     SiblingMailboxGrant? grant=null;
+                    (byte[] Sender,string? EventId,int? Kind,string Reason)? unsupported=null;
+                    byte[]? sender=null;
                     try
                     {
-                        var opened=session.OpenPrivateMessage(envelope.Ciphertext);
-                        payload=opened.Content.ApplicationData;
                         if(opened.Content.ContentType!=ContentType.Application||payload is null||
                             opened.Content.Sender.Type!=SenderType.Member||opened.Content.Sender.LeafIndex is not { } index||
-                            session.Tree.GetLeaf(checked((int)index)) is not { } leaf)
-                            throw new CryptographicException("Owner control requires an authenticated member message.");
-                        var control=AuthenticatedAppEvent.Decode(payload);
-                        record=control.BinaryPayload;
-                        if(control.Kind!=ApplicationEventKind.CapabilityRotation||record is null||control.BodyText.Length!=0||
-                            control.TargetEventId is not null||control.ExpiresAtUnixSeconds is not null||
-                            !control.ConversationGroupId.AsSpan().SequenceEqual(gid)||
-                            !control.AuthorAccountId.AsSpan().SequenceEqual(chain.AccountId)||
-                            !control.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity)||
+                            session.Tree.GetLeaf(checked((int)index)) is not { } leaf||
                             !chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity))
+                            throw new CryptographicException("Owner control requires an authenticated member message.");
+                        sender=leaf.Credential.Identity;
+                        var control=AuthenticatedAppEvent.DecodeForReceive(payload);
+                        record=control.BinaryPayload;
+                        if(!control.ConversationGroupId.AsSpan().SequenceEqual(gid)||
+                            !control.AuthorAccountId.AsSpan().SequenceEqual(chain.AccountId)||
+                            !control.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity))
                             throw new CryptographicException("Invalid owner grant event.");
-                        grant=SiblingMailboxGrant.Verify(record,chain,local);
-                        if(!grant.Issuer.AsSpan().SequenceEqual(leaf.Credential.Identity))
-                            throw new CryptographicException("Owner grant signer does not match MLS sender.");
-
+                        if(control.Kind!=ApplicationEventKind.CapabilityRotation)
+                        {
+                            unsupported=(sender,control.EventId,(int)control.Kind,"unsupported_owner_event");
+                        }
+                        else
+                        {
+                            if(record is null||control.BodyText.Length!=0||
+                                control.TargetEventId is not null||control.ExpiresAtUnixSeconds is not null)
+                                throw new CryptographicException("Invalid owner grant event.");
+                            grant=SiblingMailboxGrant.Verify(record,chain,local);
+                            if(!grant.Issuer.AsSpan().SequenceEqual(leaf.Credential.Identity))
+                                throw new CryptographicException("Owner grant signer does not match MLS sender.");
+                        }
                     }
                     catch(Exception ex) when(ex is CryptographicException or InvalidDataException)
                     {
                         grant?.Dispose();grant=null;
-                        vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"invalid_owner_grant",now);
+                        if(sender is null)
+                            vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"invalid_owner_grant",now);
+                        else
+                            unsupported=(sender,null,null,"invalid_owner_grant");
                     }
                     finally
                     {
                         if(payload is not null)CryptographicOperations.ZeroMemory(payload);
                         if(record is not null)CryptographicOperations.ZeroMemory(record);
                     }
-                    if(grant is not null)
+                    if(unsupported is { } unsup)
+                    {
+                        vault.CommitOwnerUnsupportedEvent(chain,view.Freshness,local,unsup.Sender,
+                            envelope.DeliveryId,envelope.Digest,envelope.Sequence,unsup.EventId,unsup.Kind,
+                            unsup.Reason,session,meta,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),loaded.Token);
+                    }
+                    else if(grant is not null)
                     {
                         using(grant)
                             vault.CommitOwnerGrant(chain,view.Freshness,local,envelope,grant,session,
-                                DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),meta,loaded.Token);
                     }
                     acks.Add(envelope.DeliveryId);
                 }

@@ -52,6 +52,7 @@ public sealed partial class EncryptedVault
     {
         byte[] groupId=PairingCeremony.DeriveCanonicalDirectGroupId(own.AccountId,peer.AccountId,own.RecoveryGeneration,peer.RecoveryGeneration);
         if(!session.GroupContext.GroupId.AsSpan().SequenceEqual(groupId)||(orderedAdmission ? isCreator||session.GroupContext.Epoch<2 : session.GroupContext.Epoch!=1) ||
+            session.HasPreviousReceiveState || session.ActiveSavedReceiveKeyCount!=0 ||
             !Messaging.MessagingEngine.ValidateGroupMembershipAgainstRosters(session,own,peer,out _))
             throw new CryptographicException("Direct conversation group does not match verified identities.");
         byte[] snapshot=session.ExportSnapshot();
@@ -82,11 +83,13 @@ public sealed partial class EncryptedVault
                 consume.Parameters.AddWithValue("$ref",Convert.ToHexString(packageReference));
                 consume.Parameters.AddWithValue("$now",now);
                 consume.ExecuteNonQuery();
+                EnforceSavedKeyBudgetInternal(conn,tx,gid,0,0);
                 using var store=conn.CreateCommand();
                 store.Transaction=tx;
                 store.CommandText="""
-                    INSERT INTO mls_groups(group_id_hex,epoch,state_blob,sent_since_update,last_update_at,updated_at)
-                    VALUES($gid,$epoch,$blob,0,$now,$now);
+                    DELETE FROM mls_previous_epochs WHERE group_id_hex=$gid;
+                    INSERT INTO mls_groups(group_id_hex,epoch,state_blob,sent_since_update,last_update_at,updated_at,saved_key_count)
+                    VALUES($gid,$epoch,$blob,0,$now,$now,0);
                     INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity)
                     VALUES($gid,$peer,$gid,0,0,0,$now);
                     """;

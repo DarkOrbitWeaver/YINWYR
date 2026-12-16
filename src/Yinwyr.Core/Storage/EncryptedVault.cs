@@ -134,7 +134,7 @@ public sealed partial class EncryptedVault : IDisposable
             }
             catch
             {
-                try { tx.Rollback(); } catch (SqliteException) { }
+                try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
                 throw;
             }
         }
@@ -433,8 +433,53 @@ public sealed partial class EncryptedVault : IDisposable
                 state_blob BLOB NOT NULL,
                 sent_since_update INTEGER NOT NULL DEFAULT 0,
                 last_update_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                saved_key_count INTEGER NOT NULL DEFAULT 0 CHECK (saved_key_count >= 0 AND saved_key_count <= 512)
             );
+
+            CREATE TABLE IF NOT EXISTS mls_previous_epochs (
+                group_id_hex TEXT PRIMARY KEY NOT NULL REFERENCES mls_groups(group_id_hex) ON DELETE CASCADE,
+                epoch INTEGER NOT NULL CHECK (epoch >= 0),
+                cipher_suite INTEGER NOT NULL,
+                parent_digest BLOB NOT NULL CHECK (length(parent_digest) = 48),
+                successor_digest BLOB NOT NULL CHECK (length(successor_digest) = 48),
+                retained_at INTEGER NOT NULL CHECK (retained_at >= 0),
+                expires_at INTEGER NOT NULL CHECK (expires_at > retained_at AND expires_at - retained_at <= 86400),
+                last_seen_at INTEGER NOT NULL CHECK (last_seen_at >= retained_at),
+                saved_key_count INTEGER NOT NULL CHECK (saved_key_count >= 0 AND saved_key_count <= 512),
+                state_blob BLOB NOT NULL CHECK (length(state_blob) > 0 AND length(state_blob) <= 262144)
+            );
+
+            CREATE TABLE IF NOT EXISTS receive_gaps (
+                gap_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id_hex TEXT NOT NULL,
+                epoch INTEGER NOT NULL CHECK (epoch >= 0),
+                sender_leaf INTEGER NOT NULL DEFAULT -1,
+                kind TEXT NOT NULL,
+                from_generation INTEGER NULL,
+                to_generation INTEGER NULL,
+                missing_count INTEGER NOT NULL CHECK (missing_count >= 0),
+                requires_rejoin INTEGER NOT NULL DEFAULT 0 CHECK (requires_rejoin IN (0, 1)),
+                is_authenticated INTEGER NOT NULL DEFAULT 0 CHECK (is_authenticated IN (0, 1)),
+                is_resolved INTEGER NOT NULL DEFAULT 0 CHECK (is_resolved IN (0, 1)),
+                first_seen_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                UNIQUE (group_id_hex, epoch, sender_leaf, kind)
+            );
+
+            CREATE TABLE IF NOT EXISTS unsupported_events (
+                delivery_id_hex TEXT PRIMARY KEY NOT NULL,
+                group_id_hex TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                epoch INTEGER NOT NULL CHECK (epoch >= 0),
+                sender_device_id BLOB NOT NULL CHECK (length(sender_device_id) = 16),
+                event_id TEXT NULL,
+                event_kind INTEGER NULL,
+                reason TEXT NOT NULL,
+                received_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_unsupported_events_group ON unsupported_events(group_id_hex, received_at, delivery_id_hex);
 
             CREATE TABLE IF NOT EXISTS pending_group_advances (
                 group_id_hex TEXT PRIMARY KEY NOT NULL,
@@ -559,20 +604,42 @@ public sealed partial class EncryptedVault : IDisposable
                 suppressed_at INTEGER NOT NULL
             );
             """);
-        EnsureColumn(conn, "delivery_dedup", "digest", "BLOB NULL");
-        EnsureColumn(conn, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
-        EnsureColumn(conn, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumn(conn, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
-        EnsureColumn(conn, "events", "edited_at", "INTEGER NULL");
-        EnsureColumn(conn, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+        using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        try
+        {
+            EnsureColumn(conn, tx, "delivery_dedup", "digest", "BLOB NULL");
+            EnsureColumn(conn, tx, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
+            EnsureColumn(conn, tx, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
+            EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
+            EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+            if (EnsureColumn(conn, tx, "mls_groups", "saved_key_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (saved_key_count >= 0 AND saved_key_count <= 512)"))
+            {
+                BackfillMlsSavedKeyCounts(conn, tx);
+            }
+            SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            tx.Commit();
+        }
+        catch
+        {
+            try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
+            throw;
+        }
     }
 
-    private static void EnsureColumn(SqliteConnection conn, string table, string column, string definition)
+    private static bool EnsureColumn(SqliteConnection conn, SqliteTransaction tx, string table, string column, string definition)
     {
         using var check = conn.CreateCommand();
+        check.Transaction = tx;
         check.CommandText = $"SELECT count(*) FROM pragma_table_info('{table}') WHERE name='{column}';";
-        if (Convert.ToInt32(check.ExecuteScalar()) == 0)
-            Exec(conn, $"ALTER TABLE {table} ADD COLUMN {column} {definition};");
+        if (Convert.ToInt32(check.ExecuteScalar()) != 0)
+            return false;
+        using var alter = conn.CreateCommand();
+        alter.Transaction = tx;
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+        alter.ExecuteNonQuery();
+        return true;
     }
 
     public void Dispose()

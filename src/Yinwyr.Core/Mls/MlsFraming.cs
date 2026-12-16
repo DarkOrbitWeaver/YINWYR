@@ -247,10 +247,18 @@ public sealed record PrivateMessage(
         return new PrivateMessage(groupId, epoch, contentType, aad, encSender, ct);
     }
 
-    public static bool TryPeekGroupId(ReadOnlySpan<byte> mlsMessageBytes, out byte[] groupId, out ulong epoch)
+    public static bool TryPeekGroupId(ReadOnlySpan<byte> mlsMessageBytes, out byte[] groupId, out ulong epoch) =>
+        TryPeekHeader(mlsMessageBytes, out groupId, out epoch, out _);
+
+    internal static bool TryPeekHeader(
+        ReadOnlySpan<byte> mlsMessageBytes,
+        out byte[] groupId,
+        out ulong epoch,
+        out ContentType contentType)
     {
         groupId = [];
         epoch = 0;
+        contentType = default;
         try
         {
             var reader = new TlsReader(mlsMessageBytes);
@@ -258,12 +266,14 @@ public sealed record PrivateMessage(
             if ((WireFormat)reader.ReadUint16() != WireFormat.PrivateMessage) return false;
             groupId = reader.ReadVector(255).ToArray();
             epoch = reader.ReadUint64();
+            contentType = (ContentType)reader.ReadUint8();
             return groupId.Length > 0;
         }
         catch (InvalidDataException)
         {
             groupId = [];
             epoch = 0;
+            contentType = default;
             return false;
         }
     }

@@ -17,6 +17,14 @@ public sealed class MessagingEngine
     public const long EnvelopeTtlSeconds = 7 * 24 * 3600;
     public const int PullBatchLimit = 32;
     public const int MaxPagesPerDrain = 16;
+    public const int MaxEnvelopeCiphertextBytes = 65_536;
+
+    internal enum GroupRosterStatus
+    {
+        Exact = 0,
+        MissingActiveDevice = 1,
+        UnauthorizedOrInvalid = 2
+    }
 
     private readonly EncryptedVault vault;
     private readonly IRelayTransport transport;
@@ -134,9 +142,10 @@ public sealed class MessagingEngine
         string eventId;
 
         await writerGate.WaitAsync(ct).ConfigureAwait(false);
+        StoredAccountState? account = null;
         try
         {
-            var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+            account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
             if (account.IsRetired || account.IsFrozenEquivocation || ownChain.IsRetired || ownChain.IsFrozenEquivocation)
                 return new SendOutcome("", MessageDeliveryState.Failed, "Account is frozen or retired.");
 
@@ -158,17 +167,35 @@ public sealed class MessagingEngine
             }
 
             if (!MatchesDirectChat(account, ownChain, peerChain, peerAccountId, groupId) ||
-                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds))
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
+                ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current account and contact proofs required.");
 
-            using var session = vault.LoadMlsGroupSession(groupId);
-            if (session is null)
-                return new SendOutcome("", MessageDeliveryState.Failed, "MLS session missing for conversation.");
+            vault.PurgeExpiredPreviousReceiveStates(
+                Math.Max(nowUnixSeconds, Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp)),
+                nowUnixSeconds);
 
+            using var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
+            if (loaded is null)
+                return new SendOutcome("", MessageDeliveryState.Failed, "MLS session missing for conversation.");
+            var session = loaded.Session;
+
+            if (!MatchesOwnLeaf(session, account))
+                return new SendOutcome("", MessageDeliveryState.Failed, "Local MLS leaf does not match account identity.");
             if (vault.HasPendingGroupAdvance(groupId))
-                return new SendOutcome("",MessageDeliveryState.WaitingProof,"Ordered group transition is pending.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Ordered group transition is pending.");
+            if (vault.HasBlockingHandshakeGap(groupId, session.GroupContext.Epoch))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Group transition gap detected; rejoin with fresh keys.");
             if (!ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out string? rosterError))
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, rosterError);
+            if (session.IsOwnApplicationSenderExhausted)
+            {
+                vault.RecordReceiveGap(groupId, session.GroupContext.Epoch, session.OwnLeafIndex,
+                    ReceiveGapKind.GenerationExhausted, uint.MaxValue, uint.MaxValue, 0,
+                    requiresRejoin: true, isAuthenticated: true, nowUnixSeconds);
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "MLS generation exhausted; advance the epoch.");
+            }
 
             eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             long logicalSeq = nowUnixSeconds;
@@ -186,7 +213,10 @@ public sealed class MessagingEngine
                 ExpiresAtUnixSeconds: null,
                 BinaryPayload: null);
 
-            byte[] sealedBytes = session.SealBucketedApplicationMessage(appEvent.Encode());
+            byte[] encodedEvent = appEvent.Encode();
+            byte[] sealedBytes;
+            try { sealedBytes = session.SealBucketedApplicationMessage(encodedEvent); }
+            finally { CryptographicOperations.ZeroMemory(encodedEvent); }
             byte[] payloadDigest = SHA384.HashData(sealedBytes);
 
             attempts = new List<StoredOutboxAttempt>();
@@ -213,7 +243,10 @@ public sealed class MessagingEngine
             if (attempts.Count == 0)
                 return new SendOutcome(eventId, MessageDeliveryState.WaitingProof, "No active peer devices.");
 
-            vault.EnsureConversation(new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds));
+            var conversation = new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds);
+            var authority = new DirectAuthorityGuard(
+                account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
+                peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
             if (kind == ApplicationEventKind.TextMessage)
             {
                 var storedEvent = new StoredChatEvent(
@@ -230,14 +263,14 @@ public sealed class MessagingEngine
                     ExpiresAtUnixSeconds: null,
                     IsUnread: false,
                     IsDeletedLocal: false);
-                vault.CommitSealedSend(storedEvent, attempts, session, nowUnixSeconds);
+                vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token);
             }
             else
             {
                 var hiddenControl = new StoredChatEvent(
                     eventId, chatId, account.AccountId, account.OwnDeviceId, logicalSeq,
                     "control", "", targetEventId, MessageDeliveryState.Queued, nowUnixSeconds, null, false, false);
-                vault.CommitControlOutbox(chatId, hiddenControl, attempts, session, nowUnixSeconds, (conn, tx) =>
+                vault.CommitControlOutbox(conversation, hiddenControl, attempts, session, nowUnixSeconds, authority, loaded.Token, (conn, tx) =>
                 {
                     if (kind == ApplicationEventKind.EditMessage && targetEventId is not null)
                     {
@@ -292,6 +325,7 @@ public sealed class MessagingEngine
         }
         finally
         {
+            ClearAccountSecrets(account);
             writerGate.Release();
         }
 
@@ -331,23 +365,32 @@ public sealed class MessagingEngine
     {
         StoredOutboxAttempt[] pending;
         await writerGate.WaitAsync(ct).ConfigureAwait(false);
+        StoredAccountState? account = null;
         try
         {
-            var account = vault.LoadAccountState();
+            account = vault.LoadAccountState();
             var contact = vault.FindContact(peerChain.AccountId);
             if (account is null || contact?.Trust != FriendTrustState.Verified ||
                 !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
-                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds))
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
+                ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
                 return 0;
 
             var groupId = PairingCeremony.DeriveCanonicalDirectGroupId(account.AccountId, contact.AccountId,ownChain.RecoveryGeneration,peerChain.RecoveryGeneration);
             if (!MatchesDirectChat(account, ownChain, peerChain, contact.AccountId, groupId))
                 return 0;
 
+            vault.PurgeExpiredPreviousReceiveStates(
+                Math.Max(nowUnixSeconds, Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp)),
+                nowUnixSeconds);
             vault.ReconcileRevokedTargets(contact.AccountId, peerChain,ownChain);
 
             using var session = vault.LoadMlsGroupSession(groupId);
-            if (session is null || vault.HasPendingGroupAdvance(groupId) || !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
+            if (session is null || !MatchesOwnLeaf(session, account) ||
+                vault.HasPendingGroupAdvance(groupId) ||
+                vault.HasBlockingHandshakeGap(groupId, session.GroupContext.Epoch) ||
+                !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
                 return 0;
 
             pending = vault.GetPendingOutboxAttempts(contact.AccountId, nowUnixSeconds)
@@ -357,6 +400,7 @@ public sealed class MessagingEngine
         }
         finally
         {
+            ClearAccountSecrets(account);
             writerGate.Release();
         }
 
@@ -418,45 +462,61 @@ public sealed class MessagingEngine
         long nowUnixSeconds,
         CancellationToken ct)
     {
-        StoredAccountState account;
+        if (nowUnixSeconds < 0)
+            return new InboxDrainResult(0, 0, 0);
+
+        byte[] ownDeviceId;
         long cursor;
+        HashSet<(string GroupIdHex, ulong Epoch)> purgedExpired;
         var peersByGroup = new Dictionary<string, PeerMessagingContext>(StringComparer.Ordinal);
 
         await writerGate.WaitAsync(ct).ConfigureAwait(false);
+        StoredAccountState? initialAccount = null;
         try
         {
-            account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-            if (account.IsRetired || account.IsFrozenEquivocation || ownChain.IsRetired || ownChain.IsFrozenEquivocation)
+            initialAccount = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+            if (initialAccount.IsRetired || initialAccount.IsFrozenEquivocation || ownChain.IsRetired || ownChain.IsFrozenEquivocation)
                 return new InboxDrainResult(0, 0, 0);
 
-            if (!account.AccountId.AsSpan().SequenceEqual(ownChain.AccountId) ||
-                !account.ControlChainHeadDigest.AsSpan().SequenceEqual(ownChain.HeadDigest) ||
-                !ownChain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey, account.OwnDeviceId) ||
-                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds))
+            if (!initialAccount.AccountId.AsSpan().SequenceEqual(ownChain.AccountId) ||
+                !initialAccount.ControlChainHeadDigest.AsSpan().SequenceEqual(ownChain.HeadDigest) ||
+                !ownChain.IsAuthorizedMlsLeaf(initialAccount.MlsSigningPublicKey, initialAccount.OwnDeviceId) ||
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) ||
+                ownProof.WitnessTimestamp < initialAccount.HighWaterWitnessTimestamp)
                 return new InboxDrainResult(0, 0, 0);
 
+            long maxWitnessTs = ownProof.WitnessTimestamp;
             foreach (var p in peers)
             {
                 var contact = vault.FindContact(p.PeerChain.AccountId);
                 if (contact is null) continue;
                 if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(p.PeerChain.RecoveryPublicKey)) continue;
-                if (!MatchesDirectChat(account, ownChain, p.PeerChain, contact.AccountId, p.GroupId)) continue;
+                if (!MatchesDirectChat(initialAccount, ownChain, p.PeerChain, contact.AccountId, p.GroupId)) continue;
                 if (!p.PeerProof.IsCurrentFor(p.PeerChain, nowUnixSeconds)) continue;
+                if (!MatchesDurablePeerAuthority(vault, p.PeerChain, p.PeerProof)) continue;
+                maxWitnessTs = Math.Max(maxWitnessTs, p.PeerProof.WitnessTimestamp);
                 peersByGroup[Convert.ToHexString(p.GroupId)] = p;
             }
+
+            purgedExpired = vault.PurgeExpiredPreviousReceiveStates(Math.Max(nowUnixSeconds, maxWitnessTs), nowUnixSeconds);
 
             if (peersByGroup.Count == 0 && !quarantineUnknownGroups)
                 return new InboxDrainResult(0, 0, 0);
 
+            ownDeviceId = initialAccount.OwnDeviceId.ToArray();
             cursor = afterSequenceOverride ?? 0;
         }
         finally
         {
+            ClearAccountSecrets(initialAccount);
             writerGate.Release();
         }
 
         int processed = 0;
         int quarantined = 0;
+        int deferred = 0;
+        int gaps = 0;
+        int unsupported = 0;
         long highestContiguousAcked = cursor;
         bool sawSkippedDeferred = false;
         bool exhaustedScanBudget = false;
@@ -464,7 +524,8 @@ public sealed class MessagingEngine
         for (int page = 0; page < MaxPagesPerDrain; page++)
         {
             ct.ThrowIfCancellationRequested();
-            var envelopes = await transport.PullInboxAsync(account.OwnDeviceId, cursor, PullBatchLimit, ct).ConfigureAwait(false);
+            long pageStartCursor = cursor;
+            var envelopes = await transport.PullInboxAsync(ownDeviceId, cursor, PullBatchLimit, ct).ConfigureAwait(false);
             if (envelopes.Count == 0) break;
 
             var ackIds = new List<byte[]>(envelopes.Count);
@@ -472,23 +533,29 @@ public sealed class MessagingEngine
             foreach (var env in envelopes)
             {
                 ct.ThrowIfCancellationRequested();
+                if (env.DeliveryId.Length != 16 || env.Sequence <= 0)
+                    throw new InvalidDataException("Invalid relay envelope metadata.");
                 cursor = Math.Max(cursor, env.Sequence);
 
-                if (!SHA384.HashData(env.Ciphertext).AsSpan().SequenceEqual(env.Digest))
+                if (env.Ciphertext.Length is < 1 or > MaxEnvelopeCiphertextBytes ||
+                    env.Digest.Length != 48 ||
+                    !CryptographicOperations.FixedTimeEquals(SHA384.HashData(env.Ciphertext), env.Digest))
                 {
+                    string reason = env.Ciphertext.Length > MaxEnvelopeCiphertextBytes ? "oversized_envelope" : "corrupt_digest";
+                    byte[] boundedDigest = env.Digest.Length == 48 ? env.Digest : SHA384.HashData(env.Digest);
                     await writerGate.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        vault.RecordQuarantinedEnvelope(env.DeliveryId, null, env.Digest, env.Sequence, "corrupt_digest", nowUnixSeconds);
+                        vault.RecordQuarantinedEnvelope(env.DeliveryId, null, boundedDigest, env.Sequence, reason, nowUnixSeconds);
                     }
                     finally { writerGate.Release(); }
-                    ackIds.Add(env.DeliveryId);
+                    AddAckIfMissing(ackIds, env.DeliveryId);
                     quarantined++;
                     if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
                     continue;
                 }
 
-                if (!PrivateMessage.TryPeekGroupId(env.Ciphertext, out byte[] envGroupId, out ulong envEpoch))
+                if (!PrivateMessage.TryPeekHeader(env.Ciphertext, out byte[] envGroupId, out ulong envEpoch, out ContentType envContentType))
                 {
                     await writerGate.WaitAsync(ct).ConfigureAwait(false);
                     try
@@ -496,7 +563,7 @@ public sealed class MessagingEngine
                         vault.RecordQuarantinedEnvelope(env.DeliveryId, null, env.Digest, env.Sequence, "malformed_mls", nowUnixSeconds);
                     }
                     finally { writerGate.Release(); }
-                    ackIds.Add(env.DeliveryId);
+                    AddAckIfMissing(ackIds, env.DeliveryId);
                     quarantined++;
                     if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
                     continue;
@@ -505,6 +572,7 @@ public sealed class MessagingEngine
                 string gidHex = Convert.ToHexString(envGroupId);
 
                 await writerGate.WaitAsync(ct).ConfigureAwait(false);
+                StoredAccountState? currentAcct = null;
                 try
                 {
                     var dedup = vault.ClassifyDelivery(env.DeliveryId, envGroupId, env.Digest);
@@ -524,7 +592,7 @@ public sealed class MessagingEngine
 
                     if (!peersByGroup.TryGetValue(gidHex, out var peerCtx))
                     {
-                        if (quarantineUnknownGroups && vault.LoadMlsGroupSession(envGroupId) is null)
+                        if (quarantineUnknownGroups && !vault.HasMlsGroupSession(envGroupId))
                         {
                             vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unknown_group", nowUnixSeconds);
                             AddAckIfMissing(ackIds, env.DeliveryId);
@@ -534,22 +602,29 @@ public sealed class MessagingEngine
                         else
                         {
                             sawSkippedDeferred = true;
+                            deferred++;
                         }
                         continue;
                     }
 
-                    var currentAcct = vault.LoadAccountState();
+                    currentAcct = vault.LoadAccountState();
                     var contact = vault.FindContact(peerCtx.PeerChain.AccountId);
                     if (currentAcct is null || contact is null ||
+                        !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerCtx.PeerChain.RecoveryPublicKey) ||
+                        !MatchesDirectChat(currentAcct, ownChain, peerCtx.PeerChain, contact.AccountId, envGroupId) ||
                         !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) ||
-                        !peerCtx.PeerProof.IsCurrentFor(peerCtx.PeerChain, nowUnixSeconds))
+                        !peerCtx.PeerProof.IsCurrentFor(peerCtx.PeerChain, nowUnixSeconds) ||
+                        ownProof.WitnessTimestamp < currentAcct.HighWaterWitnessTimestamp ||
+                        !MatchesDurablePeerAuthority(vault, peerCtx.PeerChain, peerCtx.PeerProof))
                     {
                         sawSkippedDeferred = true;
+                        deferred++;
                         continue;
                     }
 
                     if (contact.Trust == FriendTrustState.Blocked)
                     {
+                        vault.InvalidatePreviousReceiveState(envGroupId, nowUnixSeconds);
                         vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "blocked_contact", nowUnixSeconds);
                         AddAckIfMissing(ackIds, env.DeliveryId);
                         quarantined++;
@@ -560,11 +635,12 @@ public sealed class MessagingEngine
                     if (contact.Trust != FriendTrustState.Verified)
                     {
                         sawSkippedDeferred = true;
+                        deferred++;
                         continue;
                     }
 
-                    using var session = vault.LoadMlsGroupSession(envGroupId);
-                    if (session is null)
+                    using var loaded = vault.LoadMlsGroupSessionWithDigest(envGroupId);
+                    if (loaded is null)
                     {
                         if (quarantineUnknownGroups)
                         {
@@ -576,169 +652,445 @@ public sealed class MessagingEngine
                         else
                         {
                             sawSkippedDeferred = true;
+                            deferred++;
                         }
                         continue;
                     }
 
-                    if(vault.HasPendingGroupAdvance(envGroupId)||envEpoch>session.GroupContext.Epoch)
+                    var session = loaded.Session;
+                    if (!MatchesOwnLeaf(session, currentAcct))
                     {
-                        sawSkippedDeferred=true;
+                        vault.InvalidatePreviousReceiveState(envGroupId, nowUnixSeconds);
+                        sawSkippedDeferred = true;
+                        deferred++;
                         continue;
                     }
-                    try
+
+                    if (vault.HasPendingGroupAdvance(envGroupId) || envEpoch > session.GroupContext.Epoch)
                     {
-                        var ac = session.OpenPrivateMessage(env.Ciphertext);
-                        if (ac.Content.ContentType == ContentType.Application && ac.Content.ApplicationData is not null)
+                        sawSkippedDeferred = true;
+                        deferred++;
+                        continue;
+                    }
+
+                    // Handshake messages advance only through the ordered epoch path; reject before
+                    // opening so a copied Commit in the inbox cannot consume the handshake ratchet
+                    // or force loading retained previous-epoch state.
+                    if (envContentType != ContentType.Application)
+                    {
+                        string status = envEpoch < session.GroupContext.Epoch ? "old_epoch_handshake" : "unordered_handshake";
+                        vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, status, nowUnixSeconds);
+                        AddAckIfMissing(ackIds, env.DeliveryId);
+                        quarantined++;
+                        if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                        continue;
+                    }
+
+                    var rosterStatus = ClassifyGroupMembershipAgainstRosters(session, ownChain, peerCtx.PeerChain, out _);
+                    if (rosterStatus == GroupRosterStatus.UnauthorizedOrInvalid)
+                    {
+                        vault.InvalidatePreviousReceiveState(envGroupId, nowUnixSeconds);
+                        vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
+                        AddAckIfMissing(ackIds, env.DeliveryId);
+                        quarantined++;
+                        if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                        continue;
+                    }
+
+                    if (rosterStatus == GroupRosterStatus.MissingActiveDevice)
+                    {
+                        // Hold in-flight traffic until the newly linked device is admitted rather
+                        // than discarding it or sealing a receipt into an incomplete roster.
+                        sawSkippedDeferred = true;
+                        deferred++;
+                        continue;
+                    }
+
+                    long witnessFloor = Math.Max(ownProof.WitnessTimestamp, peerCtx.PeerProof.WitnessTimestamp);
+                    if (envEpoch < session.GroupContext.Epoch)
+                    {
+                        if (session.GroupContext.Epoch == 0 || envEpoch != session.GroupContext.Epoch - 1)
                         {
-                            var appEvent = AuthenticatedAppEvent.Decode(ac.Content.ApplicationData);
-                            uint senderLeaf = ac.Content.Sender.LeafIndex!.Value;
-                            var leaf = session.Tree.GetLeaf(checked((int)senderLeaf))!;
-
-                            bool sibling=ownChain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity) &&
-                                !leaf.Credential.Identity.AsSpan().SequenceEqual(currentAcct.OwnDeviceId);
-                            var senderChain=sibling?ownChain:peerCtx.PeerChain;
-                            if (!ValidateGroupMembershipAgainstRosters(session, ownChain, peerCtx.PeerChain, out _) ||
-                                !senderChain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                                !appEvent.AuthorAccountId.AsSpan().SequenceEqual(senderChain.AccountId) ||
-                                !appEvent.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity) ||
-                                !appEvent.ConversationGroupId.AsSpan().SequenceEqual(envGroupId))
-                            {
-                                vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                quarantined++;
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            if (appEvent.Kind == ApplicationEventKind.DeliveryReceipt && appEvent.TargetEventId is not null)
-                            {
-                                bool committedReceipt = vault.CommitReceipt(
-                                    env.DeliveryId, env.Digest, env.Sequence,
-                                    appEvent.TargetEventId, peerCtx.ChatId,
-                                    appEvent.AuthorDeviceId, session, nowUnixSeconds,isSibling:sibling);
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                if (committedReceipt) processed++;
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            if (appEvent.Kind == ApplicationEventKind.EditMessage && appEvent.TargetEventId is not null)
-                            {
-                                if (vault.CommitEditMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    appEvent.CreatedAtUnixSeconds, session, nowUnixSeconds))
-                                    processed++;
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            if (appEvent.Kind == ApplicationEventKind.WithdrawMessage && appEvent.TargetEventId is not null)
-                            {
-                                if (vault.CommitWithdrawMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId,
-                                    appEvent.CreatedAtUnixSeconds, session, nowUnixSeconds))
-                                    processed++;
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            if (appEvent.Kind == ApplicationEventKind.Reaction && appEvent.TargetEventId is not null)
-                            {
-                                if (vault.CommitReaction(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    appEvent.CreatedAtUnixSeconds, session, nowUnixSeconds))
-                                    processed++;
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            if (appEvent.Kind != ApplicationEventKind.TextMessage || string.IsNullOrWhiteSpace(appEvent.BodyText))
-                            {
-                                vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unsupported_event", nowUnixSeconds);
-                                AddAckIfMissing(ackIds, env.DeliveryId);
-                                quarantined++;
-                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                                continue;
-                            }
-
-                            var stored = new StoredChatEvent(
-                                appEvent.EventId,
-                                peerCtx.ChatId,
-                                appEvent.AuthorAccountId,
-                                appEvent.AuthorDeviceId,
-                                appEvent.LogicalSequence,
-                                "text",
-                                appEvent.BodyText,
-                                appEvent.TargetEventId,
-                                sibling?MessageDeliveryState.Synced:MessageDeliveryState.Delivered,
-                                appEvent.CreatedAtUnixSeconds,
-                                appEvent.ExpiresAtUnixSeconds,
-                                IsUnread: !sibling,
-                                IsDeletedLocal: false);
-
-                            vault.EnsureConversation(new StoredConversation(peerCtx.ChatId, peerCtx.PeerChain.AccountId, envGroupId, false, false, false, nowUnixSeconds));
-                            string receiptId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-                            var receipt = new AuthenticatedAppEvent(receiptId, envGroupId, currentAcct.AccountId,
-                                currentAcct.OwnDeviceId, nowUnixSeconds, ApplicationEventKind.DeliveryReceipt,
-                                "", appEvent.EventId, nowUnixSeconds, null, null);
-                            byte[] bytes = session.SealBucketedApplicationMessage(receipt.Encode());
-                            var attempt = new StoredOutboxAttempt(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)),
-                                receiptId, envGroupId, appEvent.AuthorDeviceId, RandomNumberGenerator.GetBytes(16),
-                                bytes, SHA384.HashData(bytes), 0, nowUnixSeconds, "Sealed", nowUnixSeconds,IsSibling:sibling);
-                            var hidden = new StoredChatEvent(receiptId, peerCtx.ChatId, currentAcct.AccountId, currentAcct.OwnDeviceId,
-                                nowUnixSeconds, "receipt", "", appEvent.EventId, MessageDeliveryState.Queued,
-                                nowUnixSeconds, null, false, false);
-
-                            var res = vault.CommitReceivedEvent(env.DeliveryId, env.Digest, env.Sequence, hidden, attempt, stored, session, nowUnixSeconds);
+                            vault.RecordQuarantinedEnvelopeWithGap(
+                                env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unavailable_epoch",
+                                envEpoch, null, ReceiveGapKind.UnavailableEpoch, null, null, 1,
+                                requiresRejoin: false, isAuthenticated: false, nowUnixSeconds, accumulateCount: true);
                             AddAckIfMissing(ackIds, env.DeliveryId);
-                            if (res == ReceivedCommitResult.Committed) processed++;
-                            else if (res is ReceivedCommitResult.Conflict) quarantined++;
-                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                        }
-                        else
-                        {
-                            // Handshake messages advance only through the ordered epoch path.
-                            vault.RecordQuarantinedEnvelope(env.DeliveryId,envGroupId,env.Digest,env.Sequence,
-                                "unordered_handshake",nowUnixSeconds);
-                            AddAckIfMissing(ackIds,env.DeliveryId);
                             quarantined++;
-                            if(!sawSkippedDeferred)highestContiguousAcked=Math.Max(highestContiguousAcked,env.Sequence);
+                            gaps++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
                         }
+
+                        var loadStatus = vault.TryAttachPreviousReceiveState(session, nowUnixSeconds, witnessFloor, out byte[]? prevDigest);
+                        if (loadStatus == PreviousReceiveLoadStatus.ClockRollback)
+                        {
+                            sawSkippedDeferred = true;
+                            deferred++;
+                            continue;
+                        }
+
+                        if (loadStatus != PreviousReceiveLoadStatus.Attached)
+                        {
+                            bool wasExpired = loadStatus == PreviousReceiveLoadStatus.Expired ||
+                                              purgedExpired.Contains((gidHex, envEpoch));
+                            bool wasInvalid = loadStatus == PreviousReceiveLoadStatus.Invalid;
+                            if (wasInvalid)
+                            {
+                                // TryAttachPreviousReceiveState already purged the row and recorded CorruptPreviousEpoch.
+                                vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence,
+                                    "corrupt_previous_epoch", nowUnixSeconds);
+                            }
+                            else
+                            {
+                                string status = wasExpired ? "expired_previous_epoch" : "unavailable_epoch";
+                                var gapKind = wasExpired ? ReceiveGapKind.ExpiredPreviousEpoch : ReceiveGapKind.UnavailableEpoch;
+                                vault.RecordQuarantinedEnvelopeWithGap(
+                                    env.DeliveryId, envGroupId, env.Digest, env.Sequence, status,
+                                    envEpoch, null, gapKind, null, null, 1,
+                                    requiresRejoin: false, isAuthenticated: false, nowUnixSeconds,
+                                    accumulateCount: true);
+                            }
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            quarantined++;
+                            gaps++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        loaded.PreviousDigest = prevDigest;
                     }
-                    catch (Exception ex) when (ex is CryptographicException or InvalidDataException)
+
+                    int maxAdditional = vault.GetRemainingSavedKeyBudget(envGroupId, session);
+                    var open = session.TryOpenPrivateMessageForReceive(env.Ciphertext, nowUnixSeconds, maxAdditional);
+                    if (open.Status != MlsOpenStatus.Opened)
                     {
+                        if (open.Status == MlsOpenStatus.ClockRollback)
+                        {
+                            sawSkippedDeferred = true;
+                            deferred++;
+                            continue;
+                        }
+
+                        if (open.Status == MlsOpenStatus.EpochUnavailable)
+                        {
+                            vault.RecordQuarantinedEnvelopeWithGap(
+                                env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unavailable_epoch",
+                                envEpoch, null, ReceiveGapKind.UnavailableEpoch, null, null, 1,
+                                requiresRejoin: false, isAuthenticated: false, nowUnixSeconds, accumulateCount: true);
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            quarantined++;
+                            gaps++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (open.Status == MlsOpenStatus.RatchetRejected && open.RatchetFailure is { } rf)
+                        {
+                            if (rf.Kind == MlsRatchetFailureKind.ReplayOrConsumed)
+                            {
+                                vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "replayed_mls", nowUnixSeconds);
+                                AddAckIfMissing(ackIds, env.DeliveryId);
+                                quarantined++;
+                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                                continue;
+                            }
+
+                            if (rf.Kind == MlsRatchetFailureKind.GenerationExhausted)
+                            {
+                                vault.RecordQuarantinedEnvelopeWithGap(
+                                    env.DeliveryId, envGroupId, env.Digest, env.Sequence, "generation_exhausted",
+                                    rf.Epoch, rf.SenderLeaf, ReceiveGapKind.GenerationExhausted,
+                                    rf.ExpectedGeneration, rf.ReceivedGeneration, 1,
+                                    requiresRejoin: false, isAuthenticated: false, nowUnixSeconds);
+                                AddAckIfMissing(ackIds, env.DeliveryId);
+                                quarantined++;
+                                gaps++;
+                                if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                                continue;
+                            }
+
+                            // Sender data alone does not establish who signed the message.
+                            bool isForwardSkip = rf.Kind == MlsRatchetFailureKind.ForwardSkipExceeded;
+                            uint toGen = rf.ReceivedGeneration > 0 ? rf.ReceivedGeneration - 1 : 0;
+                            long missing = (long)rf.ReceivedGeneration - rf.ExpectedGeneration;
+                            vault.RecordReceiveGap(
+                                envGroupId, rf.Epoch, rf.SenderLeaf,
+                                isForwardSkip ? ReceiveGapKind.ForwardSkipExceeded : ReceiveGapKind.SkippedKeyBudgetExhausted,
+                                rf.ExpectedGeneration, toGen, missing,
+                                requiresRejoin: false, isAuthenticated: false, nowUnixSeconds);
+                            sawSkippedDeferred = true;
+                            deferred++;
+                            gaps++;
+                            continue;
+                        }
+
                         vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unreadable_mls", nowUnixSeconds);
                         AddAckIfMissing(ackIds, env.DeliveryId);
                         quarantined++;
                         if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                        continue;
+                    }
+
+                    var ac = open.Content!;
+                    var meta = open.Metadata;
+                    byte[]? rawApp = ac.Content.ApplicationData;
+                    AuthenticatedAppEvent? appEvent = null;
+                    try
+                    {
+                        if (ac.Content.ContentType != ContentType.Application || rawApp is null ||
+                            ac.Content.Sender.Type != SenderType.Member || ac.Content.Sender.LeafIndex is not uint senderLeaf ||
+                            senderLeaf == session.OwnLeafIndex || session.Tree.GetLeaf(checked((int)senderLeaf)) is not { } leaf)
+                        {
+                            vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            quarantined++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        bool sibling = ownChain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) &&
+                                       !leaf.Credential.Identity.AsSpan().SequenceEqual(currentAcct.OwnDeviceId);
+                        var senderChain = sibling ? ownChain : peerCtx.PeerChain;
+                        if (!senderChain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity))
+                        {
+                            vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            quarantined++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        var authority = new DirectAuthorityGuard(
+                            currentAcct.AccountId, ownChain.HeadDigest,
+                            peerCtx.PeerChain.AccountId, peerCtx.PeerChain.HeadDigest,
+                            peerCtx.PeerChain.RecoveryPublicKey,
+                            ownProof.WitnessTimestamp, peerCtx.PeerProof.WitnessTimestamp);
+                        var token = loaded.Token;
+                        try
+                        {
+                            appEvent = AuthenticatedAppEvent.DecodeForReceive(rawApp);
+                        }
+                        catch (InvalidDataException)
+                        {
+                            if (vault.CommitUnsupportedEvent(
+                                    env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    leaf.Credential.Identity, null, null, "malformed_event",
+                                    session, meta, nowUnixSeconds, authority, token))
+                            {
+                                unsupported++;
+                                quarantined++;
+                            }
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (!appEvent.AuthorAccountId.AsSpan().SequenceEqual(senderChain.AccountId) ||
+                            !appEvent.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity) ||
+                            !appEvent.ConversationGroupId.AsSpan().SequenceEqual(envGroupId))
+                        {
+                            vault.RecordQuarantinedEnvelope(env.DeliveryId, envGroupId, env.Digest, env.Sequence, "unauthorized_sender", nowUnixSeconds);
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            quarantined++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        // Vault commits intentionally stay outside the MLS/decode error handlers so
+                        // a failed or interrupted write rolls back and is never acknowledged.
+                        if (appEvent.Kind == ApplicationEventKind.DeliveryReceipt && appEvent.TargetEventId is not null)
+                        {
+                            bool committedReceipt = vault.CommitReceipt(
+                                env.DeliveryId, env.Digest, env.Sequence,
+                                appEvent.TargetEventId, peerCtx.ChatId,
+                                appEvent.AuthorDeviceId, session, meta, nowUnixSeconds,
+                                authority, token, isSibling: sibling);
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (committedReceipt) processed++;
+                            if (meta.SkippedCount > 0) gaps++;
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.EditMessage && appEvent.TargetEventId is not null)
+                        {
+                            if (vault.CommitEditMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
+                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                processed++;
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.WithdrawMessage && appEvent.TargetEventId is not null)
+                        {
+                            if (vault.CommitWithdrawMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    appEvent.AuthorAccountId, appEvent.TargetEventId,
+                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                processed++;
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.Reaction && appEvent.TargetEventId is not null)
+                        {
+                            if (vault.CommitReaction(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
+                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                processed++;
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind != ApplicationEventKind.TextMessage ||
+                            string.IsNullOrWhiteSpace(appEvent.BodyText) ||
+                            appEvent.BinaryPayload is not null)
+                        {
+                            string reason = !Enum.IsDefined(appEvent.Kind) ? "unknown_event_kind"
+                                : appEvent.Kind == ApplicationEventKind.TextMessage ? "invalid_text_payload"
+                                : "unsupported_event_kind";
+                            if (vault.CommitUnsupportedEvent(
+                                    env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    leaf.Credential.Identity, appEvent.EventId, (int)appEvent.Kind, reason,
+                                    session, meta, nowUnixSeconds, authority, token))
+                            {
+                                unsupported++;
+                                quarantined++;
+                                if (meta.SkippedCount > 0) gaps++;
+                            }
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (session.IsOwnApplicationSenderExhausted)
+                        {
+                            vault.RecordReceiveGap(envGroupId, session.GroupContext.Epoch, session.OwnLeafIndex,
+                                ReceiveGapKind.GenerationExhausted, uint.MaxValue, uint.MaxValue, 0,
+                                requiresRejoin: true, isAuthenticated: true, nowUnixSeconds);
+                            sawSkippedDeferred = true;
+                            deferred++;
+                            gaps++;
+                            continue;
+                        }
+
+                        var stored = new StoredChatEvent(
+                            appEvent.EventId,
+                            peerCtx.ChatId,
+                            appEvent.AuthorAccountId,
+                            appEvent.AuthorDeviceId,
+                            appEvent.LogicalSequence,
+                            "text",
+                            appEvent.BodyText,
+                            appEvent.TargetEventId,
+                            sibling ? MessageDeliveryState.Synced : MessageDeliveryState.Delivered,
+                            appEvent.CreatedAtUnixSeconds,
+                            appEvent.ExpiresAtUnixSeconds,
+                            IsUnread: !sibling,
+                            IsDeletedLocal: false);
+
+                        var conversation = new StoredConversation(
+                            peerCtx.ChatId, peerCtx.PeerChain.AccountId, envGroupId, false, false, false, nowUnixSeconds);
+                        byte[] ownAcctId = currentAcct.AccountId;
+                        byte[] ownDevId = currentAcct.OwnDeviceId;
+                        byte[] authorDevId = appEvent.AuthorDeviceId;
+                        string targetEventId = appEvent.EventId;
+                        string chatId = peerCtx.ChatId;
+
+                        (StoredChatEvent, StoredOutboxAttempt) SealCurrentEpochReceipt(MlsGroupSession activeSession)
+                        {
+                            string receiptId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+                            var receipt = new AuthenticatedAppEvent(receiptId, envGroupId, ownAcctId,
+                                ownDevId, nowUnixSeconds, ApplicationEventKind.DeliveryReceipt,
+                                "", targetEventId, nowUnixSeconds, null, null);
+                            byte[] encoded = receipt.Encode();
+                            byte[] bytes;
+                            try { bytes = activeSession.SealBucketedApplicationMessage(encoded); }
+                            finally { CryptographicOperations.ZeroMemory(encoded); }
+                            var attempt = new StoredOutboxAttempt(
+                                Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)),
+                                receiptId, envGroupId, authorDevId, RandomNumberGenerator.GetBytes(16),
+                                bytes, SHA384.HashData(bytes), 0, nowUnixSeconds, "Sealed", nowUnixSeconds, IsSibling: sibling);
+                            var hidden = new StoredChatEvent(
+                                receiptId, chatId, ownAcctId, ownDevId,
+                                nowUnixSeconds, "receipt", "", targetEventId, MessageDeliveryState.Queued,
+                                nowUnixSeconds, null, false, false);
+                            return (hidden, attempt);
+                        }
+
+                        var res = vault.CommitReceivedEvent(
+                            env.DeliveryId, env.Digest, env.Sequence, conversation, stored,
+                            SealCurrentEpochReceipt, session, meta, nowUnixSeconds, authority, token);
+                        AddAckIfMissing(ackIds, env.DeliveryId);
+                        if (res == ReceivedCommitResult.Committed) processed++;
+                        else if (res is ReceivedCommitResult.Conflict) quarantined++;
+                        if (res != ReceivedCommitResult.DuplicateDelivery && meta.SkippedCount > 0) gaps++;
+                        if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                    }
+                    finally
+                    {
+                        if (rawApp is not null) CryptographicOperations.ZeroMemory(rawApp);
+                        if (appEvent?.BinaryPayload is not null) CryptographicOperations.ZeroMemory(appEvent.BinaryPayload);
                     }
                 }
                 finally
                 {
+                    ClearAccountSecrets(currentAcct);
                     writerGate.Release();
                 }
             }
 
             if (ackIds.Count > 0)
             {
-                await transport.AckInboxAsync(account.OwnDeviceId, ackIds, ct).ConfigureAwait(false);
+                await transport.AckInboxAsync(ownDeviceId, ackIds, ct).ConfigureAwait(false);
                 if (highestContiguousAcked > 0)
                 {
                     await writerGate.WaitAsync(ct).ConfigureAwait(false);
-                    try { vault.AdvanceInboxCursor(account.OwnDeviceId, highestContiguousAcked); }
+                    try { vault.AdvanceInboxCursor(ownDeviceId, highestContiguousAcked); }
                     finally { writerGate.Release(); }
                 }
             }
+
+            if (cursor <= pageStartCursor)
+                break;
 
             // A byte-limited relay page can be short even with more queued items.
             // Only an empty page proves that this bounded scan reached its end.
             exhaustedScanBudget = page == MaxPagesPerDrain - 1;
         }
 
-        return new InboxDrainResult(processed, quarantined, highestContiguousAcked, exhaustedScanBudget);
+        return new InboxDrainResult(processed, quarantined, highestContiguousAcked, exhaustedScanBudget, deferred, gaps, unsupported);
+    }
+
+    private static bool MatchesDurablePeerAuthority(EncryptedVault vault, ControlChainState peerChain, FreshnessDecision peerProof)
+    {
+        var checkpoint = vault.ReadPeerCheckpoint(peerChain.AccountId);
+        return checkpoint is null ||
+               (checkpoint.HeadDigest.AsSpan().SequenceEqual(peerChain.HeadDigest) &&
+                peerProof.WitnessTimestamp >= checkpoint.WitnessTimestamp);
+    }
+
+    private static bool MatchesOwnLeaf(MlsGroupSession session, StoredAccountState account) =>
+        session.OwnLeafIndex < session.Tree.LeafCount &&
+        session.Tree.GetLeaf((int)session.OwnLeafIndex) is { } ownLeaf &&
+        ownLeaf.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId) &&
+        ownLeaf.SignatureKey.AsSpan().SequenceEqual(account.MlsSigningPublicKey);
+
+    private static void ClearAccountSecrets(StoredAccountState? account)
+    {
+        if (account is null) return;
+        CryptographicOperations.ZeroMemory(account.ServiceP256PrivateKey);
+        CryptographicOperations.ZeroMemory(account.MlsSigningPrivateSeed);
+        CryptographicOperations.ZeroMemory(account.ArchiveWriterPrivateSeed);
+        if (account.WrappedAdminPrivateSeed is not null)
+            CryptographicOperations.ZeroMemory(account.WrappedAdminPrivateSeed);
     }
 
     private static void AddAckIfMissing(List<byte[]> ackIds, byte[] deliveryId)
@@ -751,6 +1103,13 @@ public sealed class MessagingEngine
         MlsGroupSession session,
         ControlChainState ownChain,
         ControlChainState peerChain,
+        out string? errorReason) =>
+        ClassifyGroupMembershipAgainstRosters(session, ownChain, peerChain, out errorReason) == GroupRosterStatus.Exact;
+
+    internal static GroupRosterStatus ClassifyGroupMembershipAgainstRosters(
+        MlsGroupSession session,
+        ControlChainState ownChain,
+        ControlChainState peerChain,
         out string? errorReason)
     {
         errorReason = null;
@@ -759,6 +1118,12 @@ public sealed class MessagingEngine
             expectedDevices.Add(Convert.ToHexString(d.DeviceId));
         foreach (var d in peerChain.ActiveDevices)
             expectedDevices.Add(Convert.ToHexString(d.DeviceId));
+
+        if (expectedDevices.Count != ownChain.ActiveDevices.Count + peerChain.ActiveDevices.Count)
+        {
+            errorReason = "Ambiguous device identity across account rosters.";
+            return GroupRosterStatus.UnauthorizedOrInvalid;
+        }
 
         var actualDevices = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < session.Tree.LeafCount; i++)
@@ -771,23 +1136,22 @@ public sealed class MessagingEngine
             if (!authorized)
             {
                 errorReason = "Group contains an unauthorized or revoked device leaf; removal Commit required before sending.";
-                return false;
+                return GroupRosterStatus.UnauthorizedOrInvalid;
             }
             if (!actualDevices.Add(Convert.ToHexString(leaf.Credential.Identity)))
             {
                 errorReason = "Duplicate device leaf.";
-                return false;
+                return GroupRosterStatus.UnauthorizedOrInvalid;
             }
         }
 
-        if (expectedDevices.Count != ownChain.ActiveDevices.Count + peerChain.ActiveDevices.Count ||
-            !actualDevices.SetEquals(expectedDevices))
+        if (!actualDevices.SetEquals(expectedDevices))
         {
             errorReason = "Group membership does not yet include all active authorized devices.";
-            return false;
+            return GroupRosterStatus.MissingActiveDevice;
         }
 
-        return true;
+        return GroupRosterStatus.Exact;
     }
 
     public static bool ShouldHealGroup(int sentSinceUpdate, long lastUpdateUnixSeconds, long nowUnixSeconds) =>
@@ -841,14 +1205,17 @@ public sealed class MessagingEngine
             RelayPutResult result;
             await writerGate.WaitAsync(ct).ConfigureAwait(false);
             byte[]? writeCapability = null;
+            StoredAccountState? account = null;
             try
             {
-                var account = vault.LoadAccountState();
+                account = vault.LoadAccountState();
                 var contact = vault.FindContact(peerChain.AccountId);
                 if (account is null || contact?.Trust != FriendTrustState.Verified ||
                     !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
                     !MatchesDirectChat(account, ownChain, peerChain, peerChain.AccountId, attempt.GroupId) ||
                     !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
+                    ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                    !MatchesDurablePeerAuthority(vault, peerChain, peerProof) ||
                     !(attempt.IsSibling?ownChain:peerChain).ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(attempt.TargetDeviceId)) ||
                     attempt.TargetDeviceId.AsSpan().SequenceEqual(account.OwnDeviceId))
                 {
@@ -900,6 +1267,7 @@ public sealed class MessagingEngine
             }
             finally
             {
+                ClearAccountSecrets(account);
                 if (writeCapability is not null) CryptographicOperations.ZeroMemory(writeCapability);
                 writerGate.Release();
             }

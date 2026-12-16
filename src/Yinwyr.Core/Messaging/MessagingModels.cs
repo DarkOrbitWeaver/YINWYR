@@ -29,10 +29,11 @@ public sealed record AuthenticatedAppEvent(
 {
     public const int MaxBodyUtf8Bytes = 8192;
 
-    private void Validate()
+    private void Validate(bool allowUnknownKind)
     {
         if (ConversationGroupId.Length != 32 || AuthorAccountId.Length != 32 || AuthorDeviceId.Length != 16 ||
-            string.IsNullOrWhiteSpace(EventId) || LogicalSequence < 0 || !Enum.IsDefined(Kind))
+            string.IsNullOrWhiteSpace(EventId) || System.Text.Encoding.UTF8.GetByteCount(EventId) > 128 ||
+            LogicalSequence < 0 || (int)Kind <= 0 || (!allowUnknownKind && !Enum.IsDefined(Kind)))
             throw new InvalidDataException("Invalid application event identity or type.");
         if (CreatedAtUnixSeconds is < 0 or > 253402300799 ||
             (ExpiresAtUnixSeconds is long expiry && (expiry <= CreatedAtUnixSeconds || expiry > 253402300799)))
@@ -53,7 +54,7 @@ public sealed record AuthenticatedAppEvent(
 
     public byte[] Encode()
     {
-        Validate();
+        Validate(allowUnknownKind: false);
         int bodyLen = System.Text.Encoding.UTF8.GetByteCount(BodyText);
         if (bodyLen > MaxBodyUtf8Bytes)
             throw new InvalidDataException($"Message text exceeds {MaxBodyUtf8Bytes} UTF-8 bytes.");
@@ -82,7 +83,13 @@ public sealed record AuthenticatedAppEvent(
         return w.ToArray();
     }
 
-    public static AuthenticatedAppEvent Decode(ReadOnlySpan<byte> bytes)
+    public static AuthenticatedAppEvent Decode(ReadOnlySpan<byte> bytes) =>
+        DecodeCore(bytes, allowUnknownKind: false);
+
+    internal static AuthenticatedAppEvent DecodeForReceive(ReadOnlySpan<byte> bytes) =>
+        DecodeCore(bytes, allowUnknownKind: true);
+
+    private static AuthenticatedAppEvent DecodeCore(ReadOnlySpan<byte> bytes, bool allowUnknownKind)
     {
         var r = new CborCanonicalReader(bytes);
         int count = r.ReadMapHeader(16);
@@ -108,7 +115,15 @@ public sealed record AuthenticatedAppEvent(
                 case 3: aid = r.ReadBytes(32).ToArray(); break;
                 case 4: did = r.ReadBytes(16).ToArray(); break;
                 case 5: seq = r.ReadInt64(); sawSeq = true; break;
-                case 6: kind = (ApplicationEventKind)r.ReadInt32(); sawKind = true; break;
+                case 6:
+                {
+                    long rawKind = r.ReadInt64();
+                    if (rawKind is < 1 or > int.MaxValue)
+                        throw new InvalidDataException("Invalid application event type.");
+                    kind = (ApplicationEventKind)(int)rawKind;
+                    sawKind = true;
+                    break;
+                }
                 case 7: body = r.ReadText(MaxBodyUtf8Bytes); break;
                 case 8: target = r.ReadText(128); break;
                 case 9: ts = r.ReadInt64(); sawTs = true; break;
@@ -125,7 +140,7 @@ public sealed record AuthenticatedAppEvent(
 
         var result = new AuthenticatedAppEvent(
             eid, gid, aid, did, seq, kind, body, target, ts, sawExp ? exp : null, bin);
-        result.Validate();
+        result.Validate(allowUnknownKind);
         return result;
     }
 }
@@ -175,4 +190,7 @@ public sealed record InboxDrainResult(
     int ProcessedCount,
     int QuarantinedCount,
     long HighestAckedSequence,
-    bool ExhaustedScanBudget = false);
+    bool ExhaustedScanBudget = false,
+    int DeferredCount = 0,
+    int GapCount = 0,
+    int UnsupportedCount = 0);

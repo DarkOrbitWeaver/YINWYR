@@ -206,6 +206,8 @@ public sealed partial class EncryptedVault
             upd.Parameters.AddWithValue("$t", witnessTimestamp);
             upd.Parameters.AddWithValue("$h", headDigest);
             upd.ExecuteNonQuery();
+            if (witnessTimestamp >= 0)
+                PurgeExpiredPreviousReceiveStatesInternal(conn, tx, witnessTimestamp, observeLocalNow: null);
         });
     }
 
@@ -233,54 +235,137 @@ public sealed partial class EncryptedVault
 
     public void SaveMlsGroupSession(MlsGroupSession session, long nowUnixSeconds, int sentDelta = 0, bool resetUpdateCounter = false)
     {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentOutOfRangeException.ThrowIfNegative(nowUnixSeconds);
         string gidHex = Convert.ToHexString(session.GroupContext.GroupId);
+        long newEpoch = checked((long)session.GroupContext.Epoch);
+        int newActiveSaved = session.ActiveSavedReceiveKeyCount;
+        byte[] contextDigest = SHA384.HashData(session.GroupContext.Encode());
         byte[] blob = session.ExportSnapshot();
+        byte[]? prevBlob = session.PreviousReceiveChanged ? session.ExportPreviousReceiveState() : null;
         try
         {
             RunWriteTransaction((conn, tx) =>
             {
+                PurgeExpiredPreviousReceiveStatesInternal(conn, tx, nowUnixSeconds, observeLocalNow: null);
+
+                bool exists;
+                long existingEpoch = -1;
+                long existingSaved = 0;
+                using (var read = conn.CreateCommand())
+                {
+                    read.Transaction = tx;
+                    read.CommandText = "SELECT epoch, saved_key_count FROM mls_groups WHERE group_id_hex = $gid;";
+                    read.Parameters.AddWithValue("$gid", gidHex);
+                    using var r = read.ExecuteReader();
+                    exists = r.Read();
+                    if (exists)
+                    {
+                        existingEpoch = r.GetInt64(0);
+                        existingSaved = r.GetInt64(1);
+                    }
+                }
+
+                if (exists && newEpoch < existingEpoch)
+                    throw new InvalidOperationException("MLS group epoch regression rejected.");
+
+                if (exists && newEpoch == existingEpoch && session.PreviousReceiveChanged)
+                {
+                    PersistMlsSessionInTx(conn, tx, session, blob, prevBlob, sentDelta, nowUnixSeconds,
+                        witnessFloorUnixSeconds: 0, expectedToken: null, requireNoPendingAdvance: false);
+                    if (resetUpdateCounter)
+                    {
+                        using var reset = conn.CreateCommand();
+                        reset.Transaction = tx;
+                        reset.CommandText = "UPDATE mls_groups SET sent_since_update = 0, last_update_at = $now WHERE group_id_hex = $gid;";
+                        reset.Parameters.AddWithValue("$now", nowUnixSeconds);
+                        reset.Parameters.AddWithValue("$gid", gidHex);
+                        reset.ExecuteNonQuery();
+                    }
+                    return;
+                }
+
+                if (session.PreviousReceiveChanged)
+                    throw new InvalidOperationException("Previous receive state cannot be saved across a snapshot replacement.");
+
+                int keptPrevSaved = 0;
+                if (exists && newEpoch > existingEpoch)
+                {
+                    // Only CommitOrderedAdvance may capture previous-epoch receive state.
+                    DeletePreviousReceiveForGroupInternal(conn, tx, gidHex, nowUnixSeconds, recordGap: true);
+                    if (existingSaved > 0)
+                        RecordDroppedSkippedKeysInTx(conn, tx, gidHex, existingEpoch, existingSaved, nowUnixSeconds);
+                    ClearRejoinRequirementThroughEpochInTx(conn, tx, gidHex, existingEpoch, nowUnixSeconds);
+                }
+                else if (exists)
+                {
+                    using var prev = conn.CreateCommand();
+                    prev.Transaction = tx;
+                    prev.CommandText = "SELECT epoch, successor_digest, saved_key_count FROM mls_previous_epochs WHERE group_id_hex = $gid;";
+                    prev.Parameters.AddWithValue("$gid", gidHex);
+                    using var pr = prev.ExecuteReader();
+                    if (pr.Read())
+                    {
+                        long pe = pr.GetInt64(0);
+                        byte[] sd = (byte[])pr[1];
+                        int ps = checked((int)pr.GetInt64(2));
+                        pr.Close();
+                        if (pe != newEpoch - 1 || !CryptographicOperations.FixedTimeEquals(sd, contextDigest))
+                            DeletePreviousReceiveForGroupInternal(conn, tx, gidHex, nowUnixSeconds, recordGap: true);
+                        else
+                            keptPrevSaved = ps;
+                    }
+                }
+                else if (session.HasPreviousReceiveState)
+                {
+                    throw new InvalidOperationException("Initial MLS group save cannot attach previous-epoch receive state.");
+                }
+
+                EnforceSavedKeyBudgetInternal(conn, tx, gidHex, newActiveSaved, keptPrevSaved);
+
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    INSERT INTO mls_groups(group_id_hex, epoch, state_blob, sent_since_update, last_update_at, updated_at)
-                    VALUES($gid, $ep, $blob, $sent, $upd, $now)
+                    INSERT INTO mls_groups(group_id_hex, epoch, state_blob, sent_since_update, last_update_at, updated_at, saved_key_count)
+                    VALUES($gid, $ep, $blob, $sent, $upd, $now, $saved)
                     ON CONFLICT(group_id_hex) DO UPDATE SET
                         epoch = excluded.epoch,
                         state_blob = excluded.state_blob,
+                        saved_key_count = excluded.saved_key_count,
                         sent_since_update = CASE WHEN $reset = 1 THEN 0 ELSE mls_groups.sent_since_update + $sent END,
                         last_update_at = CASE WHEN $reset = 1 THEN $now ELSE mls_groups.last_update_at END,
-                        updated_at = excluded.updated_at;
+                        updated_at = MAX(mls_groups.updated_at, excluded.updated_at);
                     """;
                 cmd.Parameters.AddWithValue("$gid", gidHex);
-                cmd.Parameters.AddWithValue("$ep", (long)session.GroupContext.Epoch);
+                cmd.Parameters.AddWithValue("$ep", newEpoch);
                 cmd.Parameters.AddWithValue("$blob", blob);
                 cmd.Parameters.AddWithValue("$sent", sentDelta);
                 cmd.Parameters.AddWithValue("$upd", nowUnixSeconds);
                 cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+                cmd.Parameters.AddWithValue("$saved", newActiveSaved);
                 cmd.Parameters.AddWithValue("$reset", resetUpdateCounter ? 1 : 0);
                 cmd.ExecuteNonQuery();
+
+                if (keptPrevSaved > 0 || (exists && newEpoch == existingEpoch))
+                {
+                    using var touch = conn.CreateCommand();
+                    touch.Transaction = tx;
+                    touch.CommandText = "UPDATE mls_previous_epochs SET last_seen_at = $now WHERE group_id_hex = $gid AND last_seen_at < $now;";
+                    touch.Parameters.AddWithValue("$now", nowUnixSeconds);
+                    touch.Parameters.AddWithValue("$gid", gidHex);
+                    touch.ExecuteNonQuery();
+                }
             });
         }
         finally
         {
             CryptographicOperations.ZeroMemory(blob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
 
-    public MlsGroupSession? LoadMlsGroupSession(ReadOnlySpan<byte> groupId)
-    {
-        string gidHex = Convert.ToHexString(groupId);
-        return RunRead(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT state_blob FROM mls_groups WHERE group_id_hex = $gid;";
-            cmd.Parameters.AddWithValue("$gid", gidHex);
-            object? obj = cmd.ExecuteScalar();
-            if (obj is not byte[] blob) return null;
-            try { return MlsGroupSession.ImportSnapshot(blob); }
-            finally { CryptographicOperations.ZeroMemory(blob); }
-        });
-    }
+    public MlsGroupSession? LoadMlsGroupSession(ReadOnlySpan<byte> groupId) =>
+        LoadMlsGroupSessionWithDigest(groupId)?.Session;
 
     public void EraseEntireLocalVaultData()
     {

@@ -1,4 +1,5 @@
 ﻿using System.Buffers.Binary;
+using System.Security.Cryptography;
 
 namespace Yinwyr.Core.Encoding;
 
@@ -82,7 +83,7 @@ public sealed class TlsWriter : IDisposable
     {
         if (disposed) return;
         byte[] buffer = stream.GetBuffer();
-        Array.Clear(buffer, 0, buffer.Length);
+        CryptographicOperations.ZeroMemory(buffer);
         stream.Dispose();
         disposed = true;
     }

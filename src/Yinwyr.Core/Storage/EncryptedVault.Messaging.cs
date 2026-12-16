@@ -30,6 +30,15 @@ public sealed partial class EncryptedVault
     {
         RunWriteTransaction((conn, tx) =>
         {
+            bool rootChanged = false;
+            using (var prev = conn.CreateCommand())
+            {
+                prev.Transaction = tx;
+                prev.CommandText = "SELECT recovery_pub FROM contacts WHERE account_id = $aid;";
+                prev.Parameters.AddWithValue("$aid", contact.AccountId);
+                if (prev.ExecuteScalar() is byte[] oldRoot && !oldRoot.AsSpan().SequenceEqual(contact.RecoveryPublicKey))
+                    rootChanged = true;
+            }
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -59,6 +68,8 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$friend", isFriend ? 1 : 0);
             cmd.Parameters.AddWithValue("$ts", contact.UpdatedAtUnixSeconds);
             cmd.ExecuteNonQuery();
+            if (rootChanged || contact.Trust != FriendTrustState.Verified)
+                DeletePreviousReceiveForPeerInternal(conn, tx, contact.AccountId, Math.Max(0, contact.UpdatedAtUnixSeconds));
         });
     }
 
@@ -73,7 +84,10 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$trust", (int)trust);
             cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
             cmd.Parameters.AddWithValue("$aid", aid);
-            return cmd.ExecuteNonQuery() == 1;
+            bool updated = cmd.ExecuteNonQuery() == 1;
+            if (updated && trust != FriendTrustState.Verified)
+                DeletePreviousReceiveForPeerInternal(conn, tx, aid, Math.Max(0, nowUnixSeconds));
+            return updated;
         });
     }
 
@@ -91,30 +105,30 @@ public sealed partial class EncryptedVault
         });
     }
 
-    public void EnsureConversation(StoredConversation conv)
+    public void EnsureConversation(StoredConversation conv) =>
+        RunWriteTransaction((conn, tx) => EnsureConversationInternal(conn, tx, conv));
+
+    private static void EnsureConversationInternal(SqliteConnection conn, SqliteTransaction tx, StoredConversation conv)
     {
-        RunWriteTransaction((conn, tx) =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity)
-                VALUES($cid, $peer, $gid, $pin, $mute, $arch, $ts)
-                ON CONFLICT(chat_id) DO UPDATE SET
-                    last_activity = MAX(conversations.last_activity, excluded.last_activity)
-                WHERE conversations.peer_account_id = excluded.peer_account_id
-                  AND conversations.group_id_hex = excluded.group_id_hex;
-                """;
-            cmd.Parameters.AddWithValue("$cid", conv.ChatId);
-            cmd.Parameters.AddWithValue("$peer", conv.PeerAccountId);
-            cmd.Parameters.AddWithValue("$gid", Convert.ToHexString(conv.GroupId));
-            cmd.Parameters.AddWithValue("$pin", conv.IsPinned ? 1 : 0);
-            cmd.Parameters.AddWithValue("$mute", conv.IsMuted ? 1 : 0);
-            cmd.Parameters.AddWithValue("$arch", conv.IsArchived ? 1 : 0);
-            cmd.Parameters.AddWithValue("$ts", conv.LastActivityUnixSeconds);
-            if (cmd.ExecuteNonQuery() != 1)
-                throw new InvalidOperationException("Conversation belongs to a different peer or group.");
-        });
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity)
+            VALUES($cid, $peer, $gid, $pin, $mute, $arch, $ts)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                last_activity = MAX(conversations.last_activity, excluded.last_activity)
+            WHERE conversations.peer_account_id = excluded.peer_account_id
+              AND conversations.group_id_hex = excluded.group_id_hex;
+            """;
+        cmd.Parameters.AddWithValue("$cid", conv.ChatId);
+        cmd.Parameters.AddWithValue("$peer", conv.PeerAccountId);
+        cmd.Parameters.AddWithValue("$gid", Convert.ToHexString(conv.GroupId));
+        cmd.Parameters.AddWithValue("$pin", conv.IsPinned ? 1 : 0);
+        cmd.Parameters.AddWithValue("$mute", conv.IsMuted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$arch", conv.IsArchived ? 1 : 0);
+        cmd.Parameters.AddWithValue("$ts", conv.LastActivityUnixSeconds);
+        if (cmd.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("Conversation belongs to a different peer or group.");
     }
 
     public long GetInboxCursor(ReadOnlySpan<byte> deviceId)
@@ -235,18 +249,22 @@ public sealed partial class EncryptedVault
     }
 
     internal void CommitSealedSend(
+        StoredConversation conversation,
         StoredChatEvent chatEvent,
         IReadOnlyList<StoredOutboxAttempt> attempts,
         MlsGroupSession updatedSession,
         long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token,
         bool clearMatchingDraft = true)
     {
-        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
         byte[] blob = updatedSession.ExportSnapshot();
         try
         {
             RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
+                EnsureConversationInternal(conn, tx, conversation);
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
 
@@ -263,7 +281,9 @@ public sealed partial class EncryptedVault
                 foreach (var outbox in attempts)
                     InsertAttempt(conn, tx, outbox);
 
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds, resetUpdateCounter: false);
+                PersistMlsSessionInTx(conn, tx, updatedSession, blob, null, sentDelta: 1, nowUnixSeconds,
+                    Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
+                    token, requireNoPendingAdvance: true);
                 TouchConversationInternal(conn, tx, chatEvent.ChatId, nowUnixSeconds);
             });
         }
@@ -274,26 +294,31 @@ public sealed partial class EncryptedVault
     }
 
     internal void CommitControlOutbox(
-        string chatId,
+        StoredConversation conversation,
         StoredChatEvent hiddenControl,
         IReadOnlyList<StoredOutboxAttempt> attempts,
         MlsGroupSession updatedSession,
         long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token,
         Action<SqliteConnection, SqliteTransaction>? localMutation = null)
     {
-        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
         byte[] blob = updatedSession.ExportSnapshot();
         try
         {
             RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
+                EnsureConversationInternal(conn, tx, conversation);
                 localMutation?.Invoke(conn, tx);
                 if (!InsertEventInternal(conn, tx, hiddenControl))
                     throw new InvalidOperationException("Control event ID already exists.");
                 foreach (var outbox in attempts)
                     InsertAttempt(conn, tx, outbox);
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds, resetUpdateCounter: false);
-                TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+                PersistMlsSessionInTx(conn, tx, updatedSession, blob, null, sentDelta: 1, nowUnixSeconds,
+                    Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
+                    token, requireNoPendingAdvance: true);
+                TouchConversationInternal(conn, tx, conversation.ChatId, nowUnixSeconds);
             });
         }
         finally
@@ -302,76 +327,29 @@ public sealed partial class EncryptedVault
         }
     }
 
-    internal bool CommitProcessedMlsCommit(
-        byte[] deliveryId,
-        byte[] digest,
-        long sequence,
-        MlsGroupSession nextSession,
-        long nowUnixSeconds)
-    {
-        string delivHex = Convert.ToHexString(deliveryId);
-        string gidHex = Convert.ToHexString(nextSession.GroupContext.GroupId);
-        byte[] blob = nextSession.ExportSnapshot();
-        try
-        {
-            return RunWriteTransaction((conn, tx) =>
-            {
-                if (!TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "commit", nowUnixSeconds))
-                    return false;
-
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)nextSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: true);
-                return true;
-            });
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(blob);
-        }
-    }
-
-    internal bool CommitProcessedMlsProposal(
-        byte[] deliveryId,
-        byte[] digest,
-        long sequence,
-        MlsGroupSession updatedSession,
-        long nowUnixSeconds)
-    {
-        string delivHex = Convert.ToHexString(deliveryId);
-        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[] blob = updatedSession.ExportSnapshot();
-        try
-        {
-            return RunWriteTransaction((conn, tx) =>
-            {
-                if (!TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "proposal", nowUnixSeconds))
-                    return false;
-
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
-                return true;
-            });
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(blob);
-        }
-    }
     internal ReceivedCommitResult CommitReceivedEvent(
         byte[] deliveryId,
         byte[] digest,
         long sequence,
-        StoredChatEvent? receipt,
-        StoredOutboxAttempt? attempt,
+        StoredConversation conversation,
         StoredChatEvent chatEvent,
+        Func<MlsGroupSession, (StoredChatEvent Receipt, StoredOutboxAttempt Attempt)>? sealReceipt,
         MlsGroupSession updatedSession,
-        long nowUnixSeconds)
+        MlsReceiveMetadata metadata,
+        long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[] blob = updatedSession.ExportSnapshot();
+        long witnessFloor = Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp);
+        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
+        byte[]? activeBlob = null;
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
                 var existing = CheckDedupInTx(conn, tx, delivHex, gidHex, digest);
                 if (existing == DeliveryDedupStatus.AlreadyProcessedSameDigest)
                     return ReceivedCommitResult.DuplicateDelivery;
@@ -386,7 +364,10 @@ public sealed partial class EncryptedVault
                     if (Convert.ToInt64(sup.ExecuteScalar()) > 0)
                     {
                         TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "suppressed", nowUnixSeconds);
-                        UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                        activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+                        PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
+                            nowUnixSeconds, witnessFloor, token, requireNoPendingAdvance: true);
+                        ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                         return ReceivedCommitResult.SuppressedDeleted;
                     }
                 }
@@ -406,32 +387,44 @@ public sealed partial class EncryptedVault
                                           existingAuthor.AsSpan().SequenceEqual(chatEvent.AuthorAccountId);
                         TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence,
                             sameOrigin ? "duplicate_event" : "conflict", nowUnixSeconds);
-                        UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                        activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+                        PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
+                            nowUnixSeconds, witnessFloor, token, requireNoPendingAdvance: true);
+                        ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                         return sameOrigin ? ReceivedCommitResult.DuplicateEventId : ReceivedCommitResult.Conflict;
                     }
                 }
 
-                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "processed", nowUnixSeconds);
+                EnsureConversationInternal(conn, tx, conversation);
+                if (!TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "processed", nowUnixSeconds))
+                    throw new InvalidOperationException("Delivery deduplication conflicted.");
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidDataException("Conflicting message identity.");
 
+                // Seal the receipt only after confirming the event is new so suppressed or
+                // duplicate events do not burn a current-epoch sender generation.
                 int sentDelta = 0;
-                if (receipt is not null && attempt is not null)
+                if (sealReceipt is not null)
                 {
+                    var (receipt, attempt) = sealReceipt(updatedSession);
                     if (!InsertEventInternal(conn, tx, receipt))
                         throw new InvalidDataException("Conflicting receipt identity.");
                     InsertAttempt(conn, tx, attempt);
                     sentDelta = 1;
                 }
 
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta, nowUnixSeconds, resetUpdateCounter: false);
+                activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta,
+                    nowUnixSeconds, witnessFloor, token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                 TouchConversationInternal(conn, tx, chatEvent.ChatId, nowUnixSeconds);
                 return ReceivedCommitResult.Committed;
             });
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(blob);
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
 
@@ -445,15 +438,20 @@ public sealed partial class EncryptedVault
         string newBodyText,
         long editedAtUnixSeconds,
         MlsGroupSession updatedSession,
-        long nowUnixSeconds)
+        MlsReceiveMetadata metadata,
+        long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[] blob = updatedSession.ExportSnapshot();
+        byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
@@ -478,13 +476,17 @@ public sealed partial class EncryptedVault
                 bool applied = upd.ExecuteNonQuery() == 1;
 
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "edit" : "ignored_edit", nowUnixSeconds);
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
+                    nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
+                    token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                 return applied;
             });
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(blob);
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
 
@@ -497,15 +499,20 @@ public sealed partial class EncryptedVault
         string targetEventId,
         long withdrawnAtUnixSeconds,
         MlsGroupSession updatedSession,
-        long nowUnixSeconds)
+        MlsReceiveMetadata metadata,
+        long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[] blob = updatedSession.ExportSnapshot();
+        byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
@@ -535,13 +542,17 @@ public sealed partial class EncryptedVault
                 }
 
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "withdraw" : "ignored_withdraw", nowUnixSeconds);
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
+                    nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
+                    token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                 return applied;
             });
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(blob);
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
 
@@ -555,15 +566,20 @@ public sealed partial class EncryptedVault
         string reactionText,
         long reactedAtUnixSeconds,
         MlsGroupSession updatedSession,
-        long nowUnixSeconds)
+        MlsReceiveMetadata metadata,
+        long nowUnixSeconds,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[] blob = updatedSession.ExportSnapshot();
+        byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
+        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
@@ -604,13 +620,17 @@ public sealed partial class EncryptedVault
                 }
 
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, targetExists ? "reaction" : "ignored_reaction", nowUnixSeconds);
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
+                    nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
+                    token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
                 return targetExists;
             });
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(blob);
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
 
@@ -622,16 +642,23 @@ public sealed partial class EncryptedVault
         string chatId,
         byte[] deviceId,
         MlsGroupSession session,
-        long now,bool isSibling=false)
+        MlsReceiveMetadata metadata,
+        long now,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token,
+        bool isSibling = false)
     {
         byte[] groupId = session.GroupContext.GroupId;
         string groupHex = Convert.ToHexString(groupId);
         string delivHex = Convert.ToHexString(deliveryId);
-        byte[] snapshot = session.ExportSnapshot();
+        long witnessFloor = Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp);
+        byte[]? activeBlob = session.ActiveStateChanged ? session.ExportSnapshot() : null;
+        byte[]? prevBlob = session.PreviousReceiveChanged ? session.ExportPreviousReceiveState() : null;
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
                 if (CheckDedupInTx(conn, tx, delivHex, groupHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
@@ -647,12 +674,13 @@ public sealed partial class EncryptedVault
                 check.Parameters.AddWithValue("$group", groupId);
                 check.Parameters.AddWithValue("$chat", chatId);
                 check.Parameters.AddWithValue("$device", deviceId);
-                check.Parameters.AddWithValue("$sibling",isSibling?1:0);
+                check.Parameters.AddWithValue("$sibling", isSibling ? 1 : 0);
                 object? currentStatus = check.ExecuteScalar();
                 if (currentStatus is null or DBNull)
                 {
                     TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, "unknown_receipt", now);
-                    UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
+                    PersistMlsSessionInTx(conn, tx, session, activeBlob, prevBlob, 0, now, witnessFloor, token, requireNoPendingAdvance: true);
+                    ApplyReceiveMetadataGapsInTx(conn, tx, groupHex, metadata, now);
                     return false;
                 }
 
@@ -660,7 +688,8 @@ public sealed partial class EncryptedVault
                 if (statusText == "Delivered")
                 {
                     TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, "duplicate_receipt", now);
-                    UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
+                    PersistMlsSessionInTx(conn, tx, session, activeBlob, prevBlob, 0, now, witnessFloor, token, requireNoPendingAdvance: true);
+                    ApplyReceiveMetadataGapsInTx(conn, tx, groupHex, metadata, now);
                     return true;
                 }
 
@@ -675,19 +704,22 @@ public sealed partial class EncryptedVault
                 upd.Parameters.AddWithValue("$event", eventId);
                 upd.Parameters.AddWithValue("$group", groupId);
                 upd.Parameters.AddWithValue("$device", deviceId);
-                upd.Parameters.AddWithValue("$sibling",isSibling?1:0);
+                upd.Parameters.AddWithValue("$sibling", isSibling ? 1 : 0);
                 upd.ExecuteNonQuery();
 
                 RecomputeEventDeliveryStateInternal(conn, tx, eventId);
-                UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
+                PersistMlsSessionInTx(conn, tx, session, activeBlob, prevBlob, 0, now, witnessFloor, token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, groupHex, metadata, now);
                 return true;
             });
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(snapshot);
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
     }
+
     internal bool CancelBeforeRelease(string chatId, string eventId)
     {
         return RunWriteTransaction((conn, tx) =>
@@ -780,7 +812,9 @@ public sealed partial class EncryptedVault
             ob.CommandText = """
                 UPDATE outbox_attempts
                 SET status = $st, attempt_count = $cnt, next_retry_at = $next
-                WHERE attempt_id = $aid AND event_id = $eid AND status NOT IN ('Delivered', 'RevokedTarget');
+                WHERE attempt_id = $aid AND event_id = $eid
+                  AND status NOT IN ('Delivered', 'RevokedTarget')
+                  AND (status NOT IN ('Expired', 'ExpiredUncertain') OR $st IN ('Accepted', 'Conflict', 'ExpiredUncertain'));
                 """;
             ob.Parameters.AddWithValue("$st", status);
             ob.Parameters.AddWithValue("$cnt", attemptCount);
@@ -1016,7 +1050,7 @@ public sealed partial class EncryptedVault
                         Convert.ToInt32(cr["is_muted"]) != 0,
                         Convert.ToInt32(cr["is_archived"]) != 0,
                         peer?.Trust ?? FriendTrustState.PendingVerification,
-                        null,
+                        BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
                         cr["draft_text"] as string ?? ""));
@@ -1298,37 +1332,6 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$unr", e.IsUnread ? 1 : 0);
         cmd.Parameters.AddWithValue("$del", e.IsDeletedLocal ? 1 : 0);
         return cmd.ExecuteNonQuery() == 1;
-    }
-
-    private static void UpdateMlsStateInternal(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string gidHex,
-        long epoch,
-        byte[] stateBlob,
-        int sentDelta,
-        long nowUnixSeconds,
-        bool resetUpdateCounter)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = """
-            INSERT INTO mls_groups(group_id_hex, epoch, state_blob, sent_since_update, last_update_at, updated_at)
-            VALUES($gid, $ep, $blob, $sent, $now, $now)
-            ON CONFLICT(group_id_hex) DO UPDATE SET
-                epoch = excluded.epoch,
-                state_blob = excluded.state_blob,
-                sent_since_update = CASE WHEN $reset = 1 THEN 0 ELSE mls_groups.sent_since_update + $sent END,
-                last_update_at = CASE WHEN $reset = 1 THEN $now ELSE mls_groups.last_update_at END,
-                updated_at = excluded.updated_at;
-            """;
-        cmd.Parameters.AddWithValue("$gid", gidHex);
-        cmd.Parameters.AddWithValue("$ep", epoch);
-        cmd.Parameters.AddWithValue("$blob", stateBlob);
-        cmd.Parameters.AddWithValue("$sent", sentDelta);
-        cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
-        cmd.Parameters.AddWithValue("$reset", resetUpdateCounter ? 1 : 0);
-        cmd.ExecuteNonQuery();
     }
 
     private static void TouchConversationInternal(SqliteConnection conn, SqliteTransaction tx, string chatId, long nowUnixSeconds)

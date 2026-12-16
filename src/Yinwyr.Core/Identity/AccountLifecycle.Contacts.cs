@@ -46,9 +46,11 @@ public sealed partial class AccountLifecycle
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var proof=FreshnessEvaluator.Evaluate(chain,commitment,nonce,verifier.WitnessPublicKey,now,
             checkpoint?.WitnessTimestamp??0,checkpoint?.DeletionFloor??0);
-        if(!proof.IsCurrentFor(chain,now))throw new CryptographicException(proof.Reason);
+        if(!proof.ConfirmsControlHead(chain,now))throw new CryptographicException(proof.Reason);
         ct.ThrowIfCancellationRequested();
-        if(!vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin))
+        bool active=vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin);
+        if(chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
+        if(!active)
             throw new CryptographicException("Contact recovered their identity. Compare the full fingerprint again before reconnecting.");
         return new WitnessedContact(chain,proof);
     }

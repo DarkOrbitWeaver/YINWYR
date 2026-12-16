@@ -55,6 +55,7 @@ public sealed partial class EncryptedVault
         bool creator, long now)
     {
         if (!proof.IsCurrentFor(chain, now) || (creator ? session.GroupContext.Epoch!=1 : session.GroupContext.Epoch==0) ||
+            session.HasPreviousReceiveState || session.ActiveSavedReceiveKeyCount!=0 ||
             !OwnerGroupAdmission.MatchesRoster(session, chain, ownDevice) ||
             creator == ownDevice.AsSpan().SequenceEqual(target))
             throw new CryptographicException("Owner-group bootstrap authority mismatch.");
@@ -80,12 +81,14 @@ public sealed partial class EncryptedVault
                     throw new CryptographicException("Owner-group authority changed.");
                 r.Close();
 
+                EnforceSavedKeyBudgetInternal(conn, tx, gid, 0, 0);
                 using var store = conn.CreateCommand();
                 store.Transaction = tx;
                 store.CommandText = """
+                    DELETE FROM mls_previous_epochs WHERE group_id_hex=$gid;
                     INSERT INTO consumed_key_packages(ref_hex,consumed_at) VALUES($ref,$now);
-                    INSERT INTO mls_groups(group_id_hex,epoch,state_blob,sent_since_update,last_update_at,updated_at)
-                    VALUES($gid,$epoch,$blob,0,$now,$now);
+                    INSERT INTO mls_groups(group_id_hex,epoch,state_blob,sent_since_update,last_update_at,updated_at,saved_key_count)
+                    VALUES($gid,$epoch,$blob,0,$now,$now,0);
                     INSERT INTO owner_group_bootstrap VALUES($gid,$admission,$welcome);
                     """;
                 store.Parameters.AddWithValue("$ref",Convert.ToHexString(packageReference));

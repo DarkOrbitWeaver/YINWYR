@@ -43,6 +43,8 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$id", deviceId);
         cmd.Parameters.AddWithValue("$record", record);
         cmd.ExecuteNonQuery();
+        _ = IsAccountUnavailable(conn, tx, out long hwTs);
+        DeleteAllPreviousReceiveInternal(conn, tx, Math.Max(0, hwTs));
     });
 
     public IReadOnlyList<byte[]> LoadControlLog() => RunRead(conn =>
@@ -82,7 +84,7 @@ public sealed partial class EncryptedVault
             read.Transaction = tx;
             read.CommandText = """
                 SELECT account_id, own_device_id, head_digest, hw_recovery_gen, hw_sequence,
-                       hw_deletion_floor, hw_witness_ts, is_retired, is_frozen
+                       hw_deletion_floor, hw_witness_ts, is_retired, is_frozen, mls_sig_pub
                 FROM account_meta WHERE id=1;
                 """;
             using var reader = read.ExecuteReader();
@@ -91,6 +93,7 @@ public sealed partial class EncryptedVault
             ulong oldGen = checked((ulong)reader.GetInt64(3)), oldSeq = checked((ulong)reader.GetInt64(4));
             ulong oldFloor = checked((ulong)reader.GetInt64(5));
             long oldTs = reader.GetInt64(6);
+            byte[] ownMlsPub = (byte[])reader[9];
             if (reader.GetInt64(7) != 0 || reader.GetInt64(8) != 0 ||
                 !account.AsSpan().SequenceEqual(chain.AccountId))
                 throw new InvalidDataException("Account is unavailable or does not match the log.");
@@ -120,7 +123,10 @@ public sealed partial class EncryptedVault
                 throw new InvalidDataException("Durable control head does not match its log.");
             var oldChain = ControlChainState.ReplayLog(log[..prefix]);
             bool authorityChanged = !oldChain.AdminPublicKey.AsSpan().SequenceEqual(chain.AdminPublicKey);
-            bool revoked = !chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(device));
+            bool reset = chain.RecoveryGeneration > oldGen;
+            bool revoked = reset || chain.IsRetired || !chain.IsAuthorizedMlsLeaf(ownMlsPub, device);
+            bool anyDeviceRemoved = oldChain.ActiveDevices.Any(
+                d => !chain.IsAuthorizedMlsLeaf(d.MlsSigningMlDsa44PublicKey, d.DeviceId));
 
             for (int i = prefix; i < log.Length; i++)
             {
@@ -156,6 +162,10 @@ public sealed partial class EncryptedVault
             update.Parameters.AddWithValue("$clear", revoked || authorityChanged ? 1 : 0);
             update.ExecuteNonQuery();
             SyncDevicesFromChain(conn, tx, chain);
+            if (revoked || anyDeviceRemoved)
+                DeleteAllPreviousReceiveInternal(conn, tx, Math.Max(now, proof.WitnessTimestamp));
+            else
+                PurgeExpiredPreviousReceiveStatesInternal(conn, tx, Math.Max(now, proof.WitnessTimestamp), observeLocalNow: now);
             if (revoked)
             {
                 using var signOut = conn.CreateCommand();

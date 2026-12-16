@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Mls;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Core.Identity;
 
@@ -104,6 +105,7 @@ public sealed partial class AccountLifecycle
                 var winner=await wire.ReadGroupOrderAsync(slot,ct).ConfigureAwait(false);
                 OrderedCommit? localCandidate=pending?.Candidate;
                 MlsCommitResult? generated=null;
+                bool generatedRemoval=false;
                 try
                 {
                     if(winner is null)
@@ -138,6 +140,7 @@ public sealed partial class AccountLifecycle
                             }
                             if(!expected.IsSubsetOf(seen))
                                 throw new InvalidOperationException("Missing devices require fresh MLS admission.");
+                            generatedRemoval=proposals.Any(p=>p.Type==ProposalType.Remove);
                             generated=parent.CreateCommit(proposals,forcePath:true,nowUnixSeconds:checked((ulong)now),rosterValidator:Authorized);
                             if(!ExactRoster(generated.NextSession))throw new CryptographicException("Tentative group roster mismatch.");
                             localCandidate=OrderedCommit.Create(generated.CommitPrivateMessageBytes);
@@ -151,13 +154,33 @@ public sealed partial class AccountLifecycle
                     }
                     MlsGroupSession? next=null;
                     var addedReferences=new List<byte[]>();
+                    bool containsRemoval=false;
                     try
                     {
                         if(localCandidate is not null&&localCandidate.Matches(winner))
+                        {
+                            containsRemoval=generated is not null && generatedRemoval;
                             next=generated is not null?generated.NextSession:MlsGroupSession.ImportSnapshot(pending!.NextSnapshot);
+                        }
                         else
                         {
-                            var opened=parent.OpenPrivateMessage(winner.Bytes);
+                            var open=parent.TryOpenPrivateMessageForReceive(winner.Bytes,now:null,maxAdditionalSkippedKeys:null);
+                            if(open.Status!=MlsOpenStatus.Opened)
+                            {
+                                if(open.Status==MlsOpenStatus.RatchetRejected && open.RatchetFailure is { } rf &&
+                                    rf.Kind is MlsRatchetFailureKind.ForwardSkipExceeded or
+                                        MlsRatchetFailureKind.GenerationExhausted or
+                                        MlsRatchetFailureKind.SkippedKeyBudgetExhausted)
+                                {
+                                    uint toGen=rf.ReceivedGeneration>rf.ExpectedGeneration?rf.ReceivedGeneration-1:rf.ReceivedGeneration;
+                                    long missing=Math.Max(1,(long)rf.ReceivedGeneration-rf.ExpectedGeneration);
+                                    vault.RecordReceiveGap(gid,rf.Epoch,rf.SenderLeaf,ReceiveGapKind.HandshakeGap,
+                                        rf.ExpectedGeneration,toGen,missing,requiresRejoin:false,isAuthenticated:false,
+                                        DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                                }
+                                throw new CryptographicException(open.ErrorMessage??"Ordered MLS commit could not be opened.");
+                            }
+                            var opened=open.Content!;
                             if(opened.Content.ContentType!=ContentType.Commit||opened.Content.Commit is not { Path:not null } commit||
                                 opened.Content.Sender.Type!=SenderType.Member||
                                 commit.Proposals.Any(p=>p.IsReference||p.Proposal is null||
@@ -167,6 +190,7 @@ public sealed partial class AccountLifecycle
                             uint sender=opened.Content.Sender.LeafIndex!.Value;
                             if(parent.Tree.GetLeaf(checked((int)sender)) is not { } member||!Authorized(member,sender))
                                 throw new CryptographicException("Ordered commit sender is no longer authorized.");
+                            containsRemoval=commit.Proposals.Any(p=>p.Proposal?.Type==ProposalType.Remove);
                             foreach(var entry in commit.Proposals)
                                 if(entry.Proposal?.AddKeyPackage is { } package)
                                     addedReferences.Add(package.Reference(MlsCipherSuite.PqHybrid0x0020));
@@ -175,7 +199,8 @@ public sealed partial class AccountLifecycle
                         if(!ExactRoster(next))throw new CryptographicException("Ordered group roster mismatch.");
                         ct.ThrowIfCancellationRequested();
                         vault.CommitOrderedAdvance(parent,next,own.Chain,peer?.Chain,winner,own.Freshness,peer?.Freshness,
-                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),addedReferences);
+                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),addedReferences,
+                            allowPreviousReceiveRetention:peer is not null && !containsRemoval);
                         return true;
                     }
                     finally{if(next is not null&&!ReferenceEquals(next,generated?.NextSession))next.Dispose();}
