@@ -21,6 +21,7 @@ internal static class Icons
     public const string ChevronDown = "M6 9.5L12 15.5L18 9.5";
     public const string More = "M6 12H6.01 M12 12H12.01 M18 12H18.01";
     public const string Send = "M4.5 12L20 4.5L15.5 20L12.5 13.5L4.5 12Z M12.5 13.5L20 4.5";
+    public const string Smile = "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21Z M8 14C10 17 14 17 16 14 M9 9H9.01 M15 9H15.01";
     public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
     public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";
     public const string Mute = "M11 5L6.5 9H3.5V15H6.5L11 19V5Z M16 9.5L20.5 14.5 M20.5 9.5L16 14.5";

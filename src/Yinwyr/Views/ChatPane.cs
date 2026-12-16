@@ -61,6 +61,9 @@ internal sealed class ChatPane : UserControl
     private readonly TextBox composerBox;
     private readonly TextBlock byteCounterText;
     private readonly Button attachButton;
+    private readonly Button emojiButton;
+    private string? emojiTarget;
+    private TextBlock? emojiNotice;
     private readonly Button sendButton;
     private readonly Border composerFrame;
     private readonly Grid timelineColumn;
@@ -401,6 +404,19 @@ internal sealed class ChatPane : UserControl
         
         composerBox.KeyDown += OnComposerKeyDown;
 
+        emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
+        emojiButton.MinWidth = emojiButton.MinHeight = 40;
+        var emojiFlyout = new Flyout { Placement = PlacementMode.Top };
+        emojiFlyout.Opening += (_, _) =>
+        {
+            emojiTarget = current?.Id;
+            emojiFlyout.Content ??= CreateEmojiPicker(emojiFlyout);
+            if (emojiNotice is not null) emojiNotice.Text = "";
+        };
+        emojiFlyout.Closed += (_, _) => emojiTarget = null;
+        emojiButton.Flyout = emojiFlyout;
+        emojiButton.IsEnabled = false;
+
         byteCounterText = new TextBlock
         {
             IsVisible = false,
@@ -428,16 +444,18 @@ internal sealed class ChatPane : UserControl
 
         var composerInnerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
-            ColumnSpacing = 8,
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"),
+            ColumnSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center
         };
         composerInnerGrid.Children.Add(attachButton);
-        Grid.SetColumn(composerBox, 1);
+        Grid.SetColumn(emojiButton, 1);
+        composerInnerGrid.Children.Add(emojiButton);
+        Grid.SetColumn(composerBox, 2);
         composerInnerGrid.Children.Add(composerBox);
-        Grid.SetColumn(byteCounterText, 2);
+        Grid.SetColumn(byteCounterText, 3);
         composerInnerGrid.Children.Add(byteCounterText);
-        Grid.SetColumn(sendButton, 3);
+        Grid.SetColumn(sendButton, 4);
         composerInnerGrid.Children.Add(sendButton);
 
         composerFrame = new Border
@@ -514,8 +532,9 @@ internal sealed class ChatPane : UserControl
     {
         bool sameChat = current?.Id == entry.Id;
         bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages);
-        if (!sameChat || messagesChanged) CloseMenus();
+        if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
         current = entry;
+        emojiButton.IsEnabled = !workspaceBusy;
         compactMode = compact;
         backButton.IsVisible = compact;
 
@@ -608,6 +627,11 @@ internal sealed class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (emojiTarget is not null)
+        {
+            emojiButton.Flyout?.Hide();
+            return true;
+        }
         if (!searchBar.IsVisible) return false;
         CloseSearch();
         return true;
@@ -698,7 +722,7 @@ internal sealed class ChatPane : UserControl
     private void RebuildTimeline(bool preserveMatch = false, bool replaceAll = false)
     {
         string? previousMatch = preserveMatch ? ActiveMatchId() : null;
-        CloseMenus();
+        CloseMenus(closeComposer: false);
         var rows = new List<TimelineRow>();
         var messages = current?.Messages;
         if (messages is { Count: > 0 })
@@ -978,8 +1002,13 @@ internal sealed class ChatPane : UserControl
 
     internal void SetLocalWorkspace() => localWorkspace = true;
 
-    private void CloseMenus()
+    private void CloseMenus(bool closeComposer = true)
     {
+        if (closeComposer)
+        {
+            emojiTarget = null;
+            emojiButton.Flyout?.Hide();
+        }
         headerMenu?.Hide();
         headerMenu = null;
         foreach (var bubble in RealizedBubbles()) bubble.ContextMenu?.Close();
@@ -1082,9 +1111,69 @@ internal sealed class ChatPane : UserControl
         messagingAccess = allowed;
         workspaceBusy = busy;
         composerBox.IsReadOnly = busy;
+        emojiButton.IsEnabled = !busy && current is not null;
+        if (busy) { emojiTarget = null; emojiButton.Flyout?.Hide(); }
         if (current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
         UpdateSendButtonState();
+    }
+
+    private Control CreateEmojiPicker(Flyout flyout)
+    {
+        var choices = new (string Glyph, string Name)[]
+        {
+            ("😀", "Grinning face"), ("😄", "Happy face"), ("😂", "Tears of joy"), ("🥹", "Holding back tears"), ("😊", "Smiling face"), ("😉", "Wink"),
+            ("😍", "Heart eyes"), ("🥰", "Smiling with hearts"), ("😎", "Sunglasses"), ("🤔", "Thinking"), ("😅", "Nervous smile"), ("🙃", "Upside-down face"),
+            ("😢", "Crying"), ("😭", "Loudly crying"), ("😮", "Surprised"), ("😴", "Sleeping"), ("😤", "Frustrated"), ("😡", "Angry"),
+            ("👍", "Thumbs up"), ("👎", "Thumbs down"), ("👏", "Clapping"), ("🙌", "Raised hands"), ("🤝", "Handshake"), ("🙏", "Folded hands"),
+            ("❤️", "Red heart"), ("🤍", "White heart"), ("🖤", "Black heart"), ("💔", "Broken heart"), ("✨", "Sparkles"), ("🔥", "Fire"),
+            ("🎉", "Celebration"), ("💯", "One hundred"), ("✅", "Check mark"), ("🌙", "Crescent moon"), ("🐺", "Wolf"), ("🌸", "Blossom")
+        };
+        var grid = new UniformGrid { Columns = 6 };
+        foreach (var (glyph, name) in choices)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = glyph, FontSize = 22 },
+                Width = 42, Height = 42, Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            button.Classes.Add("icon-btn");
+            AutomationProperties.SetName(button, name);
+            ToolTip.SetTip(button, name);
+            button.Click += (_, _) =>
+            {
+                if (emojiTarget is null || current?.Id != emojiTarget || workspaceBusy || composerBox.IsReadOnly) return;
+                string text = composerBox.Text ?? "";
+                int first = Math.Min(composerBox.SelectionStart, composerBox.SelectionEnd);
+                int last = Math.Max(composerBox.SelectionStart, composerBox.SelectionEnd);
+                first = Math.Clamp(first, 0, text.Length);
+                last = Math.Clamp(last, first, text.Length);
+                string next = text[..first] + glyph + text[last..];
+                if (Encoding.UTF8.GetByteCount(next) > MaxUtf8Bytes)
+                {
+                    if (emojiNotice is not null) emojiNotice.Text = "Message limit reached.";
+                    return;
+                }
+                composerBox.SelectedText = glyph;
+                composerBox.CaretIndex = first + glyph.Length;
+                composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
+                flyout.Hide();
+                if (!OperatingSystem.IsAndroid()) composerBox.Focus();
+            };
+            grid.Children.Add(button);
+        }
+        emojiNotice = new TextBlock { FontSize = 12, Foreground = WarningText, TextWrapping = TextWrapping.Wrap };
+        return new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = "Emoji", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
+                grid, emojiNotice
+            }
+        };
     }
 
     private void RequestSend()
@@ -1106,6 +1195,7 @@ internal sealed class ChatPane : UserControl
     {
         CloseMenus();
         current = null;
+        emojiButton.IsEnabled = false;
         resizeAnchor = null;
         avatarText.Text = titleText.Text = subtitleText.Text = statusBannerText.Text = searchCountText.Text = "";
         moreButton.ContextMenu?.Close();

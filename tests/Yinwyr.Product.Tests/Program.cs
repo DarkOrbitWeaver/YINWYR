@@ -94,6 +94,32 @@ internal static class Program
         await SettleAsync(window);
         Require(string.IsNullOrEmpty(composer.Text) && list.ItemCount == 0, "Lock must clear timeline and editor.");
 
+        pane.LoadConversation(other, "hello world", null, false);
+        await SettleAsync(window);
+        var emojiButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Insert emoji");
+        composer.SelectionStart = 6;
+        composer.SelectionEnd = 11;
+        var picker = (Flyout)emojiButton.Flyout!;
+        picker.ShowAt(emojiButton);
+        await SettleAsync(window);
+        CaptureControl((Control)picker.Content!, captures, "emoji-picker.png");
+        var smile = ((Control)picker.Content!).GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Grinning face");
+        smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text == "hello 😀", "Emoji replaces selection in draft.");
+        composer.Text = new string('a', 8191);
+        composer.CaretIndex = composer.Text.Length;
+        composer.SelectionStart = composer.SelectionEnd = composer.CaretIndex;
+        picker.ShowAt(emojiButton);
+        await SettleAsync(window);
+        smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text.Length == 8191, "Emoji must respect UTF-8 budget.");
+        pane.LoadConversation(chat, "Separate draft", null, false);
+        smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text == "Separate draft", "Stale emoji choice cannot change another draft.");
+        pane.ClearPrivateText();
+
         var sample = chat with { Messages = messages.Take(16).Select((m, i) => m with
         {
             Body = i % 3 == 0 ? "The notes are ready. I’ll send the rest tomorrow." : "That works for me.",
@@ -199,7 +225,12 @@ internal static class Program
 
     private static void Capture(MainWindow window, string? directory, string file)
     {
-        if (directory is null || window.Content is not Control root) return;
+        if (window.Content is Control root) CaptureControl(root, directory, file);
+    }
+
+    private static void CaptureControl(Control root, string? directory, string file)
+    {
+        if (directory is null) return;
         Directory.CreateDirectory(directory);
         using var bitmap = new RenderTargetBitmap(new PixelSize((int)root.Bounds.Width, (int)root.Bounds.Height));
         bitmap.Render(root);
