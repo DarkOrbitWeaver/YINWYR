@@ -7,8 +7,8 @@ namespace Yinwyr;
 
 public sealed partial class App : Application
 {
-    public static Func<LoginView>? ActivityLoginFactory { get; set; }
     public static Action<MainWindow, LoginView>? ConfigureDesktop { get; set; }
+    public static Func<LoginView, Avalonia.Controls.Control>? ConfigureMobile { get; set; }
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
@@ -24,7 +24,11 @@ public sealed partial class App : Application
         }
         else if (ApplicationLifetime is IActivityApplicationLifetime activity)
         {
-            activity.MainViewFactory = () => ActivityLoginFactory?.Invoke() ?? new LoginView();
+            activity.MainViewFactory = () =>
+            {
+                var login = new LoginView();
+                return ConfigureMobile?.Invoke(login) ?? login;
+            };
         }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime single)
         {

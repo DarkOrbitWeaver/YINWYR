@@ -55,6 +55,17 @@ export class HistoryArchive extends DurableObject<Env> {
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
       const body = new Uint8Array(await request.arrayBuffer());
 
+      let generation=0;
+      if(url.pathname!=="/retire") {
+        const gen=request.headers.get("X-Archive-Generation"), floor=request.headers.get("X-Archive-Floor");
+        if(gen===null||floor===null||!/^[0-9]+$/.test(gen)||!/^[0-9]+$/.test(floor))throw new ApiError(403,"archive_authority","Archive authority required.");
+        generation=Number(gen);const deletionFloor=Number(floor);
+        if(!Number.isSafeInteger(generation)||!Number.isSafeInteger(deletionFloor)||generation<=deletionFloor)
+          throw new ApiError(403,"archive_generation","Archive generation retired.");
+        this.applyDeletionFloor(deletionFloor);
+        if(["/stage","/publish"].includes(url.pathname)&&decodeCborIntMap(body).get(3)!==generation)
+          throw new ApiError(409,"archive_generation","Archive generation mismatch.");
+      }
       if (url.pathname === "/stage") {
         const out = await this.handleStage(body, nowSec);
         return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
@@ -65,13 +76,13 @@ export class HistoryArchive extends DurableObject<Env> {
       }
       if (url.pathname === "/head") {
         const head = this.ctx.storage.sql.exec<{ commit_bytes: ArrayBuffer }>(
-          "SELECT m.commit_bytes FROM archive_manifests m JOIN archive_meta a ON m.commit_digest = a.head_digest WHERE a.id = 1 AND m.generation > a.deletion_floor"
+          "SELECT m.commit_bytes FROM archive_manifests m JOIN archive_meta a ON m.commit_digest = a.head_digest WHERE a.id = 1 AND m.generation > a.deletion_floor AND m.generation=?",generation
         ).toArray()[0];
         if (!head) throw new ApiError(404, "no_head", "No active manifest.");
         return new Response(head.commit_bytes, { headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" } });
       }
       if (url.pathname === "/read") {
-        const out = this.handleRead(body);
+        const out = this.handleRead(body,generation);
         return new Response(out, { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
       }
       if (url.pathname === "/retire") {
@@ -199,7 +210,7 @@ export class HistoryArchive extends DurableObject<Env> {
     return encodeCbor(new Map([[1, digest]]));
   }
 
-  private handleRead(body: Uint8Array): Uint8Array {
+  private handleRead(body: Uint8Array,generation:number): Uint8Array {
     const fields = decodeCborIntMap(body);
     const objectId = fields.get(2);
     if (!(objectId instanceof Uint8Array) || objectId.length !== 16) {
@@ -217,7 +228,7 @@ export class HistoryArchive extends DurableObject<Env> {
       )
       .toArray();
 
-    if (row.length === 0 || row[0]!.generation <= meta.deletion_floor) {
+    if (row.length === 0 || row[0]!.generation <= meta.deletion_floor || row[0]!.generation!==generation) {
       throw new ApiError(404, "not_found", "Object absent or retired.");
     }
 
@@ -227,19 +238,21 @@ export class HistoryArchive extends DurableObject<Env> {
   private handleRetire(body: Uint8Array): Uint8Array {
     const fields = decodeCborIntMap(body);
     const newFloor = fields.get(2);
-    if (typeof newFloor !== "number") {
+    if (typeof newFloor !== "number" || !Number.isSafeInteger(newFloor) || newFloor<0) {
       throw new ApiError(400, "invalid_retire", "Invalid deletion floor.");
     }
 
-    this.ctx.storage.sql.exec(
-      "UPDATE archive_meta SET deletion_floor = MAX(deletion_floor, ?), active_generation = MAX(active_generation, ?), head_digest = '', writer_sequence = 0, bytes_used = 0 WHERE id = 1 AND active_generation <= ?",
-      newFloor,
-      newFloor,
-      newFloor
-    );
-    this.ctx.storage.sql.exec("DELETE FROM archive_objects WHERE generation <= ?", newFloor);
-    this.ctx.storage.sql.exec("DELETE FROM archive_manifests WHERE generation <= ?", newFloor);
-
+    this.applyDeletionFloor(newFloor);
     return encodeCbor(new Map<number, number>([[1, 1]]));
+  }
+
+  private applyDeletionFloor(newFloor:number):void {
+    this.ctx.storage.transactionSync(()=>{
+      const sql=this.ctx.storage.sql;
+      sql.exec("UPDATE archive_meta SET deletion_floor=MAX(deletion_floor,?) WHERE id=1",newFloor);
+      sql.exec("UPDATE archive_meta SET active_generation=MAX(active_generation,?),head_digest='',writer_sequence=0,bytes_used=0 WHERE id=1 AND active_generation<=?",newFloor,newFloor);
+      sql.exec("DELETE FROM archive_objects WHERE generation<=?",newFloor);
+      sql.exec("DELETE FROM archive_manifests WHERE generation<=?",newFloor);
+    });
   }
 }

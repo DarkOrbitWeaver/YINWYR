@@ -5,6 +5,8 @@ public static class AccountAvailability
     // Enable authentication and messaging only after the protocol, vault, and independent freshness checks qualify.
     public const bool CanSignIn = false;
     public const bool CanCreateAccount = false;
+    public static bool CanLinkDevices => false;
+    public static bool CanRecoverAccount => false;
     public const bool CanSendMessages = false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;

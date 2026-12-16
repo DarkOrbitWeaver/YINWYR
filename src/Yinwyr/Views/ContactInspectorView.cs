@@ -96,6 +96,8 @@ internal sealed class ContactInspectorView : UserControl
         Content = root;
     }
 
+    internal void ClearPrivateText() => body.Children.Clear();
+
     public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool docked)
     {
         headerTitle.Text = "Contact details";

@@ -21,7 +21,7 @@ test("archive storage publishes only the referenced object and retires the whole
     compatibilityDate: "2026-12-01",
     durableObjects: { HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: 'yw-test' } } }]
   }));
-  const post = (route, body) => worker.dispatchFetch("https://yinwyr.invalid/" + route, { method: "POST", body });
+  const post = (route, body) => worker.dispatchFetch("https://yinwyr.invalid/" + route, { method: "POST", body,headers:{"X-Archive-Generation":"1","X-Archive-Floor":"0"} });
   const account = randomBytes(32), writer = randomBytes(16);
   const id = randomBytes(16), other = randomBytes(16), bytes = randomBytes(256);
   const stage = object => post("stage", fields(account, object, 1, bytes, digest(bytes)));

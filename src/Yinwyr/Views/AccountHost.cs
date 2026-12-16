@@ -1,0 +1,560 @@
+using System.Security.Cryptography;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Yinwyr.Core;
+using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
+using Yinwyr.Core.Transport;
+
+namespace Yinwyr.Views;
+
+// All account transitions run on the UI dispatcher. Lock detaches sensitive views
+// before cancelling any ceremony, then waits for its owner and durable writers.
+public sealed partial class AccountHost : UserControl
+{
+    private readonly string directory;
+    private readonly LoginView login;
+    private readonly Func<IAccountPasskeys?> passkeys;
+    private readonly Func<string, IVaultKeyProtector?> hardware;
+    private readonly Uri? origin;
+    private readonly bool platformReady;
+    private readonly LockGenerationFence fence = new();
+    private readonly DispatcherTimer idleTimer;
+    private long lastInput = Environment.TickCount64;
+    private CancellationTokenSource? operationCancellation;
+    private Task? operation;
+    private Task? locking;
+    private Action? clearPrompt;
+    private EncryptedVault? vault;
+    private AccountLifecycle? lifecycle;
+    private AppShellView? shell;
+    private bool stopped;
+    private bool stopping;
+
+    public AccountHost(LoginView login, string directory, Uri? origin,
+        Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady)
+    {
+        this.login = login;
+        this.directory = directory;
+        this.origin = origin;
+        this.passkeys = passkeys;
+        this.hardware = hardware;
+        this.platformReady = platformReady;
+
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        login.CreateRequested += () => ShowEnrollment();
+        login.UnlockRequested += () => Begin(OpenAsync);
+        login.LinkRequested += ShowNewDeviceLink;
+        login.RecoveryRequested += ShowRecovery;
+        AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
+        AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
+        idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        idleTimer.Tick += (_, _) =>
+        {
+            if (shell is not null)
+            {
+                UpdateServiceAccess();
+                if (operation is null && locking is null && lifecycle is { } owner &&
+                    owner.SessionExpiresAtUnixSeconds is > 0 && owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    _ = ExpireSessionAsync(owner);
+            }
+            if ((vault is not null || operation is not null) &&
+                Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds)
+                _ = LockAsync();
+        };
+        idleTimer.Start();
+        ShowEntry();
+    }
+
+    private async Task ExpireSessionAsync(AccountLifecycle owner)
+    {
+        try { await owner.ExpireSessionAsync(); }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+        if (ReferenceEquals(lifecycle, owner)) UpdateServiceAccess();
+    }
+
+    private void Touch() => lastInput = Environment.TickCount64;
+
+    private IVaultKeyProtector Protector(string purpose) => new ExternalSecretVaultKeyProtector(
+        ct => RequestSecretAsync(purpose, ct), hardware(purpose),
+        (secret, ct) => ConfirmSecretAsync(purpose, secret, ct));
+
+    private ProtectedVault Store() => new(directory, Protector("vault"));
+    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().IsProtectionQualified;
+    private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
+        passkeys() is not null && AccountServiceConfiguration.HasWitnessConfiguration && Store().IsProtectionQualified && Protector("administrator").ProbeQualification().CanProtectKeys;
+
+    private void ShowEntry(string? message = null)
+    {
+        if (stopped || stopping) return;
+        bool exists = Store().Exists;
+        bool canUnlock = CanUnlock(), canEnroll = CanEnroll();
+        login.SetAvailability(exists, canUnlock, canEnroll, message ??
+            (exists ? (canUnlock ? "Unlock the conversations on this device." : "Vault unlock is not yet available in this build.") :
+                (canEnroll ? "Create your private identity." : "Account access is not yet available in this build.")), CanLink(), CanRecover());
+        Content = login;
+    }
+
+    private void ShowEnrollment(bool resume = false)
+    {
+        if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
+        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32 };
+        handle.Classes.Add("login");
+        var name = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64 };
+        name.Classes.Add("login");
+        var error = Note("");
+        var next = Primary("Continue");
+        var back = Link("Back");
+        next.Click += (_, _) =>
+        {
+            string normalized;
+            try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+            catch (ArgumentException) { error.Text = "Enter a valid username."; return; }
+            string displayName = name.Text ?? "";
+            handle.Text = name.Text = "";
+            Begin(ct => EnrollAsync(normalized, displayName, ct));
+        };
+        back.Click += (_, _) => _ = LockAsync();
+        var linkExisting=Link("Link an existing account");
+        linkExisting.IsVisible=CanLink();
+        linkExisting.Click+=(_,_)=>ShowNewDeviceLink();
+        var recoverExisting=Link("Recover an existing account");
+        recoverExisting.IsVisible=CanRecover();
+        recoverExisting.Click+=(_,_)=>ShowRecovery();
+        Content = Page("Create an account",
+            "You will create separate vault, administrator and recovery records. Keep each record away from this device. Losing the required unlock material may permanently lose local messages.",
+            handle, name, error, next, linkExisting, recoverExisting, back);
+        Touch();
+        handle.Focus();
+    }
+
+    private void Begin(Func<CancellationToken, Task> action)
+    {
+        if (stopped || stopping || operation is not null || locking is not null) return;
+        Touch();
+        ClearLinkPage();
+        var cancellation = new CancellationTokenSource();
+        operationCancellation = cancellation;
+        long generation = fence.CurrentGeneration;
+        operation = RunAsync(action, cancellation, generation);
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task> action, CancellationTokenSource cancellation, long generation)
+    {
+        await Task.Yield();
+        try
+        {
+            cancellation.Token.ThrowIfCancellationRequested();
+            Content = Page("Please wait", "Protecting your account and local data.");
+            await action(cancellation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Cancelled.");
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or
+            UnauthorizedAccessException or HttpRequestException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (fence.IsStillValid(generation))
+                await ReturnToEntryAsync("Account access could not be completed. Your existing encrypted data has not been replaced.");
+        }
+        finally
+        {
+            if (ReferenceEquals(operationCancellation, cancellation))
+            {
+                operationCancellation = null;
+                operation = null;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private async Task OpenAsync(CancellationToken ct)
+    {
+        if (!CanUnlock()) throw new CryptographicException("Vault unlock is unavailable.");
+        vault = await Store().OpenAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (!vault.HasAccount())
+        {
+            if (vault.HasPendingDeviceLink())
+            {
+                if (!CanLink()) throw new CryptographicException("Device linking is not available.");
+                lifecycle=CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                var request=await lifecycle.ReadPendingLinkRequestAsync(ct) ?? throw new InvalidDataException("Pending link request missing.");
+                ShowPendingDeviceLink(request);
+                return;
+            }
+            // A cancelled registration leaves the existing vault intact. Resume
+            // enrollment after authenticating that vault, never create a replacement.
+            if (!CanEnroll()) throw new CryptographicException("Enrollment is unavailable.");
+            ShowEnrollment(resume: true);
+            return;
+        }
+        if(vault.LoadEnrollment() is {IsConfirmed:false})
+        {
+            lifecycle=CreateLifecycle(vault)??throw new CryptographicException("Account service unavailable.");
+            if(!await lifecycle.ConnectAsync(explicitSignIn:true,ct:ct))
+                throw new CryptographicException("Account setup could not be confirmed.");
+        }
+        await OpenWorkspaceAsync(ct);
+    }
+
+    private async Task EnrollAsync(string handle, string name, CancellationToken ct)
+    {
+        if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
+        vault ??= await Store().CreateAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Passkeys are unavailable.");
+        string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
+        await lifecycle.RegisterAsync(handle, name, label, Protector("administrator"), ConfirmRecoveryAsync, ct);
+        ct.ThrowIfCancellationRequested();
+        await OpenWorkspaceAsync(ct);
+    }
+
+    private AccountLifecycle? CreateLifecycle(EncryptedVault opened)
+    {
+        var authenticator = passkeys();
+        if (origin is null || authenticator is null) return null;
+        var verifier=AccountServiceConfiguration.CreateWitness();
+        if (verifier is null) return null;
+        YinwyrWireClient? wire=null;
+        try
+        {
+            wire=new YinwyrWireClient(origin);
+            return new AccountLifecycle(opened,wire,authenticator,origin.GetLeftPart(UriPartial.Authority),verifier);
+        }
+        catch { wire?.Dispose(); verifier.Dispose(); throw; }
+    }
+
+    private async Task OpenWorkspaceAsync(CancellationToken ct)
+    {
+        if (vault is null) throw new InvalidOperationException("No unlocked vault.");
+        lifecycle ??= CreateLifecycle(vault);
+        // Local access is independent of network availability. A failed service
+        // authentication never becomes a claim of current identity or membership.
+        if (lifecycle is not null)
+        {
+            try { await lifecycle.ConnectAsync(explicitSignIn: false, ct: ct); }
+            catch (HttpRequestException) { }
+        }
+        ct.ThrowIfCancellationRequested();
+        shell = AppShellView.OpenLocalWorkspace(vault);
+        shell.LockRequested += RequestLock;
+        shell.SignOutRequested += RequestSignOut;
+        shell.SignInRequested += RequestSignIn;
+        shell.LinkDeviceRequested += ShowApproveDeviceLink;
+        shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
+        shell.RepairOwnerGroupRequested += RequestRepairOwnerGroup;
+        shell.RevokeDeviceRequested += ShowRevokeDevice;
+        shell.ConnectContactRequested += ShowConnectContact;
+        shell.SetupContactRequested += ShowContactSetup;
+        shell.SendTextRequested += RequestSendText;
+        shell.RefreshMessagesRequested += RequestRefreshMessages;
+        shell.BlockContactRequested += ShowBlockContact;
+        UpdateServiceAccess();
+        Content = shell;
+        Touch();
+    }
+
+    private void RequestLock() => _ = LockAsync();
+
+    private void UpdateServiceAccess() => shell?.SetServiceAccess(lifecycle is not null,
+        lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+    private void RequestSignIn()
+    {
+        if (lifecycle is null || shell is null) return;
+        Begin(async ct =>
+        {
+            await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct);
+            ct.ThrowIfCancellationRequested();
+            UpdateServiceAccess();
+            Content = shell;
+        });
+    }
+
+    private void RequestSignOut()
+    {
+        if (stopped || operation is not null || locking is not null || vault is null) return;
+        Begin(async ct =>
+        {
+            bool revoked = false;
+            if (lifecycle is not null)
+            {
+                try { revoked = await lifecycle.SignOutAsync(ct); }
+                catch (HttpRequestException) { }
+            }
+            else vault.SetStaySignedIn(false);
+            ct.ThrowIfCancellationRequested();
+            bool saved = await DisposeWorkspaceAsync();
+            ct.ThrowIfCancellationRequested();
+            ShowEntry(!saved ? "Signed out locally. A pending local change could not be saved." :
+                revoked ? "Signed out." : "Signed out locally. Server revocation could not be confirmed.");
+        });
+    }
+
+    private async Task ReturnToEntryAsync(string message)
+    {
+        ClearLinkPage();
+        Content = Page("Locked", "Closing local data.");
+        try
+        {
+            bool saved = await DisposeWorkspaceAsync();
+            ShowEntry(saved ? message : "Locked. A pending local change could not be saved.");
+        }
+        catch (Exception) { Environment.Exit(1); }
+    }
+
+    public Task LockAsync()
+    {
+        if (locking is not null) return locking;
+        if (stopped) return Task.CompletedTask;
+        fence.AdvanceGeneration();
+        Content = Page("Locked", "Closing local data.");
+        clearPrompt?.Invoke();
+        ClearLinkPage();
+        operationCancellation?.Cancel();
+        locking = FinishLockAsync(operation);
+        return locking;
+    }
+
+    private async Task FinishLockAsync(Task? pending)
+    {
+        await Task.Yield();
+        try
+        {
+            if (pending is not null) await pending;
+            bool saved = await DisposeWorkspaceAsync();
+            ShowEntry(saved ? null : "Locked. A pending local change could not be saved.");
+        }
+        catch (Exception)
+        {
+            // No account view may survive an uncertain cleanup. Do not create a crash dump containing keys.
+            Environment.Exit(1);
+        }
+        finally { locking = null; }
+    }
+
+    public async Task StopAsync()
+    {
+        if (stopped || stopping) return;
+        stopping = true;
+        await LockAsync();
+        stopped = true;
+        idleTimer.Stop();
+        Content = null;
+    }
+
+    private async Task<bool> DisposeWorkspaceAsync()
+    {
+        var closingShell = shell;
+        var closingLifecycle = lifecycle;
+        var closingVault = vault;
+        shell = null;
+        lifecycle = null;
+        vault = null;
+        bool saved = true;
+        try
+        {
+            if (closingShell is not null)
+            {
+                closingShell.LockRequested -= RequestLock;
+                closingShell.SignOutRequested -= RequestSignOut;
+                closingShell.SignInRequested -= RequestSignIn;
+                closingShell.LinkDeviceRequested -= ShowApproveDeviceLink;
+                closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
+                closingShell.RepairOwnerGroupRequested -= RequestRepairOwnerGroup;
+                closingShell.RevokeDeviceRequested -= ShowRevokeDevice;
+                closingShell.ConnectContactRequested -= ShowConnectContact;
+                closingShell.SetupContactRequested -= ShowContactSetup;
+                closingShell.SendTextRequested -= RequestSendText;
+                closingShell.RefreshMessagesRequested -= RequestRefreshMessages;
+                closingShell.BlockContactRequested -= ShowBlockContact;
+                saved = await closingShell.CloseLocalWorkspaceAsync();
+            }
+        }
+        finally
+        {
+            if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
+            else closingVault?.Dispose();
+        }
+        return saved;
+    }
+
+    private Task<byte[]> RequestSecretAsync(string purpose, CancellationToken ct) =>
+        PromptAsync("Unlock " + purpose,
+            "Enter the independent unlock record kept outside this device.", null, ParseSecret, ct);
+
+    private Task<byte[]> ConfirmSecretAsync(string purpose, ReadOnlyMemory<byte> secret, CancellationToken ct) =>
+        PromptAsync("Protect " + purpose,
+            "Write this record down or store it on a separate trusted device. Do not photograph it or save it here. You will need it again to unlock.",
+            UnlockSecretText.Format(secret.Span), text =>
+            {
+                byte[]? parsed = ParseSecret(text);
+                if (parsed is null) return null;
+                if (CryptographicOperations.FixedTimeEquals(parsed, secret.Span)) return parsed;
+                CryptographicOperations.ZeroMemory(parsed);
+                return null;
+            }, ct);
+
+    private async Task<bool> ConfirmRecoveryAsync(string record, CancellationToken ct)
+    {
+        await PromptAsync("Account recovery",
+            "Keep this recovery record separately from your vault and administrator records. It recovers your identity, not local message history.",
+            record, text => SameRecord(text, record) ? "confirmed" : null, ct);
+        return true;
+    }
+
+    private static byte[]? ParseSecret(string text) =>
+        UnlockSecretText.TryParse(text.AsSpan(), out byte[] secret) ? secret : null;
+
+    private static bool SameRecord(string entered, string expected)
+    {
+        int i = 0, j = 0;
+        while (true)
+        {
+            while (i < entered.Length && entered[i] is '-' or ' ' or '\r' or '\n') i++;
+            while (j < expected.Length && expected[j] is '-' or ' ' or '\r' or '\n') j++;
+            if (i == entered.Length || j == expected.Length) return i == entered.Length && j == expected.Length;
+            if (char.ToUpperInvariant(entered[i++]) != char.ToUpperInvariant(expected[j++])) return false;
+        }
+    }
+
+    private Task<T> PromptAsync<T>(string title, string description, string? record,
+        Func<string, T?> parse, CancellationToken ct) where T : class =>
+        Dispatcher.UIThread.InvokeAsync(() => ShowPromptAsync(title, description, record, parse, ct));
+
+    private async Task<T> ShowPromptAsync<T>(string title, string description, string? record,
+        Func<string, T?> parse, CancellationToken ct) where T : class
+    {
+        ct.ThrowIfCancellationRequested();
+        if (stopped || stopping || locking is not null || clearPrompt is not null)
+            throw new OperationCanceledException();
+
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var input = new TextBox
+        {
+            PasswordChar = '●', IsUndoEnabled = false, MaxLength = 1024,
+            PlaceholderText = "Enter the record", IsVisible = record is null
+        };
+        input.Classes.Add("login");
+        TextInputOptions.SetIsSensitive(input, true);
+        TextInputOptions.SetShowSuggestions(input, false);
+        TextInputOptions.SetAutoCapitalization(input, false);
+        input.CopyingToClipboard += (_, e) => e.Handled = true;
+        input.CuttingToClipboard += (_, e) => e.Handled = true;
+        input.PastingFromClipboard += (_, e) => e.Handled = true;
+        AutomationProperties.SetName(input, "Unlock record");
+        var shown = Note(record ?? "");
+        shown.FontFamily = new FontFamily("monospace");
+        shown.FontSize = 15;
+        shown.IsVisible = record is not null;
+        var error = Note("");
+        var proceed = Primary(record is null ? "Unlock" : "I have stored it");
+        var cancel = Link("Cancel");
+        bool confirming = record is null;
+        var panel = Page(title, description, shown, input, error, proceed, cancel);
+
+        void Clear()
+        {
+            shown.Text = "";
+            input.Text = "";
+            panel.IsVisible = false;
+        }
+
+        void Cancel()
+        {
+            Clear();
+            result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
+        }
+
+        clearPrompt = Cancel;
+        proceed.Click += (_, _) =>
+        {
+            if (ct.IsCancellationRequested) { Cancel(); return; }
+            if (!confirming)
+            {
+                confirming = true;
+                shown.Text = "";
+                shown.IsVisible = false;
+                input.IsVisible = true;
+                proceed.Content = "Confirm";
+                input.Focus();
+                return;
+            }
+            T? value = parse(input.Text ?? "");
+            input.Text = "";
+            if (value is null)
+            {
+                error.Text = "The record is invalid. Check it and try again.";
+                input.Focus();
+                return;
+            }
+            if (!result.TrySetResult(value) && value is byte[] bytes)
+                CryptographicOperations.ZeroMemory(bytes);
+        };
+        cancel.Click += (_, _) => Cancel();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && confirming) { proceed.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
+            else if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
+        };
+
+        using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+        Content = panel;
+        if (confirming) input.Focus();
+        try { return await result.Task; }
+        finally
+        {
+            Clear();
+            clearPrompt = null;
+            if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "Protecting your local data.");
+        }
+    }
+
+    private static Control Page(string title, string detail, params Control[] controls)
+    {
+        var heading = Note(title);
+        heading.FontSize = 24;
+        heading.FontWeight = FontWeight.SemiBold;
+        var stack = new StackPanel
+        {
+            MaxWidth = 480, Spacing = 14, Margin = new Thickness(24),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { heading, Note(detail) }
+        };
+        foreach (var control in controls) stack.Children.Add(control);
+        return new ScrollViewer { Content = stack, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+    }
+
+    private static TextBlock Note(string text) => new()
+    {
+        Text = text, FontSize = 14, LineHeight = 20, TextWrapping = TextWrapping.Wrap
+    };
+
+    private static Button Primary(string text)
+    {
+        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch };
+        button.Classes.Add("primary");
+        return button;
+    }
+
+    private static Button Link(string text)
+    {
+        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Center };
+        button.Classes.Add("link");
+        return button;
+    }
+}

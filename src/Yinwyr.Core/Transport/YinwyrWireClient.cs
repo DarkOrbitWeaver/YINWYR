@@ -1,16 +1,21 @@
-﻿using System.Net;
+using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Yinwyr.Core.Encoding;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Sync;
 
 namespace Yinwyr.Core.Transport;
 
 // Typed deterministic-CBOR HTTP/WebSocket client for yinwyr-api.
-// Enforces HTTPS, header-only credentials, bounded reads, and full-jitter backoff.
-public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, IDisposable
+// Enforces TLS 1.3, optional SPKI pinning, header-only credentials + device PoP,
+// optional RFC 9458 OHTTP relay routing for sender-anonymous calls, and bounded reads.
+public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, IDisposable
 {
     public const int MaxResponseBytes = 524_288; // 512 KiB per blueprint/EVIDENCE guardrail
     public const int MaxControlBytes = 131_072;
@@ -19,39 +24,119 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
     private readonly Uri baseUri;
     private readonly SemaphoreSlim socketLock = new(1, 1);
     private string? activeSessionToken;
+    private ECDsa? deviceProofKey;
+    private Uri? ohttpRelayUri;
+    private OhttpKeyConfig? ohttpGatewayConfig;
     private bool disposed;
 
-    public YinwyrWireClient(Uri baseUri, HttpMessageHandler? handler = null)
+    public YinwyrWireClient(
+        Uri baseUri,
+        HttpMessageHandler? handler = null,
+        IReadOnlyCollection<byte[]>? pinnedSpkiSha256 = null)
     {
         if (baseUri.Scheme != Uri.UriSchemeHttps && !IsLoopbackTestUri(baseUri))
             throw new ArgumentException("YINWYR API endpoint must use HTTPS.", nameof(baseUri));
 
         this.baseUri = baseUri;
-        http = handler is null
-            ? new HttpClient(new SocketsHttpHandler
+        if (handler is not null)
+        {
+            http = new HttpClient(handler, disposeHandler: false);
+        }
+        else
+        {
+            var pins = pinnedSpkiSha256?.Select(p => p.ToArray()).ToArray();
+            var ssl = new SslClientAuthenticationOptions
+            {
+                EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
+                CertificateRevocationCheckMode = IsLoopbackTestUri(baseUri)
+                    ? X509RevocationMode.NoCheck
+                    : X509RevocationMode.Online,
+                RemoteCertificateValidationCallback = pins is { Length: > 0 }
+                    ? (_, cert, chain, errors) => HttpFreshnessWitness.ValidateChainAndSpkiPins(cert, chain, errors, pins)
+                    : null
+            };
+            http = new HttpClient(new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
-                SslOptions = new System.Net.Security.SslClientAuthenticationOptions
-                {
-                    EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13
-                }
-            })
-            : new HttpClient(handler, disposeHandler: false);
+                SslOptions = ssl
+            });
+        }
 
         http.BaseAddress = baseUri;
         http.Timeout = TimeSpan.FromSeconds(20);
     }
 
+    internal Uri ServiceEndpoint => baseUri;
+
     public void SetSessionToken(string? token) => activeSessionToken = token;
 
-    public async Task<RelayPutResult> PutInboxAsync(
+    public void SetDeviceProofKey(ReadOnlySpan<byte> serviceP256PrivateKey)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        deviceProofKey?.Dispose();
+        deviceProofKey = null;
+        if (serviceP256PrivateKey.IsEmpty) return;
+
+        var ecdsa = ECDsa.Create();
+        try
+        {
+            if (serviceP256PrivateKey.Length == 32)
+            {
+                var p = new ECParameters
+                {
+                    Curve = ECCurve.NamedCurves.nistP256,
+                    D = serviceP256PrivateKey.ToArray()
+                };
+                ecdsa.ImportParameters(p);
+                CryptographicOperations.ZeroMemory(p.D);
+            }
+            else
+            {
+                ecdsa.ImportPkcs8PrivateKey(serviceP256PrivateKey, out _);
+            }
+            deviceProofKey = ecdsa;
+        }
+        catch
+        {
+            ecdsa.Dispose();
+            throw;
+        }
+    }
+
+    public void ConfigureOhttpRelay(Uri? relayUri, OhttpKeyConfig? gatewayKeyConfig)
+    {
+        if (relayUri is null || gatewayKeyConfig is null)
+        {
+            ohttpRelayUri = null;
+            ohttpGatewayConfig = null;
+            return;
+        }
+
+        if (relayUri.Scheme != Uri.UriSchemeHttps && !IsLoopbackTestUri(relayUri))
+            throw new ArgumentException("OHTTP relay must use HTTPS.", nameof(relayUri));
+        if (string.Equals(relayUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) && !IsLoopbackTestUri(relayUri))
+            throw new ArgumentException("OHTTP relay must be hosted independently from the API gateway.", nameof(relayUri));
+
+        ohttpRelayUri = relayUri;
+        ohttpGatewayConfig = gatewayKeyConfig;
+    }
+
+    public Task<RelayPutResult> PutSiblingInboxAsync(byte[] destinationDeviceId,byte[] writeCapability,byte[] deliveryId,
+        byte[] ciphertext,byte[] digest,long expiresAtUnixSeconds,CancellationToken ct=default)=>
+        PutInboxCoreAsync(destinationDeviceId,writeCapability,deliveryId,ciphertext,digest,expiresAtUnixSeconds,true,ct);
+
+    public Task<RelayPutResult> PutInboxAsync(byte[] destinationDeviceId,byte[] writeCapability,byte[] deliveryId,
+        byte[] ciphertext,byte[] digest,long expiresAtUnixSeconds,CancellationToken ct=default)=>
+        PutInboxCoreAsync(destinationDeviceId,writeCapability,deliveryId,ciphertext,digest,expiresAtUnixSeconds,false,ct);
+
+    private async Task<RelayPutResult> PutInboxCoreAsync(
         byte[] destinationDeviceId,
         byte[] writeCapability,
         byte[] deliveryId,
         byte[] ciphertext,
         byte[] digest,
-        long expiresAtUnixSeconds,
-        CancellationToken ct = default)
+        long expiresAtUnixSeconds,bool sibling,
+        CancellationToken ct)
     {
         using var w = new CborCanonicalWriter();
         w.WriteCanonicalMap([
@@ -63,23 +148,64 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
             (CborCanonicalWriter.EncodeInt(6), CborCanonicalWriter.EncodeInt(expiresAtUnixSeconds)),
         ]);
 
-        using var req = BuildCborPost("/v1/inbox/put", w.ToArray(), includeSession: false);
-        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-
-        if (resp.StatusCode == HttpStatusCode.OK || resp.StatusCode == HttpStatusCode.Created)
+        if(sibling)return await PutAuthenticatedEnvelopeAsync("/v1/inbox/sibling-put",w.ToArray(),ct).ConfigureAwait(false);
+        var (status, _, retryAfter) = await SendAnonymousCborPostAsync("/v1/inbox/put", w.ToArray(), ct).ConfigureAwait(false);
+        if (status == HttpStatusCode.OK || status == HttpStatusCode.Created)
             return new RelayPutResult(true, false, false, null);
-        if (resp.StatusCode == HttpStatusCode.Conflict)
+        if (status == HttpStatusCode.Conflict)
             return new RelayPutResult(false, true, false, null);
-        if (resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
-        {
-            long? retryAfter = resp.Headers.RetryAfter?.Delta is TimeSpan d ? (long)Math.Ceiling(d.TotalSeconds) : null;
+        if (status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
             return new RelayPutResult(false, false, true, retryAfter);
-        }
 
         return new RelayPutResult(false, false, false, null);
     }
 
-    public async Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(
+    public async Task<IReadOnlyList<byte[]>> LookupControlLogAsync(
+        byte[]? accountId,
+        string? handle,
+        CancellationToken ct = default)
+    {
+        byte[] reqBytes;
+        using (var w = new CborCanonicalWriter())
+        {
+            if (accountId is not null)
+                w.WriteCanonicalMap([(CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(accountId))]);
+            else if (!string.IsNullOrWhiteSpace(handle))
+                w.WriteCanonicalMap([(CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeText(HandleRules.NormalizeAndValidate(handle)))]);
+            else
+                throw new ArgumentException("Provide accountId or handle.");
+            reqBytes = w.ToArray();
+        }
+
+        var (status, body, _) = await SendAnonymousCborPostAsync("/v1/lookup", reqBytes, ct).ConfigureAwait(false);
+        if (status == HttpStatusCode.NotFound) return [];
+        if (status != HttpStatusCode.OK)
+            throw new HttpRequestException($"Directory lookup failed ({(int)status}).", null, status);
+
+        var r = new CborCanonicalReader(body);
+        int fields = r.ReadMapHeader(1);
+        if (fields != 1) throw new InvalidDataException("Missing directory log.");
+        var list = new List<byte[]>();
+        for (int i = 0; i < fields; i++)
+        {
+            long k = r.ReadInt64();
+            if (k != 1) throw new InvalidDataException("Unknown lookup key.");
+            int count = r.ReadArrayHeader(1024);
+            for (int j = 0; j < count; j++)
+            {
+                byte[] record = r.ReadBytes(MaxControlBytes).ToArray();
+                if (record.Length == 0) throw new InvalidDataException("Empty directory record.");
+                list.Add(record);
+            }
+        }
+        r.EnsureConsumed();
+        return list;
+    }
+
+    public Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(byte[] deviceId,long afterSequence,int limit,CancellationToken ct=default)=>
+        PullMailboxAsync("/v1/inbox/pull",deviceId,afterSequence,limit,ct);
+
+    internal async Task<IReadOnlyList<RelayEnvelope>> PullMailboxAsync(string route,
         byte[] deviceId,
         long afterSequence,
         int limit,
@@ -93,7 +219,7 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
             (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeInt(boundedLimit)),
         ]);
 
-        using var req = BuildCborPost("/v1/inbox/pull", w.ToArray(), includeSession: true);
+        using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
@@ -128,7 +254,10 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
         return list;
     }
 
-    public async Task AckInboxAsync(byte[] deviceId, IReadOnlyList<byte[]> deliveryIds, CancellationToken ct = default)
+    public Task AckInboxAsync(byte[] deviceId,IReadOnlyList<byte[]> deliveryIds,CancellationToken ct=default)=>
+        AckMailboxAsync("/v1/inbox/ack",deviceId,deliveryIds,ct);
+
+    internal async Task AckMailboxAsync(string route,byte[] deviceId,IReadOnlyList<byte[]> deliveryIds,CancellationToken ct=default)
     {
         if (deliveryIds.Count == 0) return;
         using var arrWriter = new CborCanonicalWriter();
@@ -142,7 +271,7 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
             (CborCanonicalWriter.EncodeInt(2), arrWriter.ToArray()),
         ]);
 
-        using var req = BuildCborPost("/v1/inbox/ack", w.ToArray(), includeSession: true);
+        using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
     }
@@ -263,7 +392,11 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
         {
             using var ws = new ClientWebSocket();
             if (!string.IsNullOrEmpty(activeSessionToken))
+            {
                 ws.Options.SetRequestHeader("Authorization", "Bearer " + activeSessionToken);
+                if (deviceProofKey is not null)
+                    ws.Options.SetRequestHeader("X-Yinwyr-Proof", BuildPopHeader("GET", "/v1/socket", [], activeSessionToken));
+            }
 
             var wsUri = new UriBuilder(baseUri)
             {
@@ -287,6 +420,41 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
         }
     }
 
+    private async Task<(HttpStatusCode Status, byte[] Body, long? RetryAfter)> SendAnonymousCborPostAsync(
+        string path,
+        byte[] cborBody,
+        CancellationToken ct)
+    {
+        if (ohttpRelayUri is not null && ohttpGatewayConfig is not null)
+        {
+            var targetUri = new Uri(baseUri, path);
+            byte[] bhttp = OhttpCodec.EncodeBinaryHttpRequest("POST", targetUri, "application/cbor", cborBody);
+            var (encReq, ctx) = OhttpCodec.EncapsulateRequest(ohttpGatewayConfig, bhttp);
+            using (ctx)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, ohttpRelayUri)
+                {
+                    Content = new ByteArrayContent(encReq)
+                };
+                req.Content.Headers.ContentType = new MediaTypeHeaderValue("message/ohttp-req");
+                using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                    return (resp.StatusCode, [], resp.Headers.RetryAfter?.Delta is TimeSpan d ? (long)Math.Ceiling(d.TotalSeconds) : null);
+
+                byte[] encResp = await ReadBoundedBytesAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+                byte[] bhttpResp = ctx.DecapsulateResponse(encResp);
+                var (innerStatus, innerBody) = OhttpCodec.DecodeBinaryHttpResponse(bhttpResp);
+                return ((HttpStatusCode)innerStatus, innerBody, null);
+            }
+        }
+
+        using var direct = BuildCborPost(path, cborBody, includeSession: false);
+        using var directResp = await http.SendAsync(direct, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        long? retry = directResp.Headers.RetryAfter?.Delta is TimeSpan delta ? (long)Math.Ceiling(delta.TotalSeconds) : null;
+        byte[] directBody = await ReadBoundedBytesAsync(directResp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+        return (directResp.StatusCode, directBody, retry);
+    }
+
     private HttpRequestMessage BuildCborPost(string path, byte[] body, bool includeSession)
     {
         var req = new HttpRequestMessage(HttpMethod.Post, path)
@@ -295,8 +463,29 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/cbor");
         if (includeSession && !string.IsNullOrEmpty(activeSessionToken))
+        {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", activeSessionToken);
+            if (deviceProofKey is not null)
+                req.Headers.TryAddWithoutValidation("X-Yinwyr-Proof", BuildPopHeader("POST", path, body, activeSessionToken));
+        }
         return req;
+    }
+
+    internal string BuildPopHeader(string method, string path, ReadOnlySpan<byte> body, string bearerTokenHex)
+    {
+        var key = deviceProofKey ?? throw new InvalidOperationException("Device proof key not configured.");
+        long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string nonceHex = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        byte[] tokenBytes = Convert.FromHexString(bearerTokenHex);
+        string tokenHash;
+        try { tokenHash = Convert.ToHexStringLower(SHA256.HashData(tokenBytes)); }
+        finally { CryptographicOperations.ZeroMemory(tokenBytes); }
+        string bodyHash = Convert.ToHexStringLower(SHA256.HashData(body));
+        string transcript = string.Create(CultureInfo.InvariantCulture,
+            $"YINWYR-POP-V1\n{method.ToUpperInvariant()}\n{path}\n{ts}\n{nonceHex}\n{bodyHash}\n{tokenHash}");
+        byte[] sig = key.SignData(System.Text.Encoding.UTF8.GetBytes(transcript), HashAlgorithmName.SHA256);
+        string b64u = Convert.ToBase64String(sig).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return string.Create(CultureInfo.InvariantCulture, $"{ts}.{nonceHex}.{b64u}");
     }
 
     private static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
@@ -327,6 +516,9 @@ public sealed class YinwyrWireClient : IRelayTransport, ICloudArchiveTransport, 
     {
         if (disposed) return;
         disposed = true;
+        activeSessionToken = null;
+        deviceProofKey?.Dispose();
+        deviceProofKey = null;
         http.Dispose();
         socketLock.Dispose();
     }

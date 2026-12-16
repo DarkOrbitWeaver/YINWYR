@@ -21,10 +21,22 @@ function directory(db) {
   };
 }
 
-it("binds assertions to an enrolled credential, consumes challenges once and checks revocation", async () => {
+async function buildPopHeader(serviceKey, method, path, ts, nonceHex, bodyBytes, tokenHex) {
+  const tokenBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) tokenBytes[i] = parseInt(tokenHex.slice(i * 2, i * 2 + 2), 16);
+  const tokenHash = toHex(await sha256(tokenBytes));
+  const bodyHash = toHex(await sha256(bodyBytes));
+  const transcript = new TextEncoder().encode(
+    `YINWYR-POP-V1\n${method.toUpperCase()}\n${path}\n${ts}\n${nonceHex}\n${bodyHash}\n${tokenHash}`
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, serviceKey.privateKey, transcript));
+  return `${ts}.${nonceHex}.${base64UrlEncode(sig)}`;
+}
+
+it("binds assertions to an enrolled credential, consumes challenges once, enforces device PoP and checks revocation", async () => {
   const db = new DatabaseSync(":memory:");
   try {
-    for (const file of ["0001_accounts.sql", "0002_credentials.sql"]) {
+    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql"]) {
       db.exec(readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8"));
     }
     const rp = "yinwyr.test";
@@ -37,7 +49,7 @@ it("binds assertions to an enrolled credential, consumes challenges once and che
     const sign = async (key, data) => new Uint8Array(await crypto.subtle.sign(
       { name: "ECDSA", hash: "SHA-256" }, key.privateKey, data
     ));
-    const passkey = await pair(), service = await pair();
+    const passkey = await pair(), service = await pair(), rogueService = await pair();
     db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
       toHex(account), random(32), random(32), now
     );
@@ -73,10 +85,61 @@ it("binds assertions to an enrolled credential, consumes challenges once and che
     const result = decodeCborIntMap(await handleAuthFinish(env, body, now));
     expect(result.get(2)).toBe("linked");
     await expect(handleAuthFinish(env, body, now)).rejects.toMatchObject({ status: 401 });
-    const request = new Request("https://" + rp, { headers: { Authorization: "Bearer " + result.get(1) } });
-    await expect(requireSession(request, env, now)).resolves.toMatchObject({ deviceId: toHex(device) });
+
+    const token = result.get(1);
+    const reqBody = new Uint8Array([1, 2, 3, 4]);
+    const url = "https://" + rp + "/v1/inbox/pull";
+
+    // Missing PoP fails closed
+    await expect(requireSession(new Request(url, { method: "POST", headers: { Authorization: "Bearer " + token } }), env, now, true, reqBody))
+      .rejects.toMatchObject({ status: 401 });
+
+    // Valid PoP succeeds
+    const n1 = toHex(random(16));
+    const pop1 = await buildPopHeader(service, "POST", "/v1/inbox/pull", now, n1, reqBody, token);
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": pop1 }
+    }), env, now, true, reqBody)).resolves.toMatchObject({ deviceId: toHex(device) });
+
+    // Replay of same nonce fails closed
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": pop1 }
+    }), env, now, true, reqBody)).rejects.toMatchObject({ status: 401 });
+
+    // Tampered body or wrong path fails closed
+    const n2 = toHex(random(16));
+    const pop2 = await buildPopHeader(service, "POST", "/v1/inbox/pull", now, n2, reqBody, token);
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": pop2 }
+    }), env, now, true, new Uint8Array([9, 9]))).rejects.toMatchObject({ status: 401 });
+
+    // Wrong key fails closed
+    const n3 = toHex(random(16));
+    const badPop = await buildPopHeader(rogueService, "POST", "/v1/inbox/pull", now, n3, reqBody, token);
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": badPop }
+    }), env, now, true, reqBody)).rejects.toMatchObject({ status: 401 });
+
+    // Stale timestamp fails closed
+    const n4 = toHex(random(16));
+    const stalePop = await buildPopHeader(service, "POST", "/v1/inbox/pull", now - 120, n4, reqBody, token);
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": stalePop }
+    }), env, now, true, reqBody)).rejects.toMatchObject({ status: 401 });
+
+    // Revoked device fails closed even with valid PoP
     db.exec("UPDATE devices SET is_revoked = 1");
-    await expect(requireSession(request, env, now)).rejects.toMatchObject({ status: 403 });
+    const n5 = toHex(random(16));
+    const pop5 = await buildPopHeader(service, "POST", "/v1/inbox/pull", now, n5, reqBody, token);
+    await expect(requireSession(new Request(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "X-Yinwyr-Proof": pop5 }
+    }), env, now, true, reqBody)).rejects.toMatchObject({ status: 403 });
   } finally {
     db.close();
   }

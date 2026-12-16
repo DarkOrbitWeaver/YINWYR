@@ -5,4 +5,11 @@
     <Deterministic>true</Deterministic>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrAllowDebugCapture)' == 'true'">
+    <DefineConstants>$(DefineConstants);YINWYR_DEBUG_CAPTURE</DefineConstants>
+  </PropertyGroup>
+  <Target Name="RejectReleaseCapture" BeforeTargets="PrepareForBuild"
+          Condition="'$(Configuration)' != 'Debug' and '$(YinwyrAllowDebugCapture)' == 'true'">
+    <Error Text="YinwyrAllowDebugCapture is only permitted in Debug builds." />
+  </Target>
 </Project>

@@ -1,5 +1,5 @@
-﻿import { decodeCborIntMap, encodeCbor } from "./cbor.js";
-import { sha256, toHex, verifyP256Signature, verifyWebAuthnAssertion } from "./crypto.js";
+import { decodeCborIntMap, encodeCbor } from "./cbor.js";
+import { allowedWebAuthnOrigins, sha256, toHex, fromHex, verifyP256Signature, verifyWebAuthnAssertion } from "./crypto.js";
 import { enforceNetworkStartRateLimit } from "./quota.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
@@ -9,25 +9,31 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
 
   const fields = decodeCborIntMap(body);
   const ceremony = fields.get(1);
-  if (ceremony !== "register" && ceremony !== "login" && ceremony !== "link") {
+  if (ceremony !== "register" && ceremony !== "login" && ceremony !== "link" && ceremony !== "recover") {
     throw new ApiError(400, "invalid_ceremony", "Unsupported auth ceremony.");
   }
 
   const rawAccountId = fields.get(2);
   const accountIdHex = rawAccountId instanceof Uint8Array && rawAccountId.length === 32 ? toHex(rawAccountId) : null;
 
-  if (ceremony !== "login") {
+  if ((ceremony === "register" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
+      (ceremony === "link" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+      (ceremony === "recover" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true"))) {
     throw new ApiError(503, "enrollment_unavailable", "Enrollment has not been qualified.");
   }
   if (!accountIdHex) throw new ApiError(400, "missing_account", "Account required.");
+
+  const binding = fields.get(3);
+  if (ceremony !== "login" && (!(binding instanceof Uint8Array) || binding.length !== 48 || fields.size !== 3))
+    throw new ApiError(400, "invalid_binding", "Enrollment binding is required.");
 
   const challengeId = crypto.randomUUID();
   const nonce = crypto.getRandomValues(new Uint8Array(32));
   const expiresAt = nowSec + LIMITS.challengeTtlSeconds;
 
   await env.YINWYR_ACCOUNTS.prepare(
-    "INSERT INTO challenges(challenge_id, ceremony, account_id, nonce, expires_at, used) VALUES(?, ?, ?, ?, ?, 0)"
-  ).bind(challengeId, ceremony, accountIdHex, nonce, expiresAt).run();
+    "INSERT INTO challenges(challenge_id, ceremony, account_id, nonce, expires_at, used, registration_binding) VALUES(?, ?, ?, ?, ?, 0, ?)"
+  ).bind(challengeId, ceremony, accountIdHex, nonce, expiresAt, ceremony !== "login" ? binding : null).run();
 
   return encodeCbor(
     new Map<number, Uint8Array | string | number>([
@@ -110,7 +116,7 @@ export async function handleAuthFinish(env: Env, body: Uint8Array, nowSec: numbe
 
   const rpId = env.YINWYR_RP_ID;
   if (!rpId || rpId.endsWith(".example")) throw new ApiError(503, "rp_unavailable", "Passkey service is not configured.");
-  const allowedOrigins = [`https://${rpId}`];
+  const allowedOrigins = allowedWebAuthnOrigins(env);
   const webAuthnOk = await verifyWebAuthnAssertion({
     rpId,
     allowedOrigins,
@@ -140,9 +146,14 @@ export async function handleAuthFinish(env: Env, body: Uint8Array, nowSec: numbe
   const tokenHash = toHex(await sha256(rawToken));
   const expiresAt = nowSec + LIMITS.sessionTtlSeconds;
 
-  await env.YINWYR_ACCOUNTS.prepare(
-    "INSERT INTO sessions(token_hash, account_id, device_id, scope, expires_at) VALUES(?, ?, ?, ?, ?)"
-  ).bind(tokenHash, acctHex, devHex, scope, expiresAt).run();
+  const inserted = await env.YINWYR_ACCOUNTS.prepare(
+    `INSERT INTO sessions(token_hash, account_id, device_id, scope, expires_at)
+     SELECT ?,a.account_id,d.device_id,?,? FROM accounts a JOIN devices d ON d.account_id=a.account_id
+     JOIN passkeys p ON p.account_id=a.account_id WHERE a.account_id=? AND d.device_id=? AND p.credential_hash=?
+     AND a.is_retired=0 AND d.is_revoked=0 AND p.revoked=0`
+  ).bind(tokenHash,scope,expiresAt,acctHex,devHex,credHex).run();
+  if ((inserted.meta?.changes ?? 0) !== 1)
+    throw new ApiError(401,"invalid_assertion","Authentication failed.");
 
   return encodeCbor(
     new Map<number, string | number>([
@@ -153,7 +164,13 @@ export async function handleAuthFinish(env: Env, body: Uint8Array, nowSec: numbe
   );
 }
 
-export async function requireSession(request: Request, env: Env, nowSec: number, requireLinked = true): Promise<SessionContext> {
+export async function requireSession(
+  request: Request,
+  env: Env,
+  nowSec: number,
+  requireLinked = true,
+  bodyBytes: Uint8Array = new Uint8Array(0)
+): Promise<SessionContext> {
   const auth = request.headers.get("Authorization");
   if (!auth || !auth.startsWith("Bearer ")) {
     throw new ApiError(401, "missing_auth", "Authorization Bearer header required.");
@@ -177,16 +194,50 @@ export async function requireSession(request: Request, env: Env, nowSec: number,
     throw new ApiError(401, "session_expired", "Session invalid or expired.");
   }
 
-  if (requireLinked) {
-    if (row.scope !== "linked") {
-      throw new ApiError(403, "device_unlinked", "Linked device session required.");
-    }
-    const dev = await env.YINWYR_ACCOUNTS.prepare(
-      "SELECT d.is_revoked FROM devices d JOIN accounts a ON a.account_id = d.account_id WHERE d.device_id = ? AND d.account_id = ? AND a.is_retired = 0"
-    ).bind(row.device_id, row.account_id).first<{ is_revoked: number }>();
-    if (!dev || dev.is_revoked !== 0) {
-      throw new ApiError(403, "device_revoked", "Device has been revoked.");
-    }
+  const dev = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT d.is_revoked, d.service_p256_pub FROM devices d JOIN accounts a ON a.account_id = d.account_id WHERE d.device_id = ? AND d.account_id = ? AND a.is_retired = 0"
+  ).bind(row.device_id, row.account_id).first<{ is_revoked: number; service_p256_pub: ArrayBuffer }>();
+
+  if (!dev || (requireLinked && dev.is_revoked !== 0)) {
+    throw new ApiError(403, "device_revoked", "Device has been revoked.");
+  }
+  if (requireLinked && row.scope !== "linked") {
+    throw new ApiError(403, "device_unlinked", "Linked device session required.");
+  }
+
+  const popHeader = request.headers.get("X-Yinwyr-Proof");
+  if (!popHeader) {
+    throw new ApiError(401, "missing_pop", "Device proof-of-possession required.");
+  }
+  const parts = popHeader.split(".");
+  if (parts.length !== 3) {
+    throw new ApiError(401, "invalid_pop", "Malformed device proof.");
+  }
+  const ts = Number(parts[0]);
+  const nonceHex = parts[1]!;
+  const sigB64u = parts[2]!;
+  if (!Number.isSafeInteger(ts) || Math.abs(nowSec - ts) > LIMITS.popSkewSeconds || !/^[0-9a-f]{32}$/.test(nonceHex)) {
+    throw new ApiError(401, "stale_pop", "Expired or malformed proof timestamp/nonce.");
+  }
+
+  const url = new URL(request.url);
+  const bodyHash = toHex(await sha256(bodyBytes));
+  const transcript = new TextEncoder().encode(
+    `YINWYR-POP-V1\n${request.method.toUpperCase()}\n${url.pathname}\n${ts}\n${nonceHex}\n${bodyHash}\n${tokenHash}`
+  );
+  const sigBytes = decodeBase64Url(sigB64u);
+  const popValid = await verifyP256Signature(new Uint8Array(dev.service_p256_pub), transcript, sigBytes);
+  if (!popValid) {
+    throw new ApiError(401, "invalid_pop_sig", "Device proof signature failed.");
+  }
+
+  const nonceHash = toHex(await sha256(new TextEncoder().encode(`${row.account_id}:${row.device_id}:${nonceHex}`)));
+  await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pop_nonces WHERE expires_at <= ?").bind(nowSec).run();
+  const nonceInsert = await env.YINWYR_ACCOUNTS.prepare(
+    "INSERT OR IGNORE INTO pop_nonces(nonce_hash, expires_at) VALUES(?, ?)"
+  ).bind(nonceHash, nowSec + LIMITS.popNonceTtlSeconds).run();
+  if ((nonceInsert.meta?.changes ?? 0) !== 1) {
+    throw new ApiError(401, "replayed_pop", "Device proof nonce already used.");
   }
 
   return {
@@ -194,7 +245,19 @@ export async function requireSession(request: Request, env: Env, nowSec: number,
     deviceId: row.device_id,
     scope: row.scope as "linked" | "pending-link",
     expiresAt: row.expires_at,
+    tokenHash,
   };
+}
+
+function decodeBase64Url(input: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(input)) {
+    throw new ApiError(401, "invalid_pop", "Invalid proof signature encoding.");
+  }
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 async function recordAuthFailure(env: Env, credHex: string, nowSec: number): Promise<void> {
@@ -217,4 +280,13 @@ async function recordAuthFailure(env: Env, credHex: string, nowSec: number): Pro
     `INSERT INTO auth_failures(credential_id, failure_count, window_start, locked_until) VALUES(?, ?, ?, ?)
      ON CONFLICT(credential_id) DO UPDATE SET failure_count = ?, window_start = ?, locked_until = ?`
   ).bind(credHex, count, windowStart, lockedUntil, count, windowStart, lockedUntil).run();
+}
+export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  if (decodeCborIntMap(body).size !== 0) throw new ApiError(400, "invalid_logout", "Expected empty logout request.");
+  const session = await requireSession(request, env, nowSec, true, body);
+  const token = request.headers.get("Authorization")!.slice(7).trim();
+  const tokenHash = toHex(await sha256(fromHex(token)));
+  await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")
+    .bind(tokenHash, session.accountId, session.deviceId).run();
+  return encodeCbor(new Map([[1, true]]));
 }

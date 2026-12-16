@@ -59,42 +59,20 @@
         </TextBlock>
 
         <StackPanel Spacing="12">
-          <TextBox Classes="login"
-                   PlaceholderText="Username"
-                   IsEnabled="False"
-                   AutomationProperties.Name="Username"/>
-          <TextBox Classes="login"
-                   PlaceholderText="Password"
-                   PasswordChar="&#x25CF;"
-                   IsEnabled="False"
-                   AutomationProperties.Name="Password"/>
-          <Button Classes="primary"
-                  Content="Sign in"
-                  HorizontalAlignment="Stretch"
-                  IsEnabled="False"
-                  Margin="0,4,0,0"/>
-          <Button Classes="link"
-                  Content="Create an account"
-                  HorizontalAlignment="Center"
-                  IsEnabled="False"/>
+          <TextBlock x:Name="AccessNotice"
+                     Text="Account access is not yet available in this build."
+                     TextWrapping="Wrap" TextAlignment="Center"/>
+          <Button x:Name="UnlockButton" Classes="primary" Content="Unlock"
+                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
+          <Button x:Name="CreateButton" Classes="primary" Content="Create an account"
+                  HorizontalAlignment="Stretch" IsEnabled="False"/>
+          <Button x:Name="LinkButton" Classes="secondary" Content="Link an existing account"
+                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
+          <Button x:Name="RecoveryButton" Classes="secondary" Content="Recover account"
+                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
         </StackPanel>
 
-        <Border Background="#111111"
-                BorderBrush="#242424"
-                BorderThickness="1"
-                CornerRadius="8"
-                Padding="14,10">
-          <TextBlock x:Name="AccessStatus" Text="Account access is unavailable in this build."
-                     FontSize="12.5"
-                     LineHeight="18"
-                     Foreground="{StaticResource SecondaryBrush}"
-                     TextWrapping="Wrap"
-                     TextAlignment="Center"/>
-        </Border>
-        <Button x:Name="CheckProtection" Classes="link" Content="Check device protection"
-                HorizontalAlignment="Center" IsVisible="False"/>
       </StackPanel>
     </Grid>
   </ScrollViewer>
 </UserControl>
-

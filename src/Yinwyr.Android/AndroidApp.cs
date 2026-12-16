@@ -7,10 +7,16 @@ using Avalonia.Android;
 
 namespace Yinwyr.Android;
 
-[Application(AllowBackup = false, UsesCleartextTraffic = false, Label = "YINWYR", FullBackupContent = false,
+[Application(AllowBackup = false, UsesCleartextTraffic = false, Label = AndroidApp.AppLabel, FullBackupContent = false,
     DataExtractionRules = "@xml/data_extraction_rules")]
 public class AndroidApp : AvaloniaAndroidApplication<App>
 {
+#if DEBUG && YINWYR_DEBUG_CAPTURE
+    internal const string AppLabel = "YINWYR (Dev capture)";
+#else
+    internal const string AppLabel = "YINWYR";
+#endif
+
     protected AndroidApp(IntPtr javaReference, JniHandleOwnership transfer)
         : base(javaReference, transfer)
     {

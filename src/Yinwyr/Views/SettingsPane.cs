@@ -30,6 +30,24 @@ internal sealed class SettingsPane : UserControl
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool reduceMotion;
+    private bool serviceAvailable;
+    private bool serviceAuthenticated;
+
+    public void SetServiceAccess(bool available, bool authenticated)
+    {
+        authenticated = available && authenticated;
+        if (serviceAvailable == available && serviceAuthenticated == authenticated) return;
+        serviceAvailable = available;
+        serviceAuthenticated = authenticated;
+        if (currentSection is SettingsSection.Account or SettingsSection.Devices) Rebuild();
+    }
+
+    public event Action? SignInRequested;
+    public event Action? SignOutRequested;
+    public event Action? LinkDeviceRequested;
+    public event Action? JoinOwnerGroupRequested;
+    public event Action? RepairOwnerGroupRequested;
+    public event Action<string>? RevokeDeviceRequested;
 
     public event Action? BackRequested;
     public event Action? LockRequested;
@@ -115,6 +133,13 @@ internal sealed class SettingsPane : UserControl
         Rebuild();
     }
 
+    internal void ClearPrivateText()
+    {
+        snapshot = WorkspaceSnapshot.Empty;
+        serviceAvailable = serviceAuthenticated = false;
+        body.Children.Clear();
+    }
+
     public void SetCompactMode(bool compact) => backButton.IsVisible = compact;
 
     public static string SectionTitle(SettingsSection section) => section switch
@@ -174,7 +199,8 @@ internal sealed class SettingsPane : UserControl
                 {
                     KeyValueRow("Display name", hasIdentity ? snapshot.AccountDisplayName : "No local account"),
                     KeyValueRow("Username", hasIdentity ? $"@{snapshot.AccountHandle}" : "Not registered"),
-                    KeyValueRow("Sign-in authority", "Passkey + local device key (disabled)"),
+                    KeyValueRow("Sign-in authority", "Passkey + local device key"),
+                    KeyValueRow("Service session", serviceAuthenticated ? "Authenticated" : "Not connected"),
                     new TextBlock
                     {
                         Text = "Your account ID and recovery verification key identify you across handle and device changes. Support cannot unlock a vault or recover lost messages.",
@@ -185,6 +211,17 @@ internal sealed class SettingsPane : UserControl
                     }
                 }
             }));
+
+        if (hasIdentity)
+        {
+            var connect = new Button { Content = "Sign in", IsEnabled = serviceAvailable && !serviceAuthenticated };
+            connect.Classes.Add("secondary");
+            connect.Click += (_, _) => SignInRequested?.Invoke();
+            var signOut = new Button { Content = "Sign out and lock" };
+            signOut.Classes.Add("secondary");
+            signOut.Click += (_, _) => SignOutRequested?.Invoke();
+            body.Children.Add(Card("Service access", new StackPanel { Spacing = 8, Children = { connect, signOut } }));
+        }
 
         body.Children.Add(Card(
             "Recovery key",
@@ -295,10 +332,40 @@ internal sealed class SettingsPane : UserControl
                         }
                     }
                 });
+                if (AccountAvailability.CanLinkDevices && serviceAuthenticated && !d.IsCurrentDevice &&
+                    snapshot.Devices.Any(x=>x.IsCurrentDevice && x.IsApprovingDevice))
+                {
+                    var remove=new Button { Content="Remove "+d.Label };
+                    remove.Classes.Add("secondary");
+                    remove.Click+=(_,_)=>RevokeDeviceRequested?.Invoke(d.Id);
+                    list.Children.Add(remove);
+                }
             }
         }
 
-        list.Children.Add(DisabledNotice("Linking and removing devices require qualified MLS membership and independent freshness checks."));
+        if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
+            snapshot.Devices.Any(d=>d.IsCurrentDevice && d.IsApprovingDevice))
+        {
+            var link=new Button { Content="Link a device" };
+            link.Classes.Add("secondary");
+            link.Click+=(_,_)=>LinkDeviceRequested?.Invoke();
+            list.Children.Add(link);
+        }
+        if(AccountAvailability.CanLinkDevices && serviceAuthenticated)
+        {
+            if(snapshot.Devices.Any(d=>d.IsCurrentDevice && !d.IsApprovingDevice))
+            {
+                var join=new Button{Content="Import device-group Welcome"};
+                join.Classes.Add("secondary");
+                join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
+                list.Children.Add(join);
+            }
+            var repair=new Button{Content="Repair established device group"};
+            repair.Classes.Add("secondary");
+            repair.Click+=(_,_)=>RepairOwnerGroupRequested?.Invoke();
+            list.Children.Add(repair);
+        }
+        else list.Children.Add(DisabledNotice("Linking and removing devices require qualified MLS membership and independent freshness checks."));
         body.Children.Add(Card("Registered installations", list));
     }
 

@@ -1,0 +1,196 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
+using Xunit;
+
+namespace Yinwyr.Core.Tests;
+
+public sealed class ExternalSecretVaultTests
+{
+    [Fact]
+    public async Task EnrollmentRequiresIndependentConfirmationOfGeneratedSecret()
+    {
+        byte[]? entered = null;
+        byte[] secret = await ExternalSecretVaultKeyProtector.GenerateConfirmedUnlockSecretAsync((generated, _) =>
+        {
+            entered = generated.ToArray();
+            return Task.FromResult(entered);
+        }, default);
+        Assert.Equal(32, secret.Length);
+        Assert.All(entered!, b => Assert.Equal(0, b));
+        CryptographicOperations.ZeroMemory(secret);
+
+        byte[]? wrong = null;
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            ExternalSecretVaultKeyProtector.GenerateConfirmedUnlockSecretAsync((generated, _) =>
+            {
+                wrong = generated.ToArray();
+                wrong[0] ^= 1;
+                return Task.FromResult(wrong);
+            }, default));
+        Assert.All(wrong!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public async Task ReadsIndependentHkdfAndAesGcmVector()
+    {
+        // Generated independently with Python cryptography, using public test bytes.
+        byte[] external = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        byte[] context = [.. "yinwyr-vault-v1"u8, .. Enumerable.Range(0, 16).Select(i => (byte)i)];
+        byte[] envelope = Convert.FromHexString(
+            "5956453101202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B" +
+            "2F3903AF71B16A7CD9A951D841C512EB4A1375755272D7139025DE5B7985FA77EAB604111649E157ABE86115A4AD5D28");
+        var protector = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(external));
+        Assert.Equal(Enumerable.Range(96, 32).Select(i => (byte)i).ToArray(),
+            await protector.UnwrapAsync(envelope, context, default));
+        Assert.All(external, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public async Task RejectsWrongSecretPurposeAndEveryModifiedEnvelopeByte()
+    {
+        byte[] external = [];
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] context = "vault"u8.ToArray();
+        var issued = new List<byte[]>();
+        var protector = new ExternalSecretVaultKeyProtector(_ =>
+        {
+            byte[] copy = external.ToArray();
+            issued.Add(copy);
+            return Task.FromResult(copy);
+        }, confirmNewSecret: (generated, _) =>
+        {
+            external = generated.ToArray();
+            return Task.FromResult(generated.ToArray());
+        });
+        byte[] envelope = await protector.WrapAsync(key, context, default);
+        Assert.Equal(key, await protector.UnwrapAsync(envelope, context, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(envelope, "admin"u8.ToArray(), default));
+        for (int i = 0; i < envelope.Length; i++)
+        {
+            byte[] altered = envelope.ToArray();
+            altered[i] ^= 1;
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => protector.UnwrapAsync(altered, context, default));
+        }
+        var wrong = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(RandomNumberGenerator.GetBytes(32)));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => wrong.UnwrapAsync(envelope, context, default));
+        var shortSecret = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(new byte[6]));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => shortSecret.UnwrapAsync(envelope, context, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => wrong.WrapAsync(key, context, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            protector.UnwrapAsync(envelope, context, new CancellationToken(true)));
+        Assert.All(issued, bytes => Assert.All(bytes, b => Assert.Equal(0, b)));
+    }
+
+    [Fact]
+    public async Task DualControlRequiresBothFactorsAndRejectsModeDowngrade()
+    {
+        byte[] external = [];
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] context = "admin"u8.ToArray();
+        using var hardware = new HardwareFixture();
+        var dual = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(external.ToArray()), hardware,
+            (generated, _) =>
+            {
+                external = generated.ToArray();
+                return Task.FromResult(generated.ToArray());
+            });
+        byte[] envelope = await dual.WrapAsync(key, context, default);
+        Assert.Equal(key, await dual.UnwrapAsync(envelope, context, default));
+        Assert.Equal(1, hardware.UnwrapCalls);
+
+        var wrongExternal = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(RandomNumberGenerator.GetBytes(32)), hardware);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => wrongExternal.UnwrapAsync(envelope, context, default));
+        Assert.Equal(1, hardware.UnwrapCalls);
+
+        hardware.Authorized = false;
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => dual.UnwrapAsync(envelope, context, default));
+        Assert.Equal(2, hardware.UnwrapCalls);
+
+        var single = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(external.ToArray()),
+            confirmNewSecret: (generated, _) => Task.FromResult(generated.ToArray()));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => single.UnwrapAsync(envelope, context, default));
+        byte[] singleEnvelope = await single.WrapAsync(key, context, default);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => dual.UnwrapAsync(singleEnvelope, context, default));
+        Assert.Equal(2, hardware.UnwrapCalls);
+        Assert.False(dual.ProbeQualification().CanProtectKeys);
+    }
+
+    [Fact]
+    public async Task CandidateStaysBlockedAndActualEnvelopeReopensEncryptedDatabaseInTest()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        byte[] external = [];
+        var candidate = new ExternalSecretVaultKeyProtector(_ => Task.FromResult(external.ToArray()),
+            confirmNewSecret: (generated, _) =>
+            {
+                external = generated.ToArray();
+                return Task.FromResult(generated.ToArray());
+            });
+        try
+        {
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, candidate).CreateAsync());
+            Assert.False(Directory.Exists(root));
+            // The qualification override exists only inside this test. The envelope is real.
+            var qualifiedFixture = new TestQualification(candidate);
+            using (var vault = await new ProtectedVault(root, qualifiedFixture).CreateAsync())
+                vault.SaveDraft("probe", "encrypted draft", 1);
+            using (var vault = await new ProtectedVault(root, new TestQualification(
+                new ExternalSecretVaultKeyProtector(_ => Task.FromResult(external.ToArray())))).OpenAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            var wrong = new TestQualification(new ExternalSecretVaultKeyProtector(_ => Task.FromResult(RandomNumberGenerator.GetBytes(32))));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, wrong).OpenAsync());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(external);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private sealed class TestQualification(IVaultKeyProtector inner) : IVaultKeyProtector
+    {
+        public PlatformQualificationReport ProbeQualification() =>
+            new(KeyProtectionKind.ExternalSecret, false, false, "Test-only qualification", true);
+        public Task<byte[]> WrapAsync(byte[] secret, byte[] context, CancellationToken ct) => inner.WrapAsync(secret, context, ct);
+        public Task<byte[]> UnwrapAsync(byte[] blob, byte[] context, CancellationToken ct) => inner.UnwrapAsync(blob, context, ct);
+    }
+
+    private sealed class HardwareFixture : IVaultKeyProtector, IDisposable
+    {
+        private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+        public bool Authorized { get; set; } = true;
+        public int UnwrapCalls { get; private set; }
+        public PlatformQualificationReport ProbeQualification() =>
+            new(KeyProtectionKind.SoftwareTestOnly, false, false, "Software fixture");
+        public Task<byte[]> WrapAsync(byte[] secret, byte[] context, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!Authorized) throw new CryptographicException("Denied");
+            byte[] envelope = new byte[60];
+            RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
+            using var aes = new AesGcm(key, 16);
+            aes.Encrypt(envelope.AsSpan(0, 12), secret, envelope.AsSpan(12, 32), envelope.AsSpan(44), context);
+            return Task.FromResult(envelope);
+        }
+        public Task<byte[]> UnwrapAsync(byte[] blob, byte[] context, CancellationToken ct)
+        {
+            UnwrapCalls++;
+            ct.ThrowIfCancellationRequested();
+            if (!Authorized) throw new CryptographicException("Denied");
+            byte[] opened = new byte[32];
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(blob.AsSpan(0, 12), blob.AsSpan(12, 32), blob.AsSpan(44), opened, context);
+                return Task.FromResult(opened);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(opened);
+                throw;
+            }
+        }
+        public void Dispose() => CryptographicOperations.ZeroMemory(key);
+    }
+}

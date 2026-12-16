@@ -1,0 +1,53 @@
+using System.Net;
+using System.Security.Cryptography;
+using Yinwyr.Core.Encoding;
+using Yinwyr.Core.Mls;
+
+namespace Yinwyr.Core.Transport;
+
+public sealed partial class YinwyrWireClient
+{
+    internal Task<OrderedCommit?> ReadGroupOrderAsync(GroupOrderSlot slot,CancellationToken ct) =>
+        AccessGroupOrderAsync(slot,null,ct);
+
+    internal async Task<OrderedCommit> SubmitGroupOrderAsync(GroupOrderSlot slot,OrderedCommit candidate,CancellationToken ct) =>
+        await AccessGroupOrderAsync(slot,candidate,ct).ConfigureAwait(false)
+        ?? throw new InvalidDataException("Ordering response missing.");
+
+    private async Task<OrderedCommit?> AccessGroupOrderAsync(GroupOrderSlot slot,OrderedCommit? candidate,CancellationToken ct)
+    {
+        using var w=new CborCanonicalWriter();
+        w.WriteMapHeader(candidate is null?3:6);
+        w.WriteInt(1);w.WriteBytes(slot.Id);
+        w.WriteInt(2);w.WriteBytes(slot.Capability);
+        w.WriteInt(3);w.WriteBytes(slot.ParentDigest);
+        if(candidate is not null)
+        {
+            w.WriteInt(4);w.WriteBytes(candidate.RequestId);
+            w.WriteInt(5);w.WriteBytes(candidate.Digest);
+            w.WriteInt(6);w.WriteBytes(candidate.Bytes);
+        }
+        byte[] body=w.ToArray();
+        try
+        {
+            var (status,reply,_)=await SendAnonymousCborPostAsync(
+                candidate is null?"/v1/groups/read":"/v1/groups/advance",body,ct).ConfigureAwait(false);
+            if(candidate is null && status==HttpStatusCode.NotFound)return null;
+            if(status!=HttpStatusCode.OK)throw new HttpRequestException("Group ordering unavailable.",null,status);
+            var r=new CborCanonicalReader(reply);
+            if(r.ReadMapHeader(5)!=5||r.ReadInt32()!=1||!r.ReadBytes(32).SequenceEqual(slot.Id)||
+                r.ReadInt32()!=2||!r.ReadBytes(48).SequenceEqual(slot.ParentDigest)||r.ReadInt32()!=3)
+                throw new InvalidDataException("Ordering response does not bind this parent.");
+            byte[] id=r.ReadBytes(16).ToArray();
+            if(id.Length!=16||r.ReadInt32()!=4)throw new InvalidDataException("Invalid order request ID.");
+            byte[] digest=r.ReadBytes(48).ToArray();
+            if(digest.Length!=48||r.ReadInt32()!=5)throw new InvalidDataException("Invalid order digest.");
+            byte[] payload=r.ReadBytes(OrderedCommit.MaxBytes).ToArray();
+            r.EnsureConsumed();
+            if(payload.Length==0||!CryptographicOperations.FixedTimeEquals(digest,SHA384.HashData(payload)))
+                throw new CryptographicException("Ordering transition digest mismatch.");
+            return new OrderedCommit(id,digest,payload);
+        }
+        finally{CryptographicOperations.ZeroMemory(body);}
+    }
+}

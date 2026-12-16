@@ -1,0 +1,149 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Storage;
+
+namespace Yinwyr.Core.Identity;
+
+public sealed record WitnessedContact(ControlChainState Chain,FreshnessDecision Freshness);
+
+public sealed partial class AccountLifecycle
+{
+    // The fingerprint must come from an independently authenticated comparison,
+    // never from the directory response itself.
+    public Task<WitnessedContact> VerifyContactAsync(byte[] accountId,byte[] independentlyVerifiedFingerprint,
+        CancellationToken ct=default)
+    {
+        byte[] id=accountId.ToArray(),fingerprint=independentlyVerifiedFingerprint.ToArray();
+        return RunAsync(async token=>
+        {
+            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if(!own.OwnDeviceActive)throw new CryptographicException("Own device authority unavailable.");
+            return await FetchPeerDirectoryAsync(id,fingerprint,true,token).ConfigureAwait(false);
+        },ct);
+    }
+
+    private async Task<WitnessedContact> RefreshPeerDirectoryAsync(byte[] peerId,CancellationToken ct)
+    {
+        var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
+        if(contact.Trust!=FriendTrustState.Verified)
+            throw new CryptographicException("Contact is not independently verified.");
+        return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct)
+    {
+        if(peerId.Length!=32||fingerprint.Length!=32)throw new ArgumentException("Full account ID and fingerprint required.");
+        var verifier=witness??throw new InvalidOperationException("Independent directory witness unavailable.");
+        var checkpoint=vault.ReadPeerCheckpoint(peerId);
+        var log=await wire.LookupControlLogAsync(peerId,null,ct).ConfigureAwait(false);
+        var chain=ControlChainState.ReplayLog(log);
+        if(!chain.AccountId.AsSpan().SequenceEqual(peerId) ||
+            !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey),fingerprint))
+            throw new CryptographicException("Contact identity does not match the verified fingerprint.");
+        byte[] nonce=RandomNumberGenerator.GetBytes(16);
+        var commitment=await verifier.FetchFreshCommitmentAsync(peerId,chain.HeadDigest,nonce,ct).ConfigureAwait(false);
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var proof=FreshnessEvaluator.Evaluate(chain,commitment,nonce,verifier.WitnessPublicKey,now,
+            checkpoint?.WitnessTimestamp??0,checkpoint?.DeletionFloor??0);
+        if(!proof.IsCurrentFor(chain,now))throw new CryptographicException(proof.Reason);
+        ct.ThrowIfCancellationRequested();
+        if(!vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin))
+            throw new CryptographicException("Contact recovered their identity. Compare the full fingerprint again before reconnecting.");
+        return new WitnessedContact(chain,proof);
+    }
+
+    // The returned signed record contains a write secret. Transfer it only over
+    // an independently authenticated private channel or an authorized MLS group.
+    public Task<byte[]> IssueMailboxGrantAsync(byte[] peerAccountId,bool rotate=false,CancellationToken ct=default)
+    {
+        byte[] peerId=peerAccountId.ToArray();
+        return RunAsync(async token=>
+        {
+            RequireServiceSession();
+            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
+            EnsureContactProofs(own,peer);
+            using var prior=vault.LoadIssuedCapability(peerId);
+            if(prior is {Active:false})throw new InvalidOperationException("Revoked relationship requires explicit reauthorization.");
+            bool changed=prior is not null && prior.PeerRecoveryGeneration!=peer.Chain.RecoveryGeneration;
+            if(changed && !prior!.Confirmed) await ConfirmCapabilityAsync(peerId,prior,token).ConfigureAwait(false);
+            bool create=prior is null || changed || (prior.Confirmed && rotate);
+            using var next=create?new IssuedMailboxCapability(prior?.Id??RandomNumberGenerator.GetBytes(16),
+                prior is null?1:checked(prior.Generation+1),RandomNumberGenerator.GetBytes(32),true,false,peer.Chain.RecoveryGeneration):null;
+            var chosen=next??prior??throw new InvalidOperationException("Capability unavailable.");
+            if(next is not null)vault.StageIssuedCapability(peerId,prior is null?null:prior with {Confirmed=true},next);
+            if(!chosen.Confirmed)await ConfirmCapabilityAsync(peerId,chosen,token).ConfigureAwait(false);
+            EnsureContactProofs(own,peer);
+            var account=vault.LoadAccountState()??throw new InvalidOperationException("Account not initialized.");
+            try
+            {
+                if(!own.Chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey,account.OwnDeviceId))
+                    throw new CryptographicException("Device signing authority unavailable.");
+                return MailboxCapabilityGrant.Sign(account.MlsSigningPrivateSeed,new MailboxCapabilityGrant(
+                    account.AccountId,account.OwnDeviceId,peerId,chosen.Id,chosen.Generation,own.Chain.RecoveryGeneration,chosen.Secret,peer.Chain.RecoveryGeneration));
+            }
+            finally{ClearAccountSecrets(account);}
+        },ct);
+    }
+
+    public Task<bool> AcceptMailboxGrantAsync(byte[] peerAccountId,byte[] signedGrant,CancellationToken ct=default)
+    {
+        byte[] peerId=peerAccountId.ToArray(),grant=signedGrant.ToArray();
+        return RunAsync(async token=>
+        {
+            try
+            {
+                var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
+                EnsureContactProofs(own,peer);
+                vault.ApplyVerifiedMailboxGrant(grant,own.Chain,peer.Chain,own.Freshness,peer.Freshness,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                return true;
+            }
+            finally{CryptographicOperations.ZeroMemory(grant);}
+        },ct);
+    }
+
+    public Task<bool> BlockContactAsync(byte[] peerAccountId,CancellationToken ct=default)
+    {
+        byte[] peerId=peerAccountId.ToArray();
+        return RunAsync(async token=>
+        {
+            // Local suppression must take effect even if the service is unreachable.
+            if(!vault.SetContactTrust(peerId,FriendTrustState.Blocked,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new InvalidOperationException("Unknown contact.");
+            using var prior=vault.LoadIssuedCapability(peerId);
+            if(prior is null || prior is {Active:false,Confirmed:true})return true;
+            RequireServiceSession();
+            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            if(!own.OwnDeviceActive || !own.Freshness.IsCurrentFor(own.Chain,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new CryptographicException("Own device authority unavailable; blocked locally.");
+            if(!prior.Confirmed)await ConfirmCapabilityAsync(peerId,prior,token).ConfigureAwait(false);
+            if(!prior.Active)return true;
+            using var revoked=new IssuedMailboxCapability(prior.Id,checked(prior.Generation+1),prior.Secret.ToArray(),false,false,prior.PeerRecoveryGeneration);
+            vault.StageIssuedCapability(peerId,prior with {Confirmed=true},revoked);
+            await ConfirmCapabilityAsync(peerId,revoked,token).ConfigureAwait(false);
+            return true;
+        },ct);
+    }
+
+    private async Task ConfirmCapabilityAsync(byte[] peerId,IssuedMailboxCapability capability,CancellationToken ct)
+    {
+        await wire.UpdateMailboxCapabilityAsync(capability.Id,capability.Generation,SHA256.HashData(capability.Secret),capability.Active,ct)
+            .ConfigureAwait(false);
+        vault.ConfirmIssuedCapability(peerId,capability);
+    }
+
+    private void RequireServiceSession()
+    {
+        if(SessionExpiresAtUnixSeconds<=DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new InvalidOperationException("Sign in before using the service.");
+    }
+
+    private static void EnsureContactProofs(WitnessedDirectory own,WitnessedContact peer)
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if(!own.OwnDeviceActive || !own.Freshness.IsCurrentFor(own.Chain,now) || !peer.Freshness.IsCurrentFor(peer.Chain,now))
+            throw new CryptographicException("Current account and contact proofs required.");
+    }
+}

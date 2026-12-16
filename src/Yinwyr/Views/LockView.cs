@@ -82,7 +82,7 @@ public sealed class LockView : UserControl
         unlockButton.Click += (_, _) => UnlockRequested?.Invoke();
         if (!canUnlock)
         {
-            ToolTip.SetTip(unlockButton, "Vault unlock is disabled until hardware key wrapping and SQLCipher qualify.");
+            ToolTip.SetTip(unlockButton, "Vault unlock is disabled until independent key protection and storage qualify.");
         }
 
         helpPanel = new Border
@@ -95,7 +95,7 @@ public sealed class LockView : UserControl
             Padding = new Thickness(14, 12),
             Child = new TextBlock
             {
-                Text = "YINWYR uses your device's protected credential to unwrap the local database key. If the device key was invalidated, link this device again from your approving device or recover your identity with your offline recovery key.",
+                Text = "Unlock requires the independent record kept outside this device. Android also requires hardware authorization. Losing either required factor can make local history inaccessible. Account recovery restores identity, not this vault.",
                 FontSize = 12.5,
                 LineHeight = 18,
                 Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),

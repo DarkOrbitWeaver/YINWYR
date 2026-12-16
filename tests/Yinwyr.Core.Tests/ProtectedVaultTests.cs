@@ -1,0 +1,102 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
+using Xunit;
+
+namespace Yinwyr.Core.Tests;
+
+public sealed class ProtectedVaultTests
+{
+    // Exercises the storage contract only. This is not hardware qualification.
+    private sealed class Protector : IVaultKeyProtector, IDisposable
+    {
+        private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+        public KeyProtectionKind Level { get; set; } = KeyProtectionKind.ExternalSecret;
+        public bool Authorized { get; set; } = true;
+        public PlatformQualificationReport ProbeQualification() => new(Level, false, false, "Test fixture", Authorized);
+        public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] envelope = new byte[60];
+            RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
+            using var aes = new AesGcm(key, 16);
+            aes.Encrypt(envelope.AsSpan(0, 12), secretKey, envelope.AsSpan(12, 32), envelope.AsSpan(44, 16), purposeContext);
+            return Task.FromResult(envelope);
+        }
+
+        public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] secret = new byte[32];
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(wrappedBlob.AsSpan(0, 12), wrappedBlob.AsSpan(12, 32), wrappedBlob.AsSpan(44, 16), secret, purposeContext);
+                return Task.FromResult(secret);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(secret);
+                throw;
+            }
+        }
+
+        public void Dispose() => CryptographicOperations.ZeroMemory(key);
+    }
+
+    [Fact]
+    public async Task OpensExistingVaultAndRefusesMissingOrTamperedData()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var protector = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            using (var vault = await store.CreateAsync())
+            {
+                Assert.Equal("ok", vault.VerifyIntegrity());
+                await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
+                await Assert.ThrowsAsync<InvalidOperationException>(() => store.OpenAsync());
+            }
+            using (var reopened = await store.OpenAsync())
+                Assert.Equal("ok", reopened.VerifyIntegrity());
+
+            string descriptor = Path.Combine(root, "vault.key");
+            byte[] original = File.ReadAllBytes(descriptor);
+            byte[] altered = original.ToArray();
+            altered[^1] ^= 1;
+            File.WriteAllBytes(descriptor, altered);
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenAsync());
+            File.WriteAllBytes(descriptor, original);
+
+            using var wrongProtector = new Protector();
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, wrongProtector).OpenAsync());
+
+            string database = Assert.Single(Directory.GetFiles(root, "*.vault"));
+            File.Delete(descriptor);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
+            Assert.True(File.Exists(database));
+
+            File.WriteAllBytes(descriptor, original);
+            File.Delete(database);
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.OpenAsync());
+            Assert.False(File.Exists(database));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task RefusesUnqualifiedProtectorAndCancelledCreation()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var protector = new Protector { Authorized = false };
+        var store = new ProtectedVault(root, protector);
+        await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+        protector.Authorized = true;
+        protector.Level = KeyProtectionKind.SoftwareTestOnly;
+        await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+        protector.Level = KeyProtectionKind.ExternalSecret;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.CreateAsync(new CancellationToken(true)));
+        Assert.False(Directory.Exists(root));
+    }
+}

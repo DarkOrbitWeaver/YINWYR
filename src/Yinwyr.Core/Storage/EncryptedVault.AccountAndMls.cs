@@ -9,15 +9,27 @@ public sealed partial class EncryptedVault
 {
     public const int MaxSavedKeysGlobal = 4096;
 
-    public void SaveInitialAccount(StoredAccountState account, IReadOnlyList<byte[]> initialControlLog, ControlChainState chain)
+    public void SaveInitialAccount(StoredAccountState account, IReadOnlyList<byte[]> initialControlLog, ControlChainState chain) =>
+        SaveInitialAccountCore(account, initialControlLog, chain, null);
+
+    private void SaveInitialAccountCore(StoredAccountState account, IReadOnlyList<byte[]> initialControlLog,
+        ControlChainState chain, StoredEnrollment? enrollment, StoredEnrollmentCreation? creation = null,
+        PendingDeviceLink? pendingLink = null, byte[]? admissionDigest = null, byte[]? packageBytes = null)
     {
         RunWriteTransaction((conn, tx) =>
         {
-            using var del = conn.CreateCommand();
-            del.Transaction = tx;
-            del.CommandText = "DELETE FROM account_meta;";
-            del.ExecuteNonQuery();
-
+            using (var pending = conn.CreateCommand())
+            {
+                pending.Transaction = tx;
+                pending.CommandText = "SELECT request_bytes, approval_return FROM pending_link WHERE id=1;";
+                using var reader = pending.ExecuteReader();
+                bool exists = reader.Read();
+                if (pendingLink is null ? exists : !exists ||
+                    !((byte[])reader[0]).AsSpan().SequenceEqual(pendingLink.Request) ||
+                    reader.IsDBNull(1) || pendingLink.ApprovalReturn is null ||
+                    !((byte[])reader[1]).AsSpan().SequenceEqual(pendingLink.ApprovalReturn))
+                    throw new InvalidOperationException("Pending device link conflicts with account creation.");
+            }
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -72,8 +84,53 @@ public sealed partial class EncryptedVault
             }
 
             SyncDevicesFromChain(conn, tx, chain);
+            if (enrollment is not null)
+            {
+                using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = "INSERT INTO account_enrollment VALUES(1, $origin, $credential, $cap, 0, 1);";
+                ins.Parameters.AddWithValue("$origin", enrollment.ServiceOrigin);
+                ins.Parameters.AddWithValue("$credential", enrollment.CredentialId);
+                ins.Parameters.AddWithValue("$cap", enrollment.InboxWriteCapability);
+                ins.ExecuteNonQuery();
+                if (creation is not null)
+                {
+                    using var proof = conn.CreateCommand();
+                    proof.Transaction = tx;
+                    proof.CommandText = "INSERT INTO enrollment_creation VALUES(1, $challenge, $key, $attestation, $data);";
+                    proof.Parameters.AddWithValue("$challenge", creation.ChallengeId);
+                    proof.Parameters.AddWithValue("$key", creation.Credential.PublicKey);
+                    proof.Parameters.AddWithValue("$attestation", creation.Credential.AttestationObject);
+                    proof.Parameters.AddWithValue("$data", creation.Credential.ClientData);
+                    proof.ExecuteNonQuery();
+                }
+            }
+            if (pendingLink is not null)
+            {
+                if (enrollment is null || creation is null || admissionDigest is not { Length:48 } || packageBytes is null)
+                    throw new InvalidDataException("Missing linked enrollment proof.");
+                using var link = conn.CreateCommand();
+                link.Transaction = tx;
+                link.CommandText = """
+                    INSERT INTO linked_enrollment VALUES(1,$digest,$package,$init,$leaf);
+                    DELETE FROM pending_link_creation WHERE id=1;
+                    DELETE FROM pending_link WHERE id=1;
+                    """;
+                link.Parameters.AddWithValue("$digest",admissionDigest);
+                link.Parameters.AddWithValue("$package",packageBytes);
+                link.Parameters.AddWithValue("$init",pendingLink.PackageInitPrivate);
+                link.Parameters.AddWithValue("$leaf",pendingLink.PackageLeafPrivate);
+                link.ExecuteNonQuery();
+            }
         });
     }
+
+    public bool HasAccount() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM account_meta WHERE id=1);";
+        return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
+    });
 
     public StoredAccountState? LoadAccountState()
     {
@@ -107,24 +164,31 @@ public sealed partial class EncryptedVault
         });
     }
 
-    public void AdvanceHighWaterFloors(ulong recoveryGen, ulong seq, ulong deletionFloor, long witnessTimestamp, byte[] headDigest)
+    internal void AdvanceHighWaterFloors(ulong recoveryGen, ulong seq, ulong deletionFloor, long witnessTimestamp, byte[] headDigest)
     {
         RunWriteTransaction((conn, tx) =>
         {
             using var check = conn.CreateCommand();
             check.Transaction = tx;
-            check.CommandText = "SELECT hw_recovery_gen, hw_sequence, hw_deletion_floor, hw_witness_ts FROM account_meta WHERE id = 1;";
+            check.CommandText = "SELECT hw_recovery_gen, hw_sequence, hw_deletion_floor, hw_witness_ts, head_digest FROM account_meta WHERE id = 1;";
             using var r = check.ExecuteReader();
             if (!r.Read()) throw new InvalidOperationException("Account not initialized.");
             ulong curGen = (ulong)Convert.ToInt64(r[0]);
             ulong curSeq = (ulong)Convert.ToInt64(r[1]);
             ulong curFloor = (ulong)Convert.ToInt64(r[2]);
             long curTs = Convert.ToInt64(r[3]);
+            byte[] curHead = (byte[])r[4];
             r.Close();
+            if (headDigest.Length != 48 || !curHead.AsSpan().SequenceEqual(headDigest) ||
+                recoveryGen != curGen || seq != curSeq || deletionFloor != curFloor)
+                throw new InvalidDataException("A witness checkpoint cannot replace the durable control log.");
 
             if (recoveryGen < curGen || (recoveryGen == curGen && seq < curSeq))
                 throw new InvalidDataException("Control high-water mark regression rejected.");
-            if (deletionFloor < curFloor)
+            using var localFloor = conn.CreateCommand();
+            localFloor.Transaction = tx;
+            localFloor.CommandText = "SELECT COALESCE(MAX(deletion_floor),0) FROM sync_state WHERE account_id=(SELECT account_id FROM account_meta WHERE id=1);";
+            if (deletionFloor < Math.Max(curFloor, checked((ulong)Convert.ToInt64(localFloor.ExecuteScalar()))))
                 throw new InvalidDataException("Deletion floor regression rejected.");
             if (witnessTimestamp < curTs)
                 throw new InvalidDataException("Witness timestamp regression rejected.");
@@ -240,7 +304,8 @@ public sealed partial class EncryptedVault
             ins.Transaction = tx;
             ins.CommandText = """
                 INSERT INTO devices(device_id, label, service_pub, mls_pub, archive_pub, added_at, is_approving, pending_removal)
-                VALUES($id, $lbl, $sp, $mp, $ap, $at, 0, 0);
+                VALUES($id, $lbl, $sp, $mp, $ap, $at,
+                    COALESCE((SELECT is_approving_device FROM account_meta WHERE id=1 AND own_device_id=$id),0), 0);
                 """;
             ins.Parameters.AddWithValue("$id", d.DeviceId);
             ins.Parameters.AddWithValue("$lbl", d.Label);
@@ -250,5 +315,6 @@ public sealed partial class EncryptedVault
             ins.Parameters.AddWithValue("$at", d.AddedAtUnixSeconds);
             ins.ExecuteNonQuery();
         }
+        PruneSiblingCapabilities(conn,tx);
     }
 }

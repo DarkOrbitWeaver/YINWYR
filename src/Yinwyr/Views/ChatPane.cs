@@ -65,10 +65,15 @@ internal sealed class ChatPane : UserControl
     private readonly List<Border> searchMatchTargets = [];
     private int activeMatchIndex = -1;
     private bool updatingComposer;
+    private bool messagingAccess;
+    private bool workspaceBusy;
 
     public event Action? BackRequested;
     public event Action? DetailsRequested;
     public event Action<string>? DraftChanged;
+    public event Action<ConversationEntry, string>? SendRequested;
+    public event Action? RefreshRequested;
+    public event Action<ConversationEntry>? ManageMembershipRequested;
     public event Action<ConversationEntry>? PinToggled;
     public event Action<ConversationEntry>? MuteToggled;
     public event Action<ConversationEntry>? ArchiveToggled;
@@ -304,7 +309,7 @@ internal sealed class ChatPane : UserControl
         };
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
-        attachButton.IsEnabled = IsMessagingEnabled();
+        attachButton.IsEnabled = false;
         ToolTip.SetTip(attachButton, "Attachments are held until media decoding and quota checks qualify.");
 
         composerBox = new TextBox
@@ -322,6 +327,7 @@ internal sealed class ChatPane : UserControl
         {
             if (updatingComposer) return;
             UpdateByteCounter();
+            UpdateSendButtonState();
             DraftChanged?.Invoke(composerBox.Text ?? "");
         };
         
@@ -349,7 +355,8 @@ internal sealed class ChatPane : UserControl
         };
         sendButton.Classes.Add("primary");
         AutomationProperties.SetName(sendButton, "Send");
-        ToolTip.SetTip(sendButton, "Sending is disabled until MLS and relay delivery qualify.");
+        ToolTip.SetTip(sendButton, "Send message");
+        sendButton.Click += (_, _) => RequestSend();
 
         var composerInnerGrid = new Grid
         {
@@ -559,7 +566,7 @@ internal sealed class ChatPane : UserControl
             statusBanner.Background = PanelBrush;
             statusBanner.BorderBrush = DividerBrush;
             statusBannerText.Foreground = MutedBrush;
-            statusBannerText.Text = "Preview only. Messages won’t be sent or received.";
+            statusBannerText.Text = "Sending is unavailable. You can still write and save drafts locally.";
             statusBanner.IsVisible = true;
         }
         else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
@@ -842,6 +849,7 @@ internal sealed class ChatPane : UserControl
     {
         MessageDeliveryState.Delivered => "Delivered to recipient",
         MessageDeliveryState.Sent => "Accepted by service",
+        MessageDeliveryState.Synced => "From your other device; recipient delivery unknown",
         MessageDeliveryState.Queued => "Queued offline",
         MessageDeliveryState.WaitingProof => "Waiting to check devices",
         MessageDeliveryState.Sending => "Sending",
@@ -899,12 +907,30 @@ internal sealed class ChatPane : UserControl
     {
         bool canSend = IsMessagingEnabled() &&
                        current is not null &&
-                       current.Trust is not FriendTrustState.Blocked and not FriendTrustState.IdentityChanged &&
+                       current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
+                       !workspaceBusy &&
                        !string.IsNullOrWhiteSpace(composerBox.Text) &&
                        Encoding.UTF8.GetByteCount(composerBox.Text ?? "") <= MaxUtf8Bytes;
 
         sendButton.IsEnabled = canSend;
         sendButton.Content = Icons.Stroke(Icons.Send, 16, canSend ? new SolidColorBrush(Color.Parse("#080808")) : MutedBrush);
+    }
+
+    internal void SetMessagingAccess(bool allowed, bool busy)
+    {
+        if (messagingAccess == allowed && workspaceBusy == busy) return;
+        messagingAccess = allowed;
+        workspaceBusy = busy;
+        composerBox.IsReadOnly = busy;
+        if (current is not null) UpdateStatusBanner(current);
+        UpdateComposerHint();
+        UpdateSendButtonState();
+    }
+
+    private void RequestSend()
+    {
+        if (!sendButton.IsEnabled || current is null) return;
+        SendRequested?.Invoke(current, composerBox.Text ?? "");
     }
 
     private bool? persistentDrafts;
@@ -918,6 +944,10 @@ internal sealed class ChatPane : UserControl
     internal void ClearPrivateText()
     {
         current = null;
+        avatarText.Text = titleText.Text = subtitleText.Text = statusBannerText.Text = searchCountText.Text = "";
+        moreButton.ContextMenu?.Close();
+        composerBox.IsUndoEnabled = false;
+        chatSearchBox.IsUndoEnabled = false;
         updatingComposer = true;
         composerBox.Text = "";
         updatingComposer = false;
@@ -943,9 +973,10 @@ internal sealed class ChatPane : UserControl
     {
         if (e.Key != Key.Enter) return;
         bool sendCombo = (enterSends && e.KeyModifiers == KeyModifiers.None) || e.KeyModifiers == KeyModifiers.Control;
-        if (sendCombo && !IsMessagingEnabled())
+        if (sendCombo)
         {
             e.Handled = true;
+            RequestSend();
         }
     }
 
@@ -956,6 +987,8 @@ internal sealed class ChatPane : UserControl
 
         var details = new MenuItem { Header = "Contact details" };
         details.Click += (_, _) => DetailsRequested?.Invoke();
+        var refresh = new MenuItem { Header = "Check for messages", IsEnabled = IsMessagingEnabled() && !workspaceBusy };
+        refresh.Click += (_, _) => RefreshRequested?.Invoke();
         var search = new MenuItem { Header = "Search in chat" };
         search.Click += (_, _) => ToggleSearch();
         var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat" };
@@ -975,6 +1008,13 @@ internal sealed class ChatPane : UserControl
 
         flyout.Items.Add(details);
         flyout.Items.Add(search);
+        flyout.Items.Add(refresh);
+        if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
+        {
+            var membership=new MenuItem { Header="Conversation devices" };
+            membership.Click+=(_,_)=>ManageMembershipRequested?.Invoke(current);
+            flyout.Items.Add(membership);
+        }
         flyout.Items.Add(new Separator());
         flyout.Items.Add(pin);
         flyout.Items.Add(mute);
@@ -994,7 +1034,7 @@ internal sealed class ChatPane : UserControl
         return button;
     }
 
-        private static bool IsMessagingEnabled() => AccountAvailability.CanSendMessages;
+        private bool IsMessagingEnabled() => AccountAvailability.CanSendMessages && messagingAccess;
 
     private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }

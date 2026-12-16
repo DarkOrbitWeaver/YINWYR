@@ -94,6 +94,73 @@ public sealed class AppShellView : UserControl
     private bool reduceMotion;
 
     public event Action? LockRequested;
+    public event Action? SignInRequested;
+    public event Action? SignOutRequested;
+    public event Action? LinkDeviceRequested;
+    public event Action? JoinOwnerGroupRequested;
+    public event Action? RepairOwnerGroupRequested;
+    public event Action<string>? RevokeDeviceRequested;
+    public event Action? ConnectContactRequested;
+    public event Action<string>? SetupContactRequested;
+    public event Action<string,string,string>? SendTextRequested;
+    public event Action? RefreshMessagesRequested;
+    public event Action<string>? BlockContactRequested;
+    private bool serviceAuthenticated;
+    private bool workspaceBusy;
+
+    public void SetServiceAccess(bool available, bool authenticated)
+    {
+        serviceAuthenticated=available && authenticated;
+        settingsPane.SetServiceAccess(available, authenticated);
+        chatPane.SetMessagingAccess(serviceAuthenticated,workspaceBusy);
+    }
+
+    internal void SetWorkspaceBusy(bool busy)
+    {
+        workspaceBusy=busy;
+        chatPane.SetMessagingAccess(serviceAuthenticated,busy);
+    }
+
+    internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
+
+    internal async Task RefreshLocalWorkspaceAsync()
+    {
+        var session=draftSession;
+        var vault=localVault;
+        if(closed || session is null || vault is null) return;
+        if(!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
+        if(closed || !ReferenceEquals(session,draftSession)) return;
+        if(selectedConversationId is not null)
+            scrolls[selectedConversationId]=chatPane.ScrollOffset;
+        var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true);
+        if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
+        snapshot=next;
+        conversations.Clear();conversations.AddRange(next.Conversations);
+        friends.Clear();friends.AddRange(next.Friends);
+        requests.Clear();requests.AddRange(next.FriendRequests);
+        drafts.Clear();
+        foreach(var chat in next.Conversations) if(chat.Draft.Length>0) drafts[chat.Id]=chat.Draft;
+        if(selectedConversationId is not null)
+        {
+            var selected=conversations.FirstOrDefault(c=>c.Id==selectedConversationId);
+            if(selected is null) selectedConversationId=null;
+            else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
+        }
+        if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
+        RefreshList();
+        ProjectLayout();
+    }
+
+    internal void ShowOperationError(string text)=>ShowLocalError(text);
+
+    internal void RefreshAccountSummary()
+    {
+        if (closed || localVault is null) return;
+        var next=localVault.BuildWorkspaceSnapshot(snapshot.IsOnline,snapshot.HasMissingProof);
+        snapshot=snapshot with { AccountHandle=next.AccountHandle,AccountDisplayName=next.AccountDisplayName,Devices=next.Devices };
+        if(route==AppRoute.Settings && selectedSetting is { } section)
+            settingsPane.ShowSection(section,snapshot,Compact,textScale,enterSends,reduceMotion);
+    }
 
     public bool Compact { get; private set; }
     public AppRoute CurrentRoute => route;
@@ -127,12 +194,24 @@ public sealed class AppShellView : UserControl
         localVault = null;
         draftSession = null;
         var pending = preferenceWrite;
-        await session.DisposeAsync();
-        if (pending is not null) await pending;
-        bool saved = await session.FlushAsync();
-        LoadSnapshot(WorkspaceSnapshot.Empty);
-        chatPane.ClearPrivateText();
-        return saved;
+        preferenceWrite = null;
+        try
+        {
+            await session.DisposeAsync();
+            bool preferencesSaved = pending is null || await pending;
+            bool draftsSaved = await session.FlushAsync();
+            return preferencesSaved && draftsSaved;
+        }
+        finally
+        {
+            CloseSheet();
+            searchBox.Text = "";
+            sheetTitle.Text = "";
+            LoadSnapshot(WorkspaceSnapshot.Empty);
+            chatPane.ClearPrivateText();
+            inspectorPane.ClearPrivateText();
+            settingsPane.ClearPrivateText();
+        }
     }
 
     private async void SaveDraft(string id, string text)
@@ -503,6 +582,13 @@ public sealed class AppShellView : UserControl
                 RefreshList();
             }
         };
+        chatPane.SendRequested += (c, text) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text); };
+        chatPane.RefreshRequested += () => RefreshMessagesRequested?.Invoke();
+        chatPane.ManageMembershipRequested += c =>
+        {
+            if(serviceAuthenticated && AccountAvailability.CanInviteContacts && c.PeerAccountId is not null)
+                SetupContactRequested?.Invoke(c.PeerAccountId);
+        };
         chatPane.PinToggled += c => TogglePin(c.Id);
         chatPane.MuteToggled += c => ToggleMute(c.Id);
         chatPane.ArchiveToggled += c => ToggleArchive(c.Id);
@@ -529,6 +615,12 @@ public sealed class AppShellView : UserControl
 
         settingsPane.BackRequested += () => Back();
         settingsPane.LockRequested += () => LockRequested?.Invoke();
+        settingsPane.SignInRequested += () => SignInRequested?.Invoke();
+        settingsPane.SignOutRequested += () => SignOutRequested?.Invoke();
+        settingsPane.LinkDeviceRequested += () => LinkDeviceRequested?.Invoke();
+        settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
+        settingsPane.RepairOwnerGroupRequested += () => RepairOwnerGroupRequested?.Invoke();
+        settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.PreferencesChanged += (scale, enter, motion) => SetPreferences(scale, enter, motion);
     }
 
@@ -718,6 +810,10 @@ public sealed class AppShellView : UserControl
 
     public void ShowAddFriendSheet()
     {
+        if(localVault is not null && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        {
+            ConnectContactRequested?.Invoke();return;
+        }
         var info = new StackPanel
         {
             Spacing = 10,
@@ -811,9 +907,17 @@ public sealed class AppShellView : UserControl
     private void OpenChatForFriend(string friendId, bool focusComposer)
     {
         var friend = friends.First(f => f.Id == friendId);
-        var existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id);
+        var existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
+        if(localVault is null) existing??=conversations.FirstOrDefault(c=>c.ContactId==friend.Id);
         if (existing is null)
         {
+            if(localVault is not null)
+            {
+                if(serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust==FriendTrustState.Verified)
+                    SetupContactRequested?.Invoke(friend.Id);
+                else ShowLocalError("Conversation setup is not available for this contact.");
+                return;
+            }
             existing = new ConversationEntry(
                 friend.Id, friend.DisplayName, friend.Handle, friend.Initial,
                 "", "", 0, false, false, false, friend.Trust, null, []);
@@ -1611,6 +1715,10 @@ public sealed class AppShellView : UserControl
 
     private void ConfirmBlockContact(string friendId)
     {
+        if(localVault is not null && AccountAvailability.CanInviteContacts)
+        {
+            BlockContactRequested?.Invoke(friendId);return;
+        }
         if (localVault is not null)
         {
             ShowLocalError("This action is unavailable in the local workspace.");

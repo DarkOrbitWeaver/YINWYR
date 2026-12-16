@@ -1,4 +1,5 @@
 ﻿using System.Security.Cryptography;
+using System.Diagnostics;
 
 namespace Yinwyr.Core.Identity;
 
@@ -9,7 +10,8 @@ public enum FreshnessStatus
     StaleOrExpiredProof = 2,
     ConflictingHead = 3,
     FloorRegression = 4,
-    ClockRegression = 5
+    ClockRegression = 5,
+    Retired = 6
 }
 
 public sealed record WitnessHeadCommitment(
@@ -30,9 +32,12 @@ public sealed class FreshnessDecision
     private readonly long timestamp;
     private readonly byte[] archiveHead;
     private readonly ulong deletionFloor;
+    private readonly long evaluatedAt;
+    private readonly long monotonicStart = Stopwatch.GetTimestamp();
 
-    internal FreshnessDecision(FreshnessStatus status, string reason, WitnessHeadCommitment? proof)
+    internal FreshnessDecision(FreshnessStatus status, string reason, WitnessHeadCommitment? proof, long evaluatedAt = 0)
     {
+        this.evaluatedAt = evaluatedAt;
         Status = status;
         Reason = reason;
         accountId = proof?.AccountId.ToArray() ?? [];
@@ -42,14 +47,30 @@ public sealed class FreshnessDecision
         timestamp = proof?.WitnessTimestampUnixSeconds ?? 0;
     }
 
+    internal long WitnessTimestamp => timestamp;
     public FreshnessStatus Status { get; }
     public string Reason { get; }
     public bool AllowsSensitiveOperations => Status == FreshnessStatus.Verified && head.Length != 0;
 
     public bool IsCurrentFor(ControlChainState chain, long now) =>
-        AllowsSensitiveOperations && !chain.IsRetired && !chain.IsFrozenEquivocation &&
+        AllowsSensitiveOperations && !chain.IsRetired && ConfirmsControlHead(chain, now);
+
+    internal bool MatchesVerifiedControlHead(ControlChainState chain) =>
+        (Status == FreshnessStatus.Verified && !chain.IsRetired || Status == FreshnessStatus.Retired && chain.IsRetired) &&
+        !chain.IsFrozenEquivocation &&
         accountId.AsSpan().SequenceEqual(chain.AccountId) && head.AsSpan().SequenceEqual(chain.HeadDigest) &&
-        InWindow(now, timestamp);
+        deletionFloor == chain.DeletionFloor;
+
+    internal bool ConfirmsControlHead(ControlChainState chain, long now) =>
+        MatchesVerifiedControlHead(chain) && InWindow(now, timestamp) && HasMonotonicTimeRemaining();
+
+    private bool HasMonotonicTimeRemaining()
+    {
+        double elapsed = Stopwatch.GetElapsedTime(monotonicStart).TotalSeconds;
+        // A backward wall-clock adjustment cannot renew a previously verified proof.
+        return elapsed <= FreshnessEvaluator.ChallengeWindowSeconds &&
+            elapsed <= FreshnessEvaluator.ChallengeWindowSeconds - (evaluatedAt - timestamp);
+    }
 
     public bool ConfirmsArchive(ControlChainState chain, ReadOnlySpan<byte> digest, long now) =>
         IsCurrentFor(chain, now) && deletionFloor == chain.DeletionFloor &&
@@ -93,13 +114,14 @@ public static class FreshnessEvaluator
         long lastSeenWitnessTimestamp,
         ulong localHighWaterDeletionFloor)
     {
-        if (chain.IsRetired || chain.IsFrozenEquivocation)
+        if (chain.IsFrozenEquivocation)
             return new FreshnessDecision(FreshnessStatus.ConflictingHead, "Account retired or control log has competing siblings.", null);
 
         if (proof is null)
             return new FreshnessDecision(FreshnessStatus.MissingWitness, "Independent consistency witness unavailable.", null);
 
-        if (expectedNonce.Length != 16 || !proof.AccountId.AsSpan().SequenceEqual(chain.AccountId) ||
+        if (proof.ControlHeadDigest.Length != 48 || proof.ArchiveHeadDigest is { Length: not 48 } ||
+            expectedNonce.Length != 16 || !proof.AccountId.AsSpan().SequenceEqual(chain.AccountId) ||
             !proof.Nonce.AsSpan().SequenceEqual(expectedNonce))
             return new FreshnessDecision(FreshnessStatus.StaleOrExpiredProof, "Witness response nonce or account mismatch.", null);
 
@@ -119,10 +141,13 @@ public static class FreshnessEvaluator
 
         if (proof.RecoveryGeneration != chain.RecoveryGeneration ||
             proof.Sequence != chain.Sequence ||
+            proof.SyncDeletionFloor != chain.DeletionFloor ||
             !proof.ControlHeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
             return new FreshnessDecision(FreshnessStatus.ConflictingHead, "Witness head disagrees with local control chain.", proof);
 
-        return new FreshnessDecision(FreshnessStatus.Verified, "Verified fresh control commitment.", proof);
+        return chain.IsRetired
+            ? new FreshnessDecision(FreshnessStatus.Retired, "Witnessed permanent account retirement.", proof, localNowUnixSeconds)
+            : new FreshnessDecision(FreshnessStatus.Verified, "Verified fresh control commitment.", proof, localNowUnixSeconds);
     }
 
     public static byte[] EncodeWitnessCommitmentBody(WitnessHeadCommitment c)

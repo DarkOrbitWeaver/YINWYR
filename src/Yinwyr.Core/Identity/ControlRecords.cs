@@ -43,7 +43,8 @@ public sealed record ControlPayload(
     bool? SyncEnabled,
     ulong? SyncGeneration,
     ulong? DeletionFloor,
-    long IssuedAtUnixSeconds);
+    long IssuedAtUnixSeconds,
+    byte[]? MailboxCapabilityHash = null);
 
 public static class ControlRecordCodec
 {
@@ -197,7 +198,11 @@ public static class ControlRecordCodec
         if (candidate.Operation != ControlRecordType.Genesis ||
             candidate.RecoveryGeneration != 1 ||
             candidate.Sequence != 0 ||
-            candidate.PreviousDigest.Length != 0)
+            candidate.PreviousDigest.Length != 0 || candidate.ProtocolFloor != CurrentProtocolFloor ||
+            candidate.TargetDevice is null || candidate.SyncEnabled != false ||
+            candidate.SyncGeneration != 0 || candidate.DeletionFloor != 0 ||
+            candidate.RevokedDeviceId is not null || candidate.NewAdminPublicKey is not null ||
+            candidate.NewAdminAcceptanceSignature is not null)
             return false;
 
         byte[] aad = BuildExternalAad(candidate.AccountId);
@@ -268,6 +273,8 @@ public static class ControlRecordCodec
             entries.Add((CborCanonicalWriter.EncodeInt(15), CborCanonicalWriter.EncodeUInt(p.SyncGeneration.Value)));
         if (p.DeletionFloor.HasValue)
             entries.Add((CborCanonicalWriter.EncodeInt(16), CborCanonicalWriter.EncodeUInt(p.DeletionFloor.Value)));
+        if (p.MailboxCapabilityHash is not null)
+            entries.Add((CborCanonicalWriter.EncodeInt(18), CborCanonicalWriter.EncodeBytes(p.MailboxCapabilityHash)));
 
         using var w = new CborCanonicalWriter();
         w.WriteCanonicalMap(entries.ToArray());
@@ -285,7 +292,7 @@ public static class ControlRecordCodec
             ControlRecordType op = 0;
             byte[]? accountId = null;
             ulong recGen = 0, seq = 0, syncGen = 0, delFloor = 0;
-            byte[]? prevDigest = null, recPub = null, adminPub = null, revDev = null, newAdmin = null, acceptSig = null;
+            byte[]? prevDigest = null, recPub = null, adminPub = null, revDev = null, newAdmin = null, acceptSig = null, mailboxHash = null;
             uint protoFloor = 0;
             string? handle = null;
             DeviceIdentityRecord? dev = null;
@@ -321,6 +328,7 @@ public static class ControlRecordCodec
                     case 15: syncGen = r.ReadUInt64(); sawSyncGen = true; break;
                     case 16: delFloor = r.ReadUInt64(); sawDelFloor = true; break;
                     case 17: issuedAt = r.ReadInt64(); sawIssued = true; break;
+                    case 18: mailboxHash = r.ReadBytes(32).ToArray(); break;
                     default: return false;
                 }
             }
@@ -332,13 +340,35 @@ public static class ControlRecordCodec
                 prevDigest is null ||
                 recPub is null || recPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
                 adminPub is null || adminPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
-                handle is null || !HandleRules.IsValidNormalized(handle))
+                handle is null || !HandleRules.IsValidNormalized(handle) ||
+                (op == ControlRecordType.AddDevice ? mailboxHash is not { Length: 32 } || mailboxHash.All(b => b == 0) : mailboxHash is not null))
                 return false;
 
+            if (recGen == 0 || issuedAt < 0 || protoFloor != CurrentProtocolFloor ||
+                prevDigest.Length != (op == ControlRecordType.Genesis ? 0 : 48) ||
+                (op is ControlRecordType.Genesis or ControlRecordType.RecoveryReset ? seq != 0 : seq == 0))
+                return false;
+
+            int optional = (dev is null ? 0 : 1) | (revDev is null ? 0 : 2) | (newAdmin is null ? 0 : 4) |
+                (acceptSig is null ? 0 : 8) | (syncEnabled.HasValue ? 16 : 0) | (sawSyncGen ? 32 : 0) |
+                (sawDelFloor ? 64 : 0) | (mailboxHash is null ? 0 : 128);
+            bool valid = op switch
+            {
+                ControlRecordType.Genesis or ControlRecordType.RecoveryReset => optional == 113 && syncEnabled == false,
+                ControlRecordType.AddDevice => optional == 129,
+                ControlRecordType.RevokeDevice => optional == 2 && revDev is { Length: 16 },
+                ControlRecordType.TransferAdmin => optional == 12 && newAdmin is { Length: SignaturePrimitives.MlDsa44PublicKeySize } &&
+                    acceptSig is { Length: SignaturePrimitives.MlDsa44SignatureSize },
+                ControlRecordType.RenameHandle or ControlRecordType.RetireAccount => optional == 0,
+                ControlRecordType.SetSyncPolicy => optional is 48 or 112,
+                ControlRecordType.AdvanceDeletionFloor => optional == 112 && syncEnabled == false && syncGen == delFloor,
+                _ => false
+            };
+            if (!valid) return false;
             payload = new ControlPayload(
                 CurrentSchemaVersion, op, accountId, recGen, seq, prevDigest, protoFloor,
                 recPub, adminPub, handle, dev, revDev, newAdmin, acceptSig,
-                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt);
+                syncEnabled, sawSyncGen ? syncGen : null, sawDelFloor ? delFloor : null, issuedAt, mailboxHash);
             return true;
         }
         catch (InvalidDataException)

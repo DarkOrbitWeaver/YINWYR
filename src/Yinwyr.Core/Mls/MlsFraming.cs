@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
 
@@ -245,6 +245,27 @@ public sealed record PrivateMessage(
         byte[] encSender = reader.ReadVector(64).ToArray();
         byte[] ct = reader.ReadVector(262_144).ToArray();
         return new PrivateMessage(groupId, epoch, contentType, aad, encSender, ct);
+    }
+
+    public static bool TryPeekGroupId(ReadOnlySpan<byte> mlsMessageBytes, out byte[] groupId, out ulong epoch)
+    {
+        groupId = [];
+        epoch = 0;
+        try
+        {
+            var reader = new TlsReader(mlsMessageBytes);
+            if ((ProtocolVersion)reader.ReadUint16() != ProtocolVersion.Mls10) return false;
+            if ((WireFormat)reader.ReadUint16() != WireFormat.PrivateMessage) return false;
+            groupId = reader.ReadVector(255).ToArray();
+            epoch = reader.ReadUint64();
+            return groupId.Length > 0;
+        }
+        catch (InvalidDataException)
+        {
+            groupId = [];
+            epoch = 0;
+            return false;
+        }
     }
 
     public byte[] EncodeSenderDataAad()

@@ -15,7 +15,8 @@ public sealed record LinkRequestPayload(
     byte[] ArchiveWriterMlDsa44PublicKey,
     byte[] OneUseKeyPackageMlsMessage,
     byte[] Nonce,
-    long ExpiresAtUnixSeconds);
+    long ExpiresAtUnixSeconds,
+    byte[] MailboxCapabilityHash);
 
 public sealed record LinkApprovalReturn(
     byte[] AccountId,
@@ -23,6 +24,7 @@ public sealed record LinkApprovalReturn(
     byte[] RootFingerprint,
     byte[] AdminPublicKeyFingerprint,
     byte[] RosterDigest,
+    byte[] AdmissionDigest,
     bool SyncEnabledOnAccount,
     byte[] AdminSignature);
 
@@ -47,7 +49,7 @@ public static class PairingCeremony
     public static byte[] EncodeLinkRequest(LinkRequestPayload req)
     {
         using var w = new TlsWriter(4096);
-        w.WriteUint8(1); // format version
+        w.WriteUint8(2); // binds the mailbox capability hash to the request commitment
         w.WriteBytes(RequireLen(req.RequestId, 16, nameof(req.RequestId)));
         w.WriteBytes(RequireLen(req.AccountId, 32, nameof(req.AccountId)));
         w.WriteVector(System.Text.Encoding.UTF8.GetBytes(HandleRules.SanitizeDisplayText(req.DeviceLabel, 64)));
@@ -58,13 +60,14 @@ public static class PairingCeremony
         w.WriteVector(req.OneUseKeyPackageMlsMessage);
         w.WriteBytes(RequireLen(req.Nonce, 16, nameof(req.Nonce)));
         w.WriteUint64(checked((ulong)req.ExpiresAtUnixSeconds));
+        w.WriteBytes(RequireLen(req.MailboxCapabilityHash, 32, nameof(req.MailboxCapabilityHash)));
         return w.ToArray();
     }
 
     public static LinkRequestPayload DecodeLinkRequest(ReadOnlySpan<byte> bytes, long nowUnixSeconds)
     {
         var r = new TlsReader(bytes);
-        if (r.ReadUint8() != 1) throw new InvalidDataException("Unsupported LinkRequest version.");
+        if (r.ReadUint8() != 2) throw new InvalidDataException("Unsupported LinkRequest version.");
         byte[] reqId = r.ReadOpaque(16).ToArray();
         byte[] acctId = r.ReadOpaque(32).ToArray();
         string label = HandleRules.SanitizeDisplayText(System.Text.Encoding.UTF8.GetString(r.ReadVector(128)), 64);
@@ -75,10 +78,14 @@ public static class PairingCeremony
         byte[] kpBytes = r.ReadVector(65_536).ToArray();
         byte[] nonce = r.ReadOpaque(16).ToArray();
         long expires = checked((long)r.ReadUint64());
+        byte[] capabilityHash = r.ReadOpaque(32).ToArray();
         r.EnsureConsumed();
 
-        if (expires < nowUnixSeconds)
-            throw new InvalidDataException("LinkRequest has expired.");
+        if (nowUnixSeconds < 0 || expires <= nowUnixSeconds || expires - nowUnixSeconds > LinkRequestValiditySeconds ||
+            capabilityHash.All(b => b == 0) || label.Length == 0 ||
+            mlsPub.Length != SignaturePrimitives.MlDsa44PublicKeySize || archPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
+            mlsPub.AsSpan().SequenceEqual(archPub))
+            throw new InvalidDataException("Invalid or expired LinkRequest.");
 
         // Validate KeyPackage matches MlsSigning key & production suite 0x0020.
         var kp = MlsKeyPackage.DecodeMlsMessage(kpBytes);
@@ -88,7 +95,7 @@ public static class PairingCeremony
             !kp.LeafNode.Credential.Identity.AsSpan().SequenceEqual(devId))
             throw new InvalidDataException("LinkRequest KeyPackage does not match device identity.");
 
-        return new LinkRequestPayload(reqId, acctId, label, devId, svcPub, mlsPub, archPub, kpBytes, nonce, expires);
+        return new LinkRequestPayload(reqId, acctId, label, devId, svcPub, mlsPub, archPub, kpBytes, nonce, expires, capabilityHash);
     }
 
     public static byte[] ComputeRequestCommitment(ReadOnlySpan<byte> encodedLinkRequest) =>
@@ -101,18 +108,20 @@ public static class PairingCeremony
         byte[] recoveryPublicKey,
         byte[] adminPublicKey,
         byte[] rosterDigest,
+        byte[] admissionDigest,
         bool syncEnabledOnAccount)
     {
         byte[] rootFp = RecoveryKeyCodec.ComputeRootFingerprint(recoveryPublicKey);
         byte[] adminFp = SHA384.HashData(adminPublicKey)[..32];
 
         using var tbs = new TlsWriter(256);
-        tbs.WriteBytes("YINWYR-LINK-RETURN-V1"u8);
+        tbs.WriteBytes("YINWYR-LINK-RETURN-V2"u8);
         tbs.WriteBytes(RequireLen(accountId, 32, nameof(accountId)));
         tbs.WriteBytes(RequireLen(requestCommitment, 48, nameof(requestCommitment)));
         tbs.WriteBytes(rootFp);
         tbs.WriteBytes(adminFp);
         tbs.WriteBytes(RequireLen(rosterDigest, 48, nameof(rosterDigest)));
+        tbs.WriteBytes(RequireLen(admissionDigest, 48, nameof(admissionDigest)));
         tbs.WriteUint8(syncEnabledOnAccount ? (byte)1 : (byte)0);
 
         byte[] sig = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, adminPrivateSeed, tbs.WrittenSpan);
@@ -131,7 +140,7 @@ public static class PairingCeremony
     {
         var r = new TlsReader(bytes);
         var prefix = r.ReadOpaque(21);
-        if (!prefix.SequenceEqual("YINWYR-LINK-RETURN-V1"u8))
+        if (!prefix.SequenceEqual("YINWYR-LINK-RETURN-V2"u8))
             throw new InvalidDataException("Invalid LinkApprovalReturn tag.");
 
         byte[] acct = r.ReadOpaque(32).ToArray();
@@ -139,7 +148,10 @@ public static class PairingCeremony
         byte[] rootFp = r.ReadOpaque(32).ToArray();
         byte[] adminFp = r.ReadOpaque(32).ToArray();
         byte[] roster = r.ReadOpaque(48).ToArray();
-        bool syncEnabled = r.ReadUint8() == 1;
+        byte[] admission = r.ReadOpaque(48).ToArray();
+        byte flag = r.ReadUint8();
+        if (flag > 1) throw new InvalidDataException("Invalid sync flag.");
+        bool syncEnabled = flag == 1;
         int tbsEnd = bytes.Length - r.Remaining;
         byte[] sig = r.ReadVector(SignaturePrimitives.MlDsa44SignatureSize).ToArray();
         r.EnsureConsumed();
@@ -155,7 +167,48 @@ public static class PairingCeremony
         if (!SignaturePrimitives.Verify(SignatureAlgorithmKind.MlDsa44, expectedAdminPublicKey, bytes[..tbsEnd], sig))
             throw new InvalidDataException("Approval return signature invalid.");
 
-        return new LinkApprovalReturn(acct, comm, rootFp, adminFp, roster, syncEnabled, sig);
+        return new LinkApprovalReturn(acct, comm, rootFp, adminFp, roster, admission, syncEnabled, sig);
+    }
+
+    // The return must be obtained from the approving device over an independently
+    // authenticated channel. The directory alone cannot establish the root.
+    internal static (ControlChainState Chain, ControlPayload Admission, byte[] AdmissionDigest) VerifyAdmission(
+        byte[] request, byte[] authenticatedReturn, IReadOnlyList<byte[]> log)
+    {
+        if (authenticatedReturn.Length is < 261 or > 4096 ||
+            !authenticatedReturn.AsSpan(0,21).SequenceEqual("YINWYR-LINK-RETURN-V2"u8))
+            throw new InvalidDataException("Invalid approval return.");
+        byte[] digest = authenticatedReturn.AsSpan(213,48).ToArray();
+        int index = -1;
+        for (int i=1;i<log.Count;i++)
+            if (ControlRecordCodec.DigestOfRecord(log[i]).AsSpan().SequenceEqual(digest))
+            {
+                index=i;
+                break;
+            }
+        if (index<1) throw new InvalidDataException("Approval is not in the signed directory.");
+        var predecessor=ControlChainState.ReplayLog(log.Take(index).ToArray());
+        if (!ControlRecordCodec.TryVerifyWithSigner(log[index],predecessor.AccountId,predecessor.AdminPublicKey,out var admission) ||
+            admission.Operation!=ControlRecordType.AddDevice || admission.TargetDevice is not { } device)
+            throw new InvalidDataException("Approval is not a signed device admission.");
+        var link=DecodeLinkRequest(request,admission.IssuedAtUnixSeconds);
+        var returned=VerifyApprovalReturn(authenticatedReturn,link.AccountId,ComputeRequestCommitment(request),predecessor.AdminPublicKey);
+        predecessor.ApplySuccessor(log[index]);
+        var current=ControlChainState.ReplayLog(log);
+        if (!returned.RootFingerprint.AsSpan().SequenceEqual(RecoveryKeyCodec.ComputeRootFingerprint(predecessor.RecoveryPublicKey)) ||
+            !returned.RosterDigest.AsSpan().SequenceEqual(predecessor.ComputeRosterDigest()) ||
+            returned.SyncEnabledOnAccount!=predecessor.SyncEnabled ||
+            !returned.AdmissionDigest.AsSpan().SequenceEqual(digest) ||
+            !link.AccountId.AsSpan().SequenceEqual(current.AccountId) ||
+            current.IsRetired || current.RecoveryGeneration!=admission.RecoveryGeneration ||
+            !device.DeviceId.AsSpan().SequenceEqual(link.DeviceId) || device.Label!=link.DeviceLabel ||
+            !device.ServiceP256PublicKey.AsSpan().SequenceEqual(link.ServiceP256PublicKey) ||
+            !device.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(link.MlsSigningMlDsa44PublicKey) ||
+            !device.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(link.ArchiveWriterMlDsa44PublicKey) ||
+            admission.MailboxCapabilityHash is not { } hash || !hash.AsSpan().SequenceEqual(link.MailboxCapabilityHash) ||
+            !current.ActiveDevices.Any(d=>d.DeviceId.AsSpan().SequenceEqual(link.DeviceId)))
+            throw new CryptographicException("Approval does not authorize this active device.");
+        return (current,admission,digest);
     }
 
     public static byte[] CreateSignedInvitation(
@@ -245,13 +298,15 @@ public static class PairingCeremony
     public static bool ShouldCreateCanonicalGroup(ReadOnlySpan<byte> ownAccountId, ReadOnlySpan<byte> peerAccountId) =>
         ownAccountId.SequenceCompareTo(peerAccountId) < 0;
 
-    public static byte[] DeriveCanonicalDirectGroupId(ReadOnlySpan<byte> accountA, ReadOnlySpan<byte> accountB)
+    public static byte[] DeriveCanonicalDirectGroupId(ReadOnlySpan<byte> accountA, ReadOnlySpan<byte> accountB, ulong generationA=1, ulong generationB=1)
     {
+        if(accountA.Length!=32 || accountB.Length!=32 || generationA==0 || generationB==0) throw new ArgumentException("Invalid direct group identity.");
         bool aFirst = accountA.SequenceCompareTo(accountB) <= 0;
         using var w = new TlsWriter(96);
-        w.WriteBytes("yinwyr-direct-group-v1"u8);
+        w.WriteBytes(generationA==1 && generationB==1 ? "yinwyr-direct-group-v1"u8 : "yinwyr-direct-group-v2"u8);
         w.WriteBytes(aFirst ? accountA : accountB);
         w.WriteBytes(aFirst ? accountB : accountA);
+        if(generationA!=1 || generationB!=1) { w.WriteUint64(aFirst?generationA:generationB); w.WriteUint64(aFirst?generationB:generationA); }
         return SHA384.HashData(w.WrittenSpan)[..32];
     }
 

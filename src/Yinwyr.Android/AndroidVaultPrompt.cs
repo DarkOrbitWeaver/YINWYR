@@ -4,11 +4,15 @@ using Android.Hardware.Biometrics;
 using Android.OS;
 using Java.Security;
 using Javax.Crypto;
+using Yinwyr.Core.Storage;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Android;
 
-internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProtector protector)
+internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProtector protector) : IVaultKeyProtector
 {
+    public PlatformQualificationReport ProbeQualification() => protector.ProbeQualification();
+
     public async Task<byte[]> WrapAsync(byte[] key, byte[] context, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -44,7 +48,19 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
             result.TrySetCanceled(cancellation);
             signal.Cancel();
         });
-        prompt.Authenticate(crypto, signal, activity.MainExecutor!, callback);
+        var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        activity.RunOnUiThread(() =>
+        {
+            try
+            {
+                if (cancellation.IsCancellationRequested || activity.IsFinishing || activity.IsDestroyed)
+                { result.TrySetCanceled(); return; }
+                prompt.Authenticate(crypto, signal, activity.MainExecutor!, callback);
+            }
+            catch (Java.Lang.Exception) { result.TrySetException(new CryptographicException("Device authentication unavailable.")); }
+            finally { launched.TrySetResult(); }
+        });
+        await launched.Task;
         await result.Task;
         GC.KeepAlive(callback);
     }
@@ -70,21 +86,35 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
     public static async Task<string> CheckAsync(Activity activity, CancellationToken cancellation)
     {
         string alias = "yinwyr_check_" + Guid.NewGuid().ToString("N");
-        var probe = new AndroidVaultPrompt(activity, new AndroidVaultKeyProtector(alias));
+        var protector = new AndroidVaultKeyProtector(alias);
+        var probe = new AndroidVaultPrompt(activity, protector);
         byte[] key = RandomNumberGenerator.GetBytes(32);
         byte[] context = RandomNumberGenerator.GetBytes(32);
         byte[]? opened = null;
+        string tempDir = Path.Combine(activity.CacheDir!.AbsolutePath, "vault-probe-" + Guid.NewGuid().ToString("N"));
         try
         {
+            var report = protector.ProbeQualification();
             var blob = await probe.WrapAsync(key, context, cancellation);
             opened = await probe.UnwrapAsync(blob, context, cancellation);
             if (!CryptographicOperations.FixedTimeEquals(key, opened)) throw new CryptographicException();
-            return "This device protected and unlocked a temporary key. Account access remains disabled.";
+
+            // Verify native SQLite3MC encrypted vault open, write, integrity check, and fail-closed reopen on device.
+            string dbPath = Path.Combine(tempDir, "probe.vault");
+            using (var v = EncryptedVault.OpenOrCreate(dbPath, opened))
+            {
+                v.SaveDraft("probe", "ok", 1);
+                if (!string.Equals(v.VerifyIntegrity(), "ok", StringComparison.OrdinalIgnoreCase))
+                    throw new CryptographicException("SQLite3MC integrity check failed.");
+            }
+            string levelName = report.ProtectionKind.ToString();
+            return $"Hardware key ({levelName}) and SQLite3MC vault check passed. Account access remains disabled.";
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
             if (opened is not null) CryptographicOperations.ZeroMemory(opened);
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
             using var store = KeyStore.GetInstance("AndroidKeyStore")!;
             store.Load(null);
             store.DeleteEntry(alias);

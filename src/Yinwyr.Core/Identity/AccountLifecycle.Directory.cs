@@ -1,0 +1,224 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
+
+namespace Yinwyr.Core.Identity;
+
+public sealed record WitnessedDirectory(ControlChainState Chain, FreshnessDecision Freshness, bool OwnDeviceActive);
+
+public sealed record WitnessedDeviceApproval(byte[] AdmissionDigest, byte[] ApprovalReturn, WitnessedDirectory Directory);
+
+public sealed partial class AccountLifecycle
+{
+    // Service authentication and current membership are separate authorities.
+    // The witness is owner-configured and pinned; a service response never supplies it.
+    public Task<WitnessedDirectory> RefreshDirectoryAsync(CancellationToken ct = default) =>
+        RunAsync(RefreshDirectoryCoreAsync, ct);
+
+    private async Task<WitnessedDirectory> RefreshDirectoryCoreAsync(CancellationToken ct)
+    {
+        var verifier = witness ?? throw new InvalidOperationException("Independent directory witness unavailable.");
+        var checkpoint = vault.ReadDirectoryCheckpoint();
+        if (checkpoint.Unavailable) throw new InvalidOperationException("Account authority unavailable.");
+        var log = await wire.LookupControlLogAsync(checkpoint.AccountId, null, ct).ConfigureAwait(false);
+        if (log.Count == 0) throw new InvalidDataException("Directory account unavailable.");
+        var chain = ControlChainState.ReplayLog(log);
+        if (!chain.AccountId.AsSpan().SequenceEqual(checkpoint.AccountId))
+            throw new CryptographicException("Directory returned a different identity.");
+
+        byte[] nonce = RandomNumberGenerator.GetBytes(16);
+        var commitment = await verifier.FetchFreshCommitmentAsync(chain.AccountId, chain.HeadDigest, nonce, ct)
+            .ConfigureAwait(false);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var decision = FreshnessEvaluator.Evaluate(chain, commitment, nonce, verifier.WitnessPublicKey,
+            now, checkpoint.WitnessTimestamp, checkpoint.DeletionFloor);
+        if (!decision.ConfirmsControlHead(chain, now))
+            throw new CryptographicException(decision.Reason);
+        ct.ThrowIfCancellationRequested();
+        vault.ApplyWitnessedControlLog(log, decision, now);
+        bool active = !chain.IsRetired && chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(checkpoint.DeviceId));
+        if (!active) ClearSession();
+        return new WitnessedDirectory(chain, decision, active);
+    }
+
+    public Task<WitnessedDirectory> RenameAccountAsync(string rawHandle, IVaultKeyProtector adminProtector,
+        CancellationToken ct = default) => RunAsync(async token =>
+    {
+        string handle = HandleRules.NormalizeAndValidate(rawHandle);
+        return await PublishAdminActionAsync(adminProtector, (chain, now) =>
+            new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RenameHandle,
+                chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
+                chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, handle,
+                null,null,null,null,null,null,null,now), token).ConfigureAwait(false);
+    }, ct);
+
+    public Task<WitnessedDirectory> RevokeDeviceAsync(byte[] deviceId, IVaultKeyProtector adminProtector,
+        CancellationToken ct = default)
+    {
+        if (deviceId.Length != 16) throw new ArgumentException("Invalid device identity.", nameof(deviceId));
+        byte[] target = deviceId.ToArray();
+        return RunAsync(async token =>
+        {
+            var checkpoint = vault.ReadDirectoryCheckpoint();
+            if (checkpoint.DeviceId.AsSpan().SequenceEqual(target))
+                throw new InvalidOperationException("This action cannot revoke the approving installation itself.");
+            var pending = vault.LoadPendingRevocation(target);
+            if (pending is not null)
+            {
+                var current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    throw new CryptographicException("Current device authority is unavailable.");
+                var log = vault.LoadControlLog();
+                if (log.Any(r => r.AsSpan().SequenceEqual(pending)) ||
+                    !current.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
+                    return current;
+                if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    throw new InvalidOperationException("Sign in before retrying removal.");
+                // Only the original signed transition against the same predecessor may be retried.
+                var candidate = ControlChainState.ReplayLog(log);
+                var payload = candidate.ApplySuccessor(pending);
+                if (payload.Operation != ControlRecordType.RevokeDevice ||
+                    payload.RevokedDeviceId is null || !payload.RevokedDeviceId.AsSpan().SequenceEqual(target))
+                    throw new CryptographicException("Pending removal does not match this device.");
+                token.ThrowIfCancellationRequested();
+                if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    throw new CryptographicException("Control proof expired before submission.");
+                await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, pending, token).ConfigureAwait(false);
+                var confirmed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                if (confirmed.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
+                    throw new CryptographicException("Device removal was not confirmed.");
+                return confirmed;
+            }
+            return await PublishAdminActionAsync(adminProtector, (chain, now) =>
+                new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
+                    chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
+                    chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+                    null, target, null, null, null, null, null, now), token,
+                (_, record, _) => vault.SavePendingRevocation(target, record)).ConfigureAwait(false);
+        }, ct);
+    }
+
+    // The caller must present and explicitly confirm the exact scanned request.
+    // Directory admission is distinct from owner-group and conversation admission.
+    public Task<WitnessedDeviceApproval> ApproveDeviceRequestAsync(byte[] confirmedRequest,
+        IVaultKeyProtector adminProtector, CancellationToken ct = default)
+    {
+        byte[] request = confirmedRequest.ToArray();
+        return RunAsync(async token =>
+        {
+            var existing = vault.LoadPendingApproval(PairingCeremony.ComputeRequestCommitment(request));
+            if (existing is not null)
+                return await ResumeApprovalCoreAsync(request, existing, token).ConfigureAwait(false);
+            byte[]? admission = null, approval = null;
+            var confirmed = await PublishAdminActionAsync(adminProtector, (chain, now) =>
+            {
+                var link = PairingCeremony.DecodeLinkRequest(request, now);
+                if (!link.AccountId.AsSpan().SequenceEqual(chain.AccountId))
+                    throw new CryptographicException("Link request targets a different account.");
+                using var publicKey = ECDsa.Create();
+                publicKey.ImportSubjectPublicKeyInfo(link.ServiceP256PublicKey, out int consumed);
+                if (consumed != link.ServiceP256PublicKey.Length || publicKey.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
+                    throw new CryptographicException("Invalid service public key.");
+                var device = new DeviceIdentityRecord(link.DeviceId, link.DeviceLabel, link.ServiceP256PublicKey,
+                    link.MlsSigningMlDsa44PublicKey, link.ArchiveWriterMlDsa44PublicKey, now);
+                return new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.AddDevice,
+                    chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
+                    chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+                    device,null,null,null,null,null,null,now,link.MailboxCapabilityHash);
+            }, token, (seed, record, candidate) =>
+            {
+                admission = SHA384.HashData(record);
+                approval = PairingCeremony.EncodeAndSignApprovalReturn(seed, candidate.AccountId,
+                    PairingCeremony.ComputeRequestCommitment(request), candidate.RecoveryPublicKey,
+                    candidate.AdminPublicKey, candidate.ComputeRosterDigest(), admission, candidate.SyncEnabled);
+                vault.SavePendingApproval(PairingCeremony.ComputeRequestCommitment(request), record, approval);
+            }).ConfigureAwait(false);
+            if (admission is null || approval is null || !confirmed.Chain.HeadDigest.AsSpan().SequenceEqual(admission))
+                throw new InvalidDataException("Directory changed during approval; reconcile before continuing.");
+            return new WitnessedDeviceApproval(admission, approval, confirmed);
+        }, ct);
+    }
+
+    private async Task<WitnessedDeviceApproval> ResumeApprovalCoreAsync(byte[] request, PendingApproval pending, CancellationToken ct)
+    {
+        var current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        var log = vault.LoadControlLog();
+        if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            throw new CryptographicException("Current device authority is unavailable.");
+        if (!log.Any(r => r.AsSpan().SequenceEqual(pending.SignedRecord)))
+        {
+            // Retry only the already-authorized bytes against their original
+            // predecessor, while the original two-minute request is still live.
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            PairingCeremony.DecodeLinkRequest(request, now);
+            if (SessionExpiresAtUnixSeconds <= now)
+                throw new InvalidOperationException("Sign in before retrying approval.");
+            PairingCeremony.VerifyAdmission(request, pending.ApprovalReturn, [..log,pending.SignedRecord]);
+            await wire.SubmitControlRecordAsync(current.Chain.AccountId,current.Chain.HeadDigest,pending.SignedRecord,ct)
+                .ConfigureAwait(false);
+            current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+            log = vault.LoadControlLog();
+        }
+        var verified=PairingCeremony.VerifyAdmission(request,pending.ApprovalReturn,log);
+        if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(verified.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            throw new CryptographicException("Device approval is no longer current.");
+        return new WitnessedDeviceApproval(verified.AdmissionDigest,pending.ApprovalReturn,current);
+    }
+
+    private async Task<WitnessedDirectory> PublishAdminActionAsync(IVaultKeyProtector protector,
+        Func<ControlChainState,long,ControlPayload> createPayload, CancellationToken ct,
+        Action<byte[],byte[],ControlChainState>? onSigned = null)
+    {
+        if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new InvalidOperationException("Sign in before approving an account change.");
+        if (!protector.ProbeQualification().CanProtectKeys)
+            throw new CryptographicException("Administrator key custody unavailable.");
+
+        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+        byte[] wrapped, context;
+        try
+        {
+            if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 } ||
+                account.IsRetired || account.IsFrozenEquivocation)
+                throw new InvalidOperationException("Approving device required.");
+            wrapped = account.WrappedAdminPrivateSeed;
+            context = [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId];
+        }
+        finally { ClearAccountSecrets(account); }
+
+        // Prompt before fetching the 30-second proof: human confirmation must
+        // not consume the freshness window. Verify the unwrapped key against the
+        // witnessed current authority, not a possibly stale local administrator.
+        byte[] seed = await protector.UnwrapAsync(wrapped, context, ct).ConfigureAwait(false);
+        byte[] record;
+        WitnessedDirectory current;
+        try
+        {
+            current = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+            var chain = current.Chain;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(chain, now) ||
+                !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, seed).AsSpan().SequenceEqual(chain.AdminPublicKey))
+                throw new CryptographicException("Current administrator authority could not be verified.");
+
+            record = ControlRecordCodec.SignAdminAction(seed, createPayload(chain, now));
+            // Validate locally without mutating the state to which the proof is bound.
+            var candidate = ControlChainState.ReplayLog(vault.LoadControlLog());
+            if (!candidate.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
+                throw new InvalidDataException("Local control state changed.");
+            candidate.ApplySuccessor(record);
+            onSigned?.Invoke(seed, record, candidate);
+        }
+        finally { CryptographicOperations.ZeroMemory(seed); }
+
+        ct.ThrowIfCancellationRequested();
+        if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            throw new CryptographicException("Control proof expired before submission.");
+        await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, record, ct).ConfigureAwait(false);
+        var confirmed = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        if (!vault.LoadControlLog().Any(r => r.AsSpan().SequenceEqual(record)))
+            throw new InvalidDataException("Server acknowledgement is not present in the witnessed directory.");
+        return confirmed;
+    }
+}

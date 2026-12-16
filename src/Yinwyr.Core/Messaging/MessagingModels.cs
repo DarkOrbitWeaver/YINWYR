@@ -1,4 +1,4 @@
-﻿using Yinwyr.Core.Encoding;
+using Yinwyr.Core.Encoding;
 
 namespace Yinwyr.Core.Messaging;
 
@@ -40,6 +40,15 @@ public sealed record AuthenticatedAppEvent(
         if (Kind == ApplicationEventKind.DeliveryReceipt &&
             (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid delivery receipt.");
+        if (Kind == ApplicationEventKind.EditMessage &&
+            (string.IsNullOrWhiteSpace(TargetEventId) || string.IsNullOrWhiteSpace(BodyText) || BinaryPayload is not null))
+            throw new InvalidDataException("Invalid message edit.");
+        if (Kind == ApplicationEventKind.WithdrawMessage &&
+            (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
+            throw new InvalidDataException("Invalid message withdrawal.");
+        if (Kind == ApplicationEventKind.Reaction &&
+            (string.IsNullOrWhiteSpace(TargetEventId) || System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
+            throw new InvalidDataException("Invalid reaction.");
     }
 
     public byte[] Encode()
@@ -141,6 +150,9 @@ public interface IRelayTransport
         long expiresAtUnixSeconds,
         CancellationToken ct = default);
 
+    Task<RelayPutResult> PutSiblingInboxAsync(byte[] destinationDeviceId,byte[] writeCapability,byte[] deliveryId,
+        byte[] ciphertext,byte[] digest,long expiresAtUnixSeconds,CancellationToken ct=default);
+
     Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(
         byte[] deviceId,
         long afterSequence,
@@ -152,3 +164,15 @@ public interface IRelayTransport
         IReadOnlyList<byte[]> deliveryIds,
         CancellationToken ct = default);
 }
+
+public sealed record PeerMessagingContext(
+    string ChatId,
+    byte[] GroupId,
+    Identity.ControlChainState PeerChain,
+    Identity.FreshnessDecision PeerProof);
+
+public sealed record InboxDrainResult(
+    int ProcessedCount,
+    int QuarantinedCount,
+    long HighestAckedSequence,
+    bool ExhaustedScanBudget = false);

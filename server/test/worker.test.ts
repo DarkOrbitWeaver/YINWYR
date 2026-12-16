@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { decodeCbor, decodeCborIntMap, encodeCbor } from "../src/cbor.js";
 import { base64UrlEncode, parseCoseControlStructure, sha256, verifyWebAuthnAssertion } from "../src/crypto.js";
 import worker from "../src/index.js";
@@ -115,7 +115,7 @@ describe("Control parsing and admission quota shedding", () => {
         [9, "alice_01"],
       ])
     );
-    const cose = encodeCbor([new Uint8Array([0xa0]), new Map(), payload, new Uint8Array(2420)]);
+    const cose = new Uint8Array([0xd2, ...encodeCbor([new Uint8Array([0xa0]), new Map(), payload, new Uint8Array(2420)])]);
     const parsed = parseCoseControlStructure(cose);
     expect(parsed.handle).toBe("alice_01");
     expect(parsed.recoveryGeneration).toBe(1);
@@ -126,9 +126,8 @@ describe("Control parsing and admission quota shedding", () => {
     const makeEnv = (used: number): Env => ({
       YINWYR_ACCOUNTS: {
         prepare: () => ({
-          bind: () => ({
-            first: async () => ({ request_count: used }),
-            run: async () => ({ meta: { changes: 1 } }),
+          bind: (_day:string,ceiling:number) => ({
+            run: async () => ({ meta: { changes: used<ceiling?1:0 } }),
           }),
         }),
       } as unknown as D1Database,
@@ -197,5 +196,25 @@ describe("Control parsing and admission quota shedding", () => {
       mockEnv
     );
     expect(hist.status).toBe(503);
+
+    const pqEnv = { ...mockEnv, YINWYR_REQUIRE_PQ_TLS: "true" } satisfies Env;
+    expect((await worker.fetch(new Request("https://api.yinwyr.example/v1/health"), pqEnv)).status).toBe(426);
+    const classicalReq = new Request("https://api.yinwyr.example/v1/health");
+    Object.defineProperty(classicalReq, "cf", {
+      value: { tlsVersion: "TLSv1.3", tlsClientKeyExchangeGroup: "X25519" },
+    });
+    expect((await worker.fetch(classicalReq, pqEnv)).status).toBe(426);
+
+    const pqReq = new Request("https://api.yinwyr.example/v1/health");
+    Object.defineProperty(pqReq, "cf", {
+      value: { tlsVersion: "TLSv1.3", tlsClientKeyExchangeGroup: "X25519MLKEM768" },
+    });
+    const pqHealth = await worker.fetch(pqReq, pqEnv);
+    expect(pqHealth.status).toBe(200);
+    expect(await pqHealth.json()).toEqual({
+      status: "ok",
+      historyEnabled: false,
+      tls: { version: "TLSv1.3", keyExchangeGroup: "X25519MLKEM768", isHybridPostQuantum: true },
+    });
   });
 });

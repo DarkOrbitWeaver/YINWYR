@@ -70,7 +70,8 @@ public sealed record StoredOutboxAttempt(
     int AttemptCount,
     long NextRetryUnixSeconds,
     string Status,
-    long CreatedAtUnixSeconds);
+    long CreatedAtUnixSeconds,
+    bool IsSibling = false);
 
 public sealed record StoredSyncState(
     byte[] AccountId,

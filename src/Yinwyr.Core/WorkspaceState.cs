@@ -1,4 +1,4 @@
-﻿namespace Yinwyr.Core;
+namespace Yinwyr.Core;
 
 public enum AppSurface
 {
@@ -37,7 +37,8 @@ public enum MessageDeliveryState
     Failed,
     Uncertain,
     Cancelled,
-    Expired
+    Expired,
+    Synced
 }
 
 public enum FriendTrustState
@@ -58,7 +59,10 @@ public sealed record MessageEntry(
     MessageDeliveryState Delivery,
     string DateGroup = "Today",
     string? ReplyAuthor = null,
-    string? ReplyPreview = null);
+    string? ReplyPreview = null,
+    bool IsEdited = false,
+    bool IsWithdrawn = false,
+    IReadOnlyList<string>? Reactions = null);
 
 public sealed record ConversationEntry(
     string Id,

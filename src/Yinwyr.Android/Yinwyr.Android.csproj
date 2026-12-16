@@ -10,8 +10,14 @@
     <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrAllowDebugCapture)' == 'true'">
+    <ApplicationId>com.darkorbitweaver.yinwyr.capture</ApplicationId>
+    <ApplicationTitle>YINWYR (Dev capture)</ApplicationTitle>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" />
+    <PackageReference Include="Xamarin.AndroidX.Credentials" />
+    <PackageReference Include="Xamarin.AndroidX.Credentials.PlayServicesAuth" />
     <ProjectReference Include="../Yinwyr/Yinwyr.csproj" />
   </ItemGroup>
 </Project>

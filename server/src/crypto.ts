@@ -1,5 +1,5 @@
 ﻿import { decodeCbor } from "./cbor.js";
-import { ApiError } from "./types.js";
+import { ApiError, type Env } from "./types.js";
 
 export function toHex(bytes: Uint8Array): string {
   let s = "";
@@ -66,6 +66,17 @@ export async function verifyP256Signature(
   }
 }
 
+export function allowedWebAuthnOrigins(env: Env): string[] {
+  const origins = ["https://" + env.YINWYR_RP_ID];
+  const android = env.YINWYR_ANDROID_ORIGIN;
+  if (android !== undefined) {
+    if (!/^android:apk-key-hash:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(android))
+      throw new ApiError(503, "rp_unavailable", "Invalid native passkey origin configuration.");
+    origins.push(android);
+  }
+  return origins;
+}
+
 export async function verifyWebAuthnAssertion(params: {
   rpId: string;
   allowedOrigins: readonly string[];
@@ -76,7 +87,8 @@ export async function verifyWebAuthnAssertion(params: {
   signature: Uint8Array;
 }): Promise<boolean> {
   const { rpId, allowedOrigins, expectedChallenge, publicKey, authenticatorData, clientDataJson, signature } = params;
-  if (authenticatorData.length !== 37) return false;
+  if (authenticatorData.length !== 37 || clientDataJson.length < 1 || clientDataJson.length > 4096 ||
+      signature.length < 8 || signature.length > 80) return false;
 
   const rpIdHash = await sha256(new TextEncoder().encode(rpId));
   if (!constantTimeEqual(authenticatorData.subarray(0, 32), rpIdHash)) return false;
@@ -84,7 +96,7 @@ export async function verifyWebAuthnAssertion(params: {
   const flags = authenticatorData[32]!;
   const userPresent = (flags & 0x01) !== 0;
   const userVerified = (flags & 0x04) !== 0;
-  if (!userPresent || !userVerified || (flags & 0xc0) !== 0 || (flags & 0x18) === 0x10) return false;
+  if (!userPresent || !userVerified || (flags & 0xe2) !== 0 || (flags & 0x18) === 0x10) return false;
 
   let clientData: { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean; topOrigin?: string };
   try {
@@ -156,10 +168,8 @@ export interface ParsedControlEnvelope {
 
 // Extracts structural fields from a canonical COSE_Sign1(payload) record for server indexing/CAS checks.
 export function parseCoseControlStructure(coseBytes: Uint8Array): ParsedControlEnvelope {
-  // Strip optional CBOR Tag 18 (0xd8 0x12) if present
-  const body = coseBytes.length >= 2 && coseBytes[0] === 0xd8 && coseBytes[1] === 0x12
-    ? coseBytes.subarray(2)
-    : coseBytes;
+  if (coseBytes[0] !== 0xd2) throw new ApiError(400, "invalid_cose", "Canonical COSE_Sign1 tag required.");
+  const body = coseBytes.subarray(1);
   const arr = decodeCbor(body);
   if (!Array.isArray(arr) || arr.length !== 4) {
     throw new ApiError(400, "invalid_cose", "Expected COSE_Sign1 4-element array.");

@@ -24,6 +24,19 @@ public sealed class DraftSession : IAsyncDisposable
         return (new DraftSession(vault, snapshot), snapshot);
     }
 
+    // Called on the workspace dispatcher after flushing outstanding edits and
+    // reading the transactionally updated draft state from the vault.
+    public bool Reconcile(WorkspaceSnapshot snapshot)
+    {
+        lock (gate)
+        {
+            if (closed || failed || writer is not null || pending.Count != 0) return false;
+            committed.Clear();
+            foreach (var chat in snapshot.Conversations) committed[chat.Id] = chat.Draft;
+            return true;
+        }
+    }
+
     public bool Queue(string chatId, string text)
     {
         lock (gate)

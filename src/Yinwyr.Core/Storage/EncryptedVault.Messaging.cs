@@ -1,12 +1,31 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
 
 namespace Yinwyr.Core.Storage;
 
+internal enum DeliveryDedupStatus
+{
+    New = 0,
+    AlreadyProcessedSameDigest = 1,
+    DigestOrGroupConflict = 2
+}
+
+internal enum ReceivedCommitResult
+{
+    Committed = 0,
+    DuplicateDelivery = 1,
+    DuplicateEventId = 2,
+    SuppressedDeleted = 3,
+    Conflict = 4
+}
+
 public sealed partial class EncryptedVault
 {
+    internal SemaphoreSlim MessagingGate { get; } = new(1, 1);
+
     public void UpsertContact(StoredContact contact, bool isFriend = true)
     {
         RunWriteTransaction((conn, tx) =>
@@ -43,6 +62,21 @@ public sealed partial class EncryptedVault
         });
     }
 
+    public bool SetContactTrust(ReadOnlySpan<byte> accountId, FriendTrustState trust, long nowUnixSeconds)
+    {
+        byte[] aid = accountId.ToArray();
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE contacts SET trust_state = $trust, updated_at = $ts WHERE account_id = $aid;";
+            cmd.Parameters.AddWithValue("$trust", (int)trust);
+            cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
+            cmd.Parameters.AddWithValue("$aid", aid);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
+
     public StoredContact? FindContact(ReadOnlySpan<byte> accountId)
     {
         byte[] aid = accountId.ToArray();
@@ -56,8 +90,6 @@ public sealed partial class EncryptedVault
             return ReadContact(r);
         });
     }
-
-    internal SemaphoreSlim MessagingGate { get; } = new(1, 1);
 
     public void EnsureConversation(StoredConversation conv)
     {
@@ -85,11 +117,129 @@ public sealed partial class EncryptedVault
         });
     }
 
+    public long GetInboxCursor(ReadOnlySpan<byte> deviceId)
+    {
+        byte[] dev = deviceId.ToArray();
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT last_acked_seq FROM inbox_state WHERE device_id = $dev;";
+            cmd.Parameters.AddWithValue("$dev", dev);
+            object? val = cmd.ExecuteScalar();
+            return val is null or DBNull ? 0L : Convert.ToInt64(val);
+        });
+    }
+
+    public void AdvanceInboxCursor(ReadOnlySpan<byte> deviceId, long sequence)
+    {
+        if (sequence <= 0) return;
+        byte[] dev = deviceId.ToArray();
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO inbox_state(device_id, last_acked_seq) VALUES($dev, $seq)
+                ON CONFLICT(device_id) DO UPDATE SET last_acked_seq = MAX(inbox_state.last_acked_seq, excluded.last_acked_seq);
+                """;
+            cmd.Parameters.AddWithValue("$dev", dev);
+            cmd.Parameters.AddWithValue("$seq", sequence);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public int MarkConversationRead(string chatId)
+    {
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE events SET is_unread = 0 WHERE chat_id = $cid AND is_unread != 0;";
+            cmd.Parameters.AddWithValue("$cid", chatId);
+            return cmd.ExecuteNonQuery();
+        });
+    }
+
+    public bool DeleteLocalMessage(string chatId, string eventId, long nowUnixSeconds)
+    {
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE events
+                SET is_deleted_local = 1, is_unread = 0, body_text = ''
+                WHERE chat_id = $cid AND event_id = $eid AND event_type <> 'receipt';
+                """;
+            cmd.Parameters.AddWithValue("$cid", chatId);
+            cmd.Parameters.AddWithValue("$eid", eventId);
+            if (cmd.ExecuteNonQuery() != 1) return false;
+
+            using var sup = conn.CreateCommand();
+            sup.Transaction = tx;
+            sup.CommandText = """
+                INSERT INTO deleted_suppression(event_id, chat_id, suppressed_at)
+                VALUES($eid, $cid, $ts)
+                ON CONFLICT(event_id) DO NOTHING;
+                """;
+            sup.Parameters.AddWithValue("$eid", eventId);
+            sup.Parameters.AddWithValue("$cid", chatId);
+            sup.Parameters.AddWithValue("$ts", nowUnixSeconds);
+            sup.ExecuteNonQuery();
+
+            using var delReact = conn.CreateCommand();
+            delReact.Transaction = tx;
+            delReact.CommandText = "DELETE FROM event_reactions WHERE event_id = $eid;";
+            delReact.Parameters.AddWithValue("$eid", eventId);
+            delReact.ExecuteNonQuery();
+            return true;
+        });
+    }
+
+    internal DeliveryDedupStatus ClassifyDelivery(byte[] deliveryId, byte[]? groupId, byte[] digest)
+    {
+        string delivHex = Convert.ToHexString(deliveryId);
+        string expectedGroupHex = groupId is { Length: > 0 } ? Convert.ToHexString(groupId) : "";
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT group_id_hex, digest FROM delivery_dedup WHERE delivery_id_hex = $id;";
+            cmd.Parameters.AddWithValue("$id", delivHex);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return DeliveryDedupStatus.New;
+
+            string savedGroup = (string)r["group_id_hex"];
+            byte[]? savedDigest = r["digest"] == DBNull.Value ? null : (byte[])r["digest"];
+            if (savedDigest is null || !savedDigest.AsSpan().SequenceEqual(digest))
+                return DeliveryDedupStatus.DigestOrGroupConflict;
+
+            if (savedGroup.Length > 0 && expectedGroupHex.Length > 0 && !string.Equals(savedGroup, expectedGroupHex, StringComparison.Ordinal))
+                return DeliveryDedupStatus.DigestOrGroupConflict;
+
+            return DeliveryDedupStatus.AlreadyProcessedSameDigest;
+        });
+    }
+
+    internal bool RecordQuarantinedEnvelope(
+        byte[] deliveryId,
+        byte[]? groupId,
+        byte[] digest,
+        long sequence,
+        string status,
+        long nowUnixSeconds)
+    {
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = groupId is { Length: > 0 } ? Convert.ToHexString(groupId) : "";
+        return RunWriteTransaction((conn, tx) =>
+            TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, status, nowUnixSeconds));
+    }
+
     internal void CommitSealedSend(
         StoredChatEvent chatEvent,
         IReadOnlyList<StoredOutboxAttempt> attempts,
         MlsGroupSession updatedSession,
-        long nowUnixSeconds)
+        long nowUnixSeconds,
+        bool clearMatchingDraft = true)
     {
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
         byte[] blob = updatedSession.ExportSnapshot();
@@ -100,17 +250,20 @@ public sealed partial class EncryptedVault
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
 
-                using var clear = conn.CreateCommand();
-                clear.Transaction = tx;
-                clear.CommandText = "DELETE FROM drafts WHERE chat_id = $chat AND draft_text = $text;";
-                clear.Parameters.AddWithValue("$chat", chatEvent.ChatId);
-                clear.Parameters.AddWithValue("$text", chatEvent.BodyText);
-                clear.ExecuteNonQuery();
+                if (clearMatchingDraft)
+                {
+                    using var clear = conn.CreateCommand();
+                    clear.Transaction = tx;
+                    clear.CommandText = "DELETE FROM drafts WHERE chat_id = $chat AND draft_text = $text;";
+                    clear.Parameters.AddWithValue("$chat", chatEvent.ChatId);
+                    clear.Parameters.AddWithValue("$text", chatEvent.BodyText);
+                    clear.ExecuteNonQuery();
+                }
 
                 foreach (var outbox in attempts)
                     InsertAttempt(conn, tx, outbox);
 
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds);
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds, resetUpdateCounter: false);
                 TouchConversationInternal(conn, tx, chatEvent.ChatId, nowUnixSeconds);
             });
         }
@@ -120,38 +273,94 @@ public sealed partial class EncryptedVault
         }
     }
 
-    private static void InsertAttempt(SqliteConnection conn, SqliteTransaction tx, StoredOutboxAttempt outbox)
+    internal void CommitControlOutbox(
+        string chatId,
+        StoredChatEvent hiddenControl,
+        IReadOnlyList<StoredOutboxAttempt> attempts,
+        MlsGroupSession updatedSession,
+        long nowUnixSeconds,
+        Action<SqliteConnection, SqliteTransaction>? localMutation = null)
     {
-        using var ob = conn.CreateCommand();
-        ob.Transaction = tx;
-        ob.CommandText = """
-            INSERT INTO outbox_attempts(attempt_id, event_id, group_id, target_device_id, delivery_id, sealed_bytes, payload_digest, attempt_count, next_retry_at, status)
-            VALUES($aid, $eid, $gid, $tdev, $did, $bytes, $dig, $cnt, $next, $st);
-            """;
-        ob.Parameters.AddWithValue("$aid", outbox.AttemptId);
-        ob.Parameters.AddWithValue("$eid", outbox.EventId);
-        ob.Parameters.AddWithValue("$gid", outbox.GroupId);
-        ob.Parameters.AddWithValue("$tdev", outbox.TargetDeviceId);
-        ob.Parameters.AddWithValue("$did", outbox.DeliveryId);
-        ob.Parameters.AddWithValue("$bytes", outbox.SealedBytes);
-        ob.Parameters.AddWithValue("$dig", outbox.PayloadDigest);
-        ob.Parameters.AddWithValue("$cnt", outbox.AttemptCount);
-        ob.Parameters.AddWithValue("$next", outbox.NextRetryUnixSeconds);
-        ob.Parameters.AddWithValue("$st", outbox.Status);
-        ob.ExecuteNonQuery();
+        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                localMutation?.Invoke(conn, tx);
+                if (!InsertEventInternal(conn, tx, hiddenControl))
+                    throw new InvalidOperationException("Control event ID already exists.");
+                foreach (var outbox in attempts)
+                    InsertAttempt(conn, tx, outbox);
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds, resetUpdateCounter: false);
+                TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
     }
 
-    internal bool AlreadyReceived(byte[] delivery, byte[] group, byte[] digest) => RunRead(conn =>
+    internal bool CommitProcessedMlsCommit(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        MlsGroupSession nextSession,
+        long nowUnixSeconds)
     {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT digest FROM delivery_dedup WHERE delivery_id_hex=$id AND group_id_hex=$group";
-        cmd.Parameters.AddWithValue("$id", Convert.ToHexString(delivery));
-        cmd.Parameters.AddWithValue("$group", Convert.ToHexString(group));
-        return cmd.ExecuteScalar() is byte[] saved && saved.AsSpan().SequenceEqual(digest);
-    });
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = Convert.ToHexString(nextSession.GroupContext.GroupId);
+        byte[] blob = nextSession.ExportSnapshot();
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                if (!TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "commit", nowUnixSeconds))
+                    return false;
 
-    internal bool CommitReceivedEvent(
-        byte[] deliveryId, byte[] digest, StoredChatEvent receipt, StoredOutboxAttempt attempt,
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)nextSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: true);
+                return true;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
+    }
+
+    internal bool CommitProcessedMlsProposal(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        MlsGroupSession updatedSession,
+        long nowUnixSeconds)
+    {
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                if (!TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "proposal", nowUnixSeconds))
+                    return false;
+
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                return true;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
+    }
+    internal ReceivedCommitResult CommitReceivedEvent(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        StoredChatEvent? receipt,
+        StoredOutboxAttempt? attempt,
         StoredChatEvent chatEvent,
         MlsGroupSession updatedSession,
         long nowUnixSeconds)
@@ -163,29 +372,61 @@ public sealed partial class EncryptedVault
         {
             return RunWriteTransaction((conn, tx) =>
             {
-                using var dup = conn.CreateCommand();
-                dup.Transaction = tx;
-                dup.CommandText = "SELECT COUNT(*) FROM delivery_dedup WHERE delivery_id_hex = $d;";
-                dup.Parameters.AddWithValue("$d", delivHex);
-                if (Convert.ToInt64(dup.ExecuteScalar()) > 0)
-                    return false;
+                var existing = CheckDedupInTx(conn, tx, delivHex, gidHex, digest);
+                if (existing == DeliveryDedupStatus.AlreadyProcessedSameDigest)
+                    return ReceivedCommitResult.DuplicateDelivery;
+                if (existing == DeliveryDedupStatus.DigestOrGroupConflict)
+                    return ReceivedCommitResult.Conflict;
 
-                using var insDup = conn.CreateCommand();
-                insDup.Transaction = tx;
-                insDup.CommandText = "INSERT INTO delivery_dedup(delivery_id_hex, group_id_hex, received_at, digest) VALUES($d, $g, $t, $digest);";
-                insDup.Parameters.AddWithValue("$d", delivHex);
-                insDup.Parameters.AddWithValue("$g", gidHex);
-                insDup.Parameters.AddWithValue("$t", nowUnixSeconds);
-                insDup.Parameters.AddWithValue("$digest", digest);
-                insDup.ExecuteNonQuery();
+                using (var sup = conn.CreateCommand())
+                {
+                    sup.Transaction = tx;
+                    sup.CommandText = "SELECT COUNT(*) FROM deleted_suppression WHERE event_id = $eid;";
+                    sup.Parameters.AddWithValue("$eid", chatEvent.EventId);
+                    if (Convert.ToInt64(sup.ExecuteScalar()) > 0)
+                    {
+                        TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "suppressed", nowUnixSeconds);
+                        UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                        return ReceivedCommitResult.SuppressedDeleted;
+                    }
+                }
 
-                bool inserted = InsertEventInternal(conn, tx, chatEvent);
-                if (!inserted || !InsertEventInternal(conn, tx, receipt))
+                using (var ev = conn.CreateCommand())
+                {
+                    ev.Transaction = tx;
+                    ev.CommandText = "SELECT chat_id, author_account_id FROM events WHERE event_id = $eid;";
+                    ev.Parameters.AddWithValue("$eid", chatEvent.EventId);
+                    using var r = ev.ExecuteReader();
+                    if (r.Read())
+                    {
+                        string existingChat = (string)r["chat_id"];
+                        byte[] existingAuthor = (byte[])r["author_account_id"];
+                        r.Close();
+                        bool sameOrigin = existingChat == chatEvent.ChatId &&
+                                          existingAuthor.AsSpan().SequenceEqual(chatEvent.AuthorAccountId);
+                        TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence,
+                            sameOrigin ? "duplicate_event" : "conflict", nowUnixSeconds);
+                        UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                        return sameOrigin ? ReceivedCommitResult.DuplicateEventId : ReceivedCommitResult.Conflict;
+                    }
+                }
+
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, "processed", nowUnixSeconds);
+                if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidDataException("Conflicting message identity.");
-                InsertAttempt(conn, tx, attempt);
-                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 1, nowUnixSeconds);
+
+                int sentDelta = 0;
+                if (receipt is not null && attempt is not null)
+                {
+                    if (!InsertEventInternal(conn, tx, receipt))
+                        throw new InvalidDataException("Conflicting receipt identity.");
+                    InsertAttempt(conn, tx, attempt);
+                    sentDelta = 1;
+                }
+
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta, nowUnixSeconds, resetUpdateCounter: false);
                 TouchConversationInternal(conn, tx, chatEvent.ChatId, nowUnixSeconds);
-                return inserted;
+                return ReceivedCommitResult.Committed;
             });
         }
         finally
@@ -194,44 +435,251 @@ public sealed partial class EncryptedVault
         }
     }
 
-    internal bool CommitReceipt(byte[] deliveryId, byte[] digest, string eventId, string chatId, byte[] deviceId,
-        MlsGroupSession session, long now)
+    internal bool CommitEditMessage(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        string chatId,
+        byte[] authorAccountId,
+        string targetEventId,
+        string newBodyText,
+        long editedAtUnixSeconds,
+        MlsGroupSession updatedSession,
+        long nowUnixSeconds)
     {
-        var groupId = session.GroupContext.GroupId;
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
+                    return false;
+
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE events
+                    SET body_text = $body, edited_at = $ts
+                    WHERE event_id = $target
+                      AND chat_id = $cid
+                      AND author_account_id = $author
+                      AND event_type = 'text'
+                      AND is_withdrawn = 0
+                      AND is_deleted_local = 0
+                      AND $ts >= COALESCE(edited_at, created_at);
+                    """;
+                upd.Parameters.AddWithValue("$body", newBodyText);
+                upd.Parameters.AddWithValue("$ts", editedAtUnixSeconds);
+                upd.Parameters.AddWithValue("$target", targetEventId);
+                upd.Parameters.AddWithValue("$cid", chatId);
+                upd.Parameters.AddWithValue("$author", authorAccountId);
+                bool applied = upd.ExecuteNonQuery() == 1;
+
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "edit" : "ignored_edit", nowUnixSeconds);
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                return applied;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
+    }
+
+    internal bool CommitWithdrawMessage(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        string chatId,
+        byte[] authorAccountId,
+        string targetEventId,
+        long withdrawnAtUnixSeconds,
+        MlsGroupSession updatedSession,
+        long nowUnixSeconds)
+    {
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
+                    return false;
+
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE events
+                    SET is_withdrawn = 1, body_text = '', edited_at = $ts, is_unread = 0
+                    WHERE event_id = $target
+                      AND chat_id = $cid
+                      AND author_account_id = $author
+                      AND event_type = 'text';
+                    """;
+                upd.Parameters.AddWithValue("$ts", withdrawnAtUnixSeconds);
+                upd.Parameters.AddWithValue("$target", targetEventId);
+                upd.Parameters.AddWithValue("$cid", chatId);
+                upd.Parameters.AddWithValue("$author", authorAccountId);
+                bool applied = upd.ExecuteNonQuery() == 1;
+
+                if (applied)
+                {
+                    using var delReact = conn.CreateCommand();
+                    delReact.Transaction = tx;
+                    delReact.CommandText = "DELETE FROM event_reactions WHERE event_id = $target;";
+                    delReact.Parameters.AddWithValue("$target", targetEventId);
+                    delReact.ExecuteNonQuery();
+                }
+
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "withdraw" : "ignored_withdraw", nowUnixSeconds);
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                return applied;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
+    }
+
+    internal bool CommitReaction(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        string chatId,
+        byte[] authorAccountId,
+        string targetEventId,
+        string reactionText,
+        long reactedAtUnixSeconds,
+        MlsGroupSession updatedSession,
+        long nowUnixSeconds)
+    {
+        string delivHex = Convert.ToHexString(deliveryId);
+        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
+                    return false;
+
+                using var targetCheck = conn.CreateCommand();
+                targetCheck.Transaction = tx;
+                targetCheck.CommandText = """
+                    SELECT COUNT(*) FROM events
+                    WHERE event_id = $target AND chat_id = $cid AND event_type = 'text' AND is_withdrawn = 0 AND is_deleted_local = 0;
+                    """;
+                targetCheck.Parameters.AddWithValue("$target", targetEventId);
+                targetCheck.Parameters.AddWithValue("$cid", chatId);
+                bool targetExists = Convert.ToInt64(targetCheck.ExecuteScalar()) == 1;
+
+                if (targetExists)
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    if (string.IsNullOrEmpty(reactionText))
+                    {
+                        cmd.CommandText = "DELETE FROM event_reactions WHERE event_id = $target AND author_account_id = $author AND updated_at <= $ts;";
+                    }
+                    else
+                    {
+                        cmd.CommandText = """
+                            INSERT INTO event_reactions(event_id, author_account_id, reaction_text, updated_at)
+                            VALUES($target, $author, $react, $ts)
+                            ON CONFLICT(event_id, author_account_id) DO UPDATE SET
+                                reaction_text = excluded.reaction_text,
+                                updated_at = excluded.updated_at
+                            WHERE excluded.updated_at >= event_reactions.updated_at;
+                            """;
+                        cmd.Parameters.AddWithValue("$react", reactionText);
+                    }
+                    cmd.Parameters.AddWithValue("$target", targetEventId);
+                    cmd.Parameters.AddWithValue("$author", authorAccountId);
+                    cmd.Parameters.AddWithValue("$ts", reactedAtUnixSeconds);
+                    cmd.ExecuteNonQuery();
+                }
+
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, targetExists ? "reaction" : "ignored_reaction", nowUnixSeconds);
+                UpdateMlsStateInternal(conn, tx, gidHex, (long)updatedSession.GroupContext.Epoch, blob, sentDelta: 0, nowUnixSeconds, resetUpdateCounter: false);
+                return targetExists;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+        }
+    }
+
+    internal bool CommitReceipt(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        string eventId,
+        string chatId,
+        byte[] deviceId,
+        MlsGroupSession session,
+        long now,bool isSibling=false)
+    {
+        byte[] groupId = session.GroupContext.GroupId;
         string groupHex = Convert.ToHexString(groupId);
+        string delivHex = Convert.ToHexString(deliveryId);
         byte[] snapshot = session.ExportSnapshot();
         try
         {
             return RunWriteTransaction((conn, tx) =>
             {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = """
-                    INSERT INTO delivery_dedup(delivery_id_hex, group_id_hex, received_at, digest)
-                    SELECT $delivery, $hex, $now, $digest WHERE EXISTS (
-                        SELECT 1 FROM outbox_attempts o JOIN events e ON e.event_id = o.event_id
-                        WHERE e.event_type <> 'receipt' AND o.event_id = $event AND o.group_id = $group AND e.chat_id = $chat
-                          AND o.target_device_id = $device AND o.attempt_count > 0)
-                    ON CONFLICT DO NOTHING;
-                    """;
-                cmd.Parameters.AddWithValue("$digest", digest);
-                cmd.Parameters.AddWithValue("$delivery", Convert.ToHexString(deliveryId));
-                cmd.Parameters.AddWithValue("$hex", groupHex);
-                cmd.Parameters.AddWithValue("$now", now);
-                cmd.Parameters.AddWithValue("$event", eventId);
-                cmd.Parameters.AddWithValue("$group", groupId);
-                cmd.Parameters.AddWithValue("$chat", chatId);
-                cmd.Parameters.AddWithValue("$device", deviceId);
-                if (cmd.ExecuteNonQuery() != 1) return false;
+                if (CheckDedupInTx(conn, tx, delivHex, groupHex, digest) != DeliveryDedupStatus.New)
+                    return false;
 
-                cmd.CommandText = """
-                    UPDATE outbox_attempts SET status = 'Delivered'
-                    WHERE event_id = $event AND group_id = $group AND target_device_id = $device;
-                    UPDATE events SET delivery_state = $delivered WHERE event_id = $event AND chat_id = $chat;
+                using var check = conn.CreateCommand();
+                check.Transaction = tx;
+                check.CommandText = """
+                    SELECT o.status FROM outbox_attempts o
+                    JOIN events e ON e.event_id = o.event_id
+                    WHERE e.event_type NOT IN ('receipt', 'control') AND o.event_id = $event AND o.group_id = $group
+                      AND e.chat_id = $chat AND o.target_device_id = $device AND o.is_sibling=$sibling AND o.attempt_count > 0;
                     """;
-                cmd.Parameters.AddWithValue("$delivered", (int)MessageDeliveryState.Delivered);
-                cmd.ExecuteNonQuery();
-                UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now);
+                check.Parameters.AddWithValue("$event", eventId);
+                check.Parameters.AddWithValue("$group", groupId);
+                check.Parameters.AddWithValue("$chat", chatId);
+                check.Parameters.AddWithValue("$device", deviceId);
+                check.Parameters.AddWithValue("$sibling",isSibling?1:0);
+                object? currentStatus = check.ExecuteScalar();
+                if (currentStatus is null or DBNull)
+                {
+                    TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, "unknown_receipt", now);
+                    UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
+                    return false;
+                }
+
+                string statusText = (string)currentStatus;
+                if (statusText == "Delivered")
+                {
+                    TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, "duplicate_receipt", now);
+                    UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
+                    return true;
+                }
+
+                TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, "receipt", now);
+
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE outbox_attempts SET status = 'Delivered'
+                    WHERE event_id = $event AND group_id = $group AND target_device_id = $device AND is_sibling=$sibling AND status NOT IN ('Delivered','RevokedTarget');
+                    """;
+                upd.Parameters.AddWithValue("$event", eventId);
+                upd.Parameters.AddWithValue("$group", groupId);
+                upd.Parameters.AddWithValue("$device", deviceId);
+                upd.Parameters.AddWithValue("$sibling",isSibling?1:0);
+                upd.ExecuteNonQuery();
+
+                RecomputeEventDeliveryStateInternal(conn, tx, eventId);
+                UpdateMlsStateInternal(conn, tx, groupHex, (long)session.GroupContext.Epoch, snapshot, 0, now, resetUpdateCounter: false);
                 return true;
             });
         }
@@ -240,7 +688,6 @@ public sealed partial class EncryptedVault
             CryptographicOperations.ZeroMemory(snapshot);
         }
     }
-
     internal bool CancelBeforeRelease(string chatId, string eventId)
     {
         return RunWriteTransaction((conn, tx) =>
@@ -266,13 +713,75 @@ public sealed partial class EncryptedVault
         });
     }
 
-    internal void UpdateOutboxAndDeliveryState(string attemptId, string eventId, string status, MessageDeliveryState deliveryState, int attemptCount, long nextRetryUnixSeconds)
+    internal bool TryMarkAttemptDispatching(string attemptId, string eventId, int nextAttemptCount, long nextRetryUnixSeconds)
     {
-        RunWriteTransaction((conn, tx) =>
+        return RunWriteTransaction((conn, tx) =>
         {
             using var ob = conn.CreateCommand();
             ob.Transaction = tx;
-            ob.CommandText = "UPDATE outbox_attempts SET status = $st, attempt_count = $cnt, next_retry_at = $next WHERE attempt_id = $aid AND event_id = $eid AND status != 'Delivered';";
+            ob.CommandText = """
+                UPDATE outbox_attempts
+                SET status = 'Uncertain', attempt_count = $cnt, next_retry_at = $next
+                WHERE attempt_id = $aid AND event_id = $eid
+                  AND status IN ('Sealed', 'Queued', 'WaitingProof', 'Uncertain');
+                """;
+            ob.Parameters.AddWithValue("$cnt", nextAttemptCount);
+            ob.Parameters.AddWithValue("$next", nextRetryUnixSeconds);
+            ob.Parameters.AddWithValue("$aid", attemptId);
+            ob.Parameters.AddWithValue("$eid", eventId);
+            if (ob.ExecuteNonQuery() != 1) return false;
+
+            RecomputeEventDeliveryStateInternal(conn, tx, eventId);
+            return true;
+        });
+    }
+
+    internal void UpdateOutboxAndDeliveryState(
+        string attemptId,
+        string eventId,
+        string status,
+        MessageDeliveryState deliveryState,
+        int attemptCount,
+        long nextRetryUnixSeconds)
+    {
+        RunWriteTransaction((conn, tx) =>
+        {
+            string? eventType;
+            using (var et = conn.CreateCommand())
+            {
+                et.Transaction = tx;
+                et.CommandText = "SELECT event_type FROM events WHERE event_id = $eid;";
+                et.Parameters.AddWithValue("$eid", eventId);
+                eventType = et.ExecuteScalar() as string;
+            }
+
+            if (eventType is "receipt" or "control" && status is "Accepted" or "Conflict" or "Expired" or "ExpiredUncertain")
+            {
+                using var delOb = conn.CreateCommand();
+                delOb.Transaction = tx;
+                delOb.CommandText = "DELETE FROM outbox_attempts WHERE attempt_id = $aid AND event_id = $eid;";
+                delOb.Parameters.AddWithValue("$aid", attemptId);
+                delOb.Parameters.AddWithValue("$eid", eventId);
+                delOb.ExecuteNonQuery();
+
+                using var delEv = conn.CreateCommand();
+                delEv.Transaction = tx;
+                delEv.CommandText = """
+                    DELETE FROM events WHERE event_id = $eid AND event_type IN ('receipt', 'control')
+                      AND NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid);
+                    """;
+                delEv.Parameters.AddWithValue("$eid", eventId);
+                delEv.ExecuteNonQuery();
+                return;
+            }
+
+            using var ob = conn.CreateCommand();
+            ob.Transaction = tx;
+            ob.CommandText = """
+                UPDATE outbox_attempts
+                SET status = $st, attempt_count = $cnt, next_retry_at = $next
+                WHERE attempt_id = $aid AND event_id = $eid AND status NOT IN ('Delivered', 'RevokedTarget');
+                """;
             ob.Parameters.AddWithValue("$st", status);
             ob.Parameters.AddWithValue("$cnt", attemptCount);
             ob.Parameters.AddWithValue("$next", nextRetryUnixSeconds);
@@ -280,29 +789,54 @@ public sealed partial class EncryptedVault
             ob.Parameters.AddWithValue("$eid", eventId);
             if (ob.ExecuteNonQuery() != 1) return;
 
-            using var ev = conn.CreateCommand();
-            ev.Transaction = tx;
-            ev.CommandText = """
-                UPDATE events SET delivery_state = CASE
-                    WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND status IN ('Uncertain','ExpiredUncertain'))
-                    THEN $uncertain
-                    WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND status = 'Conflict')
-                    THEN $failed
-                    WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND status = 'Expired')
-                    THEN $expired
-                    WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND status = 'Accepted')
-                     AND EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND status != 'Accepted')
-                    THEN $partial ELSE $ds END
-                WHERE event_id = $eid AND delivery_state != $delivered;
-                """;
-            ev.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
-            ev.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
-            ev.Parameters.AddWithValue("$expired", (int)MessageDeliveryState.Expired);
-            ev.Parameters.AddWithValue("$partial", (int)MessageDeliveryState.Sending);
-            ev.Parameters.AddWithValue("$delivered", (int)MessageDeliveryState.Delivered);
-            ev.Parameters.AddWithValue("$ds", (int)deliveryState);
-            ev.Parameters.AddWithValue("$eid", eventId);
-            ev.ExecuteNonQuery();
+            if (eventType is not null)
+                RecomputeEventDeliveryStateInternal(conn, tx, eventId);
+        });
+    }
+
+    public int ReconcileRevokedTargets(byte[] peerAccountId, ControlChainState peerChain,ControlChainState? ownChain=null)
+    {
+        var activeHex = peerChain.ActiveDevices
+            .Select(d => Convert.ToHexString(d.DeviceId))
+            .ToHashSet(StringComparer.Ordinal);
+
+        return RunWriteTransaction((conn, tx) =>
+        {
+            var siblingHex=ownChain?.ActiveDevices.Select(d=>Convert.ToHexString(d.DeviceId)).ToHashSet(StringComparer.Ordinal);
+            var toRevoke = new List<(string AttemptId, string EventId, byte[] TargetDev,bool IsSibling)>();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = """
+                    SELECT o.attempt_id, o.event_id, o.target_device_id,o.is_sibling
+                    FROM outbox_attempts o
+                    JOIN events e ON e.event_id = o.event_id
+                    JOIN conversations c ON c.chat_id = e.chat_id AND c.group_id_hex = hex(o.group_id)
+                    WHERE c.peer_account_id = $peer AND o.status NOT IN ('Delivered', 'RevokedTarget');
+                    """;
+                sel.Parameters.AddWithValue("$peer", peerAccountId);
+                using var r = sel.ExecuteReader();
+                while (r.Read())
+                    toRevoke.Add(((string)r[0], (string)r[1], (byte[])r[2],r.GetInt64(3)==1));
+            }
+
+            int updated = 0;
+            var affectedEvents = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (aid, eid, dev,sibling) in toRevoke)
+            {
+                if(sibling?siblingHex is null||siblingHex.Contains(Convert.ToHexString(dev)):activeHex.Contains(Convert.ToHexString(dev))) continue;
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE outbox_attempts SET status=CASE WHEN status IN ('Uncertain','ExpiredUncertain') THEN 'ExpiredUncertain' ELSE 'RevokedTarget' END WHERE attempt_id = $aid;";
+                upd.Parameters.AddWithValue("$aid", aid);
+                updated += upd.ExecuteNonQuery();
+                affectedEvents.Add(eid);
+            }
+
+            foreach (string eid in affectedEvents)
+                RecomputeEventDeliveryStateInternal(conn, tx, eid);
+
+            return updated;
         });
     }
 
@@ -336,7 +870,7 @@ public sealed partial class EncryptedVault
                     Convert.ToInt32(r["attempt_count"]),
                     Convert.ToInt64(r["next_retry_at"]),
                     (string)r["status"],
-                    Convert.ToInt64(r["created_at"])));
+                    Convert.ToInt64(r["created_at"]),r.GetInt64(r.GetOrdinal("is_sibling"))==1));
             }
             return list;
         });
@@ -406,7 +940,6 @@ public sealed partial class EncryptedVault
             return true;
         });
     }
-
     public WorkspaceSnapshot BuildWorkspaceSnapshot(bool isOnline, bool hasMissingProof)
     {
         return RunRead(conn =>
@@ -469,13 +1002,14 @@ public sealed partial class EncryptedVault
                     var messages = LoadMessagesForChat(conn, chatId, acctDisplay, peer?.DisplayName ?? "Contact", ownAccountId);
                     int unread = messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
+                    string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
 
                     conversations.Add(new ConversationEntry(
                         chatId,
                         peer?.DisplayName ?? peerKey[..8],
                         peer?.Handle ?? "",
                         InitialOf(peer?.DisplayName ?? "?"),
-                        last?.Body ?? "",
+                        preview,
                         last?.Timestamp ?? "",
                         unread,
                         Convert.ToInt32(cr["is_pinned"]) != 0,
@@ -533,30 +1067,200 @@ public sealed partial class EncryptedVault
         string peerName,
         byte[]? ownAccountId)
     {
-        var list = new List<MessageEntry>();
+        var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        using (var reactCmd = conn.CreateCommand())
+        {
+            reactCmd.CommandText = """
+                SELECT er.event_id, er.reaction_text
+                FROM event_reactions er
+                JOIN events e ON e.event_id = er.event_id
+                WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.is_withdrawn = 0
+                ORDER BY er.updated_at ASC;
+                """;
+            reactCmd.Parameters.AddWithValue("$cid", chatId);
+            using var rr = reactCmd.ExecuteReader();
+            while (rr.Read())
+            {
+                string eid = (string)rr["event_id"];
+                if (!reactionsByEvent.TryGetValue(eid, out var list))
+                {
+                    list = [];
+                    reactionsByEvent[eid] = list;
+                }
+                list.Add((string)rr["reaction_text"]);
+            }
+        }
+
+        var listOut = new List<MessageEntry>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT * FROM events WHERE chat_id = $cid AND is_deleted_local = 0 AND event_type <> 'receipt' ORDER BY created_at ASC, logical_seq ASC, event_id ASC;";
+        cmd.CommandText = """
+            SELECT e.*,
+                   p.author_account_id AS reply_author,
+                   p.body_text AS reply_body,
+                   p.is_withdrawn AS reply_withdrawn,
+                   p.is_deleted_local AS reply_deleted
+            FROM events e
+            LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
+            WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.event_type NOT IN ('receipt', 'control')
+            ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
+            """;
         cmd.Parameters.AddWithValue("$cid", chatId);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
+            string eventId = (string)r["event_id"];
             byte[] author = (byte[])r["author_account_id"];
             bool isOwn = ownAccountId is not null && author.AsSpan().SequenceEqual(ownAccountId);
             long ts = Convert.ToInt64(r["created_at"]);
             var local = DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime();
             string timeText = local.ToString("HH:mm", CultureInfo.InvariantCulture);
+            bool isWithdrawn = Convert.ToInt32(r["is_withdrawn"]) != 0;
+            bool isEdited = r["edited_at"] != DBNull.Value && !isWithdrawn;
 
-            list.Add(new MessageEntry(
-                (string)r["event_id"],
+            string? replyAuthor = null;
+            string? replyPreview = null;
+            if (r["reply_to_id"] != DBNull.Value && r["reply_author"] != DBNull.Value)
+            {
+                byte[] rAuth = (byte[])r["reply_author"];
+                replyAuthor = ownAccountId is not null && rAuth.AsSpan().SequenceEqual(ownAccountId) ? ownName : peerName;
+                bool rWithdrawn = Convert.ToInt32(r["reply_withdrawn"]) != 0;
+                bool rDeleted = Convert.ToInt32(r["reply_deleted"]) != 0;
+                string rawReply = rWithdrawn || rDeleted ? "Message deleted" : ((string)r["reply_body"]);
+                replyPreview = rawReply.Length > 120 ? rawReply[..120] + "…" : rawReply;
+            }
+
+            reactionsByEvent.TryGetValue(eventId, out var reactList);
+
+            listOut.Add(new MessageEntry(
+                eventId,
                 isOwn ? ownName : peerName,
-                (string)r["body_text"],
+                isWithdrawn ? "Message deleted" : (string)r["body_text"],
                 timeText,
                 isOwn,
                 Convert.ToInt32(r["is_unread"]) != 0,
                 (MessageDeliveryState)Convert.ToInt32(r["delivery_state"]),
-                local.Date == DateTime.Today ? "Today" : local.ToString("d", CultureInfo.CurrentCulture)));
+                local.Date == DateTime.Today ? "Today" : local.ToString("d", CultureInfo.CurrentCulture),
+                replyAuthor,
+                replyPreview,
+                isEdited,
+                isWithdrawn,
+                reactList));
         }
-        return list;
+        return listOut;
+    }
+
+    private static DeliveryDedupStatus CheckDedupInTx(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string delivHex,
+        string expectedGroupHex,
+        byte[] digest)
+    {
+        using var dup = conn.CreateCommand();
+        dup.Transaction = tx;
+        dup.CommandText = "SELECT group_id_hex, digest FROM delivery_dedup WHERE delivery_id_hex = $d;";
+        dup.Parameters.AddWithValue("$d", delivHex);
+        using var r = dup.ExecuteReader();
+        if (!r.Read()) return DeliveryDedupStatus.New;
+
+        string savedGroup = (string)r["group_id_hex"];
+        byte[]? savedDigest = r["digest"] == DBNull.Value ? null : (byte[])r["digest"];
+        if (savedDigest is null || !savedDigest.AsSpan().SequenceEqual(digest))
+            return DeliveryDedupStatus.DigestOrGroupConflict;
+        if (savedGroup.Length > 0 && expectedGroupHex.Length > 0 && !string.Equals(savedGroup, expectedGroupHex, StringComparison.Ordinal))
+            return DeliveryDedupStatus.DigestOrGroupConflict;
+        return DeliveryDedupStatus.AlreadyProcessedSameDigest;
+    }
+
+    private static bool TryInsertDedupInternal(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string delivHex,
+        string gidHex,
+        byte[] digest,
+        long sequence,
+        string status,
+        long nowUnixSeconds)
+    {
+        using var insDup = conn.CreateCommand();
+        insDup.Transaction = tx;
+        insDup.CommandText = """
+            INSERT INTO delivery_dedup(delivery_id_hex, group_id_hex, received_at, digest, status, sequence)
+            VALUES($d, $g, $t, $digest, $st, $seq)
+            ON CONFLICT(delivery_id_hex) DO NOTHING;
+            """;
+        insDup.Parameters.AddWithValue("$d", delivHex);
+        insDup.Parameters.AddWithValue("$g", gidHex);
+        insDup.Parameters.AddWithValue("$t", nowUnixSeconds);
+        insDup.Parameters.AddWithValue("$digest", digest);
+        insDup.Parameters.AddWithValue("$st", status);
+        insDup.Parameters.AddWithValue("$seq", sequence);
+        return insDup.ExecuteNonQuery() == 1;
+    }
+
+    private static void RecomputeEventDeliveryStateInternal(SqliteConnection conn, SqliteTransaction tx, string eventId)
+    {
+        using var ev = conn.CreateCommand();
+        ev.Transaction = tx;
+        ev.CommandText = """
+            UPDATE events
+            SET delivery_state = CASE
+                WHEN NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0)
+                THEN delivery_state
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status IN ('Uncertain', 'ExpiredUncertain'))
+                THEN $uncertain
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status = 'Conflict')
+                THEN $failed
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status = 'Expired')
+                 AND NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status IN ('Accepted', 'Delivered'))
+                THEN $expired
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status = 'Delivered')
+                 AND NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status NOT IN ('Delivered', 'RevokedTarget'))
+                THEN $delivered
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status IN ('Accepted', 'Delivered'))
+                 AND EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status IN ('Sealed', 'Queued', 'WaitingProof'))
+                THEN $sending
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status IN ('Accepted', 'Delivered'))
+                THEN $sent
+                WHEN EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status = 'RevokedTarget')
+                 AND NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id = $eid AND is_sibling=0 AND status <> 'RevokedTarget')
+                THEN $failed
+                ELSE $queued
+            END
+            WHERE event_id = $eid AND delivery_state <> $cancelled;
+            """;
+        ev.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
+        ev.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        ev.Parameters.AddWithValue("$expired", (int)MessageDeliveryState.Expired);
+        ev.Parameters.AddWithValue("$delivered", (int)MessageDeliveryState.Delivered);
+        ev.Parameters.AddWithValue("$sending", (int)MessageDeliveryState.Sending);
+        ev.Parameters.AddWithValue("$sent", (int)MessageDeliveryState.Sent);
+        ev.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+        ev.Parameters.AddWithValue("$cancelled", (int)MessageDeliveryState.Cancelled);
+        ev.Parameters.AddWithValue("$eid", eventId);
+        ev.ExecuteNonQuery();
+    }
+
+    private static void InsertAttempt(SqliteConnection conn, SqliteTransaction tx, StoredOutboxAttempt outbox)
+    {
+        using var ob = conn.CreateCommand();
+        ob.Transaction = tx;
+        ob.CommandText = """
+            INSERT INTO outbox_attempts(attempt_id, event_id, group_id, target_device_id, delivery_id, sealed_bytes, payload_digest, attempt_count, next_retry_at, status,is_sibling)
+            VALUES($aid, $eid, $gid, $tdev, $did, $bytes, $dig, $cnt, $next, $st,$sibling);
+            """;
+        ob.Parameters.AddWithValue("$aid", outbox.AttemptId);
+        ob.Parameters.AddWithValue("$eid", outbox.EventId);
+        ob.Parameters.AddWithValue("$gid", outbox.GroupId);
+        ob.Parameters.AddWithValue("$tdev", outbox.TargetDeviceId);
+        ob.Parameters.AddWithValue("$did", outbox.DeliveryId);
+        ob.Parameters.AddWithValue("$bytes", outbox.SealedBytes);
+        ob.Parameters.AddWithValue("$dig", outbox.PayloadDigest);
+        ob.Parameters.AddWithValue("$cnt", outbox.AttemptCount);
+        ob.Parameters.AddWithValue("$next", outbox.NextRetryUnixSeconds);
+        ob.Parameters.AddWithValue("$st", outbox.Status);
+        ob.Parameters.AddWithValue("$sibling",outbox.IsSibling?1:0);
+        ob.ExecuteNonQuery();
     }
 
     private static StoredContact ReadContact(SqliteDataReader r) => new(
@@ -603,7 +1307,8 @@ public sealed partial class EncryptedVault
         long epoch,
         byte[] stateBlob,
         int sentDelta,
-        long nowUnixSeconds)
+        long nowUnixSeconds,
+        bool resetUpdateCounter)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -613,7 +1318,8 @@ public sealed partial class EncryptedVault
             ON CONFLICT(group_id_hex) DO UPDATE SET
                 epoch = excluded.epoch,
                 state_blob = excluded.state_blob,
-                sent_since_update = mls_groups.sent_since_update + $sent,
+                sent_since_update = CASE WHEN $reset = 1 THEN 0 ELSE mls_groups.sent_since_update + $sent END,
+                last_update_at = CASE WHEN $reset = 1 THEN $now ELSE mls_groups.last_update_at END,
                 updated_at = excluded.updated_at;
             """;
         cmd.Parameters.AddWithValue("$gid", gidHex);
@@ -621,6 +1327,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$blob", stateBlob);
         cmd.Parameters.AddWithValue("$sent", sentDelta);
         cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        cmd.Parameters.AddWithValue("$reset", resetUpdateCounter ? 1 : 0);
         cmd.ExecuteNonQuery();
     }
 

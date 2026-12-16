@@ -60,8 +60,8 @@ export class InboxMailbox extends DurableObject<Env> {
 
       const body = new Uint8Array(await request.arrayBuffer());
 
-      if (url.pathname === "/put") {
-        const out = await this.handlePut(body, nowSec, request.headers.get("X-Write-Cap-Hash") ?? "");
+      if (url.pathname === "/put" || url.pathname==="/owner-put") {
+        const out = await this.handlePut(body, nowSec, request.headers.get("X-Write-Cap-Hash") ?? "",url.pathname==="/owner-put");
         return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
       }
 
@@ -104,20 +104,20 @@ export class InboxMailbox extends DurableObject<Env> {
     // Sockets are receive-only wake hints; client state changes use HTTPS POST.
   }
 
-  private async handlePut(body: Uint8Array, nowSec: number, expectedCapHash: string): Promise<Uint8Array> {
+  private async handlePut(body: Uint8Array, nowSec: number, expectedCapHash: string,owner=false): Promise<Uint8Array> {
     const fields = decodeCborIntMap(body);
     const writeCap = fields.get(2);
-    const deliveryIdBytes = fields.get(3);
-    const ciphertext = fields.get(4);
-    const digest = fields.get(5);
-    const expiresAt = fields.get(6);
-    const isControl = fields.get(7) === true;
+    const deliveryIdBytes = fields.get(owner?2:3);
+    const ciphertext = fields.get(owner?3:4);
+    const digest = fields.get(owner?4:5);
+    const expiresAt = fields.get(owner?5:6);
+    const isControl = owner || fields.get(7) === true;
 
     if (
-      !(writeCap instanceof Uint8Array) ||
-      writeCap.length !== 32 ||
+      (!owner && (!(writeCap instanceof Uint8Array) || writeCap.length !== 32)) ||
+      (owner && fields.size!==5) ||
       !(deliveryIdBytes instanceof Uint8Array) ||
-      deliveryIdBytes.length < 16 ||
+      deliveryIdBytes.length !== 16 ||
       !(ciphertext instanceof Uint8Array) ||
       ciphertext.length > LIMITS.maxEnvelopeBytes ||
       !(digest instanceof Uint8Array) ||
@@ -127,9 +127,9 @@ export class InboxMailbox extends DurableObject<Env> {
       throw new ApiError(400, "invalid_put", "Invalid inbox envelope fields.");
     }
 
-    const suppliedCapHash = toHex(await sha256(writeCap));
-    if (expectedCapHash && suppliedCapHash !== expectedCapHash) {
-      throw new ApiError(403, "invalid_capability", "Mailbox write capability rejected.");
+    if(!owner) {
+      if(!(writeCap instanceof Uint8Array)||!/^[0-9a-f]{64}$/.test(expectedCapHash)||toHex(await sha256(writeCap))!==expectedCapHash)
+        throw new ApiError(403,"invalid_capability","Mailbox write capability rejected.");
     }
 
     const actualDigest = await sha384(ciphertext);
@@ -225,26 +225,25 @@ export class InboxMailbox extends DurableObject<Env> {
       .toArray();
 
     const list: CborValue[] = [];
-    let totalBytes = 0;
+    let totalBytes = 9; // Reserve the maximum CBOR array header size.
     for (const r of rows) {
       const ct = new Uint8Array(r.ciphertext);
-      if (totalBytes + ct.length > LIMITS.maxPullBytes && list.length > 0) break;
-      totalBytes += ct.length;
 
       const delIdBytes = new Uint8Array(r.delivery_id.length / 2);
       for (let i = 0; i < delIdBytes.length; i++) {
         delIdBytes[i] = parseInt(r.delivery_id.slice(i * 2, i * 2 + 2), 16);
       }
 
-      list.push(
-        new Map<number, CborValue>([
+      const entry = new Map<number, CborValue>([
           [1, delIdBytes],
           [2, r.sequence],
           [3, ct],
           [4, new Uint8Array(r.digest)],
           [5, r.expires_at],
-        ])
-      );
+        ]);
+      totalBytes += encodeCbor(entry).length;
+      if (totalBytes > LIMITS.maxPullBytes) break;
+      list.push(entry);
     }
 
     return encodeCbor(list);
@@ -253,7 +252,8 @@ export class InboxMailbox extends DurableObject<Env> {
   private handleAck(body: Uint8Array): Uint8Array {
     const fields = decodeCborIntMap(body);
     const ids = fields.get(2);
-    if (!Array.isArray(ids) || ids.length > LIMITS.maxPullItems) {
+    if (!Array.isArray(ids) || ids.length > LIMITS.maxPullItems ||
+        ids.some(id => !(id instanceof Uint8Array) || id.length !== 16)) {
       throw new ApiError(400, "invalid_ack", "Invalid delivery ID list.");
     }
 

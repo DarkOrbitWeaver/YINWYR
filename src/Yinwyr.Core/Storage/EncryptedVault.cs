@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
 
@@ -30,7 +30,13 @@ public sealed partial class EncryptedVault : IDisposable
     public static string GenerateRandomVaultFileName() =>
         Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() + ".vault";
 
-    public static EncryptedVault OpenOrCreate(string dbPath, ReadOnlySpan<byte> raw256BitKey)
+    public static EncryptedVault OpenOrCreate(string dbPath, ReadOnlySpan<byte> raw256BitKey) =>
+        OpenCore(dbPath, raw256BitKey, create: true);
+
+    public static EncryptedVault OpenExisting(string dbPath, ReadOnlySpan<byte> raw256BitKey) =>
+        OpenCore(dbPath, raw256BitKey, create: false);
+
+    private static EncryptedVault OpenCore(string dbPath, ReadOnlySpan<byte> raw256BitKey, bool create)
     {
         if (raw256BitKey.Length != 32)
             throw new ArgumentException("Vault requires a 32-byte (256-bit) random key.", nameof(raw256BitKey));
@@ -58,10 +64,12 @@ public sealed partial class EncryptedVault : IDisposable
         SqliteConnection? conn = null;
         try
         {
+            if (!create && (!File.Exists(fullPath) || new FileInfo(fullPath).Length == 0))
+                throw new InvalidDataException("The encrypted vault is missing or empty.");
             var csb = new SqliteConnectionStringBuilder
             {
                 DataSource = fullPath,
-                Mode = SqliteOpenMode.ReadWriteCreate,
+                Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
                 Pooling = false
             };
 
@@ -211,6 +219,83 @@ public sealed partial class EncryptedVault : IDisposable
                 is_frozen INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS account_enrollment (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                service_origin TEXT NOT NULL,
+                credential_id BLOB NOT NULL,
+                inbox_write_capability BLOB NOT NULL,
+                is_confirmed INTEGER NOT NULL CHECK (is_confirmed IN (0, 1)),
+                stay_signed_in INTEGER NOT NULL CHECK (stay_signed_in IN (0, 1))
+            );
+
+            CREATE TABLE IF NOT EXISTS enrollment_creation (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                challenge_id TEXT NOT NULL,
+                credential_public_key BLOB NOT NULL,
+                attestation BLOB NOT NULL,
+                client_data BLOB NOT NULL,
+                FOREIGN KEY (id) REFERENCES account_enrollment(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_approvals (
+                request_hash BLOB PRIMARY KEY NOT NULL,
+                signed_record BLOB NOT NULL,
+                approval_return BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_revocations (
+                device_id BLOB PRIMARY KEY NOT NULL,
+                signed_record BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_link (
+                id INTEGER PRIMARY KEY CHECK (id=1),
+                service_origin TEXT NOT NULL,
+                request_bytes BLOB NOT NULL,
+                service_private BLOB NOT NULL,
+                mls_private BLOB NOT NULL,
+                archive_private BLOB NOT NULL,
+                mailbox_capability BLOB NOT NULL,
+                package_init_private BLOB NOT NULL,
+                package_leaf_private BLOB NOT NULL,
+                approval_return BLOB NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_link_creation (
+                id INTEGER PRIMARY KEY CHECK (id=1),
+                challenge_id TEXT NOT NULL,
+                credential_id BLOB NOT NULL,
+                credential_public BLOB NOT NULL,
+                attestation BLOB NOT NULL,
+                client_data BLOB NOT NULL,
+                FOREIGN KEY(id) REFERENCES pending_link(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS linked_enrollment (
+                id INTEGER PRIMARY KEY CHECK (id=1),
+                admission_digest BLOB NOT NULL,
+                package_bytes BLOB NOT NULL,
+                package_init_private BLOB NOT NULL,
+                package_leaf_private BLOB NOT NULL,
+                FOREIGN KEY (id) REFERENCES account_enrollment(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS owner_group_bootstrap (
+                group_id_hex TEXT PRIMARY KEY NOT NULL,
+                admission_digest BLOB NOT NULL,
+                signed_welcome BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ordered_group_welcomes (
+                group_id_hex TEXT NOT NULL,
+                authorization_digest BLOB NOT NULL,
+                request_id BLOB NOT NULL,
+                transition_digest BLOB NOT NULL,
+                signed_welcome BLOB NOT NULL,
+                is_committed INTEGER NOT NULL CHECK(is_committed IN(0,1)),
+                PRIMARY KEY(group_id_hex,authorization_digest)
+            );
+
             CREATE TABLE IF NOT EXISTS control_log (
                 recovery_gen INTEGER NOT NULL,
                 sequence INTEGER NOT NULL,
@@ -244,6 +329,78 @@ public sealed partial class EncryptedVault : IDisposable
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS peer_authority (
+                account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
+                head_digest BLOB NOT NULL,
+                recovery_generation INTEGER NOT NULL,
+                sequence INTEGER NOT NULL,
+                deletion_floor INTEGER NOT NULL,
+                witness_timestamp INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS peer_control_log (
+                account_id BLOB NOT NULL REFERENCES peer_authority(account_id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                record BLOB NOT NULL,
+                PRIMARY KEY(account_id,position)
+            );
+
+            CREATE TABLE IF NOT EXISTS issued_mailbox_capabilities (
+                peer_account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
+                capability_id BLOB NOT NULL UNIQUE,
+                generation INTEGER NOT NULL,
+                capability BLOB NOT NULL,
+                is_active INTEGER NOT NULL CHECK(is_active IN(0,1)),
+                is_confirmed INTEGER NOT NULL CHECK(is_confirmed IN(0,1))
+            );
+
+            CREATE TABLE IF NOT EXISTS issued_mailbox_peer_generations (
+                peer_account_id BLOB PRIMARY KEY NOT NULL REFERENCES issued_mailbox_capabilities(peer_account_id) ON DELETE CASCADE,
+                peer_generation INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS received_mailbox_capabilities (
+                peer_account_id BLOB NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
+                peer_device_id BLOB NOT NULL,
+                capability_id BLOB NOT NULL,
+                generation INTEGER NOT NULL,
+                recovery_generation INTEGER NOT NULL,
+                capability BLOB NOT NULL,
+                grant_digest BLOB NOT NULL,
+                PRIMARY KEY(peer_account_id,peer_device_id),
+                UNIQUE(capability)
+            );
+
+            CREATE TABLE IF NOT EXISTS issued_sibling_capabilities (
+                source_device_id BLOB PRIMARY KEY NOT NULL,
+                recovery_generation INTEGER NOT NULL,
+                capability_id BLOB NOT NULL UNIQUE,
+                generation INTEGER NOT NULL,
+                capability BLOB NOT NULL,
+                is_confirmed INTEGER NOT NULL CHECK(is_confirmed IN(0,1))
+            );
+
+            CREATE TABLE IF NOT EXISTS owner_grant_outbox (
+                target_device_id BLOB PRIMARY KEY NOT NULL,
+                group_id BLOB NOT NULL,
+                epoch INTEGER NOT NULL,
+                capability_id BLOB NOT NULL,
+                capability_generation INTEGER NOT NULL,
+                delivery_id BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                digest BLOB NOT NULL,
+                expires_at INTEGER NOT NULL,
+                accepted INTEGER NOT NULL CHECK(accepted IN(0,1))
+            );
+
+            CREATE TABLE IF NOT EXISTS received_sibling_capabilities (
+                target_device_id BLOB PRIMARY KEY NOT NULL,
+                recovery_generation INTEGER NOT NULL,
+                capability_id BLOB NOT NULL,
+                generation INTEGER NOT NULL,
+                capability BLOB NOT NULL UNIQUE
+            );
+
             CREATE TABLE IF NOT EXISTS invitations (
                 invite_id BLOB PRIMARY KEY,
                 account_id BLOB NOT NULL,
@@ -253,6 +410,16 @@ public sealed partial class EncryptedVault : IDisposable
                 status_text TEXT NOT NULL,
                 payload_blob BLOB NOT NULL,
                 expires_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS direct_setup (
+                peer_account_id BLOB PRIMARY KEY NOT NULL,
+                request_bytes BLOB NOT NULL,
+                package_init_private BLOB,
+                package_leaf_private BLOB,
+                response_bytes BLOB,
+                completed INTEGER NOT NULL CHECK(completed IN (0,1)),
+                FOREIGN KEY(peer_account_id) REFERENCES contacts(account_id)
             );
 
             CREATE TABLE IF NOT EXISTS consumed_key_packages (
@@ -267,6 +434,27 @@ public sealed partial class EncryptedVault : IDisposable
                 sent_since_update INTEGER NOT NULL DEFAULT 0,
                 last_update_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_group_advances (
+                group_id_hex TEXT PRIMARY KEY NOT NULL,
+                parent_epoch INTEGER NOT NULL,
+                parent_digest BLOB NOT NULL,
+                own_head BLOB NOT NULL,
+                peer_head BLOB,
+                request_id BLOB NOT NULL,
+                transition_digest BLOB NOT NULL,
+                commit_bytes BLOB NOT NULL,
+                next_snapshot BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS group_order_checkpoints (
+                group_id_hex TEXT NOT NULL,
+                parent_epoch INTEGER NOT NULL,
+                parent_digest BLOB NOT NULL,
+                transition_digest BLOB NOT NULL,
+                request_id BLOB NOT NULL,
+                PRIMARY KEY(group_id_hex,parent_epoch)
             );
 
             CREATE TABLE IF NOT EXISTS conversations (
@@ -351,11 +539,40 @@ public sealed partial class EncryptedVault : IDisposable
                 draft_text TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS inbox_state (
+                device_id BLOB PRIMARY KEY,
+                last_acked_seq INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS event_reactions (
+                event_id TEXT NOT NULL,
+                author_account_id BLOB NOT NULL,
+                reaction_text TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (event_id, author_account_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS deleted_suppression (
+                event_id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                suppressed_at INTEGER NOT NULL
+            );
             """);
-        using var schema = conn.CreateCommand();
-        schema.CommandText = "SELECT count(*) FROM pragma_table_info('delivery_dedup') WHERE name='digest'";
-        if (Convert.ToInt32(schema.ExecuteScalar()) == 0)
-            Exec(conn, "ALTER TABLE delivery_dedup ADD COLUMN digest BLOB NULL;");
+        EnsureColumn(conn, "delivery_dedup", "digest", "BLOB NULL");
+        EnsureColumn(conn, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
+        EnsureColumn(conn, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
+        EnsureColumn(conn, "events", "edited_at", "INTEGER NULL");
+        EnsureColumn(conn, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+    }
+
+    private static void EnsureColumn(SqliteConnection conn, string table, string column, string definition)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = $"SELECT count(*) FROM pragma_table_info('{table}') WHERE name='{column}';";
+        if (Convert.ToInt32(check.ExecuteScalar()) == 0)
+            Exec(conn, $"ALTER TABLE {table} ADD COLUMN {column} {definition};");
     }
 
     public void Dispose()

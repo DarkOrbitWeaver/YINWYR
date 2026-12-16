@@ -7,21 +7,40 @@ namespace Yinwyr.Views;
 public sealed partial class LoginView : UserControl
 {
     private bool? compact;
-    private CancellationTokenSource? checking;
     private bool skipped;
+
+    public event Action? CreateRequested;
+    public event Action? UnlockRequested;
+    public event Action? LinkRequested;
+    public event Action? RecoveryRequested;
+
+    public void SetAvailability(bool hasVault, bool canUnlock, bool canCreate, string message, bool canLink = false, bool canRecover = false)
+    {
+        AccessNotice.Text = message;
+        UnlockButton.IsVisible = hasVault;
+        UnlockButton.IsEnabled = hasVault && canUnlock;
+        CreateButton.IsVisible = !hasVault;
+        CreateButton.IsEnabled = !hasVault && canCreate;
+        LinkButton.IsVisible = !hasVault && canLink;
+        LinkButton.IsEnabled = LinkButton.IsVisible;
+        RecoveryButton.IsVisible = !hasVault && canRecover;
+        RecoveryButton.IsEnabled = RecoveryButton.IsVisible;
+    }
 
     public LoginView()
     {
         InitializeComponent();
+        CreateButton.Click += (_, _) => CreateRequested?.Invoke();
+        UnlockButton.Click += (_, _) => UnlockRequested?.Invoke();
+        LinkButton.Click += (_, _) => LinkRequested?.Invoke();
+        RecoveryButton.Click += (_, _) => RecoveryRequested?.Invoke();
         SizeChanged += (_, e) => ArrangeLayout(e.NewSize);
         PointerPressed += (_, _) => Skip();
-        DetachedFromVisualTree += (_, _) => CancelCheck();
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
             {
                 Skip();
-                CancelCheck();
             }
         };
     }
@@ -33,44 +52,6 @@ public sealed partial class LoginView : UserControl
     }
 
     public void PlayReveal(bool reduceMotion = false) => Mark.PlayReveal(skipped || reduceMotion);
-
-    public void CancelCheck()
-    {
-        checking?.Cancel();
-    }
-
-    public void ConfigureProtectionCheck(Func<CancellationToken, Task<string>> check)
-    {
-        CheckProtection.IsVisible = true;
-        CheckProtection.Click += async (_, _) =>
-        {
-            if (checking is not null) return;
-            using var request = new CancellationTokenSource();
-            checking = request;
-            CheckProtection.IsEnabled = false;
-            AccessStatus.Text = "Checking device protection…";
-            try
-            {
-                var status = await check(request.Token);
-                request.Token.ThrowIfCancellationRequested();
-                AccessStatus.Text = status;
-            }
-            catch (OperationCanceledException)
-            {
-                AccessStatus.Text = "Check cancelled. Account access remains disabled.";
-            }
-            catch (Exception)
-            {
-                AccessStatus.Text = "Couldn’t verify device protection. Account access remains disabled.";
-            }
-            finally
-            {
-                checking = null;
-                CheckProtection.IsEnabled = true;
-                CheckProtection.Content = "Check again";
-            }
-        };
-    }
 
     private void ArrangeLayout(Size size)
     {
@@ -96,4 +77,3 @@ public sealed partial class LoginView : UserControl
         Form.Margin = narrow ? new Thickness(24, 18, 24, 36) : new Thickness(36, 44);
     }
 }
-

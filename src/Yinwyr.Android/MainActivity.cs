@@ -3,43 +3,51 @@ using Android.Content.PM;
 using Android.OS;
 using Android.Views;
 using Avalonia.Android;
+using Avalonia.Controls;
+using Yinwyr.Core;
 using Yinwyr.Views;
 
 namespace Yinwyr.Android;
 
-[Activity(Label = "YINWYR", Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
+[Activity(Label = AndroidApp.AppLabel, Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
+    Theme = "@style/YinwyrTheme",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize |
         ConfigChanges.UiMode | ConfigChanges.KeyboardHidden)]
 public class MainActivity : AvaloniaMainActivity
 {
-    private LoginView? login;
+    private AccountHost? host;
+    private Func<LoginView, Control>? configureMobile;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+#if !(DEBUG && YINWYR_DEBUG_CAPTURE)
         Window?.AddFlags(WindowManagerFlags.Secure);
-        App.ActivityLoginFactory = CreateLogin;
+#endif
+        configureMobile = login =>
+        {
+            bool captureProtected = Window?.Attributes?.Flags.HasFlag(WindowManagerFlags.Secure) == true;
+            host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
+                AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
+                purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
+                captureProtected);
+            return host;
+        };
+        App.ConfigureMobile = configureMobile;
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
 
-    private LoginView CreateLogin()
-    {
-        login = new LoginView();
-        login.ConfigureProtectionCheck(ct => AndroidVaultPrompt.CheckAsync(this, ct));
-        return login;
-    }
-
     protected override void OnStop()
     {
-        login?.CancelCheck();
+        if (host is not null) _ = host.LockAsync();
         base.OnStop();
     }
 
     protected override void OnDestroy()
     {
-        if (App.ActivityLoginFactory == CreateLogin) App.ActivityLoginFactory = null;
-        login?.CancelCheck();
-        login = null;
+        if (ReferenceEquals(App.ConfigureMobile, configureMobile)) App.ConfigureMobile = null;
+        if (host is not null) _ = host.StopAsync();
         base.OnDestroy();
     }
+
 }

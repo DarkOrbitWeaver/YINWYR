@@ -3,6 +3,7 @@ using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
 using Xunit;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Core.Tests;
 
@@ -60,7 +61,7 @@ public sealed class IdentityAndFreshnessTests
         var dev2 = MakeDevice(out _, out _, "Phone");
         byte[] add2 = ControlRecordCodec.SignAdminAction(admin1Priv, new ControlPayload(
             1, ControlRecordType.AddDevice, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
-            chain.HeadDigest, 1, recPub, admin1Pub, chain.Handle, dev2, null, null, null, null, null, null, 1_700_000_010));
+            chain.HeadDigest, 1, recPub, admin1Pub, chain.Handle, dev2, null, null, null, null, null, null, 1_700_000_010, SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
         chain.ApplySuccessor(add2);
         Assert.Equal(2, chain.ActiveDevices.Count);
 
@@ -68,7 +69,7 @@ public sealed class IdentityAndFreshnessTests
         var badDev = dev2 with { DeviceId = RandomNumberGenerator.GetBytes(16), MlsSigningMlDsa44PublicKey = admin1Pub };
         byte[] badAdd = ControlRecordCodec.SignAdminAction(admin1Priv, new ControlPayload(
             1, ControlRecordType.AddDevice, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
-            chain.HeadDigest, 1, recPub, admin1Pub, chain.Handle, badDev, null, null, null, null, null, null, 1_700_000_015));
+            chain.HeadDigest, 1, recPub, admin1Pub, chain.Handle, badDev, null, null, null, null, null, null, 1_700_000_015, SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
         Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(badAdd));
 
         // Transfer admin to admin2 with explicit handover acceptance
@@ -87,11 +88,15 @@ public sealed class IdentityAndFreshnessTests
             chain.HeadDigest, 1, recPub, admin1Pub, "alice_bad", null, null, null, null, null, null, null, 1_700_000_030));
         Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(staleAdminRename));
 
-        // Competing sibling at (gen=1, seq=2) freezes chain for equivocation
-        byte[] forkSibling = ControlRecordCodec.SignAdminAction(admin2Priv, new ControlPayload(
+        // Only the authority at the historical parent can prove a competing sibling.
+        byte[] wrongSibling = ControlRecordCodec.SignAdminAction(admin2Priv, new ControlPayload(
             1, ControlRecordType.RenameHandle, acctId, chain.RecoveryGeneration, chain.Sequence,
             ControlRecordCodec.DigestOfRecord(add2), 1, recPub, admin2Pub, "alice_fork", null, null, null, null, null, null, null, 1_700_000_025));
-        // Signed by admin2 at seq 2 freezes chain on replay detection
+        Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(wrongSibling));
+        Assert.False(chain.IsFrozenEquivocation);
+        byte[] forkSibling = ControlRecordCodec.SignAdminAction(admin1Priv, new ControlPayload(
+            1, ControlRecordType.RenameHandle, acctId, chain.RecoveryGeneration, chain.Sequence,
+            ControlRecordCodec.DigestOfRecord(add2), 1, recPub, admin1Pub, "alice_fork", null, null, null, null, null, null, null, 1_700_000_025));
         Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(forkSibling));
         Assert.True(chain.IsFrozenEquivocation);
 
@@ -100,7 +105,7 @@ public sealed class IdentityAndFreshnessTests
         var (admin3Priv, admin3Pub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
         var dev3 = MakeDevice(out _, out _, "RecoveryPhone");
         byte[] reset = ControlRecordCodec.SignRecoveryReset(
-            recPriv, recPub, acctId, nextRecoveryGeneration: 2, cleanChain.HeadDigest, admin3Pub, "alice_01", dev3, preservedDeletionFloor: 0, 1_700_000_100);
+            recPriv, recPub, acctId, nextRecoveryGeneration: 2, cleanChain.HeadDigest, admin3Pub, "alice_01", dev3, preservedDeletionFloor: 1, 1_700_000_100);
         cleanChain.ApplySuccessor(reset);
         Assert.Equal(2UL, cleanChain.RecoveryGeneration);
         Assert.Equal(0UL, cleanChain.Sequence);
@@ -177,16 +182,19 @@ public sealed class IdentityAndFreshnessTests
             dev2.ArchiveWriterMlDsa44PublicKey,
             kp2.KeyPackage.EncodeMlsMessage(),
             RandomNumberGenerator.GetBytes(16),
-            1_700_000_120));
+            1_700_000_120, SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
 
         var parsedReq = PairingCeremony.DecodeLinkRequest(reqBytes, 1_700_000_060);
         byte[] commitment = PairingCeremony.ComputeRequestCommitment(reqBytes);
         byte[] retBytes = PairingCeremony.EncodeAndSignApprovalReturn(
-            adminPriv, acctId, commitment, recPub, adminPub, chain.ComputeRosterDigest(), syncEnabledOnAccount: false);
+            adminPriv, acctId, commitment, recPub, adminPub, chain.ComputeRosterDigest(), chain.HeadDigest, syncEnabledOnAccount: false);
 
         var verifiedReturn = PairingCeremony.VerifyApprovalReturn(retBytes, acctId, commitment, adminPub);
         Assert.Equal(RecoveryKeyCodec.ComputeRootFingerprint(recPub), verifiedReturn.RootFingerprint);
         Assert.Equal(parsedReq.DeviceId, dev2.DeviceId);
+        Assert.Equal(32, parsedReq.MailboxCapabilityHash.Length);
+        var alteredRequest = reqBytes.ToArray(); alteredRequest[^1] ^= 1;
+        Assert.NotEqual(commitment, PairingCeremony.ComputeRequestCommitment(alteredRequest));
 
         // Expired request rejected
         Assert.Throws<InvalidDataException>(() => PairingCeremony.DecodeLinkRequest(reqBytes, 1_700_000_121));
@@ -210,5 +218,51 @@ public sealed class IdentityAndFreshnessTests
         Assert.False(FreshnessEvaluator.Evaluate(chain, wit, nonce, witPub, 1_700_000_200, 1_700_000_000, 0).AllowsSensitiveOperations); // >30s
         Assert.False(FreshnessEvaluator.Evaluate(chain, wit, nonce, witPub, 1_700_000_060, 1_700_000_060, 0).AllowsSensitiveOperations); // clock regression
         Assert.False(FreshnessEvaluator.Evaluate(chain, wit, nonce, witPub, 1_700_000_060, 1_700_000_000, 1).AllowsSensitiveOperations); // floor regression
+    }
+
+    [Fact]
+    public void WitnessedControlLogPersistsOnlyVerifiedExtensions()
+    {
+        const long now = 1_700_000_050;
+        var (recPriv, recPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var (adminPriv, adminPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var dev = MakeDevice(out byte[] mlsPriv, out byte[] archPriv);
+        byte[] aid = RandomNumberGenerator.GetBytes(32);
+        byte[] genesis = ControlRecordCodec.SignGenesis(recPriv, recPub, aid, adminPub, "alice", dev, now);
+        var chain = ControlChainState.FromGenesis(genesis);
+        var account = new StoredAccountState(aid, "alice", "Alice", dev.DeviceId, true,
+            RandomNumberGenerator.GetBytes(32), dev.ServiceP256PublicKey, mlsPriv, dev.MlsSigningMlDsa44PublicKey,
+            archPriv, dev.ArchiveWriterMlDsa44PublicKey, null, chain.HeadDigest, 1, 0, 0, now, false, false);
+        byte[] Rename(string handle) => ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.RenameHandle, aid, 1, 1, chain.HeadDigest, 1, recPub, adminPub,
+            handle, null, null, null, null, null, null, null, now));
+        byte[] rename = Rename("alice_new"), fork = Rename("alice_fork");
+        var next = ControlChainState.ReplayLog([genesis, rename]);
+        var competing = ControlChainState.ReplayLog([genesis, fork]);
+        string dir = Directory.CreateTempSubdirectory("yinwyr-control-").FullName;
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        string db = Path.Combine(dir, "vault.db");
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(db, key))
+            {
+                vault.SaveInitialAccount(account, [genesis], chain);
+                Assert.Throws<InvalidDataException>(() => vault.ApplyWitnessedControlLog([genesis, rename], SignedProof(chain, now), now));
+                vault.ApplyWitnessedControlLog([genesis, rename], SignedProof(next, now), now);
+                Assert.Throws<InvalidDataException>(() => vault.ApplyWitnessedControlLog([genesis, fork], SignedProof(competing, now), now));
+                Assert.Throws<InvalidDataException>(() => vault.ApplyWitnessedControlLog([genesis], SignedProof(chain, now), now));
+            }
+            using var reopened = EncryptedVault.OpenOrCreate(db, key);
+            Assert.Equal(2, reopened.LoadControlLog().Count);
+            var stored = reopened.LoadAccountState()!;
+            Assert.Equal("alice_new", stored.Handle);
+            Assert.Equal(next.HeadDigest, stored.ControlChainHeadDigest);
+            Assert.Equal(1UL, stored.HighWaterSequence);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            Directory.Delete(dir, true);
+        }
     }
 }

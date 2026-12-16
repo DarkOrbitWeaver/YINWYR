@@ -1,9 +1,16 @@
 ﻿name = "yinwyr-api"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
+compatibility_flags = ["webcrypto_modern_algorithms"]
 
 [vars]
 YINWYR_MAX_DAILY_REQUESTS = "45000"
+YINWYR_ENABLE_ENROLLMENT = "false"
+YINWYR_ENABLE_CONTROL = "false"
+YINWYR_ENABLE_LINK = "false"
+YINWYR_ENABLE_RECOVERY = "false"
+YINWYR_ENABLE_GROUP_ORDERING = "false"
+YINWYR_ENABLE_OWNER_RELAY = "false"
 YINWYR_ENABLE_HISTORY = "false"
 YINWYR_RP_ID = "yinwyr.example"
 

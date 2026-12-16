@@ -1,216 +1,90 @@
 ﻿import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
-import { parseCoseControlStructure, sha256, sha384, toHex } from "./crypto.js";
+import { constantTimeEqual, sha384, toHex } from "./crypto.js";
+import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
+import { completeEnrollment } from "./enrollment.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
 // POST /v1/accounts - atomic genesis registration with unique handle check.
 export async function handleAccountGenesis(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
-  const fields = decodeCborIntMap(body);
-  const coseBytes = fields.get(1);
-  const writeCapHashBytes = fields.get(2);
-
-  if (!(coseBytes instanceof Uint8Array) || coseBytes.length > LIMITS.maxControlBytes) {
-    throw new ApiError(400, "invalid_genesis", "Missing or oversized genesis COSE record.");
-  }
-  if (!(writeCapHashBytes instanceof Uint8Array) || writeCapHashBytes.length !== 32) {
-    throw new ApiError(400, "invalid_cap_hash", "Missing 32-byte device write capability hash.");
-  }
-
-  const parsed = parseCoseControlStructure(coseBytes);
-  if (parsed.operation !== 1 || parsed.recoveryGeneration !== 1 || parsed.sequence !== 0 || !parsed.targetDevice) {
-    throw new ApiError(400, "invalid_genesis", "Record is not a valid genesis control operation.");
-  }
-
-  const accountHex = toHex(parsed.accountId);
-  const devHex = toHex(parsed.targetDevice.deviceId);
-  const headDigest = toHex(await sha384(coseBytes));
-  const capHashHex = toHex(writeCapHashBytes);
-
-  try {
-    await env.YINWYR_ACCOUNTS.batch([
-      env.YINWYR_ACCOUNTS.prepare(
-        `INSERT INTO accounts(account_id, handle, recovery_pub, admin_pub, recovery_generation, sequence, head_digest, deletion_floor, sync_generation, sync_enabled, is_retired, updated_at)
-         VALUES(?, ?, ?, ?, 1, 0, ?, 0, 0, 0, 0, ?)`
-      ).bind(accountHex, parsed.handle, parsed.recoveryPub, parsed.adminPub, headDigest, nowSec),
-      env.YINWYR_ACCOUNTS.prepare(
-        `INSERT INTO control_log(account_id, recovery_generation, sequence, digest, cose_bytes, created_at)
-         VALUES(?, 1, 0, ?, ?, ?)`
-      ).bind(accountHex, headDigest, coseBytes, nowSec),
-      env.YINWYR_ACCOUNTS.prepare(
-        `INSERT INTO devices(device_id, account_id, service_p256_pub, mls_pub, archive_pub, write_cap_hash, is_revoked, added_at)
-         VALUES(?, ?, ?, ?, ?, ?, 0, ?)`
-      ).bind(devHex, accountHex, parsed.targetDevice.servicePub, parsed.targetDevice.mlsPub, parsed.targetDevice.archivePub, capHashHex, nowSec),
-    ]);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "";
-    if (msg.includes("UNIQUE")) {
-      throw new ApiError(409, "handle_or_account_taken", "Handle or account ID is already registered.");
-    }
-    throw err;
-  }
-
-  return encodeCbor(new Map<number, Uint8Array>([[1, await sha384(coseBytes)]]));
+  return completeEnrollment(env, body, nowSec);
 }
 
-// POST /v1/control - conditional CAS successor on (account_id, head_digest).
-export async function handleControlAdvance(
-  env: Env,
-  session: SessionContext,
-  body: Uint8Array,
-  nowSec: number
-): Promise<Uint8Array> {
+// POST /v1/control - signed, conditional successor.
+export async function handleControlAdvance(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
-  const accountIdBytes = fields.get(1);
-  const expectedHeadBytes = fields.get(2);
-  const coseBytes = fields.get(3);
-  const newWriteCapHashBytes = fields.get(5);
-
-  if (
-    !(accountIdBytes instanceof Uint8Array) ||
-    accountIdBytes.length !== 32 ||
-    !(expectedHeadBytes instanceof Uint8Array) ||
-    !(coseBytes instanceof Uint8Array) ||
-    coseBytes.length > LIMITS.maxControlBytes
-  ) {
+  const account = fields.get(1), head = fields.get(2), cose = fields.get(3), capability = fields.get(5);
+  if (!(account instanceof Uint8Array) || account.length !== 32 ||
+      !(head instanceof Uint8Array) || head.length !== 48 ||
+      !(cose instanceof Uint8Array) || cose.length > LIMITS.maxControlBytes ||
+      [...fields.keys()].some(k => ![1,2,3,5].includes(k)))
     throw new ApiError(400, "invalid_control_req", "Malformed control update request.");
-  }
+  const accountHex = toHex(account), expectedHex = toHex(head);
+  if (session.accountId !== accountHex || session.scope !== "linked" || !session.tokenHash)
+    throw new ApiError(403, "account_mismatch", "Active account session required.");
+  const db = env.YINWYR_ACCOUNTS;
+  const current = await db.prepare("SELECT * FROM accounts WHERE account_id=?").bind(accountHex).first<CurrentAuthority>();
+  if (!current || current.is_retired !== 0) throw new ApiError(410, "account_unavailable", "Account unavailable.");
+  if (current.head_digest !== expectedHex) throw new ApiError(409, "head_conflict", "Fetch latest control head.");
+  const roster = await db.prepare(
+    "SELECT device_id, service_p256_pub, mls_pub, archive_pub FROM devices WHERE account_id=? AND is_revoked=0 LIMIT 4"
+  ).bind(accountHex).all<DirectoryDevice>();
+  const devices = roster.results ?? [];
+  if (devices.length < 1 || devices.length > 3 || !devices.some(d => d.device_id === session.deviceId))
+    throw new ApiError(403, "device_revoked", "Active device required.");
+  const p = await verifyControlSuccessor(cose, account, head, current, devices);
+  if (capability !== undefined && (!p.mailboxCapabilityHash || !(capability instanceof Uint8Array) ||
+      !constantTimeEqual(capability, p.mailboxCapabilityHash)))
+    throw new ApiError(400, "capability_mismatch", "Capability must match the signed record.");
 
-  const accountHex = toHex(accountIdBytes);
-  if (session.accountId !== accountHex) {
-    throw new ApiError(403, "account_mismatch", "Session cannot mutate a different account.");
-  }
-
-  const parsed = parseCoseControlStructure(coseBytes);
-  if (toHex(parsed.accountId) !== accountHex) {
-    throw new ApiError(400, "account_mismatch", "COSE payload account mismatch.");
-  }
-
-  const current = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT recovery_generation, sequence, head_digest, deletion_floor, sync_generation, sync_enabled, is_retired FROM accounts WHERE account_id = ?"
-  ).bind(accountHex).first<{
-    recovery_generation: number;
-    sequence: number;
-    head_digest: string;
-    deletion_floor: number;
-    sync_generation: number;
-    sync_enabled: number;
-    is_retired: number;
-  }>();
-
-  if (!current) throw new ApiError(404, "account_not_found", "Account not found.");
-  if (current.is_retired !== 0) throw new ApiError(410, "account_retired", "Account is retired.");
-
-  const expectedHex = toHex(expectedHeadBytes);
-  if (current.head_digest !== expectedHex) {
-    throw new ApiError(409, "head_conflict", "Control head changed; fetch latest log before retrying.");
-  }
-
-  if (parsed.operation === 9) {
-    // RecoveryReset
-    if (parsed.recoveryGeneration <= current.recovery_generation || parsed.sequence !== 0 || !parsed.targetDevice) {
-      throw new ApiError(400, "invalid_recovery_reset", "RecoveryReset must advance recovery generation and reset sequence to 0.");
-    }
-  } else {
-    if (parsed.recoveryGeneration !== current.recovery_generation || parsed.sequence !== current.sequence + 1) {
-      throw new ApiError(400, "invalid_sequence", "Control sequence must advance by exactly 1.");
-    }
-  }
-
-  const nextDigestBytes = await sha384(coseBytes);
-  const nextDigestHex = toHex(nextDigestBytes);
-  const nextAdmin = parsed.operation === 4 && parsed.newAdminPub ? parsed.newAdminPub : parsed.adminPub;
-  const nextFloor = Math.max(current.deletion_floor, parsed.deletionFloor ?? 0);
-  const nextSyncGen = Math.max(current.sync_generation, parsed.syncGeneration ?? 0);
-  const nextSyncEnabled = parsed.operation === 7 || parsed.operation === 8 || parsed.operation === 9
-    ? 0
-    : (parsed.syncEnabled !== undefined ? (parsed.syncEnabled ? 1 : 0) : current.sync_enabled);
-  const nextRetired = parsed.operation === 8 ? 1 : 0;
-
-  const statements: D1PreparedStatement[] = [
-    env.YINWYR_ACCOUNTS.prepare(
-      `UPDATE accounts
-       SET handle = ?, admin_pub = ?, recovery_generation = ?, sequence = ?, head_digest = ?,
-           deletion_floor = ?, sync_generation = ?, sync_enabled = ?, is_retired = ?, updated_at = ?
-       WHERE account_id = ? AND head_digest = ? AND is_retired = 0`
-    ).bind(
-      parsed.handle,
-      nextAdmin,
-      parsed.recoveryGeneration,
-      parsed.sequence,
-      nextDigestHex,
-      nextFloor,
-      nextSyncGen,
-      nextSyncEnabled,
-      nextRetired,
-      nowSec,
-      accountHex,
-      expectedHex
-    ),
-    env.YINWYR_ACCOUNTS.prepare(
-      `INSERT INTO control_log(account_id, recovery_generation, sequence, digest, cose_bytes, created_at)
-       VALUES(?, ?, ?, ?, ?, ?)`
-    ).bind(accountHex, parsed.recoveryGeneration, parsed.sequence, nextDigestHex, coseBytes, nowSec),
+  const digest = await sha384(cose), digestHex = toHex(digest);
+  const nextFloor = p.operation === 8 ? Math.max(current.deletion_floor,current.sync_generation+1)
+    : Math.max(current.deletion_floor,p.deletionFloor ?? 0);
+  const nextSyncGen = Math.max(current.sync_generation,p.syncGeneration ?? 0);
+  const nextSyncEnabled = p.operation === 7 || p.operation === 8 ? 0
+    : (p.syncEnabled === undefined ? current.sync_enabled : Number(p.syncEnabled));
+  // A missing predecessor or exact live session produces NULL in a NOT NULL
+  // column, aborting the entire D1 batch before any roster or account mutation.
+  const statements = [
+    db.prepare(`INSERT INTO control_log(account_id,recovery_generation,sequence,digest,cose_bytes,created_at)
+      VALUES((SELECT a.account_id FROM accounts a JOIN devices d ON d.account_id=a.account_id
+      JOIN sessions s ON s.account_id=a.account_id AND s.device_id=d.device_id
+      WHERE a.account_id=? AND a.head_digest=? AND a.is_retired=0 AND d.device_id=? AND d.is_revoked=0
+      AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?),?,?,?,?,?)`)
+      .bind(accountHex,expectedHex,session.deviceId,session.tokenHash,nowSec,p.recoveryGeneration,p.sequence,digestHex,cose,nowSec),
+    db.prepare(`UPDATE accounts SET handle=?,admin_pub=?,sequence=?,head_digest=?,deletion_floor=?,
+      sync_generation=?,sync_enabled=?,is_retired=?,updated_at=? WHERE account_id=? AND head_digest=?`)
+      .bind(p.handle,p.newAdminPub ?? p.adminPub,p.sequence,digestHex,nextFloor,nextSyncGen,nextSyncEnabled,
+        Number(p.operation===8),nowSec,accountHex,expectedHex)
   ];
-
-  if (parsed.operation === 2 && parsed.targetDevice) {
-    const capHash = newWriteCapHashBytes instanceof Uint8Array && newWriteCapHashBytes.length === 32
-      ? toHex(newWriteCapHashBytes)
-      : toHex(await sha256(parsed.targetDevice.deviceId));
+  if (p.operation === 2 && p.targetDevice && p.mailboxCapabilityHash) {
+    const d = p.targetDevice;
+    statements.push(db.prepare(`INSERT INTO devices(device_id,account_id,service_p256_pub,mls_pub,archive_pub,write_cap_hash,is_revoked,added_at)
+      VALUES(?,?,?,?,?,?,0,?)`).bind(toHex(d.deviceId),accountHex,d.servicePub,d.mlsPub,d.archivePub,toHex(p.mailboxCapabilityHash),nowSec));
+  } else if (p.operation === 3 && p.revokedDeviceId) {
+    const id = toHex(p.revokedDeviceId);
     statements.push(
-      env.YINWYR_ACCOUNTS.prepare(
-        `INSERT INTO devices(device_id, account_id, service_p256_pub, mls_pub, archive_pub, write_cap_hash, is_revoked, added_at)
-         VALUES(?, ?, ?, ?, ?, ?, 0, ?)`
-      ).bind(
-        toHex(parsed.targetDevice.deviceId),
-        accountHex,
-        parsed.targetDevice.servicePub,
-        parsed.targetDevice.mlsPub,
-        parsed.targetDevice.archivePub,
-        capHash,
-        nowSec
-      )
+      db.prepare("UPDATE devices SET is_revoked=1 WHERE device_id=? AND account_id=?").bind(id,accountHex),
+      db.prepare("DELETE FROM key_packages WHERE device_id=?").bind(id),
+      db.prepare("UPDATE mailbox_capabilities SET is_active=0 WHERE device_id=? OR source_device_id=?").bind(id,id),
+      db.prepare("DELETE FROM sessions WHERE device_id=? AND account_id=?").bind(id,accountHex),
+      db.prepare("UPDATE passkeys SET revoked=1 WHERE credential_hash IN (SELECT credential_hash FROM linked_credentials WHERE device_id=? AND account_id=?)").bind(id,accountHex)
     );
-  } else if (parsed.operation === 3 && parsed.revokedDeviceId) {
-    const revHex = toHex(parsed.revokedDeviceId);
+  } else if (p.operation === 8) {
     statements.push(
-      env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE device_id = ? AND account_id = ?").bind(revHex, accountHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM key_packages WHERE device_id = ? AND claimed_at IS NULL").bind(revHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE device_id = ? AND account_id = ?").bind(revHex, accountHex)
-    );
-  } else if (parsed.operation === 9 && parsed.targetDevice) {
-    const capHash = newWriteCapHashBytes instanceof Uint8Array && newWriteCapHashBytes.length === 32
-      ? toHex(newWriteCapHashBytes)
-      : toHex(await sha256(parsed.targetDevice.deviceId));
-    statements.push(
-      env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE account_id = ?").bind(accountHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM key_packages WHERE account_id = ? AND claimed_at IS NULL").bind(accountHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountHex),
-      env.YINWYR_ACCOUNTS.prepare(
-        `INSERT INTO devices(device_id, account_id, service_p256_pub, mls_pub, archive_pub, write_cap_hash, is_revoked, added_at)
-         VALUES(?, ?, ?, ?, ?, ?, 0, ?)`
-      ).bind(
-        toHex(parsed.targetDevice.deviceId),
-        accountHex,
-        parsed.targetDevice.servicePub,
-        parsed.targetDevice.mlsPub,
-        parsed.targetDevice.archivePub,
-        capHash,
-        nowSec
-      )
-    );
-  } else if (parsed.operation === 8) {
-    statements.push(
-      env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE account_id = ?").bind(accountHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM key_packages WHERE account_id = ?").bind(accountHex),
-      env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountHex)
+      db.prepare("UPDATE devices SET is_revoked=1 WHERE account_id=?").bind(accountHex),
+      db.prepare("DELETE FROM key_packages WHERE account_id=?").bind(accountHex),
+      db.prepare("UPDATE mailbox_capabilities SET is_active=0 WHERE device_id IN (SELECT device_id FROM devices WHERE account_id=?)").bind(accountHex),
+      db.prepare("DELETE FROM sessions WHERE account_id=?").bind(accountHex),
+      db.prepare("UPDATE passkeys SET revoked=1 WHERE account_id=?").bind(accountHex)
     );
   }
-
-  const results = await env.YINWYR_ACCOUNTS.batch(statements);
-  if ((results[0]?.meta?.changes ?? 0) !== 1) {
-    throw new ApiError(409, "head_conflict", "Concurrent control update won; fetch latest head.");
+  try { await db.batch(statements); }
+  catch (error) {
+    if (error instanceof Error && /constraint/i.test(error.message))
+      throw new ApiError(409, "control_conflict", "Control head, session, handle or device changed; fetch latest state.");
+    throw error;
   }
-
-  return encodeCbor(new Map<number, Uint8Array>([[1, nextDigestBytes]]));
+  return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }
 
 // POST /v1/lookup - exact account ID or normalized handle lookup (no prefix search).
@@ -328,50 +202,4 @@ export async function handlePackageClaim(
   }
 
   return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(candidate.package_bytes)]]));
-}
-
-// POST /v1/groups/advance - single ordering winner per (group_id, parent_commitment).
-export async function handleGroupAdvance(
-  env: Env,
-  _session: SessionContext,
-  body: Uint8Array,
-  nowSec: number
-): Promise<Uint8Array> {
-  const fields = decodeCborIntMap(body);
-  const groupId = fields.get(1);
-  const parentCommitment = fields.get(2);
-  const transitionDigest = fields.get(3);
-  const epoch = fields.get(4);
-  const payload = fields.get(5);
-
-  if (
-    !(groupId instanceof Uint8Array) ||
-    !(parentCommitment instanceof Uint8Array) ||
-    !(transitionDigest instanceof Uint8Array) ||
-    typeof epoch !== "number" ||
-    !(payload instanceof Uint8Array)
-  ) {
-    throw new ApiError(400, "invalid_group_advance", "Missing group commit ordering fields.");
-  }
-
-  const gidHex = toHex(groupId);
-  const parentHex = toHex(parentCommitment);
-  const transHex = toHex(transitionDigest);
-
-  const res = await env.YINWYR_ACCOUNTS.prepare(
-    "INSERT OR IGNORE INTO group_commits(group_id, parent_commitment, transition_digest, epoch, payload, created_at) VALUES(?, ?, ?, ?, ?, ?)"
-  ).bind(gidHex, parentHex, transHex, epoch, payload, nowSec).run();
-
-  if ((res.meta?.changes ?? 0) !== 1) {
-    const winner = await env.YINWYR_ACCOUNTS.prepare(
-      "SELECT transition_digest, payload FROM group_commits WHERE group_id = ? AND parent_commitment = ?"
-    ).bind(gidHex, parentHex).first<{ transition_digest: string; payload: ArrayBuffer }>();
-
-    if (winner && winner.transition_digest === transHex) {
-      return encodeCbor(new Map<number, number>([[1, 1]])); // Idempotent echo
-    }
-    throw new ApiError(409, "commit_conflict", "Another commit already advanced this parent commitment.");
-  }
-
-  return encodeCbor(new Map<number, number>([[1, 1]]));
 }

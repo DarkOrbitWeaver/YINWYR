@@ -609,6 +609,15 @@ public sealed partial class MlsGroupSession
             w.WriteUint32((uint)node);
             w.WriteVector(key);
         }
+        w.WriteUint32((uint)pendingProposals.Count);
+        foreach (var (propRef, (senderLeaf, prop)) in pendingProposals)
+        {
+            w.WriteVector(Convert.FromHexString(propRef));
+            w.WriteUint32(senderLeaf);
+            using var pw = new TlsWriter(512);
+            prop.WriteTo(pw);
+            w.WriteVector(pw.WrittenSpan);
+        }
         return w.ToArray();
     }
 
@@ -644,10 +653,25 @@ public sealed partial class MlsGroupSession
             byte[] key = r.ReadVector(256).ToArray();
             nodeKeys[node] = key;
         }
+
+        var staged = new Dictionary<string, (uint, Proposal)>(StringComparer.Ordinal);
+        if (r.Remaining > 0)
+        {
+            int propCount = checked((int)r.ReadUint32());
+            for (int i = 0; i < propCount; i++)
+            {
+                string propRef = Convert.ToHexString(r.ReadVector(128));
+                uint senderLeaf = r.ReadUint32();
+                var pr = new TlsReader(r.ReadVector(65_536));
+                var prop = Proposal.ReadFrom(ref pr);
+                pr.EnsureConsumed();
+                staged[propRef] = (senderLeaf, prop);
+            }
+        }
         r.EnsureConsumed();
 
         return new MlsGroupSession(
             suite, policy, ctx, tree, ownLeaf, sigPriv, nodeKeys, initSec, interim,
-            st, senderData, confKey, memKey, expSec, resPsk, auth);
+            st, senderData, confKey, memKey, expSec, resPsk, auth, staged);
     }
 }

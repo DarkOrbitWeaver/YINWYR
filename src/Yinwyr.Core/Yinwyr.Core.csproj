@@ -4,6 +4,16 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup Condition="'$(YinwyrServiceOrigin)' != ''">
+    <AssemblyMetadata Include="YinwyrServiceOrigin" Value="$(YinwyrServiceOrigin)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(YinwyrWitnessOrigin)' != ''">
+    <AssemblyMetadata Include="YinwyrWitnessOrigin" Value="$(YinwyrWitnessOrigin)" />
+    <AssemblyMetadata Include="YinwyrWitnessPublicKey" Value="$(YinwyrWitnessPublicKey)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(YinwyrAndroidSigningCertificateHash)' != ''">
+    <AssemblyMetadata Include="YinwyrAndroidSigningCertificateHash" Value="$(YinwyrAndroidSigningCertificateHash)" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" />

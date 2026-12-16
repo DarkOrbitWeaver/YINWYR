@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Android.OS;
 using Android.Security.Keystore;
 using Java.Security;
@@ -11,7 +11,7 @@ namespace Yinwyr.Android;
 
 // Hardware-backed Android Keystore key protector (StrongBox preferred, TEE checked explicitly).
 // Binds unwrap to per-operation user authentication via BiometricPrompt CryptoObject.
-public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
+public sealed class AndroidVaultKeyProtector
 {
     private const string AndroidKeyStore = "AndroidKeyStore";
     private const string Transformation = "AES/GCM/NoPadding";
@@ -27,10 +27,10 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
         try
         {
             var key = GetOrCreateKey(out var level);
-            if (key is null || level is not (HardwareSecurityLevel.AndroidStrongBoxKeystore or HardwareSecurityLevel.AndroidTeeKeystore))
+            if (key is null || level is not (KeyProtectionKind.AndroidStrongBoxKeystore or KeyProtectionKind.AndroidTeeKeystore))
             {
                 return new PlatformQualificationReport(
-                    HardwareSecurityLevel.Unsupported,
+                    KeyProtectionKind.Unsupported,
                     false,
                     false,
                     "Android Keystore key is not hardware-backed (TEE/StrongBox required).");
@@ -44,7 +44,7 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
         }
         catch (Exception)
         {
-            return new PlatformQualificationReport(HardwareSecurityLevel.Unsupported, false, false, "Unable to check Android Keystore.");
+            return new PlatformQualificationReport(KeyProtectionKind.Unsupported, false, false, "Unable to check Android Keystore.");
         }
     }
 
@@ -58,8 +58,16 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
 
         var cipher = Cipher.GetInstance(Transformation)!;
         byte[] iv = wrappedBlob[..12].ToArray();
-        cipher.Init(CipherMode.DecryptMode, key, new GCMParameterSpec(128, iv));
-        return cipher;
+        try
+        {
+            cipher.Init(CipherMode.DecryptMode, key, new GCMParameterSpec(128, iv));
+            return cipher;
+        }
+        catch (KeyPermanentlyInvalidatedException ex)
+        {
+            cipher.Dispose();
+            throw new CryptographicException("Hardware key invalidated after biometric or credential change.", ex);
+        }
     }
 
     internal byte[] UnwrapWithAuthorizedCipher(Cipher authorizedCipher, ReadOnlySpan<byte> wrappedBlob, ReadOnlySpan<byte> purposeContext)
@@ -121,9 +129,9 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
         throw new CryptographicException("Android vault unwrap requires an authenticated BiometricPrompt CryptoObject.");
     }
 
-    private ISecretKey? GetOrCreateKey(out HardwareSecurityLevel level, bool create = true)
+    private ISecretKey? GetOrCreateKey(out KeyProtectionKind level, bool create = true)
     {
-        level = HardwareSecurityLevel.Unsupported;
+        level = KeyProtectionKind.Unsupported;
         var ks = KeyStore.GetInstance(AndroidKeyStore)!;
         ks.Load(null);
 
@@ -151,11 +159,11 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
 
         level = (KeyStoreSecurityLevel)spec.SecurityLevel switch
         {
-            KeyStoreSecurityLevel.Strongbox => HardwareSecurityLevel.AndroidStrongBoxKeystore,
-            KeyStoreSecurityLevel.TrustedEnvironment => HardwareSecurityLevel.AndroidTeeKeystore,
-            _ => HardwareSecurityLevel.Unsupported
+            KeyStoreSecurityLevel.Strongbox => KeyProtectionKind.AndroidStrongBoxKeystore,
+            KeyStoreSecurityLevel.TrustedEnvironment => KeyProtectionKind.AndroidTeeKeystore,
+            _ => KeyProtectionKind.Unsupported
         };
-        return level == HardwareSecurityLevel.Unsupported ? null : key;
+        return level == KeyProtectionKind.Unsupported ? null : key;
     }
 
     internal const int Authenticators = (int)(KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential);
@@ -168,6 +176,8 @@ public sealed class AndroidVaultKeyProtector : IVaultKeyProtector
             .SetKeySize(256)
             .SetUserAuthenticationRequired(true)
             .SetUserAuthenticationParameters(0, Authenticators)
+            .SetInvalidatedByBiometricEnrollment(true)
+            .SetUnlockedDeviceRequired(true)
             .SetIsStrongBoxBacked(strongBox);
         keyGen.Init(builder.Build());
         return keyGen.GenerateKey() ?? throw new CryptographicException("Keystore key generation failed.");

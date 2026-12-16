@@ -1,10 +1,18 @@
-﻿export interface Env {
+export interface Env {
   YINWYR_ACCOUNTS: D1Database;
   YINWYR_INBOX: DurableObjectNamespace;
   YINWYR_HISTORY: DurableObjectNamespace;
   YINWYR_MAX_DAILY_REQUESTS: string;
   YINWYR_ENABLE_HISTORY: string;
   YINWYR_RP_ID: string;
+  YINWYR_ANDROID_ORIGIN?: string;
+  YINWYR_REQUIRE_PQ_TLS?: string;
+  YINWYR_ENABLE_ENROLLMENT?: string;
+  YINWYR_ENABLE_CONTROL?: string;
+  YINWYR_ENABLE_LINK?: string;
+  YINWYR_ENABLE_RECOVERY?: string;
+  YINWYR_ENABLE_GROUP_ORDERING?: string;
+  YINWYR_ENABLE_OWNER_RELAY?: string;
 }
 
 export interface SessionContext {
@@ -12,6 +20,7 @@ export interface SessionContext {
   deviceId: string;
   scope: "linked" | "pending-link";
   expiresAt: number;
+  tokenHash?: string;
 }
 
 export class ApiError extends Error {
@@ -39,6 +48,8 @@ export const LIMITS = {
   envelopeTtlSeconds: 7 * 24 * 3600,
   challengeTtlSeconds: 120,
   sessionTtlSeconds: 15 * 60,
+  popSkewSeconds: 60,
+  popNonceTtlSeconds: 180,
   maxPackagesPerDevice: 16,
   historyQuotaBytes: 32 * 1024 * 1024,
 } as const;

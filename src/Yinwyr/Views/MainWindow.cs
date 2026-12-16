@@ -27,6 +27,7 @@ public sealed class MainWindow : Window
         Background = new SolidColorBrush(Color.Parse("#080808"));
         ExtendClientAreaToDecorationsHint = true;
         ExtendClientAreaTitleBarHeightHint = 36;
+        WindowDrawnDecorations.SetTitleBarDecorations(this, TitleBarDecorations.All & ~TitleBarDecorations.FullScreenButton);
 
         using (var iconStream = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/app.ico")))
         {
@@ -94,4 +95,3 @@ public sealed class MainWindow : Window
         public void OnNext(T value) => onNext(value);
     }
 }
-

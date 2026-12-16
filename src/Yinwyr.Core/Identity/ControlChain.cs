@@ -7,7 +7,9 @@ public sealed class ControlChainState
     public const int MaxDevicesPerAccount = 3;
 
     private readonly Dictionary<string, DeviceIdentityRecord> activeDevices = new(StringComparer.Ordinal);
+    private readonly HashSet<string> historicalDeviceIds = new(StringComparer.Ordinal);
     private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> seenDigests = new();
+    private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> acceptedSigners = new();
 
     public byte[] AccountId { get; }
     public byte[] RecoveryPublicKey { get; }
@@ -39,10 +41,16 @@ public sealed class ControlChainState
         SyncGeneration = genesis.SyncGeneration ?? 0;
         DeletionFloor = genesis.DeletionFloor ?? 0;
         seenDigests[(RecoveryGeneration, Sequence)] = genesisDigest;
+        acceptedSigners[(RecoveryGeneration, Sequence)] = RecoveryPublicKey.ToArray();
 
         if (genesis.TargetDevice is null)
             throw new InvalidDataException("Genesis missing initial device.");
-        activeDevices[Convert.ToHexString(genesis.TargetDevice.DeviceId)] = genesis.TargetDevice;
+        if (RecoveryPublicKey.AsSpan().SequenceEqual(AdminPublicKey))
+            throw new InvalidDataException("Recovery and administrator keys must be separate.");
+        EnsureNoRoleKeyReuse(genesis.TargetDevice);
+        string initialId = Convert.ToHexString(genesis.TargetDevice.DeviceId);
+        historicalDeviceIds.Add(initialId);
+        activeDevices[initialId] = genesis.TargetDevice;
     }
 
     public static ControlChainState FromGenesis(ReadOnlySpan<byte> coseGenesisBytes)
@@ -60,7 +68,12 @@ public sealed class ControlChainState
             throw new InvalidDataException("Empty control log.");
         var state = FromGenesis(orderedRecords[0]);
         for (int i = 1; i < orderedRecords.Count; i++)
+        {
+            byte[] previous = state.HeadDigest;
             state.ApplySuccessor(orderedRecords[i]);
+            if (previous.AsSpan().SequenceEqual(state.HeadDigest))
+                throw new InvalidDataException("Repeated record in control log.");
+        }
         return state;
     }
 
@@ -89,7 +102,7 @@ public sealed class ControlChainState
                 return peek; // Idempotent replay of exact same accepted record
 
             // Verify signature before freezing so random garbage cannot DoS a local log.
-            byte[] keyToCheck = peek.Operation == ControlRecordType.RecoveryReset ? RecoveryPublicKey : AdminPublicKey;
+            byte[] keyToCheck = acceptedSigners[(peek.RecoveryGeneration, peek.Sequence)];
             if (ControlRecordCodec.TryVerifyWithSigner(coseRecordBytes, AccountId, keyToCheck, out _))
             {
                 IsFrozenEquivocation = true;
@@ -98,7 +111,7 @@ public sealed class ControlChainState
             throw new InvalidDataException("Invalid competing control record.");
         }
 
-        if (peek.ProtocolFloor < ProtocolFloor)
+        if (peek.ProtocolFloor < ProtocolFloor || peek.ProtocolFloor > ControlRecordCodec.CurrentProtocolFloor)
             throw new InvalidDataException("Protocol floor cannot regress.");
 
         if (peek.Operation == ControlRecordType.RecoveryReset)
@@ -113,10 +126,15 @@ public sealed class ControlChainState
             !verified.PreviousDigest.AsSpan().SequenceEqual(HeadDigest))
             throw new InvalidDataException("Control record does not chain from current head.");
 
-        if (!verified.RecoveryPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey))
-            throw new InvalidDataException("Ordinary control record cannot alter recovery public key.");
+        if (!verified.RecoveryPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
+            !verified.AdminPublicKey.AsSpan().SequenceEqual(AdminPublicKey))
+            throw new InvalidDataException("Ordinary control record must bind the current authority keys.");
+        if (verified.Operation != ControlRecordType.RenameHandle && verified.Handle != Handle)
+            throw new InvalidDataException("Handle change requires a rename record.");
+        byte[] signer = AdminPublicKey.ToArray();
 
         ApplyVerifiedAdminOperation(verified);
+        acceptedSigners[(verified.RecoveryGeneration, verified.Sequence)] = signer;
         Sequence = verified.Sequence;
         HeadDigest = digest;
         ProtocolFloor = verified.ProtocolFloor;
@@ -129,7 +147,7 @@ public sealed class ControlChainState
         if (!ControlRecordCodec.TryVerifyWithSigner(coseRecordBytes, AccountId, RecoveryPublicKey, out var verified))
             throw new InvalidDataException("RecoveryReset signature invalid.");
 
-        if (verified.RecoveryGeneration <= RecoveryGeneration || verified.Sequence != 0)
+        if (verified.RecoveryGeneration != checked(RecoveryGeneration + 1) || verified.Sequence != 0)
             throw new InvalidDataException("RecoveryReset must strictly advance recovery generation and reset sequence to 0.");
 
         if (!verified.PreviousDigest.AsSpan().SequenceEqual(HeadDigest))
@@ -138,11 +156,20 @@ public sealed class ControlChainState
         if (verified.TargetDevice is null)
             throw new InvalidDataException("RecoveryReset requires replacement device.");
 
-        if ((verified.DeletionFloor ?? 0) < DeletionFloor)
-            throw new InvalidDataException("RecoveryReset cannot lower deletion floor.");
+        if ((verified.DeletionFloor ?? 0) <= Math.Max(DeletionFloor, SyncGeneration) || verified.SyncGeneration != 0 || verified.Handle != Handle)
+            throw new InvalidDataException("RecoveryReset must retire prior history and preserve the account handle.");
 
+        if (!verified.RecoveryPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
+            verified.AdminPublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
+            verified.AdminPublicKey.AsSpan().SequenceEqual(AdminPublicKey) || verified.SyncEnabled != false)
+            throw new InvalidDataException("Invalid recovery authority or sync state.");
+        EnsureNoRoleKeyReuse(verified.TargetDevice, verified.AdminPublicKey);
+        string replacementId = Convert.ToHexString(verified.TargetDevice.DeviceId);
+        if (historicalDeviceIds.Contains(replacementId))
+            throw new InvalidDataException("Recovery requires a new device identity.");
         activeDevices.Clear();
-        activeDevices[Convert.ToHexString(verified.TargetDevice.DeviceId)] = verified.TargetDevice;
+        historicalDeviceIds.Add(replacementId);
+        activeDevices[replacementId] = verified.TargetDevice;
         AdminPublicKey = verified.AdminPublicKey.ToArray();
         Handle = verified.Handle;
         RecoveryGeneration = verified.RecoveryGeneration;
@@ -153,6 +180,7 @@ public sealed class ControlChainState
         SyncGeneration = Math.Max(SyncGeneration, verified.SyncGeneration ?? 0);
         DeletionFloor = Math.Max(DeletionFloor, verified.DeletionFloor ?? 0);
         seenDigests[(RecoveryGeneration, Sequence)] = digest;
+        acceptedSigners[(RecoveryGeneration, Sequence)] = RecoveryPublicKey.ToArray();
         return verified;
     }
 
@@ -163,26 +191,32 @@ public sealed class ControlChainState
             case ControlRecordType.AddDevice:
                 var dev = p.TargetDevice ?? throw new InvalidDataException("AddDevice missing TargetDevice.");
                 string addKey = Convert.ToHexString(dev.DeviceId);
-                if (activeDevices.ContainsKey(addKey))
-                    throw new InvalidDataException("Device ID already active.");
+                if (historicalDeviceIds.Contains(addKey))
+                    throw new InvalidDataException("Device ID already used.");
                 if (activeDevices.Count >= MaxDevicesPerAccount)
                     throw new InvalidDataException($"Maximum {MaxDevicesPerAccount} active devices exceeded.");
                 EnsureNoRoleKeyReuse(dev);
+                historicalDeviceIds.Add(addKey);
                 activeDevices[addKey] = dev;
                 break;
 
             case ControlRecordType.RevokeDevice:
                 byte[] revId = p.RevokedDeviceId ?? throw new InvalidDataException("RevokeDevice missing RevokedDeviceId.");
                 string revKey = Convert.ToHexString(revId);
-                if (!activeDevices.Remove(revKey))
+                if (!activeDevices.ContainsKey(revKey))
                     throw new InvalidDataException("Cannot revoke non-existent device.");
-                if (activeDevices.Count == 0)
+                if (activeDevices.Count == 1)
                     throw new InvalidDataException("Cannot revoke last remaining device without account retirement.");
+                activeDevices.Remove(revKey);
                 break;
 
             case ControlRecordType.TransferAdmin:
                 byte[] newAdmin = p.NewAdminPublicKey ?? throw new InvalidDataException("TransferAdmin missing NewAdminPublicKey.");
                 byte[] acceptSig = p.NewAdminAcceptanceSignature ?? throw new InvalidDataException("TransferAdmin missing acceptance signature.");
+                if (newAdmin.AsSpan().SequenceEqual(RecoveryPublicKey) || newAdmin.AsSpan().SequenceEqual(AdminPublicKey) ||
+                    activeDevices.Values.Any(d => newAdmin.AsSpan().SequenceEqual(d.MlsSigningMlDsa44PublicKey) ||
+                        newAdmin.AsSpan().SequenceEqual(d.ArchiveWriterMlDsa44PublicKey)))
+                    throw new InvalidDataException("New administrator must have a distinct key.");
                 if (!ControlRecordCodec.VerifyAdminHandoverAcceptance(
                         newAdmin, acceptSig, AccountId, p.RecoveryGeneration, p.Sequence, p.PreviousDigest))
                     throw new InvalidDataException("Invalid new administrator handover acceptance signature.");
@@ -196,6 +230,8 @@ public sealed class ControlChainState
             case ControlRecordType.SetSyncPolicy:
                 bool enable = p.SyncEnabled ?? throw new InvalidDataException("SetSyncPolicy missing SyncEnabled.");
                 ulong nextGen = p.SyncGeneration ?? throw new InvalidDataException("SetSyncPolicy missing SyncGeneration.");
+                if (p.DeletionFloor is { } declaredFloor && declaredFloor != DeletionFloor)
+                    throw new InvalidDataException("Sync policy cannot change the deletion floor.");
                 if (nextGen <= DeletionFloor && enable)
                     throw new InvalidDataException("Cannot enable sync at or below deletion floor.");
                 if (nextGen < SyncGeneration)
@@ -214,9 +250,10 @@ public sealed class ControlChainState
                 break;
 
             case ControlRecordType.RetireAccount:
+                ulong retirementFloor = Math.Max(DeletionFloor, checked(SyncGeneration + 1));
                 activeDevices.Clear();
                 SyncEnabled = false;
-                DeletionFloor = Math.Max(DeletionFloor, SyncGeneration + 1);
+                DeletionFloor = retirementFloor;
                 IsRetired = true;
                 break;
 
@@ -225,9 +262,11 @@ public sealed class ControlChainState
         }
     }
 
-    private void EnsureNoRoleKeyReuse(DeviceIdentityRecord dev)
+    private void EnsureNoRoleKeyReuse(DeviceIdentityRecord dev, byte[]? replacementAdmin = null)
     {
-        if (dev.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(AdminPublicKey) ||
+        if ((replacementAdmin is not null && (dev.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(replacementAdmin) ||
+             dev.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(replacementAdmin))) ||
+            dev.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(AdminPublicKey) ||
             dev.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
             dev.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(AdminPublicKey) ||
             dev.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(RecoveryPublicKey) ||
@@ -238,6 +277,8 @@ public sealed class ControlChainState
         {
             if (existing.ServiceP256PublicKey.AsSpan().SequenceEqual(dev.ServiceP256PublicKey) ||
                 existing.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(dev.MlsSigningMlDsa44PublicKey) ||
+                existing.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(dev.ArchiveWriterMlDsa44PublicKey) ||
+                existing.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(dev.MlsSigningMlDsa44PublicKey) ||
                 existing.ArchiveWriterMlDsa44PublicKey.AsSpan().SequenceEqual(dev.ArchiveWriterMlDsa44PublicKey))
                 throw new InvalidDataException("Duplicate device public key rejected.");
         }

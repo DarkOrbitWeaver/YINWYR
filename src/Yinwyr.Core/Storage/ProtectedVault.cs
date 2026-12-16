@@ -1,0 +1,124 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Platform;
+
+namespace Yinwyr.Core.Storage;
+
+public sealed class ProtectedVault(string directory, IVaultKeyProtector protector)
+{
+    private const byte FormatVersion = 1;
+    private const int HeaderLength = 17;
+    private const int MaxWrappedKeyLength = 8192;
+    private readonly string root = Path.GetFullPath(directory);
+
+    private string DescriptorPath => Path.Combine(root, "vault.key");
+
+    public bool Exists => File.Exists(DescriptorPath);
+    public bool IsProtectionQualified => protector.ProbeQualification().CanProtectKeys;
+
+    public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        RequireQualifiedProtector();
+        Directory.CreateDirectory(root);
+        using var guard = AcquireLifecycleLock();
+        // A missing descriptor with surviving data is not a new installation.
+        if (File.Exists(DescriptorPath) || Directory.EnumerateFiles(root, "*.vault").Any() ||
+            Directory.EnumerateFiles(root, "vault.key.*").Any())
+            throw new InvalidOperationException("An existing or interrupted vault requires recovery.");
+
+        byte[] id = RandomNumberGenerator.GetBytes(16);
+        string database = DatabasePath(id);
+        string temporary = DescriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        EncryptedVault? vault = null;
+        bool reserved = false;
+        bool temporaryCreated = false;
+        bool published = false;
+        try
+        {
+            byte[] wrapped = await protector.WrapAsync(key, Context(id), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (wrapped.Length is < 1 or > MaxWrappedKeyLength)
+                throw new CryptographicException("Invalid platform key envelope.");
+
+            using (File.Open(database, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            reserved = true;
+            vault = EncryptedVault.OpenOrCreate(database, key);
+
+            // Publish the descriptor only after SQLite has created and committed its schema.
+            // Never recreate an existing database when its descriptor or data is missing.
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                temporaryCreated = true;
+                stream.WriteByte(FormatVersion);
+                stream.Write(id);
+                stream.Write(wrapped);
+                stream.Flush(flushToDisk: true);
+            }
+            ct.ThrowIfCancellationRequested();
+            File.Move(temporary, DescriptorPath, overwrite: false);
+            published = true;
+            return vault;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (!published)
+            {
+                vault?.Dispose();
+                if (temporaryCreated) File.Delete(temporary);
+                if (reserved && !File.Exists(DescriptorPath))
+                {
+                    File.Delete(database + "-journal");
+                    File.Delete(database);
+                }
+            }
+        }
+    }
+
+    public async Task<EncryptedVault> OpenAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        RequireQualifiedProtector();
+        if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
+        using var guard = AcquireLifecycleLock();
+        byte[] descriptor;
+        using (var stream = new FileStream(DescriptorPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (stream.Length is <= HeaderLength or > HeaderLength + MaxWrappedKeyLength)
+                throw new InvalidDataException("Invalid vault descriptor.");
+            descriptor = new byte[(int)stream.Length];
+            stream.ReadExactly(descriptor);
+        }
+        if (descriptor[0] != FormatVersion) throw new InvalidDataException("Unsupported vault descriptor.");
+        byte[] id = descriptor.AsSpan(1, 16).ToArray();
+        string database = DatabasePath(id);
+        if (!File.Exists(database) || new FileInfo(database).Length == 0)
+            throw new InvalidDataException("The encrypted vault database is missing or empty.");
+
+        byte[] key = await protector.UnwrapAsync(descriptor[HeaderLength..], Context(id), ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (key.Length != 32) throw new CryptographicException("Invalid unwrapped vault key.");
+            return EncryptedVault.OpenExisting(database, key);
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private FileStream AcquireLifecycleLock() =>
+        new(Path.Combine(root, "vault.lifecycle.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    private string DatabasePath(ReadOnlySpan<byte> id) =>
+        Path.Combine(root, Convert.ToHexStringLower(id) + ".vault");
+
+    private static byte[] Context(ReadOnlySpan<byte> id) => [.. "yinwyr-vault-v1"u8, .. id];
+
+    private void RequireQualifiedProtector()
+    {
+        var report = protector.ProbeQualification();
+        if (!report.CanProtectKeys)
+            throw new CryptographicException("Qualified vault key protection is unavailable.");
+    }
+}

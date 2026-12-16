@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Crypto;
@@ -15,7 +15,7 @@ public sealed class EncryptedVaultAndMessagingTests
     private sealed class HostileInProcessRelay : IRelayTransport
     {
         private readonly ConcurrentDictionary<string, List<RelayEnvelope>> queues = new();
-        private readonly ConcurrentDictionary<string, byte[]> capabilities = new();
+        private readonly ConcurrentDictionary<string, bool> capabilities = new();
         private long seqCounter;
 
         public bool LoseNextResponse { get; set; }
@@ -24,7 +24,7 @@ public sealed class EncryptedVaultAndMessagingTests
         public bool DuplicateNextPull { get; set; }
 
         public void RegisterMailbox(byte[] deviceId, byte[] writeCapability) =>
-            capabilities[Convert.ToHexString(deviceId)] = writeCapability.ToArray();
+            capabilities[Convert.ToHexString(deviceId) + ":" + Convert.ToHexString(writeCapability)] = true;
 
         public Task<RelayPutResult> PutInboxAsync(
             byte[] destinationDeviceId,
@@ -42,8 +42,7 @@ public sealed class EncryptedVaultAndMessagingTests
             }
 
             string devKey = Convert.ToHexString(destinationDeviceId);
-            if (!capabilities.TryGetValue(devKey, out byte[]? expectedCap) ||
-                !expectedCap.AsSpan().SequenceEqual(writeCapability))
+            if (!capabilities.ContainsKey(devKey + ":" + Convert.ToHexString(writeCapability)))
                 return Task.FromResult(new RelayPutResult(false, false, false, null));
 
             var list = queues.GetOrAdd(devKey, _ => []);
@@ -62,6 +61,10 @@ public sealed class EncryptedVaultAndMessagingTests
             }
             return Task.FromResult(new RelayPutResult(true, false, false, null));
         }
+
+        public Task<RelayPutResult> PutSiblingInboxAsync(byte[] destinationDeviceId,byte[] writeCapability,byte[] deliveryId,
+            byte[] ciphertext,byte[] digest,long expiresAtUnixSeconds,CancellationToken ct=default)=>
+            throw new InvalidOperationException("This relay fixture does not implement authenticated sibling transport.");
 
         public Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(byte[] deviceId, long afterSequence, int limit, CancellationToken ct = default)
         {
@@ -92,6 +95,17 @@ public sealed class EncryptedVaultAndMessagingTests
             }
             return Task.CompletedTask;
         }
+    }
+
+    private static void InstallGrant(EncryptedVault vault, StoredAccountState own, ControlChainState ownChain,
+        StoredAccountState issuer, ControlChainState issuerChain, byte[] capability, long now)
+    {
+        byte[] signed = MailboxCapabilityGrant.Sign(issuer.MlsSigningPrivateSeed,
+            new MailboxCapabilityGrant(issuer.AccountId, issuer.OwnDeviceId, own.AccountId,
+                RandomNumberGenerator.GetBytes(16), 1, issuerChain.RecoveryGeneration, capability));
+        vault.ApplyVerifiedMailboxGrant(signed, ownChain, issuerChain,
+            IdentityAndFreshnessTests.SignedProof(ownChain, now), IdentityAndFreshnessTests.SignedProof(issuerChain, now), now);
+        CryptographicOperations.ZeroMemory(signed);
     }
 
     private static (StoredAccountState Account, ControlChainState Chain, byte[] AdminPriv) CreatePersona(string handle, string displayName)
@@ -265,6 +279,8 @@ public sealed class EncryptedVaultAndMessagingTests
                 bobVault.UpsertContact(new StoredContact(
                     aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName,
                     FriendTrustState.Verified, aliceCap, null, "FP-ALICE", null, 1_700_000_000));
+                InstallGrant(aliceVault, aliceAcct, aliceChain, bobAcct, bobChain, bobCap, 1_700_000_000);
+                InstallGrant(bobVault, bobAcct, bobChain, aliceAcct, aliceChain, aliceCap, 1_700_000_000);
 
                 using var bobKp = MlsGroupSession.CreateKeyPackage(
                     MlsCipherSuite.PqHybrid0x0020,
@@ -374,6 +390,296 @@ public sealed class EncryptedVaultAndMessagingTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MixedInbox_Pagination_RepeatedCommitAckLoss_And_Quarantine_DoNotStarve()
+    {
+        string dir = Directory.CreateTempSubdirectory("yinwyr-mixed-").FullName;
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32);
+        byte[] bobKey = RandomNumberGenerator.GetBytes(32);
+        byte[] carolKey = RandomNumberGenerator.GetBytes(32);
+
+        try
+        {
+            var (aliceAcct, aliceChain, _) = CreatePersona("alice", "Alice");
+            var (bobAcct, bobChain, _) = CreatePersona("bob", "Bob");
+            var (carolAcct, carolChain, _) = CreatePersona("carol", "Carol");
+
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32);
+            byte[] bobCap = RandomNumberGenerator.GetBytes(32);
+            byte[] carolCap = RandomNumberGenerator.GetBytes(32);
+            byte[] aliceCapForCarol = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(aliceAcct.OwnDeviceId, aliceCapForCarol);
+            relay.RegisterMailbox(aliceAcct.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bobAcct.OwnDeviceId, bobCap);
+            relay.RegisterMailbox(carolAcct.OwnDeviceId, carolCap);
+
+            byte[] groupAB = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, bobAcct.AccountId);
+            byte[] groupAC = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, carolAcct.AccountId);
+
+            long t = 1_700_000_000;
+            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
+            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
+            var carolProof = IdentityAndFreshnessTests.SignedProof(carolChain, t);
+
+            using var aliceVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "alice.db"), aliceKey);
+            using var bobVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "bob.db"), bobKey);
+            using var carolVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "carol.db"), carolKey);
+
+            aliceVault.SaveInitialAccount(aliceAcct, [], aliceChain);
+            bobVault.SaveInitialAccount(bobAcct, [], bobChain);
+            carolVault.SaveInitialAccount(carolAcct, [], carolChain);
+
+            aliceVault.UpsertContact(new StoredContact(bobAcct.AccountId, bobChain.RecoveryPublicKey, bobAcct.Handle, bobAcct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-B", null, t));
+            aliceVault.UpsertContact(new StoredContact(carolAcct.AccountId, carolChain.RecoveryPublicKey, carolAcct.Handle, carolAcct.DisplayName, FriendTrustState.Verified, carolCap, null, "FP-C", null, t));
+            bobVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-A", null, t));
+            carolVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, null, null, "FP-A", null, t));
+            InstallGrant(aliceVault, aliceAcct, aliceChain, bobAcct, bobChain, bobCap, t);
+            InstallGrant(aliceVault, aliceAcct, aliceChain, carolAcct, carolChain, carolCap, t);
+            InstallGrant(bobVault, bobAcct, bobChain, aliceAcct, aliceChain, aliceCap, t);
+            InstallGrant(carolVault, carolAcct, carolChain, aliceAcct, aliceChain, aliceCapForCarol, t);
+
+            using (var aliceKpB = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020, MlsCredential.Basic(aliceAcct.OwnDeviceId), aliceAcct.MlsSigningPrivateSeed, aliceAcct.MlsSigningPublicKey, (ulong)t, (ulong)(t + 100000)))
+            using (var bobG0 = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupAB, MlsCredential.Basic(bobAcct.OwnDeviceId), bobAcct.MlsSigningPrivateSeed, bobAcct.MlsSigningPublicKey))
+            using (var cAB = bobG0.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: aliceKpB.KeyPackage)]))
+            using (var aliceAB = MlsGroupSession.JoinFromWelcome(cAB.WelcomeBytes!, aliceKpB))
+            {
+                bobVault.SaveMlsGroupSession(cAB.NextSession, t);
+                aliceVault.SaveMlsGroupSession(aliceAB, t);
+            }
+
+            using (var aliceKpC = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020, MlsCredential.Basic(aliceAcct.OwnDeviceId), aliceAcct.MlsSigningPrivateSeed, aliceAcct.MlsSigningPublicKey, (ulong)t, (ulong)(t + 100000)))
+            using (var carolG0 = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupAC, MlsCredential.Basic(carolAcct.OwnDeviceId), carolAcct.MlsSigningPrivateSeed, carolAcct.MlsSigningPublicKey))
+            using (var cAC = carolG0.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: aliceKpC.KeyPackage)]))
+            using (var aliceAC = MlsGroupSession.JoinFromWelcome(cAC.WelcomeBytes!, aliceKpC))
+            {
+                carolVault.SaveMlsGroupSession(cAC.NextSession, t);
+                aliceVault.SaveMlsGroupSession(aliceAC, t);
+            }
+
+            var carolEngine = new MessagingEngine(carolVault, relay);
+            for (int i = 0; i < 36; i++)
+            {
+                var r = await carolEngine.EnqueueAndSendTextAsync("chat-alice", groupAC, aliceAcct.AccountId, carolChain, aliceChain, carolProof, aliceProof, $"carol-{i}", null, t);
+                Assert.Equal(MessageDeliveryState.Sent, r.State);
+            }
+
+            byte[] badBytes = "not-an-mls-message"u8.ToArray();
+            await relay.PutInboxAsync(aliceAcct.OwnDeviceId, aliceCap, RandomNumberGenerator.GetBytes(16), badBytes, new byte[48], t + 3600);
+            await relay.PutInboxAsync(aliceAcct.OwnDeviceId, aliceCap, RandomNumberGenerator.GetBytes(16), badBytes, SHA384.HashData(badBytes), t + 3600);
+
+            byte[] commitBytes;
+            using (var bobSess = bobVault.LoadMlsGroupSession(groupAB)!)
+            using (var updateCommit = bobSess.CreateCommit([]))
+            {
+                commitBytes = updateCommit.CommitPrivateMessageBytes;
+                bobVault.SaveMlsGroupSession(updateCommit.NextSession, t);
+            }
+            await relay.PutInboxAsync(aliceAcct.OwnDeviceId, aliceCap, RandomNumberGenerator.GetBytes(16), commitBytes, SHA384.HashData(commitBytes), t + 3600);
+
+            var bobEngine = new MessagingEngine(bobVault, relay);
+            var bobSend = await bobEngine.EnqueueAndSendTextAsync("chat-alice", groupAB, aliceAcct.AccountId, bobChain, aliceChain, bobProof, aliceProof, "After commit", null, t);
+            Assert.Equal(MessageDeliveryState.Sent, bobSend.State);
+
+            var aliceEngine = new MessagingEngine(aliceVault, relay);
+            relay.LoseAck = true;
+            int bobCount = await aliceEngine.ReceivePendingAsync("chat-bob", groupAB, aliceChain, bobChain, aliceProof, bobProof, 0, t);
+            Assert.Equal(0, bobCount);
+            using (var unchanged=aliceVault.LoadMlsGroupSession(groupAB)!)
+                Assert.Equal(1UL,unchanged.GroupContext.Epoch);
+            Assert.Equal(0, await aliceEngine.ReceivePendingAsync("chat-bob", groupAB, aliceChain, bobChain, aliceProof, bobProof, 0, t));
+            // The fixture supplies a separately verified transition. The inbox itself
+            // must not process unordered handshakes or discard future epoch traffic.
+            using(var prior=aliceVault.LoadMlsGroupSession(groupAB)!)
+            using(var next=prior.ProcessCommit(prior.OpenPrivateMessage(commitBytes)))
+                aliceVault.SaveMlsGroupSession(next,t);
+            Assert.Equal(1,await aliceEngine.ReceivePendingAsync("chat-bob",groupAB,aliceChain,bobChain,aliceProof,bobProof,0,t));
+
+            // Inject an envelope for an unknown group so device-wide ReceiveInboxAsync quarantines it too
+            byte[] unknownGroupId = RandomNumberGenerator.GetBytes(32);
+            using (var rogue = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, unknownGroupId, MlsCredential.Basic(bobAcct.OwnDeviceId), bobAcct.MlsSigningPrivateSeed, bobAcct.MlsSigningPublicKey))
+            {
+                byte[] rogueMsg = rogue.SealBucketedApplicationMessage("rogue"u8);
+                await relay.PutInboxAsync(aliceAcct.OwnDeviceId, aliceCap, RandomNumberGenerator.GetBytes(16), rogueMsg, SHA384.HashData(rogueMsg), t + 3600);
+            }
+
+            var drain = await aliceEngine.ReceiveInboxAsync(
+                aliceChain,
+                [
+                    new PeerMessagingContext("chat-bob", groupAB, bobChain, bobProof),
+                    new PeerMessagingContext("chat-carol", groupAC, carolChain, carolProof)
+                ],
+                aliceProof,
+                t);
+            Assert.Equal(36, drain.ProcessedCount);
+            Assert.Equal(1, drain.QuarantinedCount);
+            long totalQuarantined = aliceVault.RunRead(c =>
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM delivery_dedup WHERE status IN ('corrupt_digest', 'malformed_mls', 'unknown_group');";
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            });
+            Assert.Equal(3, totalQuarantined);
+            Assert.Empty(await relay.PullInboxAsync(aliceAcct.OwnDeviceId, 0, 32));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            CryptographicOperations.ZeroMemory(carolKey);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task MultiDeviceReceipts_Edits_Withdraw_Block_And_DeleteSuppression()
+    {
+        string dir = Directory.CreateTempSubdirectory("yinwyr-multidev-").FullName;
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32);
+        byte[] bob1Key = RandomNumberGenerator.GetBytes(32);
+        byte[] bob2Key = RandomNumberGenerator.GetBytes(32);
+
+        try
+        {
+            long t = 1_700_000_000;
+            var (aliceAcct, aliceChain, _) = CreatePersona("alice", "Alice");
+            var (bob1Acct, bobChain, bobAdminPriv) = CreatePersona("bob", "Bob");
+
+            var (bob2MlsPriv, bob2MlsPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+            var (bob2ArchPriv, bob2ArchPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+            byte[] bob2SvcPub = RandomNumberGenerator.GetBytes(65);
+            bob2SvcPub[0] = 0x04;
+            byte[] bob2DevId = RandomNumberGenerator.GetBytes(16);
+            var bob2Rec = new DeviceIdentityRecord(bob2DevId, "Phone", bob2SvcPub, bob2MlsPub, bob2ArchPub, t);
+            byte[] addDev2 = ControlRecordCodec.SignAdminAction(bobAdminPriv, new ControlPayload(
+                ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.AddDevice, bob1Acct.AccountId,
+                bobChain.RecoveryGeneration, bobChain.Sequence + 1, bobChain.HeadDigest, ControlRecordCodec.CurrentProtocolFloor,
+                bobChain.RecoveryPublicKey, bobChain.AdminPublicKey, bobChain.Handle, bob2Rec, null, null, null, null, null, null, t, SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
+            bobChain.ApplySuccessor(addDev2);
+            bob1Acct = bob1Acct with
+            {
+                ControlChainHeadDigest = bobChain.HeadDigest,
+                HighWaterRecoveryGeneration = bobChain.RecoveryGeneration,
+                HighWaterSequence = bobChain.Sequence
+            };
+
+            var bob2Acct = new StoredAccountState(
+                bob1Acct.AccountId, bob1Acct.Handle, bob1Acct.DisplayName, bob2DevId, false,
+                RandomNumberGenerator.GetBytes(32), bob2SvcPub, bob2MlsPriv, bob2MlsPub, bob2ArchPriv, bob2ArchPub,
+                null, bobChain.HeadDigest, bobChain.RecoveryGeneration, bobChain.Sequence, 0, t, false, false);
+
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32);
+            byte[] bobCap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(aliceAcct.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bob1Acct.OwnDeviceId, bobCap);
+            byte[] bob2Cap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(bob2Acct.OwnDeviceId, bob2Cap);
+
+            byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, bob1Acct.AccountId);
+
+            using var aliceVault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "alice.db"), aliceKey);
+            using var bob1Vault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "bob1.db"), bob1Key);
+            using var bob2Vault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "bob2.db"), bob2Key);
+
+            aliceVault.SaveInitialAccount(aliceAcct, [], aliceChain);
+            bob1Vault.SaveInitialAccount(bob1Acct, [], bobChain);
+            bob2Vault.SaveInitialAccount(bob2Acct, [], bobChain);
+
+            aliceVault.UpsertContact(new StoredContact(bob1Acct.AccountId, bobChain.RecoveryPublicKey, bob1Acct.Handle, bob1Acct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-B", null, t));
+            bob1Vault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-A", null, t));
+            bob2Vault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, null, null, "FP-A", null, t));
+            InstallGrant(aliceVault, aliceAcct, aliceChain, bob1Acct, bobChain, bobCap, t);
+            InstallGrant(aliceVault, aliceAcct, aliceChain, bob2Acct, bobChain, bob2Cap, t);
+            InstallGrant(bob1Vault, bob1Acct, bobChain, aliceAcct, aliceChain, aliceCap, t);
+            InstallGrant(bob2Vault, bob2Acct, bobChain, aliceAcct, aliceChain, aliceCap, t);
+
+            using (var kpB1 = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020, MlsCredential.Basic(bob1Acct.OwnDeviceId), bob1Acct.MlsSigningPrivateSeed, bob1Acct.MlsSigningPublicKey, (ulong)t, (ulong)(t + 100000)))
+            using (var kpB2 = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020, MlsCredential.Basic(bob2Acct.OwnDeviceId), bob2Acct.MlsSigningPrivateSeed, bob2Acct.MlsSigningPublicKey, (ulong)t, (ulong)(t + 100000)))
+            using (var aliceG0 = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupId, MlsCredential.Basic(aliceAcct.OwnDeviceId), aliceAcct.MlsSigningPrivateSeed, aliceAcct.MlsSigningPublicKey))
+            using (var c = aliceG0.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: kpB1.KeyPackage), new Proposal(ProposalType.Add, AddKeyPackage: kpB2.KeyPackage)]))
+            using (var b1 = MlsGroupSession.JoinFromWelcome(c.WelcomeBytes!, kpB1))
+            using (var b2 = MlsGroupSession.JoinFromWelcome(c.WelcomeBytes!, kpB2))
+            {
+                aliceVault.SaveMlsGroupSession(c.NextSession, t);
+                bob1Vault.SaveMlsGroupSession(b1, t);
+                bob2Vault.SaveMlsGroupSession(b2, t);
+            }
+
+            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
+            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
+
+            var aliceEngine = new MessagingEngine(aliceVault, relay);
+            var bob1Engine = new MessagingEngine(bob1Vault, relay);
+            var bob2Engine = new MessagingEngine(bob2Vault, relay);
+
+            var send1 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Original", null, t);
+            Assert.Equal(MessageDeliveryState.Sent, send1.State);
+
+            // Bob device 1 receives and sends receipt -> Alice must remain at Sent until Bob device 2 also acknowledges
+            Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t));
+            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
+            // Hidden receipt event must be cleaned up immediately on Accepted
+            long bob1ReceiptRows = bob1Vault.RunRead(c =>
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM events WHERE event_type = 'receipt';";
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            });
+            Assert.Equal(0, bob1ReceiptRows);
+
+            Assert.Equal(1, await aliceEngine.ReceivePendingAsync("chat-bob", groupId, aliceChain, bobChain, aliceProof, bobProof, 0, t));
+            Assert.Equal(MessageDeliveryState.Sent, aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Delivery);
+
+            // Bob device 2 receives and sends receipt -> now Alice reaches Delivered
+            Assert.Equal(1, await bob2Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t));
+            Assert.Equal(1, await bob2Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
+            Assert.Equal(1, await aliceEngine.ReceivePendingAsync("chat-bob", groupId, aliceChain, bobChain, aliceProof, bobProof, 0, t));
+            Assert.Equal(MessageDeliveryState.Delivered, aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Delivery);
+
+            // Edit, Reaction, and Withdraw flow
+            var editOutcome = await aliceEngine.EnqueueAndSendEditAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "Edited body", t + 1);
+            Assert.Equal(MessageDeliveryState.Sent, editOutcome.State);
+            var reactOutcome = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "👍", t + 2);
+            Assert.Equal(MessageDeliveryState.Sent, reactOutcome.State);
+
+            Assert.Equal(2, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 2));
+            var bobMsg = bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single();
+            Assert.Equal("Edited body", bobMsg.Body);
+            Assert.True(bobMsg.IsEdited);
+            Assert.Equal(["👍"], bobMsg.Reactions);
+
+            // Withdraw clears body & reactions
+            await aliceEngine.EnqueueAndSendWithdrawAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, t + 3);
+            Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 3));
+            bobMsg = bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single();
+            Assert.True(bobMsg.IsWithdrawn);
+            Assert.Equal("Message deleted", bobMsg.Body);
+            Assert.Null(bobMsg.Reactions);
+
+            // Send second message, Bob deletes locally -> cannot be resurrected, and blocking Alice rejects inbound without receipt
+            var send2 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Keep secret", null, t + 4);
+            Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 4));
+            Assert.True(bob1Vault.DeleteLocalMessage("chat-alice", send2.EventId, t + 5));
+            Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages); // Only withdrawn send1 remains
+
+            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 5));
+            Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId));
+            Assert.True(bob1Vault.SetContactTrust(aliceAcct.AccountId, FriendTrustState.Blocked, t + 6));
+            var send3 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Blocked msg", null, t + 6);
+            Assert.Equal(0, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 6));
+            Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId)); // No receipt generated for blocked sender
+            Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bob1Key);
+            CryptographicOperations.ZeroMemory(bob2Key);
+            Directory.Delete(dir, true);
         }
     }
 }

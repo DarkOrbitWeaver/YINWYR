@@ -1,14 +1,18 @@
-﻿import {
+import {
   handleAccountGenesis,
   handleControlAdvance,
-  handleGroupAdvance,
   handleLookup,
   handlePackageClaim,
   handlePackagesUpload,
 } from "./accounts.js";
-import { handleAuthFinish, handleAuthStart, requireSession } from "./auth.js";
+import { completeLinkEnrollment } from "./link.js";
+import { completeEnrollment } from "./enrollment.js";
+import { handleAuthFinish, handleAuthStart, handleAuthLogout, requireSession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
-import { toHex } from "./crypto.js";
+import { sha256, toHex } from "./crypto.js";
+import { updateMailboxCapability } from "./capabilities.js";
+import { handleGroupOrder } from "./group-order.js";
+import { handleAuthorizedHistory } from "./archive-authority.js";
 import { checkAndIncrementDailyBudget, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS } from "./types.js";
 
@@ -26,16 +30,36 @@ export default {
         return new Response(null, { status: 403 });
       }
 
+      const cfTls = (request as Request & {
+        cf?: { tlsVersion?: string; tlsCipher?: string; tlsClientKeyExchangeGroup?: string };
+      }).cf;
+      if (env.YINWYR_REQUIRE_PQ_TLS === "true") {
+        if (cfTls?.tlsVersion !== "TLSv1.3" || cfTls.tlsClientKeyExchangeGroup !== "X25519MLKEM768") {
+          throw new ApiError(426, "pq_tls_required", "TLS 1.3 with X25519MLKEM768 hybrid key exchange is required.");
+        }
+      }
+
       if (url.pathname === "/v1/health" && request.method === "GET") {
-        return new Response(JSON.stringify({ status: "ok", historyEnabled: env.YINWYR_ENABLE_HISTORY === "true" }), {
+        const healthPayload: Record<string, unknown> = {
+          status: "ok",
+          historyEnabled: env.YINWYR_ENABLE_HISTORY === "true",
+        };
+        if (cfTls?.tlsVersion || cfTls?.tlsClientKeyExchangeGroup) {
+          healthPayload.tls = {
+            version: cfTls.tlsVersion ?? null,
+            keyExchangeGroup: cfTls.tlsClientKeyExchangeGroup ?? null,
+            isHybridPostQuantum: cfTls.tlsClientKeyExchangeGroup === "X25519MLKEM768",
+          };
+        }
+        return new Response(JSON.stringify(healthPayload), {
           status: 200,
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
         });
       }
 
       if (url.pathname === "/v1/socket" && request.method === "GET") {
         await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
-        const session = await requireSession(request, env, nowSec, true);
+        const session = await requireSession(request, env, nowSec, true, new Uint8Array(0));
         const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
         return stub.fetch(new Request("https://yinwyr-inbox/socket", request));
       }
@@ -51,7 +75,10 @@ export default {
 
       if (url.search) throw new ApiError(400, "unexpected_query", "Query parameters are not supported.");
       // Structural COSE parsing cannot authorize a directory change or history deletion.
-      if (["/v1/accounts", "/v1/control", "/v1/groups/advance", "/v1/history/retire"].includes(url.pathname)) {
+      if ((url.pathname.startsWith("/v1/groups/") && env.YINWYR_ENABLE_GROUP_ORDERING !== "true") ||
+          (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
+          (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
+          ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "Signed state transitions are unavailable.");
       }
       if (url.pathname.startsWith("/v1/auth/") && (!env.YINWYR_RP_ID || env.YINWYR_RP_ID.endsWith(".example"))) {
@@ -71,11 +98,20 @@ export default {
         case "/v1/auth/finish":
           responseBytes = await handleAuthFinish(env, body, nowSec);
           break;
+        case "/v1/auth/logout":
+          responseBytes = await handleAuthLogout(request, env, body, nowSec);
+          break;
+        case "/v1/recovery/reset":
+          responseBytes = await completeEnrollment(env, body, nowSec, true);
+          break;
+        case "/v1/link/enroll":
+          responseBytes = await completeLinkEnrollment(env, body, nowSec);
+          break;
         case "/v1/accounts":
           responseBytes = await handleAccountGenesis(env, body, nowSec);
           break;
         case "/v1/control": {
-          const session = await requireSession(request, env, nowSec, true);
+          const session = await requireSession(request, env, nowSec, true, body);
           responseBytes = await handleControlAdvance(env, session, body, nowSec);
           break;
         }
@@ -83,78 +119,100 @@ export default {
           responseBytes = await handleLookup(env, body);
           break;
         case "/v1/packages/upload": {
-          const session = await requireSession(request, env, nowSec, true);
+          const session = await requireSession(request, env, nowSec, true, body);
           responseBytes = await handlePackagesUpload(env, session, body, nowSec);
           break;
         }
         case "/v1/packages/claim": {
-          const session = await requireSession(request, env, nowSec, true);
+          const session = await requireSession(request, env, nowSec, true, body);
           responseBytes = await handlePackageClaim(env, session, body, nowSec);
           break;
         }
-        case "/v1/groups/advance": {
-          const session = await requireSession(request, env, nowSec, true);
-          responseBytes = await handleGroupAdvance(env, session, body, nowSec);
+        case "/v1/groups/advance":
+        case "/v1/groups/read":
+          responseBytes=await handleGroupOrder(env,body,nowSec,url.pathname==="/v1/groups/advance");
+          break;
+        case "/v1/inbox/capability": {
+          const session=await requireSession(request,env,nowSec,true,body);
+          responseBytes=await updateMailboxCapability(env,session,body,nowSec);
           break;
         }
-        case "/v1/inbox/put": {
+        case "/v1/inbox/put":
+        case "/v1/inbox/sibling-put": {
+          const source=url.pathname==="/v1/inbox/sibling-put"?await requireSession(request,env,nowSec,true,body):null;
           const fields = decodeCborIntMap(body);
           const destDev = fields.get(1);
+          const capability=fields.get(2);
+          if(!(capability instanceof Uint8Array) || capability.length!==32)
+            throw new ApiError(400,"invalid_capability","Invalid mailbox write capability.");
           if (!(destDev instanceof Uint8Array) || destDev.length !== 16) {
             throw new ApiError(400, "invalid_target", "Missing 16-byte destination_device_id.");
           }
           const destHex = toHex(destDev);
           const devRow = await env.YINWYR_ACCOUNTS.prepare(
-            "SELECT write_cap_hash, is_revoked FROM devices WHERE device_id = ?"
-          ).bind(destHex).first<{ write_cap_hash: string; is_revoked: number }>();
+            "SELECT d.is_revoked,a.is_retired,c.capability_hash FROM devices d JOIN accounts a ON a.account_id=d.account_id LEFT JOIN mailbox_capabilities c ON c.device_id=d.device_id AND c.capability_hash=? AND c.is_active=1 AND ((? IS NULL AND c.source_device_id IS NULL) OR (c.source_device_id=? AND EXISTS(SELECT 1 FROM devices source JOIN sessions s ON s.device_id=source.device_id AND s.account_id=source.account_id WHERE source.device_id=c.source_device_id AND source.account_id=d.account_id AND source.is_revoked=0 AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?))) WHERE d.device_id=?"
+          ).bind(toHex(await sha256(capability)),source?.deviceId??null,source?.deviceId??null,source?.tokenHash??null,nowSec,destHex).first<{ capability_hash: string|null; is_revoked: number; is_retired:number }>();
 
-          if (!devRow || devRow.is_revoked !== 0) {
+          if (!devRow || devRow.is_revoked !== 0 || devRow.is_retired!==0) {
             throw new ApiError(404, "unknown_or_revoked_device", "Destination device unavailable.");
           }
 
+          if(!devRow.capability_hash) throw new ApiError(403,"invalid_capability","Mailbox write capability rejected.");
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(destHex));
           return stub.fetch(
             new Request("https://yinwyr-inbox/put", {
               method: "POST",
               headers: {
                 "Content-Type": "application/cbor",
-                "X-Write-Cap-Hash": devRow.write_cap_hash,
+                "X-Write-Cap-Hash": devRow.capability_hash,
               },
               body,
             })
           );
         }
         case "/v1/inbox/pull": {
-          const session = await requireSession(request, env, nowSec, true);
+          const session = await requireSession(request, env, nowSec, true, body);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body }));
         }
         case "/v1/inbox/ack": {
-          const session = await requireSession(request, env, nowSec, true);
+          const session = await requireSession(request, env, nowSec, true, body);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/ack", { method: "POST", body }));
+        }
+        case "/v1/owner/put": {
+          const session=await requireSession(request,env,nowSec,true,body);
+          const f=decodeCborIntMap(body), target=f.get(1);
+          if(f.size!==5 || !(target instanceof Uint8Array)||target.length!==16||toHex(target)===session.deviceId)
+            throw new ApiError(400,"invalid_owner_target","Invalid owner mailbox target.");
+          const dest=toHex(target);
+          const allowed=await env.YINWYR_ACCOUNTS.prepare(`SELECT 1 AS ok FROM devices d
+            JOIN accounts a ON a.account_id=d.account_id
+            JOIN devices source ON source.account_id=a.account_id
+            JOIN sessions s ON s.device_id=source.device_id AND s.account_id=a.account_id
+            WHERE d.device_id=? AND source.device_id=? AND a.account_id=? AND a.is_retired=0 AND d.is_revoked=0
+              AND source.is_revoked=0 AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?`)
+            .bind(dest,session.deviceId,session.accountId,session.tokenHash??null,nowSec).first();
+          if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
+          const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
+          return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{method:"POST",body}));
+        }
+        case "/v1/owner/pull":
+        case "/v1/owner/ack": {
+          const session=await requireSession(request,env,nowSec,true,body);
+          const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+session.deviceId));
+          return stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body}));
         }
         case "/v1/history/stage":
         case "/v1/history/publish":
         case "/v1/history/read":
         case "/v1/history/head":
         case "/v1/history/retire": {
-          if (env.YINWYR_ENABLE_HISTORY !== "true" && url.pathname !== "/v1/history/retire") {
+          if (env.YINWYR_ENABLE_HISTORY !== "true") {
             throw new ApiError(503, "history_disabled", "Cloud history sync is disabled pending qualification.");
           }
-          const session = await requireSession(request, env, nowSec, true);
-          const fields = decodeCborIntMap(body);
-          const account = fields.get(1);
-          if (!(account instanceof Uint8Array) || toHex(account) !== session.accountId)
-            throw new ApiError(403, "archive_account", "Archive account mismatch.");
-          if (url.pathname === "/v1/history/publish") {
-            const writer = fields.get(2);
-            if (!(writer instanceof Uint8Array) || toHex(writer) !== session.deviceId)
-              throw new ApiError(403, "archive_writer", "Archive writer mismatch.");
-          }
-          const stub = env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(session.accountId));
-          const subPath = url.pathname.replace("/v1/history", "");
-          return stub.fetch(new Request(`https://yinwyr-history${subPath}`, { method: "POST", body }));
+          const session = await requireSession(request, env, nowSec, true, body);
+          return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
         }
         default:
           throw new ApiError(404, "not_found", "Unknown route.");

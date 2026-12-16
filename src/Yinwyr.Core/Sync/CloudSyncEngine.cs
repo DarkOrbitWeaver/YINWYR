@@ -557,7 +557,8 @@ public sealed class CloudSyncEngine
             pending.ExecuteNonQuery();
         });
 
-        vault.AdvanceHighWaterFloors(chain.RecoveryGeneration, chain.Sequence, newFloor, nowUnixSeconds, chain.HeadDigest);
+        // The transaction above preserves the local deletion floor and signed pending intent.
+        // It is not a witnessed directory update; never replace the durable control head here.
         if (!await RetryRetirementAsync(ct).ConfigureAwait(false))
             throw new IOException("Local sync is disabled. Remote archive deletion is unconfirmed.");
         return controlBytes;

@@ -1,0 +1,39 @@
+name = "yinwyr-staging-api"
+main = "src/staging.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["webcrypto_modern_algorithms"]
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+YINWYR_MAX_DAILY_REQUESTS = "1000"
+YINWYR_ENABLE_ENROLLMENT = "false"
+YINWYR_ENABLE_CONTROL = "false"
+YINWYR_ENABLE_LINK = "false"
+YINWYR_ENABLE_RECOVERY = "false"
+YINWYR_ENABLE_GROUP_ORDERING = "false"
+YINWYR_ENABLE_OWNER_RELAY = "false"
+YINWYR_ENABLE_HISTORY = "false"
+YINWYR_RP_ID = "yinwyr.example"
+YINWYR_REQUIRE_PQ_TLS = "false"
+
+[[d1_databases]]
+binding = "YINWYR_ACCOUNTS"
+database_name = "yinwyr-staging-accounts"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "YINWYR_INBOX"
+class_name = "InboxMailbox"
+
+[[durable_objects.bindings]]
+name = "YINWYR_HISTORY"
+class_name = "HistoryArchive"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxMailbox", "HistoryArchive"]

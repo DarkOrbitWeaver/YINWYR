@@ -158,21 +158,17 @@ public sealed class CloudSyncAndPlatformTests(Xunit.Abstractions.ITestOutputHelp
         Assert.False(AccountAvailability.CanInviteContacts);
         Assert.False(AccountAvailability.CanSyncHistory);
 
-        var guard = new WindowsPlatformKeyGuard("YinwyrTestProbeOnly");
-        var report = guard.ProbeQualification();
-        // Verify probe returns a valid structured report without crashing or faking hardware support.
+        var protector = new ExternalSecretVaultKeyProtector(_ => throw new InvalidOperationException());
+        var report = protector.ProbeQualification();
         output.WriteLine(report.DiagnosticSummary);
-        Assert.False(report.CanEnforceUserVerificationForDecrypt);
-        Assert.NotNull(report.DiagnosticSummary);
-        if (OperatingSystem.IsWindows())
-            Assert.ThrowsAny<CryptographicException>(() =>
-                guard.WrapSecretKey(RandomNumberGenerator.GetBytes(32), "test"u8));
-        if (!report.IsHardwareKeyCustodyReady)
-        {
-            Assert.True(report.SecurityLevel is HardwareSecurityLevel.Unsupported or HardwareSecurityLevel.WindowsTpmCngWithDpapi);
-            Assert.False(report.IsHardwareKeyCustodyReady);
-            if (OperatingSystem.IsWindows())
-                Assert.Throws<CryptographicException>(() => guard.UnwrapSecretKey([], "test"u8));
-        }
+        Assert.Equal(KeyProtectionKind.ExternalSecret, report.ProtectionKind);
+        Assert.False(report.IsHardwareKeyCustodyReady);
+        Assert.False(report.CanProtectKeys);
+        Assert.False(new PlatformQualificationReport(KeyProtectionKind.ExternalSecretAndHardware,
+            false, false, "Test", true).CanProtectKeys);
+        Assert.False(new PlatformQualificationReport(KeyProtectionKind.ExternalSecretAndHardware,
+            true, true, "Test").CanProtectKeys);
+        Assert.False(new PlatformQualificationReport(KeyProtectionKind.AndroidStrongBoxKeystore,
+            true, true, "Test").CanProtectKeys);
     }
 }
