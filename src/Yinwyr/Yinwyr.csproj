@@ -8,5 +8,6 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <ProjectReference Include="../Yinwyr.Core/Yinwyr.Core.csproj" />
     <AvaloniaResource Include="Assets/**" />
+    <InternalsVisibleTo Include="Yinwyr.Product.Tests" />
   </ItemGroup>
 </Project>

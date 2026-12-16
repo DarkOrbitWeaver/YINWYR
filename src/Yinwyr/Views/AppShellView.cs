@@ -26,7 +26,7 @@ public sealed class AppShellView : UserControl
     private static readonly IBrush StrongBorderBrush = Brush("#484848");
     private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
     private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#787878");
+    private static readonly IBrush MutedBrush = Brush("#969696");
     private static readonly IBrush WarningText = Brush("#E6CF9E");
 
     private WorkspaceSnapshot snapshot = WorkspaceSnapshot.Empty;
@@ -34,7 +34,8 @@ public sealed class AppShellView : UserControl
     private readonly List<FriendEntry> friends = [];
     private readonly List<FriendRequestEntry> requests = [];
     private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Vector> scrolls = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TextBlock> draftPreviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ChatPane.HistoryPosition> scrolls = new(StringComparer.Ordinal);
 
     private readonly Grid rootOverlayGrid = new();
     private readonly Grid shellGrid = new();
@@ -112,6 +113,9 @@ public sealed class AppShellView : UserControl
     {
         serviceAuthenticated=available && authenticated;
         settingsPane.SetServiceAccess(available, authenticated);
+        inspectorPane.SetServiceAccess(serviceAuthenticated);
+        addFriendButton.IsVisible = route == AppRoute.Friends &&
+            (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
         chatPane.SetMessagingAccess(serviceAuthenticated,workspaceBusy);
     }
 
@@ -131,7 +135,7 @@ public sealed class AppShellView : UserControl
         if(!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
         if(closed || !ReferenceEquals(session,draftSession)) return;
         if(selectedConversationId is not null)
-            scrolls[selectedConversationId]=chatPane.ScrollOffset;
+            scrolls[selectedConversationId]=chatPane.CaptureHistoryPosition();
         var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true);
         if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
         snapshot=next;
@@ -143,7 +147,11 @@ public sealed class AppShellView : UserControl
         if(selectedConversationId is not null)
         {
             var selected=conversations.FirstOrDefault(c=>c.Id==selectedConversationId);
-            if(selected is null) selectedConversationId=null;
+            if (selected is null)
+            {
+                selectedConversationId = null;
+                chatPane.ClearPrivateText();
+            }
             else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
         }
         if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
@@ -180,7 +188,11 @@ public sealed class AppShellView : UserControl
     {
         var (session, state) = DraftSession.Open(vault);
         var shell = new AppShellView(state) { draftSession = session, localVault = vault };
+        shell.chatPane.SetLocalWorkspace();
+        shell.inspectorPane.SetLocalWorkspace();
         shell.chatPane.SetDraftPersistence(true);
+        shell.RefreshList();
+        shell.ProjectLayout();
         return shell;
     }
 
@@ -218,6 +230,7 @@ public sealed class AppShellView : UserControl
     {
         if (closed || drafts.GetValueOrDefault(id, "") == text) return;
         drafts[id] = text;
+        UpdateDraftPreview(id, text);
         var session = draftSession;
         if (session is null) return;
 
@@ -579,7 +592,6 @@ public sealed class AppShellView : UserControl
             if (selectedConversationId is not null)
             {
                 SaveDraft(selectedConversationId, text);
-                RefreshList();
             }
         };
         chatPane.SendRequested += (c, text) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text); };
@@ -661,11 +673,7 @@ public sealed class AppShellView : UserControl
 
     public void Navigate(AppRoute next)
     {
-        if (route == next)
-        {
-            if (Compact && compactDetailOpen) Back();
-            return;
-        }
+        if (route == next) return;
 
         SaveCurrentChatState();
         route = next;
@@ -810,9 +818,11 @@ public sealed class AppShellView : UserControl
 
     public void ShowAddFriendSheet()
     {
-        if(localVault is not null && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        if (localVault is not null)
         {
-            ConnectContactRequested?.Invoke();return;
+            if (serviceAuthenticated && AccountAvailability.CanInviteContacts)
+                ConnectContactRequested?.Invoke();
+            return;
         }
         var info = new StackPanel
         {
@@ -867,7 +877,8 @@ public sealed class AppShellView : UserControl
     private void OpenConversation(string id, bool focusComposer)
     {
         SaveCurrentChatState();
-        var conv = conversations.First(c => c.Id == id);
+        var conv = conversations.FirstOrDefault(c => c.Id == id);
+        if (closed || conv is null) return;
         selectedConversationId = conv.Id;
         compactDetailOpen = true;
         if (route != AppRoute.Messages)
@@ -878,14 +889,14 @@ public sealed class AppShellView : UserControl
         }
 
         int idx = conversations.FindIndex(c => c.Id == conv.Id);
-        if (idx >= 0 && conv.UnreadCount > 0)
+        if (localVault is null && idx >= 0 && conv.UnreadCount > 0)
         {
             conversations[idx] = conv with { UnreadCount = 0 };
             conv = conversations[idx];
         }
 
         string draft = drafts.GetValueOrDefault(conv.Id, "");
-        Vector scroll = scrolls.GetValueOrDefault(conv.Id);
+        var scroll = scrolls.GetValueOrDefault(conv.Id);
         chatPane.LoadConversation(conv, draft, scroll, Compact);
 
         if (inspectorOpen)
@@ -906,7 +917,8 @@ public sealed class AppShellView : UserControl
 
     private void OpenChatForFriend(string friendId, bool focusComposer)
     {
-        var friend = friends.First(f => f.Id == friendId);
+        var friend = friends.FirstOrDefault(f => f.Id == friendId);
+        if (closed || friend is null) return;
         var existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
         if(localVault is null) existing??=conversations.FirstOrDefault(c=>c.ContactId==friend.Id);
         if (existing is null)
@@ -931,13 +943,15 @@ public sealed class AppShellView : UserControl
     {
         if (selectedConversationId is null) return;
         SaveDraft(selectedConversationId, chatPane.CurrentDraft);
-        scrolls[selectedConversationId] = chatPane.ScrollOffset;
+        scrolls[selectedConversationId] = chatPane.CaptureHistoryPosition();
     }
 
     private void RefreshList()
     {
+        foreach (var (_, row) in visibleRowButtons) row.ContextMenu?.Close();
         listRows.Children.Clear();
         visibleRowButtons.Clear();
+        draftPreviews.Clear();
 
         if (route == AppRoute.Settings)
         {
@@ -993,10 +1007,9 @@ public sealed class AppShellView : UserControl
                         c.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                         c.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(c => c.IsPinned)
-            .ThenBy(c => conversations.IndexOf(c))
             .ToList();
 
-        var chatIds = matchedChats.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var chatIds = matchedChats.Select(c => c.ContactId).ToHashSet(StringComparer.Ordinal);
         var matchedFriends = searching
             ? friends
                 .Where(f => !chatIds.Contains(f.Id) &&
@@ -1094,10 +1107,7 @@ public sealed class AppShellView : UserControl
             }
             else
             {
-                var addBtn = new Button { Content = "Add friend", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
-                addBtn.Classes.Add("secondary");
-                addBtn.Click += (_, _) => ShowAddFriendSheet();
-                listRows.Children.Add(ListEmptyMessage("Add someone with an invitation.", "Single-use invitations verify keys before a conversation begins.", addBtn));
+                listRows.Children.Add(ListEmptyMessage("Add someone with an invitation.", null));
             }
             VisibleNames = [];
             return;
@@ -1174,6 +1184,21 @@ public sealed class AppShellView : UserControl
             listRows.Children.Add(btn);
             visibleRowButtons.Add((section.ToString(), btn));
         }
+    }
+
+    private void UpdateDraftPreview(string id, string text)
+    {
+        if (route != AppRoute.Messages || closed) return;
+        var chat = conversations.FirstOrDefault(c => c.Id == id);
+        if (chat is null) return;
+        bool hasDraft = text.Length > 0;
+        if (!draftPreviews.TryGetValue(id, out var preview) || (!hasDraft && chat.Messages.Count == 0))
+        {
+            RefreshList();
+            return;
+        }
+        preview.Text = hasDraft ? $"Draft: {text}" : string.IsNullOrEmpty(chat.LastPreview) ? "No messages yet" : chat.LastPreview;
+        preview.Foreground = hasDraft ? PrimaryBrush : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
     }
 
     private Button CreateChatRow(ConversationEntry c, bool showArchivedTag)
@@ -1267,6 +1292,7 @@ public sealed class AppShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        draftPreviews[c.Id] = previewText;
         var bottomRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.Mute, 13, MutedBrush));
         if (c.UnreadCount > 0)
@@ -1322,8 +1348,11 @@ public sealed class AppShellView : UserControl
         menu.Items.Add(muteItem);
         menu.Items.Add(archiveItem);
         menu.Items.Add(detailsItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(deleteItem);
+        if (localVault is null)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(deleteItem);
+        }
         btn.ContextMenu = menu;
 
         visibleRowButtons.Add((c.Id, btn));
@@ -1618,7 +1647,7 @@ public sealed class AppShellView : UserControl
                     var kept = old.Messages.Where(m => m.Id != msg.Id).ToList();
                     var last = kept.LastOrDefault();
                     conversations[idx] = old with { Messages = kept, LastPreview = last?.Body ?? "", LastTime = last?.Timestamp ?? "" };
-                    chatPane.LoadConversation(conversations[idx], drafts.GetValueOrDefault(old.Id, ""), chatPane.ScrollOffset, Compact);
+                    chatPane.LoadConversation(conversations[idx], drafts.GetValueOrDefault(old.Id, ""), chatPane.CaptureHistoryPosition(), Compact);
                 }
             }
             CloseSheet();
@@ -1643,9 +1672,11 @@ public sealed class AppShellView : UserControl
         copy.Classes.Add("primary");
         copy.Click += async (_, _) =>
         {
+            if (closed || selectedConversationId is null ||
+                !conversations.Any(c => c.Id == selectedConversationId && c.Messages.Contains(msg))) return;
             var top = TopLevel.GetTopLevel(this);
             if (top?.Clipboard is not null) await top.Clipboard.SetTextAsync(msg.Body);
-            CloseSheet();
+            if (!closed) CloseSheet();
         };
         ShowSheet("Copy message?", body, cancel, copy);
     }
@@ -1715,7 +1746,7 @@ public sealed class AppShellView : UserControl
 
     private void ConfirmBlockContact(string friendId)
     {
-        if(localVault is not null && AccountAvailability.CanInviteContacts)
+        if(localVault is not null && serviceAuthenticated && AccountAvailability.CanInviteContacts)
         {
             BlockContactRequested?.Invoke(friendId);return;
         }
@@ -1747,7 +1778,7 @@ public sealed class AppShellView : UserControl
             RefreshList();
             if (ci >= 0 && selectedConversationId == conversations[ci].Id)
             {
-                chatPane.LoadConversation(conversations[ci], drafts.GetValueOrDefault(conversations[ci].Id, ""), chatPane.ScrollOffset, Compact);
+                chatPane.LoadConversation(conversations[ci], drafts.GetValueOrDefault(conversations[ci].Id, ""), chatPane.CaptureHistoryPosition(), Compact);
             }
             if (ci >= 0) RefreshInspectorIfOpen(conversations[ci].Id);
         };
@@ -1791,6 +1822,7 @@ public sealed class AppShellView : UserControl
         var btn = new Button
         {
             Content = stack,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Width = vertical ? 58 : double.NaN,
             Height = vertical ? 54 : 48,
             Margin = vertical ? new Thickness(0) : new Thickness(8, 4),
@@ -1837,6 +1869,7 @@ public sealed class AppShellView : UserControl
 
     private void OnShellKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Handled) return;
         if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
@@ -1884,7 +1917,8 @@ public sealed class AppShellView : UserControl
         detailContainer.IsVisible = !Compact || showDetailPane;
         inspectorContainer.IsVisible = showDockedInspector;
 
-        addFriendButton.IsVisible = route == AppRoute.Friends;
+        addFriendButton.IsVisible = route == AppRoute.Friends &&
+            (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
         lockNowTopButton.IsVisible = route == AppRoute.Settings;
         searchFrame.IsVisible = route != AppRoute.Settings;
 

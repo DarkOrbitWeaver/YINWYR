@@ -26,6 +26,11 @@ internal sealed class ContactInspectorView : UserControl
     private readonly StackPanel body;
     private readonly Button backButton;
     private readonly TextBlock headerTitle;
+    private bool localWorkspace;
+    private bool serviceAuthenticated;
+    private FriendEntry? currentFriend;
+    private ConversationEntry? currentChat;
+    private bool dockedView;
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
@@ -96,10 +101,27 @@ internal sealed class ContactInspectorView : UserControl
         Content = root;
     }
 
-    internal void ClearPrivateText() => body.Children.Clear();
+    internal void SetLocalWorkspace() => localWorkspace = true;
+
+    internal void SetServiceAccess(bool authenticated)
+    {
+        if (serviceAuthenticated == authenticated) return;
+        serviceAuthenticated = authenticated;
+        if (currentFriend is { } friend) ShowContact(friend, currentChat, dockedView);
+    }
+
+    internal void ClearPrivateText()
+    {
+        currentFriend = null;
+        currentChat = null;
+        body.Children.Clear();
+    }
 
     public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool docked)
     {
+        currentFriend = friend;
+        currentChat = chat;
+        dockedView = docked;
         headerTitle.Text = "Contact details";
         backButton.Content = Icons.Stroke(docked ? Icons.Close : Icons.ChevronLeft, 16, SecondaryBrush);
         AutomationProperties.SetName(backButton, docked ? "Close contact details" : "Back");
@@ -160,7 +182,9 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children = { avatar, nameText, handleText }
         });
-        if (!docked) body.Children.Add(messageBtn);
+        if (!docked && (!localWorkspace || chat is not null ||
+            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
+            body.Children.Add(messageBtn);
 
         body.Children.Add(BuildTrustCard(friend));
 
@@ -174,15 +198,18 @@ internal sealed class ContactInspectorView : UserControl
             body.Children.Add(chatControls);
         }
 
-        var safetyActions = new StackPanel { Spacing = 8 };
-        safetyActions.Children.Add(SectionLabel("MANAGE CONTACT"));
-        safetyActions.Children.Add(ActionRow("Remove friend", Icons.User, () => RemoveFriendRequested?.Invoke(friend.Id)));
-        safetyActions.Children.Add(ActionRow(
-            friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
-            Icons.ShieldAlert,
-            () => BlockRequested?.Invoke(friend.Id),
-            enabled: friend.Trust != FriendTrustState.Blocked));
-        body.Children.Add(safetyActions);
+        if (!localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust != FriendTrustState.Blocked)
+        {
+            var safetyActions = new StackPanel { Spacing = 8 };
+            safetyActions.Children.Add(SectionLabel("MANAGE CONTACT"));
+            if (!localWorkspace) safetyActions.Children.Add(ActionRow("Remove friend", Icons.User, () => RemoveFriendRequested?.Invoke(friend.Id)));
+            safetyActions.Children.Add(ActionRow(
+                friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
+                Icons.ShieldAlert,
+                () => BlockRequested?.Invoke(friend.Id),
+                enabled: friend.Trust != FriendTrustState.Blocked));
+            body.Children.Add(safetyActions);
+        }
     }
 
     private static Border BuildTrustCard(FriendEntry friend)

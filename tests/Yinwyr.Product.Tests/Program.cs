@@ -1,0 +1,159 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media.Imaging;
+using Avalonia.VisualTree;
+using Yinwyr.Core;
+using Yinwyr.Views;
+
+namespace Yinwyr.Product.Tests;
+
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        string? captureDirectory = args.Length == 1 ? Path.GetFullPath(args[0]) : null;
+        App.ConfigureDesktop = (window, _) => window.Opened += async (_, _) =>
+        {
+            int exitCode = 0;
+            try
+            {
+                await ExerciseAsync(window, captureDirectory);
+                Console.WriteLine("Product interaction checks passed.");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                exitCode = 1;
+            }
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
+                lifetime.Shutdown(exitCode);
+        };
+        return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+    }
+
+    private static async Task ExerciseAsync(MainWindow window, string? captures)
+    {
+        var messages = Enumerable.Range(0, 100_000).Select(i => new MessageEntry(
+            $"message-{i}", i % 2 == 0 ? "Mira" : "You",
+            i == 42 ? "A unique local search result" : $"Message {i}: " + new string('x', i % 150),
+            "12:30", i % 2 != 0, false, MessageDeliveryState.Delivered, "16 December")).ToArray();
+        var chat = MakeChat("mira", "Mira", messages);
+        var other = MakeChat("ren", "Ren", []);
+        var pane = new ChatPane();
+        pane.SetLocalWorkspace();
+        window.SetView(pane);
+        await SettleAsync(window);
+
+        var timer = Stopwatch.StartNew();
+        pane.LoadConversation(chat, "First draft", null, false);
+        await SettleAsync(window);
+        timer.Stop();
+        var list = pane.GetVisualDescendants().OfType<ItemsControl>()
+            .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
+        Require(list.ItemCount == messages.Length, "Every message remains addressable.");
+        Require(pane.CaptureHistoryPosition().FollowLatest && list.ContainerFromIndex(messages.Length - 1) is not null,
+            "Opening a conversation follows its latest message.");
+        int realized = list.GetRealizedContainers().Count();
+        Require(realized > 0 && realized < 200, $"Virtualization realized {realized} controls.");
+        Console.WriteLine($"100,000 messages: {realized} realized controls; fixture settle {timer.ElapsedMilliseconds} ms (includes 100 ms delay).");
+
+        var composer = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Message");
+        composer.SelectionStart = 0;
+        composer.SelectionEnd = 5;
+        pane.LoadConversation(chat with { StatusNote = "Checking connection" }, "First draft", pane.CaptureHistoryPosition(), false);
+        Require(composer.SelectionStart == 0 && composer.SelectionEnd == 5, "Refresh must retain editor selection.");
+
+        pane.ToggleSearch();
+        var search = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Search in conversation");
+        search.Text = "unique local search result";
+        await SettleAsync(window);
+        Require(list.ContainerFromIndex(42) is not null, "Search must realize an off-screen result.");
+        var anchor = pane.CaptureHistoryPosition();
+        var appended = chat with { Messages = [.. messages, new MessageEntry("new", "Mira", "New arrival", "12:31", false, false, MessageDeliveryState.Delivered, "16 December")] };
+        pane.LoadConversation(appended, "First draft", anchor, false);
+        await SettleAsync(window);
+        Require(search.Text == "unique local search result", "Incoming message must not reset search.");
+        Require(list.ContainerFromIndex(42) is not null, "Incoming message must not move away from the search result.");
+        var restored = pane.CaptureHistoryPosition();
+        Require(anchor.MessageId == restored.MessageId && Math.Abs(anchor.Top - restored.Top) <= 2,
+            $"History anchor changed: {anchor} -> {restored}.");
+        Console.WriteLine($"Append anchor: {anchor.MessageId}, residual {Math.Abs(anchor.Top - restored.Top):F2} units.");
+
+        pane.LoadConversation(other, "Second draft", null, false);
+        await SettleAsync(window);
+        Require(composer.Text == "Second draft" && search.Text == "", "Switching chats must isolate text and search.");
+        Require(!composer.CanUndo, "Undo must not expose another conversation's draft.");
+        pane.ClearPrivateText();
+        await SettleAsync(window);
+        Require(string.IsNullOrEmpty(composer.Text) && list.ItemCount == 0, "Lock must clear timeline and editor.");
+
+        var sample = chat with { Messages = messages.Take(16).Select((m, i) => m with
+        {
+            Body = i % 3 == 0 ? "The notes are ready. I’ll send the rest tomorrow." : "That works for me.",
+            Timestamp = $"12:{30 + i:D2}"
+        }).ToArray(), LastPreview = "That works for me.", LastTime = "12:45" };
+        var snapshot = WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "fixture",
+            Conversations = [sample, other],
+            Friends = [new FriendEntry("mira", "Mira", "mira", "M", FriendTrustState.Verified, "fixture", null, true)]
+        };
+        var shell = new AppShellView(snapshot);
+        window.SetView(shell);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        shell.WriteDraft("A draft that stays with this chat.");
+        await SettleAsync(window);
+        Require(shell.ChatVisible && shell.ListVisible, "Desktop split view.");
+        Capture(window, captures, "desktop-chat.png");
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        Require(shell.Compact && shell.ChatVisible && !shell.ListVisible, "Compact chat projection.");
+        Require(shell.Draft == "A draft that stays with this chat.", "Resize must preserve draft.");
+        var compactPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+        Require(compactPane.CaptureHistoryPosition().FollowLatest, "Resize retains latest-message follow mode.");
+        Capture(window, captures, "compact-chat.png");
+        shell.Back();
+        await SettleAsync(window);
+        Require(shell.ListVisible && !shell.ChatVisible, "Back returns to the list.");
+        Capture(window, captures, "compact-list.png");
+        shell.SelectConversation("mira");
+        Require(shell.Draft == "A draft that stays with this chat.", "Return retains draft.");
+        shell.SelectConversation("ren");
+        Require(shell.Draft == "", "Drafts are conversation scoped.");
+        shell.SelectConversation("mira");
+        Require(shell.Draft == "A draft that stays with this chat.", "Switching back restores draft.");
+    }
+
+    private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
+        new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
+            false, false, false, FriendTrustState.Verified, null, messages);
+
+    private static async Task SettleAsync(Window window)
+    {
+        window.UpdateLayout();
+        await Task.Delay(100);
+        window.UpdateLayout();
+    }
+
+    private static void Capture(MainWindow window, string? directory, string file)
+    {
+        if (directory is null || window.Content is not Control root) return;
+        Directory.CreateDirectory(directory);
+        using var bitmap = new RenderTargetBitmap(new PixelSize((int)root.Bounds.Width, (int)root.Bounds.Height));
+        bitmap.Render(root);
+        bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
