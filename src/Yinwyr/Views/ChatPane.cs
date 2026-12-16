@@ -1538,9 +1538,9 @@ internal sealed class ChatPane : UserControl
         flyout.Items.Add(details);
         if (callPreviewEnabled && !localWorkspace)
         {
-            var room = new MenuItem { Header = "Voice room preview" };
-            room.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
-            flyout.Items.Add(room);
+            var groupCall = new MenuItem { Header = "Group call preview" };
+            groupCall.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
+            flyout.Items.Add(groupCall);
         }
         if (IsMessagingEnabled()) flyout.Items.Add(refresh);
         if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)

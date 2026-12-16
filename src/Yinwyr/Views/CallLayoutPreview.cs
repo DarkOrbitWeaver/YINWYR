@@ -16,7 +16,7 @@ internal sealed class CallLayoutPreview : UserControl
     private static readonly IBrush Muted = Brush("#AAAAAA");
     private static readonly IBrush PanelBrush = Brush("#191919");
     private readonly string name;
-    private readonly bool room;
+    private readonly bool group;
     private readonly StackPanel stage = new() { Spacing = 16, Margin = new Thickness(20, 16) };
     private readonly TextBlock status = new() { Foreground = Muted, FontSize = 13, TextAlignment = TextAlignment.Center };
     private readonly Button microphone;
@@ -34,7 +34,8 @@ internal sealed class CallLayoutPreview : UserControl
 
     internal event Action? CloseRequested;
     internal event Action? MinimizeRequested;
-    internal string Title => room ? "Voice room" : name;
+    internal string LeaveLabel => group ? "Leave" : "End";
+    internal string Title => group ? $"{name} · Group call" : name;
     internal bool TryBack()
     {
         if (!choosingAudio && !choosingSource) return false;
@@ -43,10 +44,10 @@ internal sealed class CallLayoutPreview : UserControl
         return true;
     }
 
-    internal CallLayoutPreview(string name, bool room)
+    internal CallLayoutPreview(string name, bool group)
     {
         this.name = name;
-        this.room = room;
+        this.group = group;
         Background = Brush("#101010");
 
         var back = ActionButton(Icons.ChevronLeft, "Return to chat", () => { if (!TryBack()) MinimizeRequested?.Invoke(); });
@@ -82,7 +83,7 @@ internal sealed class CallLayoutPreview : UserControl
             choosingAudio = false;
             Render();
         });
-        var leave = new Button { Content = room ? "Leave" : "End", MinHeight = 48, MinWidth = 76 };
+        var leave = new Button { Content = LeaveLabel, MinHeight = 48, MinWidth = 76 };
         leave.Classes.Add("call-end");
         leave.Click += (_, _) => CloseRequested?.Invoke();
 
@@ -169,8 +170,8 @@ internal sealed class CallLayoutPreview : UserControl
                         } }
                 });
             }
-            var people = new UniformGrid { Columns = room ? (sharePreview && lastWidth >= 640 ? 4 : 2) : 1, MaxWidth = sharePreview ? 850 : room ? 780 : 440 };
-            if (room)
+            var people = new UniformGrid { Columns = group ? (sharePreview && lastWidth >= 640 ? 4 : 2) : 1, MaxWidth = sharePreview ? 850 : group ? 780 : 440 };
+            if (group)
             {
                 foreach (string person in new[] { "You", "Mira", "Ren", "Aya" }) people.Children.Add(Person(person, true, sharePreview));
             }

@@ -596,7 +596,7 @@ public sealed class AppShellView : UserControl
         KeyDown += OnShellKeyDown;
 
         chatPane.BackRequested += () => Back();
-        chatPane.CallPreviewRequested += (chat, room) => OpenCallPreview(chat.DisplayName, room);
+        chatPane.CallPreviewRequested += (chat, group) => OpenCallPreview(chat.DisplayName, group);
         chatPane.DetailsRequested += () => OpenContactDetails();
         chatPane.DraftChanged += text =>
         {
@@ -736,13 +736,13 @@ public sealed class AppShellView : UserControl
         chatPane.EnableCallPreview();
     }
 
-    internal void OpenCallPreview(string name, bool room)
+    internal void OpenCallPreview(string name, bool group)
     {
         if (!callPreviewEnabled || localVault is not null || closed || sheetScrim.IsVisible) return;
         if (callPreview is not null) { RestoreCallPreview(); return; }
         chatPane.CloseTransientSearch();
         chatPane.SetCallPreviewActive(true);
-        callPreview = new CallLayoutPreview(name, room);
+        callPreview = new CallLayoutPreview(name, group);
         callPreview.CloseRequested += CloseCallPreview;
         callPreview.MinimizeRequested += MinimizeCallPreview;
         shellGrid.IsEnabled = false;
@@ -760,7 +760,7 @@ public sealed class AppShellView : UserControl
         open.Classes.Add("list-row");
         AutomationProperties.SetName(open, "Return to call preview");
         open.Click += (_, _) => RestoreCallPreview();
-        var end = new Button { Content = "End", MinHeight = 44 };
+        var end = new Button { Content = callPreview.LeaveLabel, MinHeight = 44 };
         end.Classes.Add("call-end");
         end.Click += (_, _) => CloseCallPreview();
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };

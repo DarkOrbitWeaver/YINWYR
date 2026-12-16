@@ -115,6 +115,7 @@ internal static class Program
         voiceShell.OpenCallPreview("Studio", true);
         await SettleAsync(window);
         call = voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Single();
+        Require(call.Title == "Studio · Group call", "Group call belongs to its conversation.");
         Capture(window, captures, "desktop-room-preview.png");
         call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Share screen")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -136,10 +137,10 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         Capture(window, captures, "compact-audio-preview.png");
-        Require(voiceShell.TryBack() && call.IsVisible, "Back closes audio settings before leaving room.");
+        Require(voiceShell.TryBack() && call.IsVisible, "Back closes audio settings before leaving the group call.");
         call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Leave"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "Leave removes room preview.");
+        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "Leave removes group call preview.");
         window.Width = 1120;
         window.Height = 740;
         await SettleAsync(window);
