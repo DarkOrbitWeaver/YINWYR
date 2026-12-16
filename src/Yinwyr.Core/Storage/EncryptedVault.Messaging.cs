@@ -564,7 +564,8 @@ public sealed partial class EncryptedVault
         byte[] authorAccountId,
         string targetEventId,
         string reactionText,
-        long reactedAtUnixSeconds,
+        long order,
+        string mutationId,
         MlsGroupSession updatedSession,
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
@@ -583,48 +584,13 @@ public sealed partial class EncryptedVault
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
-                using var targetCheck = conn.CreateCommand();
-                targetCheck.Transaction = tx;
-                targetCheck.CommandText = """
-                    SELECT COUNT(*) FROM events
-                    WHERE event_id = $target AND chat_id = $cid AND event_type = 'text' AND is_withdrawn = 0 AND is_deleted_local = 0;
-                    """;
-                targetCheck.Parameters.AddWithValue("$target", targetEventId);
-                targetCheck.Parameters.AddWithValue("$cid", chatId);
-                bool targetExists = Convert.ToInt64(targetCheck.ExecuteScalar()) == 1;
-
-                if (targetExists)
-                {
-                    using var cmd = conn.CreateCommand();
-                    cmd.Transaction = tx;
-                    if (string.IsNullOrEmpty(reactionText))
-                    {
-                        cmd.CommandText = "DELETE FROM event_reactions WHERE event_id = $target AND author_account_id = $author AND updated_at <= $ts;";
-                    }
-                    else
-                    {
-                        cmd.CommandText = """
-                            INSERT INTO event_reactions(event_id, author_account_id, reaction_text, updated_at)
-                            VALUES($target, $author, $react, $ts)
-                            ON CONFLICT(event_id, author_account_id) DO UPDATE SET
-                                reaction_text = excluded.reaction_text,
-                                updated_at = excluded.updated_at
-                            WHERE excluded.updated_at >= event_reactions.updated_at;
-                            """;
-                        cmd.Parameters.AddWithValue("$react", reactionText);
-                    }
-                    cmd.Parameters.AddWithValue("$target", targetEventId);
-                    cmd.Parameters.AddWithValue("$author", authorAccountId);
-                    cmd.Parameters.AddWithValue("$ts", reactedAtUnixSeconds);
-                    cmd.ExecuteNonQuery();
-                }
-
-                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, targetExists ? "reaction" : "ignored_reaction", nowUnixSeconds);
+                bool applied = ApplyReactionInTx(conn, tx, chatId, targetEventId, authorAccountId, reactionText, order, mutationId);
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "reaction" : "ignored_reaction", nowUnixSeconds);
                 PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
                     nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
                     token, requireNoPendingAdvance: true);
                 ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
-                return targetExists;
+                return applied;
             });
         }
         finally
@@ -632,6 +598,49 @@ public sealed partial class EncryptedVault
             if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
             if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
         }
+    }
+
+    internal long? ReadReactionOrder(string chatId, string targetEventId, byte[] authorAccountId) =>
+        RunRead<long?>(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT COALESCE(er.updated_at, -1) FROM events e
+                LEFT JOIN event_reactions er ON er.event_id = e.event_id AND er.author_account_id = $author
+                WHERE e.event_id = $target AND e.chat_id = $chat AND e.event_type = 'text'
+                    AND e.is_withdrawn = 0 AND e.is_deleted_local = 0;
+                """;
+            cmd.Parameters.AddWithValue("$target", targetEventId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$author", authorAccountId);
+            return cmd.ExecuteScalar() is long order ? order : null;
+        });
+
+    // Keep removals as empty reactions so delayed adds cannot make them visible again.
+    internal static bool ApplyReactionInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
+        string targetEventId, byte[] authorAccountId, string reactionText, long order, string mutationId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO event_reactions(event_id, author_account_id, reaction_text, updated_at, mutation_id)
+            SELECT event_id, $author, $reaction, $order, $mutation FROM events
+            WHERE event_id = $target AND chat_id = $chat AND event_type = 'text'
+                AND is_withdrawn = 0 AND is_deleted_local = 0
+            ON CONFLICT(event_id, author_account_id) DO UPDATE SET
+                reaction_text = excluded.reaction_text,
+                updated_at = excluded.updated_at,
+                mutation_id = excluded.mutation_id
+            WHERE excluded.updated_at > event_reactions.updated_at OR
+                (excluded.updated_at = event_reactions.updated_at AND excluded.mutation_id > event_reactions.mutation_id);
+            """;
+        cmd.Parameters.AddWithValue("$target", targetEventId);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$author", authorAccountId);
+        cmd.Parameters.AddWithValue("$reaction", reactionText);
+        cmd.Parameters.AddWithValue("$order", order);
+        cmd.Parameters.AddWithValue("$mutation", mutationId);
+        return cmd.ExecuteNonQuery() == 1;
     }
 
     internal bool CommitReceipt(
@@ -1102,13 +1111,14 @@ public sealed partial class EncryptedVault
         byte[]? ownAccountId)
     {
         var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var ownReactions = new Dictionary<string, string>(StringComparer.Ordinal);
         using (var reactCmd = conn.CreateCommand())
         {
             reactCmd.CommandText = """
-                SELECT er.event_id, er.reaction_text
+                SELECT er.event_id, er.reaction_text, er.author_account_id
                 FROM event_reactions er
                 JOIN events e ON e.event_id = er.event_id
-                WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.is_withdrawn = 0
+                WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.is_withdrawn = 0 AND er.reaction_text <> ''
                 ORDER BY er.updated_at ASC;
                 """;
             reactCmd.Parameters.AddWithValue("$cid", chatId);
@@ -1121,7 +1131,10 @@ public sealed partial class EncryptedVault
                     list = [];
                     reactionsByEvent[eid] = list;
                 }
-                list.Add((string)rr["reaction_text"]);
+                string glyph = rr.GetString(1);
+                list.Add(glyph);
+                if (ownAccountId is not null && ((byte[])rr[2]).AsSpan().SequenceEqual(ownAccountId))
+                    ownReactions[eid] = glyph;
             }
         }
 
@@ -1178,7 +1191,8 @@ public sealed partial class EncryptedVault
                 replyPreview,
                 isEdited,
                 isWithdrawn,
-                reactList));
+                reactList,
+                ownReactions.GetValueOrDefault(eventId)));
         }
         return listOut;
     }

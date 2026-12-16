@@ -595,6 +595,7 @@ public sealed partial class EncryptedVault : IDisposable
                 author_account_id BLOB NOT NULL,
                 reaction_text TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
+                mutation_id TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (event_id, author_account_id)
             );
 
@@ -612,6 +613,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
             EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
+            EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             if (EnsureColumn(conn, tx, "mls_groups", "saved_key_count",
                     "INTEGER NOT NULL DEFAULT 0 CHECK (saved_key_count >= 0 AND saved_key_count <= 512)"))

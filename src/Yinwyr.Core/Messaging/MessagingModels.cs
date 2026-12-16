@@ -48,7 +48,8 @@ public sealed record AuthenticatedAppEvent(
             (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid message withdrawal.");
         if (Kind == ApplicationEventKind.Reaction &&
-            (string.IsNullOrWhiteSpace(TargetEventId) || System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
+            (string.IsNullOrWhiteSpace(TargetEventId) || LogicalSequence > 253402300799 ||
+             System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid reaction.");
     }
 

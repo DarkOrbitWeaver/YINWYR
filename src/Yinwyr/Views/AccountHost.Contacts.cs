@@ -297,6 +297,19 @@ public sealed partial class AccountHost
         });
     }
 
+    private void RequestSendReaction(string peerId,string chatId,string messageId,string glyph)
+    {
+        if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
+        BeginWorkspace(async ct=>
+        {
+            var result=await lifecycle!.SendDirectReactionAsync(id,chatId,messageId,glyph,ct);
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+            if(result.EventId.Length==0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                shell.ShowOperationError(result.ErrorMessage??"Couldn’t confirm the reaction.");
+        });
+    }
+
     private void RequestRefreshMessages()
     {
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages)return;

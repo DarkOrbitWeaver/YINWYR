@@ -91,6 +91,7 @@ internal sealed class ChatPane : UserControl
     private bool messagingAccess;
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
+    private Flyout? reactionPicker;
     private readonly Button callPreviewButton;
     private bool callPreviewEnabled;
     private bool callPreviewActive;
@@ -111,6 +112,7 @@ internal sealed class ChatPane : UserControl
     public event Action<MessageEntry>? CopyMessageRequested;
     public event Action<MessageEntry>? MessageDetailsRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
+    public event Action<ConversationEntry, string, string>? ReactionRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
     internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);
@@ -711,6 +713,11 @@ internal sealed class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (reactionPicker is { IsOpen: true } reactions)
+        {
+            reactions.Hide();
+            return true;
+        }
         if (voicePreview.State != VoiceGestureState.Idle) { voicePreview.Cancel(); return true; }
         if (emojiTarget is not null)
         {
@@ -885,8 +892,13 @@ internal sealed class ChatPane : UserControl
             maxBubbleWidth, IsMatch(msg));
         bubble.Tag = msg;
         ApplyMatch(bubble, msg);
-        bubble.DetachedFromVisualTree += (_, _) => bubble.ContextMenu?.Close();
-        var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { bubble } };
+        bubble.DetachedFromVisualTree += (_, _) =>
+        {
+            bubble.ContextMenu?.Close();
+            if (reactionPicker is { } picker && ReferenceEquals(picker.Target, bubble)) picker.Hide();
+        };
+        Control message = !OperatingSystem.IsAndroid() && !msg.IsWithdrawn ? WithReactionButton(bubble, msg) : bubble;
+        var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { message } };
         if (!msg.IsWithdrawn) AttachReplySwipe(messageRow, bubble, msg);
         panel.Children.Add(messageRow);
         return panel;
@@ -1081,6 +1093,21 @@ internal sealed class ChatPane : UserControl
             reply.Click += (_, _) => SelectReply(msg);
             menu.Items.Add(reply);
             menu.Items.Add(copyItem);
+            var react = new MenuItem { Header = "React", Icon = Icons.Stroke(Icons.Smile, 17, SecondaryBrush) };
+            react.Click += (_, _) => OpenReactionPicker(bubble, msg);
+            menu.Opening += (_, _) => react.IsVisible = CanReact(msg);
+            menu.Items.Add(react);
+            bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
+            bubble.Holding += (_, e) =>
+            {
+                if (e.PointerType != PointerType.Touch) return;
+                if (e.HoldingState == HoldingState.Canceled &&
+                    reactionPicker is { } picker && ReferenceEquals(picker.Target, bubble))
+                    picker.Hide();
+                if (e.HoldingState != HoldingState.Started || !CanReact(msg)) return;
+                e.Handled = true;
+                OpenReactionPicker(bubble, msg);
+            };
         }
         menu.Items.Add(detailsItem);
         if (!localWorkspace)
@@ -1091,6 +1118,98 @@ internal sealed class ChatPane : UserControl
         bubble.ContextMenu = menu;
 
         return bubble;
+    }
+
+    private Control WithReactionButton(Border bubble, MessageEntry message)
+    {
+        var react = IconActionButton(Icons.Smile, "React to message", 16);
+        react.MinWidth = react.Width = 28;
+        react.Opacity = 0;
+        react.IsHitTestVisible = false;
+        react.Focusable = CanReact(message);
+        react.Click += (_, _) => OpenReactionPicker(bubble, message);
+        react.GotFocus += (_, _) => react.Opacity = 1;
+        react.LostFocus += (_, _) => react.Opacity = react.IsPointerOver ? 1 : 0;
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = bubble.HorizontalAlignment
+        };
+        if (message.IsOwn) panel.Children.Add(react);
+        panel.Children.Add(bubble);
+        if (!message.IsOwn) panel.Children.Add(react);
+        panel.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.Type != PointerType.Mouse || !CanReact(message)) return;
+            react.Opacity = 1;
+            react.IsHitTestVisible = true;
+            react.Focusable = true;
+        };
+        panel.PointerExited += (_, _) =>
+        {
+            if (!react.IsFocused) react.Opacity = 0;
+            react.IsHitTestVisible = false;
+        };
+        return panel;
+    }
+
+    private bool CanReact(MessageEntry message) =>
+        !workspaceBusy && IsMessagingEnabled() && !message.IsWithdrawn &&
+        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+
+    private void OpenReactionPicker(Control anchor, MessageEntry message)
+    {
+        if (!CanReact(message)) return;
+        reactionPicker?.Hide();
+        var picker = new Flyout { Placement = PlacementMode.Top };
+        reactionPicker = picker;
+        void Choose(string glyph)
+        {
+            picker.Hide();
+            if (CanReact(message) && current is { } chat)
+                ReactionRequested?.Invoke(chat, message.Id, glyph == message.OwnReaction ? "" : glyph);
+        }
+
+        var choices = new WrapPanel { MaxWidth = 324 };
+        (string Glyph, string Name)[] reactions =
+            [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
+        foreach (var (glyph, name) in reactions)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 24 },
+                MinWidth = 44, MinHeight = 44,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            button.Classes.Add("picker-category");
+            if (glyph == message.OwnReaction) button.Classes.Add("active");
+            AutomationProperties.SetName(button, glyph == message.OwnReaction ? $"Remove {name} reaction" : name);
+            button.Click += (_, _) => Choose(glyph);
+            choices.Children.Add(button);
+        }
+        var more = new Button { Content = "More", MinHeight = 44 };
+        more.Click += (_, _) => picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 324));
+        choices.Children.Add(more);
+        var content = new StackPanel { Children = { choices } };
+        if (message.OwnReaction is not null)
+        {
+            var remove = new Button { Content = "Remove reaction", MinHeight = 44 };
+            remove.Click += (_, _) => Choose(message.OwnReaction);
+            content.Children.Add(remove);
+        }
+        if (OperatingSystem.IsAndroid() && anchor.ContextMenu is { } menu)
+        {
+            var actions = new Button { Content = "Message actions", MinHeight = 44 };
+            actions.Click += (_, _) =>
+            {
+                picker.Hide();
+                if (IsCurrentMessage(message)) menu.Open(anchor);
+            };
+            content.Children.Add(actions);
+        }
+        picker.Content = content;
+        picker.Closed += (_, _) => { if (ReferenceEquals(reactionPicker, picker)) reactionPicker = null; };
+        picker.ShowAt(anchor);
     }
 
     private SelectableTextBlock CreateMessageText(string text)
@@ -1289,6 +1408,7 @@ internal sealed class ChatPane : UserControl
         }
         headerMenu?.Hide();
         headerMenu = null;
+        reactionPicker?.Hide();
         foreach (var bubble in RealizedBubbles()) bubble.ContextMenu?.Close();
     }
 
@@ -1395,7 +1515,7 @@ internal sealed class ChatPane : UserControl
         workspaceBusy = busy;
         composerBox.IsReadOnly = busy;
         emojiButton.IsEnabled = !busy && current is not null;
-        if (busy) { voicePreview.Cancel(); ClosePicker(); }
+        if (busy) { voicePreview.Cancel(); ClosePicker(); reactionPicker?.Hide(); }
         if (current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
         UpdateSendButtonState();

@@ -286,6 +286,7 @@ public sealed partial class AccountHost : UserControl
         shell.ConnectContactRequested += ShowConnectContact;
         shell.SetupContactRequested += ShowContactSetup;
         shell.SendTextRequested += RequestSendText;
+        shell.SendReactionRequested += RequestSendReaction;
         shell.RefreshMessagesRequested += RequestRefreshMessages;
         shell.BlockContactRequested += ShowBlockContact;
         UpdateServiceAccess();
@@ -426,6 +427,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ConnectContactRequested -= ShowConnectContact;
                 closingShell.SetupContactRequested -= ShowContactSetup;
                 closingShell.SendTextRequested -= RequestSendText;
+                closingShell.SendReactionRequested -= RequestSendReaction;
                 closingShell.RefreshMessagesRequested -= RequestRefreshMessages;
                 closingShell.BlockContactRequested -= ShowBlockContact;
                 saved = await closingShell.CloseLocalWorkspaceAsync();

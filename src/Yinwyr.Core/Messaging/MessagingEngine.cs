@@ -202,6 +202,13 @@ public sealed class MessagingEngine
 
             eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             long logicalSeq = nowUnixSeconds;
+            if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
+            {
+                long? priorOrder = vault.ReadReactionOrder(chatId, targetEventId, account.AccountId);
+                if (!priorOrder.HasValue)
+                    return new SendOutcome("", MessageDeliveryState.Failed, "This message is no longer available.");
+                logicalSeq = Math.Max(nowUnixSeconds, checked(priorOrder.Value + 1));
+            }
 
             var appEvent = new AuthenticatedAppEvent(
                 eventId,
@@ -302,25 +309,8 @@ public sealed class MessagingEngine
                     }
                     else if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
                     {
-                        using var cmd = conn.CreateCommand();
-                        cmd.Transaction = tx;
-                        if (string.IsNullOrEmpty(bodyText))
-                        {
-                            cmd.CommandText = "DELETE FROM event_reactions WHERE event_id = $tid AND author_account_id = $aid;";
-                        }
-                        else
-                        {
-                            cmd.CommandText = """
-                                INSERT INTO event_reactions(event_id, author_account_id, reaction_text, updated_at)
-                                VALUES($tid, $aid, $react, $ts)
-                                ON CONFLICT(event_id, author_account_id) DO UPDATE SET reaction_text = excluded.reaction_text, updated_at = excluded.updated_at;
-                                """;
-                            cmd.Parameters.AddWithValue("$react", bodyText);
-                            cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
-                        }
-                        cmd.Parameters.AddWithValue("$tid", targetEventId);
-                        cmd.Parameters.AddWithValue("$aid", account.AccountId);
-                        cmd.ExecuteNonQuery();
+                        if (!EncryptedVault.ApplyReactionInTx(conn, tx, chatId, targetEventId, account.AccountId, bodyText, logicalSeq, eventId))
+                            throw new InvalidOperationException("This message or reaction changed. Try again.");
                     }
                 });
             }
@@ -954,7 +944,8 @@ public sealed class MessagingEngine
                         {
                             if (vault.CommitReaction(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
                                     appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                    Math.Max(appEvent.CreatedAtUnixSeconds, appEvent.LogicalSequence), appEvent.EventId,
+                                    session, meta, nowUnixSeconds, authority, token))
                                 processed++;
                             if (meta.SkippedCount > 0) gaps++;
                             AddAckIfMissing(ackIds, env.DeliveryId);

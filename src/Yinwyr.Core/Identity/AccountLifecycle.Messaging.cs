@@ -10,18 +10,38 @@ public sealed partial class AccountLifecycle
         byte[] peerId=peerAccountId.ToArray();
         return RunAsync(async token=>
         {
-            RequireServiceSession();
-            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
-            EnsureContactProofs(own,peer);
-            byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
-            if(expectedChatId is not null && !string.Equals(expectedChatId,Convert.ToHexString(gid),StringComparison.Ordinal))
-                throw new CryptographicException("This conversation belongs to a retired identity generation.");
-            await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
+            var (gid,own,peer)=await PrepareDirectSendAsync(peerId,expectedChatId,token).ConfigureAwait(false);
             return await new MessagingEngine(vault,wire).EnqueueAndSendTextAsync(Convert.ToHexString(gid),gid,
                 peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
         },ct);
+    }
+
+    public Task<SendOutcome> SendDirectReactionAsync(byte[] peerAccountId,string chatId,string messageId,string reaction,
+        CancellationToken ct=default)
+    {
+        byte[] peerId=peerAccountId.ToArray();
+        return RunAsync(async token=>
+        {
+            var (gid,own,peer)=await PrepareDirectSendAsync(peerId,chatId,token).ConfigureAwait(false);
+            return await new MessagingEngine(vault,wire).EnqueueAndSendReactionAsync(chatId,gid,peerId,
+                own.Chain,peer.Chain,own.Freshness,peer.Freshness,messageId,reaction,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
+        },ct);
+    }
+
+    private async Task<(byte[] GroupId,WitnessedDirectory Own,WitnessedContact Peer)> PrepareDirectSendAsync(
+        byte[] peerId,string? expectedChatId,CancellationToken ct)
+    {
+        RequireServiceSession();
+        var own=await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        var peer=await RefreshPeerDirectoryAsync(peerId,ct).ConfigureAwait(false);
+        EnsureContactProofs(own,peer);
+        byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
+        if(expectedChatId is not null && !string.Equals(expectedChatId,Convert.ToHexString(gid),StringComparison.Ordinal))
+            throw new CryptographicException("This conversation belongs to a retired identity generation.");
+        await ReconcileOrderedEpochsAsync(gid,own,peer,ct).ConfigureAwait(false);
+        return (gid,own,peer);
     }
 
     public Task<int> ReceiveDirectMessagesAsync(byte[] peerAccountId,CancellationToken ct=default)

@@ -62,7 +62,8 @@ public sealed record MessageEntry(
     string? ReplyPreview = null,
     bool IsEdited = false,
     bool IsWithdrawn = false,
-    IReadOnlyList<string>? Reactions = null);
+    IReadOnlyList<string>? Reactions = null,
+    string? OwnReaction = null);
 
 public sealed record ConversationEntry(
     string Id,

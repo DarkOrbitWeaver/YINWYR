@@ -108,6 +108,7 @@ public sealed class AppShellView : UserControl
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
     public event Action<string,string,string,string?>? SendTextRequested;
+    public event Action<string,string,string,string>? SendReactionRequested;
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAuthenticated;
@@ -606,6 +607,10 @@ public sealed class AppShellView : UserControl
             }
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
+        chatPane.ReactionRequested += (chat, id, glyph) =>
+        {
+            if (chat.PeerAccountId is not null) SendReactionRequested?.Invoke(chat.PeerAccountId, chat.Id, id, glyph);
+        };
         chatPane.RefreshRequested += () => RefreshMessagesRequested?.Invoke();
         chatPane.ManageMembershipRequested += c =>
         {

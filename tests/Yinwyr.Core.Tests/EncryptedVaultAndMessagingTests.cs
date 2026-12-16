@@ -22,6 +22,7 @@ public sealed class EncryptedVaultAndMessagingTests
         public bool DropNextPut { get; set; }
         public bool LoseAck { get; set; }
         public bool DuplicateNextPull { get; set; }
+        public bool ReverseNextPull { get; set; }
 
         public void RegisterMailbox(byte[] deviceId, byte[] writeCapability) =>
             capabilities[Convert.ToHexString(deviceId) + ":" + Convert.ToHexString(writeCapability)] = true;
@@ -75,6 +76,11 @@ public sealed class EncryptedVaultAndMessagingTests
             lock (list)
             {
                 var res = list.Where(e => e.Sequence > afterSequence).Take(limit).ToList();
+                if (ReverseNextPull)
+                {
+                    ReverseNextPull = false;
+                    res.Reverse();
+                }
                 if (DuplicateNextPull && res.Count > 0)
                 {
                     DuplicateNextPull = false;
@@ -669,6 +675,16 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.Equal("Edited body", bobMsg.Body);
             Assert.True(bobMsg.IsEdited);
             Assert.Equal(["👍"], bobMsg.Reactions);
+
+            // A removal made in the same second must win even if it arrives first.
+            await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", groupId, bob1Acct.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "❤️", t + 2);
+            await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", groupId, bob1Acct.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "", t + 2);
+            relay.ReverseNextPull = true;
+            Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 2));
+            Assert.Null(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Reactions);
 
             // Withdraw clears body & reactions
             await aliceEngine.EnqueueAndSendWithdrawAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, t + 3);
