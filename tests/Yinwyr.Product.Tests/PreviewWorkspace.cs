@@ -28,6 +28,7 @@ internal static class PreviewWorkspace
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
         });
         shell.EnableVoicePreview();
+        shell.EnableCallPreview();
         return shell;
     }
 

@@ -274,6 +274,29 @@
     <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
   </Style>
 
+  <Style Selector="Button.call-control">
+    <Setter Property="Background" Value="#252525"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="24"/>
+    <Setter Property="Padding" Value="0"/>
+  </Style>
+  <Style Selector="Button.call-control:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#383838"/>
+  </Style>
+  <Style Selector="Button.call-control.call-selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="#F5F5F5"/>
+  </Style>
+  <Style Selector="Button.call-end">
+    <Setter Property="Background" Value="#A5383E"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="24"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.call-end:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#C24B51"/>
+  </Style>
+
   <!-- Slim monochrome ScrollBar -->
   <Style Selector="ScrollBar">
     <Setter Property="AllowAutoHide" Value="True"/>

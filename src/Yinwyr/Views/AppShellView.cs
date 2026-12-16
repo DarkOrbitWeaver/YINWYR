@@ -73,6 +73,10 @@ public sealed class AppShellView : UserControl
     private readonly TextBlock emptyDetailTitle;
     private readonly TextBlock emptyDetailSubtitle;
 
+    private CallLayoutPreview? callPreview;
+    private readonly Border callStrip = new() { IsVisible = false };
+    private bool callPreviewMinimized;
+    private bool callPreviewEnabled;
     private readonly Border sheetScrim;
     private readonly Border sheetCard;
     private readonly TextBlock sheetTitle;
@@ -219,6 +223,7 @@ public sealed class AppShellView : UserControl
         }
         finally
         {
+            CloseCallPreview();
             CloseSheet();
             searchBox.Text = "";
             sheetTitle.Text = "";
@@ -527,9 +532,11 @@ public sealed class AppShellView : UserControl
         workspaceGrid.Children.Add(detailContainer);
         workspaceGrid.Children.Add(inspectorContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions("*,Auto");
+        shellGrid.RowDefinitions = new RowDefinitions("*,Auto,Auto");
         shellGrid.Children.Add(workspaceGrid);
-        Grid.SetRow(bottomBarContainer, 1);
+        Grid.SetRow(callStrip, 1);
+        shellGrid.Children.Add(callStrip);
+        Grid.SetRow(bottomBarContainer, 2);
         shellGrid.Children.Add(bottomBarContainer);
 
         // In-window modal sheet overlay
@@ -589,6 +596,7 @@ public sealed class AppShellView : UserControl
         KeyDown += OnShellKeyDown;
 
         chatPane.BackRequested += () => Back();
+        chatPane.CallPreviewRequested += (chat, room) => OpenCallPreview(chat.DisplayName, room);
         chatPane.DetailsRequested += () => OpenContactDetails();
         chatPane.DraftChanged += text =>
         {
@@ -676,7 +684,7 @@ public sealed class AppShellView : UserControl
 
     public void Navigate(AppRoute next)
     {
-        if (sheetScrim.IsVisible || route == next) return;
+        if ((callPreview is not null && !callPreviewMinimized) || sheetScrim.IsVisible || route == next) return;
 
         SaveCurrentChatState();
         route = next;
@@ -720,6 +728,74 @@ public sealed class AppShellView : UserControl
     }
 
     internal void EnableVoicePreview() => chatPane.EnableVoicePreview();
+
+    internal void EnableCallPreview()
+    {
+        if (localVault is not null) return;
+        callPreviewEnabled = true;
+        chatPane.EnableCallPreview();
+    }
+
+    internal void OpenCallPreview(string name, bool room)
+    {
+        if (!callPreviewEnabled || localVault is not null || closed || sheetScrim.IsVisible) return;
+        if (callPreview is not null) { RestoreCallPreview(); return; }
+        chatPane.CloseTransientSearch();
+        chatPane.SetCallPreviewActive(true);
+        callPreview = new CallLayoutPreview(name, room);
+        callPreview.CloseRequested += CloseCallPreview;
+        callPreview.MinimizeRequested += MinimizeCallPreview;
+        shellGrid.IsEnabled = false;
+        rootOverlayGrid.Children.Add(callPreview);
+    }
+
+    private void MinimizeCallPreview()
+    {
+        if (callPreview is null || callPreviewMinimized) return;
+        callPreviewMinimized = true;
+        callPreview.IsVisible = false;
+        shellGrid.IsEnabled = true;
+        var open = new Button { Content = $"{callPreview.Title} · Call preview", MinHeight = 44,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+        open.Classes.Add("list-row");
+        AutomationProperties.SetName(open, "Return to call preview");
+        open.Click += (_, _) => RestoreCallPreview();
+        var end = new Button { Content = "End", MinHeight = 44 };
+        end.Classes.Add("call-end");
+        end.Click += (_, _) => CloseCallPreview();
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        row.Children.Add(open);
+        Grid.SetColumn(end, 1);
+        row.Children.Add(end);
+        callStrip.Child = row;
+        callStrip.Background = InsetBrush;
+        callStrip.Padding = new Thickness(12, 4);
+        callStrip.IsVisible = true;
+    }
+
+    private void RestoreCallPreview()
+    {
+        if (callPreview is null || !callPreviewMinimized || sheetScrim.IsVisible) return;
+        callPreviewMinimized = false;
+        callStrip.IsVisible = false;
+        callStrip.Child = null;
+        shellGrid.IsEnabled = false;
+        callPreview.IsVisible = true;
+    }
+
+    private void CloseCallPreview()
+    {
+        if (callPreview is null) return;
+        callPreview.CloseRequested -= CloseCallPreview;
+        callPreview.MinimizeRequested -= MinimizeCallPreview;
+        callPreviewMinimized = false;
+        callStrip.IsVisible = false;
+        callStrip.Child = null;
+        rootOverlayGrid.Children.Remove(callPreview);
+        callPreview = null;
+        chatPane.SetCallPreviewActive(false);
+        shellGrid.IsEnabled = true;
+    }
 
     public void Select(string nameOrId) => SelectConversation(nameOrId);
 
@@ -793,6 +869,11 @@ public sealed class AppShellView : UserControl
 
     public bool TryBack()
     {
+        if (callPreview is not null && !callPreviewMinimized)
+        {
+            if (!callPreview.TryBack()) MinimizeCallPreview();
+            return true;
+        }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
 
@@ -847,6 +928,7 @@ public sealed class AppShellView : UserControl
         sheetScrim.IsVisible = false;
         workspaceGrid.IsEnabled = true;
         bottomBarContainer.IsEnabled = true;
+        callStrip.IsEnabled = true;
         sheetTitle.Text = "";
         sheetBody.Children.Clear();
         sheetActions.Children.Clear();
@@ -1782,6 +1864,7 @@ public sealed class AppShellView : UserControl
         sheetScrim.IsVisible = true;
         workspaceGrid.IsEnabled = false;
         bottomBarContainer.IsEnabled = false;
+        callStrip.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
     }
 

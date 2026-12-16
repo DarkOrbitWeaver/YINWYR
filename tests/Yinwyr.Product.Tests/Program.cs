@@ -89,6 +89,60 @@ internal static class Program
         await SettleAsync(window);
         Require(!voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
             t.Text == "Preview · Hands-free"), "Switching chat cancels voice preview.");
+        voiceShell.SelectConversation("mira");
+        await SettleAsync(window);
+        var callButton = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
+            AutomationProperties.GetName(b) == "Call layout preview");
+        callButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        var call = voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Single();
+        Require(call.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Layout preview · No live media"), "Call preview explicitly identified.");
+        Capture(window, captures, "desktop-call-preview.png");
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Mute")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(call.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Unmute"), "Preview mute toggles locally.");
+        Require(voiceShell.TryBack() && !call.IsVisible, "Back minimizes call preview without ending.");
+        await SettleAsync(window);
+        Capture(window, captures, "desktop-call-strip-preview.png");
+        var returnCall = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
+            AutomationProperties.GetName(b) == "Return to call preview");
+        returnCall.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(call.IsVisible && call.GetVisualDescendants().OfType<Button>().Any(b =>
+            AutomationProperties.GetName(b) == "Unmute"), "Returning to preview preserves its state.");
+        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "End"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "End removes the call preview.");
+        voiceShell.OpenCallPreview("Studio", true);
+        await SettleAsync(window);
+        call = voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Single();
+        Capture(window, captures, "desktop-room-preview.png");
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Share screen")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Capture(window, captures, "desktop-share-picker-preview.png");
+        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Preview layout"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Capture(window, captures, "desktop-share-viewer-preview.png");
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        Capture(window, captures, "compact-share-viewer-preview.png");
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close share preview")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Capture(window, captures, "compact-room-preview.png");
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Audio settings")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Capture(window, captures, "compact-audio-preview.png");
+        Require(voiceShell.TryBack() && call.IsVisible, "Back closes audio settings before leaving room.");
+        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Leave"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "Leave removes room preview.");
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
         var messages = Enumerable.Range(0, 100_000).Select(i => new MessageEntry(
             $"message-{i}", i % 2 == 0 ? "Mira" : "You",
             i == 42 ? "A unique local search result" : $"Message {i}: " + new string('x', i % 150),

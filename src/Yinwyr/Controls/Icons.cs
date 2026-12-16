@@ -22,6 +22,10 @@ internal static class Icons
     public const string More = "M6 12H6.01 M12 12H12.01 M18 12H18.01";
     public const string Send = "M4.5 12L20 4.5L15.5 20L12.5 13.5L4.5 12Z M12.5 13.5L20 4.5";
     public const string Mic = "M9 4.5A3 3 0 0 1 15 4.5V11A3 3 0 0 1 9 11Z M5.5 10.5V11.5A6.5 6.5 0 0 0 18.5 11.5V10.5 M12 18V21 M9 21H15";
+    public const string Phone = "M6 3L10 3L12 8L9 10C10.5 13 12 14.5 15 16L17 13L21 15L21 19C21 20 20 21 19 21C10 20 4 14 3 5C3 4 4 3 6 3Z";
+    public const string MicOff = "M9 4.5A3 3 0 0 1 15 4.5V11 M5.5 10.5V11.5A6.5 6.5 0 0 0 18.5 11.5V10.5 M12 18V21 M9 21H15 M3 3L21 21";
+    public const string Headphones = "M4 13V11A8 8 0 0 1 20 11V13 M4 12H7V19H4Z M17 12H20V19H17Z";
+    public const string Monitor = "M3 4H21V16H3Z M12 16V20 M8 20H16";
     public const string Smile = "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21Z M8 14C10 17 14 17 16 14 M9 9H9.01 M15 9H15.01";
     public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
     public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";

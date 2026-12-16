@@ -90,6 +90,10 @@ internal sealed class ChatPane : UserControl
     private bool messagingAccess;
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
+    private readonly Button callPreviewButton;
+    private bool callPreviewEnabled;
+    private bool callPreviewActive;
+    internal event Action<ConversationEntry, bool>? CallPreviewRequested;
     private bool localWorkspace;
     private bool rebuildingTimeline;
 
@@ -246,18 +250,27 @@ internal sealed class ChatPane : UserControl
         moreButton = IconActionButton(Icons.More, "More actions", 18);
         moreButton.Click += (_, _) => OpenHeaderMenu();
 
+        callPreviewButton = IconActionButton(Icons.Phone, "Call layout preview", 19);
+        callPreviewButton.IsVisible = false;
+        callPreviewButton.Click += (_, _) =>
+        {
+            if (callPreviewEnabled && current is { } chat) CallPreviewRequested?.Invoke(chat, false);
+        };
+
         var headerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
             ColumnSpacing = 6,
             Margin = new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
         headerGrid.Children.Add(headerIdentityButton);
-        Grid.SetColumn(searchToggleButton, 2);
+        Grid.SetColumn(callPreviewButton, 2);
+        headerGrid.Children.Add(callPreviewButton);
+        Grid.SetColumn(searchToggleButton, 3);
         headerGrid.Children.Add(searchToggleButton);
-        Grid.SetColumn(moreButton, 3);
+        Grid.SetColumn(moreButton, 4);
         headerGrid.Children.Add(moreButton);
 
         var header = new Border
@@ -664,6 +677,20 @@ internal sealed class ChatPane : UserControl
         }
         searchBar.IsVisible = true;
         chatSearchBox.Focus();
+    }
+
+    internal void EnableCallPreview()
+    {
+        if (localWorkspace) return;
+        callPreviewEnabled = true;
+        callPreviewButton.IsVisible = true;
+    }
+
+    internal void SetCallPreviewActive(bool active)
+    {
+        callPreviewActive = active;
+        if (active) { voicePreview.Cancel(); ClosePicker(); }
+        UpdateSendButtonState();
     }
 
     internal void EnableVoicePreview()
@@ -1343,7 +1370,7 @@ internal sealed class ChatPane : UserControl
                        !string.IsNullOrWhiteSpace(composerBox.Text) &&
                        Encoding.UTF8.GetByteCount(composerBox.Text ?? "") <= MaxUtf8Bytes;
 
-        bool showVoice = voicePreviewEnabled && current is not null && !workspaceBusy && string.IsNullOrWhiteSpace(composerBox.Text);
+        bool showVoice = voicePreviewEnabled && !callPreviewActive && current is not null && !workspaceBusy && string.IsNullOrWhiteSpace(composerBox.Text);
         if (!showVoice) voicePreview.Cancel();
         voicePreview.Trigger.IsVisible = showVoice;
         sendButton.IsVisible = !showVoice;
@@ -1509,6 +1536,12 @@ internal sealed class ChatPane : UserControl
         delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
 
         flyout.Items.Add(details);
+        if (callPreviewEnabled && !localWorkspace)
+        {
+            var room = new MenuItem { Header = "Voice room preview" };
+            room.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
+            flyout.Items.Add(room);
+        }
         if (IsMessagingEnabled()) flyout.Items.Add(refresh);
         if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
         {
