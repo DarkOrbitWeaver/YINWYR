@@ -14,6 +14,7 @@ namespace Yinwyr.Controls;
 // Load catalog metadata on demand; realize only visible emoji rows.
 internal sealed class MediaPicker : UserControl
 {
+    private const double CellSize = 48;
     private sealed record Emoji(string Glyph, string Name, string Group, string Keywords, bool Sendable);
     private static readonly Lazy<Emoji[]> Catalog = new(ReadCatalog);
     internal static readonly FontFamily EmojiFont = new("avares://Yinwyr/Assets/OpenMoji#OpenMoji");
@@ -46,9 +47,9 @@ internal sealed class MediaPicker : UserControl
     internal MediaPicker(Action<string> insert, double availableWidth, bool previewMedia = false)
     {
         this.insert = insert;
-        columns = Math.Clamp((int)((availableWidth - 24) / 46), 4, 7);
-        Width = columns * 46 + 8;
-        var tabBar = new UniformGrid { Columns = 3, IsVisible = previewMedia };
+        columns = ColumnCount(availableWidth);
+        Width = Math.Max(CellSize, availableWidth);
+        var tabBar = new UniformGrid { Columns = 3, IsVisible = previewMedia, ColumnSpacing = 4 };
         string[] names = previewMedia ? ["Emoji", "GIFs", "Stickers"] : [];
         tabs = names.Select((name, i) =>
         {
@@ -66,7 +67,7 @@ internal sealed class MediaPicker : UserControl
             var button = new Button
             {
                 Content = new TextBlock { Text = category.Icon, FontFamily = EmojiFont, FontSize = 21 },
-                MinWidth = 44, Height = 44, Padding = new Thickness(0),
+                MinWidth = CellSize, Height = CellSize, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -148,16 +149,21 @@ internal sealed class MediaPicker : UserControl
 
     internal void SetViewport(double width, double height)
     {
-        int next = Math.Clamp((int)((width - 24) / 46), 4, 7);
+        Width = Math.Max(CellSize, width);
+        int next = ColumnCount(width);
         if (columns != next)
         {
-            columns = next; categories.Columns = columns;
-            Width = columns * 46 + 8;
+            columns = next;
+            categories.Columns = columns;
             Filter();
         }
-        scroll.Height = Math.Clamp(height - 110 - Math.Ceiling((double)Categories.Length / columns) * 44, 92, 276);
+        double categoryHeight = Math.Ceiling((double)Categories.Length / columns) * CellSize;
+        double headerHeight = tabs.Length > 0 ? 110 : 58;
+        scroll.Height = Math.Clamp(height - headerHeight - categoryHeight, CellSize, 336);
         unavailable.Height = scroll.Height + 104;
     }
+
+    private static int ColumnCount(double width) => Math.Clamp((int)(width / CellSize), 1, 20);
 
     private void SelectCategory(int index)
     {
@@ -190,13 +196,13 @@ internal sealed class MediaPicker : UserControl
 
     private Control CreateRow(Emoji[] items)
     {
-        var grid = new UniformGrid { Columns = columns, Height = 46 };
+        var grid = new UniformGrid { Columns = columns, Height = CellSize };
         foreach (var emoji in items)
         {
             var button = new Button
             {
                 Content = new TextBlock { Text = emoji.Glyph, FontFamily = EmojiFont, FontSize = 28 },
-                MinWidth = 44, MinHeight = 44, Padding = new Thickness(0),
+                MinWidth = CellSize, MinHeight = CellSize, Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
             };

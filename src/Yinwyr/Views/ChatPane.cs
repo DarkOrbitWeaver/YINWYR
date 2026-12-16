@@ -434,8 +434,9 @@ internal sealed class ChatPane : UserControl
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            mediaPicker ??= new MediaPicker(InsertEmoji,
-                Math.Min(360, TopLevel.GetTopLevel(this)?.ClientSize.Width ?? 340), mediaPickerPreview);
+            double width = Math.Min(506, Bounds.Width - 28);
+            mediaPicker ??= new MediaPicker(InsertEmoji, width, mediaPickerPreview);
+            mediaPicker.SetViewport(width, Math.Min(444, Bounds.Height * 0.74));
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
         };
@@ -534,8 +535,8 @@ internal sealed class ChatPane : UserControl
         replyGrid.Children.Add(clearReply);
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
-        mobilePickerHost = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
-        var composerStack = new StackPanel { Children = { replyBar, voicePreview.Panel, composerFrame, composerHintText, mobilePickerHost } };
+        mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(12, 0, 12, 10) };
+        var composerStack = new StackPanel { Children = { replyBar, voicePreview.Panel, composerFrame, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -549,7 +550,7 @@ internal sealed class ChatPane : UserControl
             Background = ChromeBrush,
             BorderBrush = DividerBrush,
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Child = composerColumn
+            Child = new StackPanel { Children = { composerColumn, mobilePickerHost } }
         };
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
@@ -567,7 +568,7 @@ internal sealed class ChatPane : UserControl
         SizeChanged += (_, e) =>
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
-            if (mobilePickerHost.IsVisible) mediaPicker?.SetViewport(Math.Min(360, e.NewSize.Width - 28), e.NewSize.Height * 0.58);
+            if (mobilePickerHost.IsVisible) UpdateMobilePickerViewport();
             if (resizeAnchor is { } anchor)
             {
                 resizeAnchor = null;
@@ -1405,11 +1406,17 @@ internal sealed class ChatPane : UserControl
         if (mobilePickerHost.IsVisible) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
-        mediaPicker ??= new MediaPicker(InsertEmoji, Math.Min(360, Bounds.Width - 28), mediaPickerPreview);
-        mediaPicker.SetViewport(Math.Min(360, Bounds.Width - 28), Bounds.Height * 0.58);
+        mediaPicker ??= new MediaPicker(InsertEmoji, Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right, mediaPickerPreview);
+        UpdateMobilePickerViewport();
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
         emojiButton.Focus();
+    }
+
+    private void UpdateMobilePickerViewport()
+    {
+        var padding = mobilePickerHost.Padding;
+        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, Bounds.Height * 0.58);
     }
 
     private void ClosePicker()

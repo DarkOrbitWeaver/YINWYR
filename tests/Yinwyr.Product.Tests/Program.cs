@@ -247,7 +247,8 @@ internal static class Program
         var emojiRows = media.GetVisualDescendants().OfType<ItemsControl>()
             .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
         int emojiRealized = emojiRows.GetRealizedContainers().Count();
-        Require(emojiRows.ItemCount >= 640 && emojiRealized > 0 && emojiRealized < 20, "Full catalog realizes only visible emoji rows.");
+        Require(media.Width > 440 && emojiRows.ItemCount < 643 && emojiRealized > 0 && emojiRealized < 20,
+            "The wide picker fits more columns and realizes only visible rows.");
         Console.WriteLine($"OpenMoji: {MediaPicker.CatalogCount} catalog entries, {emojiRows.ItemCount} virtual rows, {emojiRealized} realized.");
         var emojiSearch = media.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search emoji");
         emojiSearch.Text = "goldfish";
