@@ -585,6 +585,22 @@ public sealed partial class EncryptedVault : IDisposable
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS staged_attachments (
+                id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
+                group_id BLOB NOT NULL CHECK(length(group_id) = 32),
+                byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 8193 AND 8388608)
+            );
+
+            CREATE TABLE IF NOT EXISTS staged_attachment_chunks (
+                attachment_id BLOB NOT NULL REFERENCES staged_attachments(id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 0 AND 31),
+                key BLOB NOT NULL CHECK(length(key) = 32),
+                nonce BLOB NOT NULL CHECK(length(nonce) = 12),
+                digest BLOB NOT NULL CHECK(length(digest) = 48),
+                ciphertext BLOB NOT NULL CHECK(length(ciphertext) BETWEEN 17 AND 262160),
+                PRIMARY KEY (attachment_id, chunk_index)
+            );
+
             CREATE TABLE IF NOT EXISTS inbox_state (
                 device_id BLOB PRIMARY KEY,
                 last_acked_seq INTEGER NOT NULL DEFAULT 0
