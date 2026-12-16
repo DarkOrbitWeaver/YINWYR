@@ -6,7 +6,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Yinwyr.Controls;
-using Yinwyr.Core;
 
 namespace Yinwyr.Views;
 
@@ -17,7 +16,7 @@ public sealed class LockView : UserControl
 
     public event Action? UnlockRequested;
 
-    public LockView(bool allowStudyUnlock = false)
+    public LockView(bool canUnlock, string? message = null)
     {
         Background = new SolidColorBrush(Color.Parse("#080808"));
 
@@ -63,7 +62,7 @@ public sealed class LockView : UserControl
 
         var subtitle = new TextBlock
         {
-            Text = "Conversations and contacts are hidden while this device is locked.",
+            Text = message ?? "Conversations and contacts are hidden while this device is locked.",
             FontSize = 14,
             LineHeight = 20,
             Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),
@@ -71,7 +70,6 @@ public sealed class LockView : UserControl
             TextAlignment = TextAlignment.Center
         };
 
-        var canUnlock = AccountAvailability.CanSignIn || allowStudyUnlock;
         unlockButton = new Button
         {
             Content = "Unlock",
@@ -129,7 +127,7 @@ public sealed class LockView : UserControl
             }
         };
 
-        Content = card;
+        Content = new ScrollViewer { Content = card, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
     }
 
     public void FocusPrimary() => unlockButton.Focus();

@@ -16,19 +16,33 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
     public async Task<byte[]> WrapAsync(byte[] key, byte[] context, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var cipher = await Task.Run(protector.CreateWrapCipher, cancellation);
-        await AuthorizeAsync(cipher, "Protect the vault key", cancellation);
-        cancellation.ThrowIfCancellationRequested();
-        return protector.WrapWithAuthorizedCipher(cipher, key, context);
+        try
+        {
+            using var cipher = await Task.Run(protector.CreateWrapCipher, cancellation);
+            await AuthorizeAsync(cipher, "Protect the vault key", cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            return protector.WrapWithAuthorizedCipher(cipher, key, context);
+        }
+        catch (Java.Lang.Exception ex) { throw new CryptographicException("Hardware key protection failed.", ex); }
     }
 
     public async Task<byte[]> UnwrapAsync(byte[] blob, byte[] context, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var cipher = await Task.Run(() => protector.CreateAuthorizedUnwrapCipher(blob), cancellation);
-        await AuthorizeAsync(cipher, "Unlock the vault key", cancellation);
-        cancellation.ThrowIfCancellationRequested();
-        return protector.UnwrapWithAuthorizedCipher(cipher, blob, context);
+        try
+        {
+            using var cipher = await Task.Run(() => protector.CreateAuthorizedUnwrapCipher(blob), cancellation);
+            await AuthorizeAsync(cipher, "Unlock the vault key", cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            byte[] opened = protector.UnwrapWithAuthorizedCipher(cipher, blob, context);
+            if (cancellation.IsCancellationRequested)
+            {
+                CryptographicOperations.ZeroMemory(opened);
+                cancellation.ThrowIfCancellationRequested();
+            }
+            return opened;
+        }
+        catch (Java.Lang.Exception ex) { throw new CryptographicException("Hardware key authorization failed.", ex); }
     }
 
     private async Task AuthorizeAsync(Cipher cipher, string title, CancellationToken cancellation)
@@ -46,7 +60,7 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
         using var registration = cancellation.Register(() =>
         {
             result.TrySetCanceled(cancellation);
-            signal.Cancel();
+            try { signal.Cancel(); } catch (Java.Lang.Exception) { }
         });
         var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         activity.RunOnUiThread(() =>
@@ -94,8 +108,8 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
         string tempDir = Path.Combine(activity.CacheDir!.AbsolutePath, "vault-probe-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var report = protector.ProbeQualification();
             var blob = await probe.WrapAsync(key, context, cancellation);
+            var report = protector.ProbeQualification();
             opened = await probe.UnwrapAsync(blob, context, cancellation);
             if (!CryptographicOperations.FixedTimeEquals(key, opened)) throw new CryptographicException();
 
@@ -107,6 +121,9 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
                 if (!string.Equals(v.VerifyIntegrity(), "ok", StringComparison.OrdinalIgnoreCase))
                     throw new CryptographicException("SQLite3MC integrity check failed.");
             }
+            using (var reopened = EncryptedVault.OpenExisting(dbPath, opened))
+                if (!string.Equals(reopened.VerifyIntegrity(), "ok", StringComparison.OrdinalIgnoreCase))
+                    throw new CryptographicException("SQLite3MC reopen integrity check failed.");
             string levelName = report.ProtectionKind.ToString();
             return $"Hardware key ({levelName}) and SQLite3MC vault check passed. Account access remains disabled.";
         }

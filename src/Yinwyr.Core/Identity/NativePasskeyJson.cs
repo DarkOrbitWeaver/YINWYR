@@ -43,13 +43,14 @@ public static class NativePasskeyJson
 
     public static PasskeyCreation ReadCreation(string json, string rp, string origin, byte[] challenge)
     {
+        if (challenge.Length != 32) throw Invalid();
         using var doc = Parse(json);
         var response = Fields(doc.RootElement);
         byte[] id = ReadId(response);
-        var fields = Fields(response["response"]);
-        byte[] client = Decode(fields["clientDataJSON"], 1, 4096);
+        var fields = Fields(Required(response, "response"));
+        byte[] client = Decode(Required(fields, "clientDataJSON"), 1, 4096);
         CheckClient(client, "webauthn.create", origin, challenge);
-        byte[] att = Decode(fields["attestationObject"], 1, 8192);
+        byte[] att = Decode(Required(fields, "attestationObject"), 1, 8192);
         var r = new CborCanonicalReader(att);
         if (r.ReadMapHeader(3) != 3) throw Invalid();
         byte[]? auth = null;
@@ -92,15 +93,16 @@ public static class NativePasskeyJson
 
     public static PasskeyAssertion ReadAssertion(string json, string rp, string origin, byte[] id, byte[] challenge)
     {
+        if (challenge.Length != 32 || id.Length is < 1 or > 1023) throw Invalid();
         using var doc = Parse(json);
         var response = Fields(doc.RootElement);
         if (!ReadId(response).AsSpan().SequenceEqual(id)) throw Invalid();
-        var fields = Fields(response["response"]);
-        byte[] client = Decode(fields["clientDataJSON"], 1, 4096);
+        var fields = Fields(Required(response, "response"));
+        byte[] client = Decode(Required(fields, "clientDataJSON"), 1, 4096);
         CheckClient(client, "webauthn.get", origin, challenge);
-        byte[] auth = Decode(fields["authenticatorData"], 37, 37);
+        byte[] auth = Decode(Required(fields, "authenticatorData"), 37, 37);
         CheckAuth(auth, rp, false);
-        return new PasskeyAssertion(id, auth, client, Decode(fields["signature"], 8, 80));
+        return new PasskeyAssertion(id, auth, client, Decode(Required(fields, "signature"), 8, 80));
     }
 
     private static string Write(Action<Utf8JsonWriter> action)
@@ -127,11 +129,14 @@ public static class NativePasskeyJson
         return fields;
     }
 
+    private static JsonElement Required(Dictionary<string, JsonElement> fields, string key) =>
+        fields.TryGetValue(key, out var value) ? value : throw Invalid();
+
     private static byte[] ReadId(Dictionary<string, JsonElement> fields)
     {
-        if (String(fields["type"]) != "public-key") throw Invalid();
-        byte[] id = Decode(fields["rawId"], 1, 1023);
-        if (String(fields["id"]) != Base64Url(id)) throw Invalid();
+        if (String(Required(fields, "type")) != "public-key") throw Invalid();
+        byte[] id = Decode(Required(fields, "rawId"), 1, 1023);
+        if (String(Required(fields, "id")) != Base64Url(id)) throw Invalid();
         return id;
     }
 
@@ -149,12 +154,18 @@ public static class NativePasskeyJson
         return bytes;
     }
 
+    private static JsonDocument ParseClient(byte[] data)
+    {
+        try { return JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 12 }); }
+        catch (JsonException) { throw Invalid(); }
+    }
+
     private static void CheckClient(byte[] data, string type, string origin, byte[] challenge)
     {
-        using var doc = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 12 });
+        using var doc = ParseClient(data);
         var fields = Fields(doc.RootElement);
-        if (String(fields["type"]) != type || String(fields["origin"]) != origin ||
-            String(fields["challenge"]) != Base64Url(challenge) ||
+        if (String(Required(fields, "type")) != type || String(Required(fields, "origin")) != origin ||
+            String(Required(fields, "challenge")) != Base64Url(challenge) ||
             (fields.TryGetValue("crossOrigin", out var cross) && cross.ValueKind != JsonValueKind.False) ||
             fields.ContainsKey("topOrigin")) throw Invalid();
     }

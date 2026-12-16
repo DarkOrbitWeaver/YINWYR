@@ -14,7 +14,7 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
 {
     private const uint UserVerificationRequired = 1;
     private const uint AttestationNone = 1;
-    private readonly SemaphoreSlim ceremonyGate = new(1, 1);
+    private static readonly SemaphoreSlim CeremonyGate = new(1, 1);
 
     public static bool PlatformAvailable
     {
@@ -34,9 +34,9 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
 
     private Task<T> RunCeremonyAsync<T>(Func<T> action, CancellationToken ct) => Task.Run(() =>
     {
-        ceremonyGate.Wait(ct);
+        CeremonyGate.Wait(ct);
         try { return action(); }
-        finally { ceremonyGate.Release(); }
+        finally { CeremonyGate.Release(); }
     }, ct);
 
     private PasskeyCreation Create(string rpId, byte[] accountId, string handle, byte[] challenge, CancellationToken ct)
@@ -61,8 +61,9 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
             AttestationNative* result = null;
             try
             {
-                CheckResult(WebAuthNAuthenticatorMakeCredential(windowHandle, &relyingParty, &user, &algorithms, &client, &options, &result));
+                int hr = WebAuthNAuthenticatorMakeCredential(windowHandle, &relyingParty, &user, &algorithms, &client, &options, &result);
                 ct.ThrowIfCancellationRequested();
+                CheckResult(hr);
                 if (result is null || result->Version < 1 || result->Format is null || new string(result->Format) != "none")
                     throw new InvalidDataException("Authenticator did not return a privacy-preserving registration.");
                 byte[] authData = Copy(result->AuthData, result->AuthDataLength, 56, 4096);
@@ -101,8 +102,9 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
             AssertionNative* result = null;
             try
             {
-                CheckResult(WebAuthNAuthenticatorGetAssertion(windowHandle, rp, &client, &options, &result));
+                int hr = WebAuthNAuthenticatorGetAssertion(windowHandle, rp, &client, &options, &result);
                 ct.ThrowIfCancellationRequested();
+                CheckResult(hr);
                 if (result is null || result->Version < 1) throw new InvalidDataException("Missing authenticator assertion.");
                 byte[] returnedId = Copy(result->Credential.Id, result->Credential.Length, 1, 1023);
                 if (!returnedId.AsSpan().SequenceEqual(credentialId)) throw new InvalidDataException("Unexpected credential.");
@@ -118,7 +120,7 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
     {
         ct.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows() || WebAuthNGetApiVersionNumber() < 3 || windowHandle == 0)
-            throw new PlatformNotSupportedException("A native Windows authenticator is required.");
+            throw new CryptographicException("A native Windows authenticator is required.");
         if (challenge.Length != 32 || rpId.Length > 253 || Uri.CheckHostName(rpId) != UriHostNameType.Dns ||
             rpId != rpId.ToLowerInvariant() || rpId.Any(c => c > 127))
             throw new ArgumentException("Invalid relying party or challenge.");
@@ -179,6 +181,8 @@ internal sealed unsafe partial class WindowsPasskeys(nint windowHandle) : IAccou
 
     private static void CheckResult(int hr)
     {
+        if (unchecked((uint)hr) is 0x80090036 or 0x800704C7)
+            throw new OperationCanceledException("Windows authentication cancelled.");
         if (hr != 0) throw new CryptographicException($"Windows authenticator operation failed (0x{hr:X8}).");
     }
 

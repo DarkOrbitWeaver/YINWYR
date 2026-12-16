@@ -32,6 +32,7 @@ public sealed partial class AccountHost : UserControl
     private CancellationTokenSource? operationCancellation;
     private Task? operation;
     private Task? locking;
+    private Task? sessionExpiry;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -64,15 +65,14 @@ public sealed partial class AccountHost : UserControl
             if (shell is not null)
             {
                 UpdateServiceAccess();
-                if (operation is null && locking is null && lifecycle is { } owner &&
+                if (operation is null && locking is null && sessionExpiry is not { IsCompleted: false } && lifecycle is { } owner &&
                     owner.SessionExpiresAtUnixSeconds is > 0 && owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                    _ = ExpireSessionAsync(owner);
+                    sessionExpiry = ExpireSessionAsync(owner);
             }
             if ((vault is not null || operation is not null) &&
                 Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds)
                 _ = LockAsync();
         };
-        idleTimer.Start();
         ShowEntry();
     }
 
@@ -97,12 +97,40 @@ public sealed partial class AccountHost : UserControl
     private void ShowEntry(string? message = null)
     {
         if (stopped || stopping) return;
-        bool exists = Store().Exists;
-        bool canUnlock = CanUnlock(), canEnroll = CanEnroll();
-        login.SetAvailability(exists, canUnlock, canEnroll, message ??
-            (exists ? (canUnlock ? "Unlock the conversations on this device." : "Vault unlock is not yet available in this build.") :
-                (canEnroll ? "Create your private identity." : "Account access is not yet available in this build.")), CanLink(), CanRecover());
+        idleTimer.Stop();
+        var presence = Store().Presence;
+        if (presence != VaultPresence.Absent)
+        {
+            bool canUnlock = presence == VaultPresence.Present && CanUnlock();
+            var locked = new LockView(canUnlock, message ?? (presence switch
+            {
+                VaultPresence.Interrupted => "Local vault data is incomplete. Keep the files intact; do not create a replacement vault.",
+                VaultPresence.Unavailable => "Local storage is unavailable. Check access to the account directory.",
+                _ => canUnlock ? null : "Vault unlock is not available in this build."
+            }));
+            locked.UnlockRequested += () => Begin(OpenAsync);
+            Content = locked;
+            return;
+        }
+
+        bool canEnroll = CanEnroll();
+        login.SetAvailability(false, false, canEnroll, message ??
+            (canEnroll ? "Create your private identity." : "Account access is not yet available in this build."), CanLink(), CanRecover());
         Content = login;
+    }
+
+    public void ShowWelcomeOnce(string root, bool reducedMotion)
+    {
+        if (!ReferenceEquals(Content, login)) return;
+        bool firstLaunch = false;
+        try
+        {
+            Directory.CreateDirectory(root);
+            using var marker = File.Open(Path.Combine(root, "welcome.shown"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            firstLaunch = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        login.PlayReveal(reducedMotion || !firstLaunch);
     }
 
     private void ShowEnrollment(bool resume = false)
@@ -147,6 +175,7 @@ public sealed partial class AccountHost : UserControl
         operationCancellation = cancellation;
         long generation = fence.CurrentGeneration;
         operation = RunAsync(action, cancellation, generation);
+        idleTimer.Start();
     }
 
     private async Task RunAsync(Func<CancellationToken, Task> action, CancellationTokenSource cancellation, long generation)
@@ -163,7 +192,7 @@ public sealed partial class AccountHost : UserControl
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Cancelled.");
         }
         catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or
-            UnauthorizedAccessException or HttpRequestException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+            UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (fence.IsStillValid(generation))
                 await ReturnToEntryAsync("Account access could not be completed. Your existing encrypted data has not been replaced.");
@@ -265,6 +294,22 @@ public sealed partial class AccountHost : UserControl
         UpdateServiceAccess();
         Content = shell;
         Touch();
+        idleTimer.Start();
+    }
+
+    public bool TryNavigateBack()
+    {
+        if (stopped || stopping || locking is not null) return true;
+        if (clearPrompt is not null) { clearPrompt(); return true; }
+        if (operation is not null) { _ = LockAsync(); return true; }
+        if (shell is not null)
+        {
+            if (!ReferenceEquals(Content, shell)) { ReturnToWorkspace(); return true; }
+            return shell.TryBack();
+        }
+        if (Content is LoginView or LockView) return false;
+        _ = LockAsync();
+        return true;
     }
 
     private void RequestLock() => _ = LockAsync();
@@ -320,6 +365,7 @@ public sealed partial class AccountHost : UserControl
     {
         if (locking is not null) return locking;
         if (stopped) return Task.CompletedTask;
+        idleTimer.Stop();
         fence.AdvanceGeneration();
         Content = Page("Locked", "Closing local data.");
         clearPrompt?.Invoke();
@@ -335,6 +381,8 @@ public sealed partial class AccountHost : UserControl
         try
         {
             if (pending is not null) await pending;
+            if (sessionExpiry is not null) await sessionExpiry;
+            sessionExpiry = null;
             bool saved = await DisposeWorkspaceAsync();
             ShowEntry(saved ? null : "Locked. A pending local change could not be saved.");
         }
@@ -358,6 +406,8 @@ public sealed partial class AccountHost : UserControl
 
     private async Task<bool> DisposeWorkspaceAsync()
     {
+        if (sessionExpiry is not null) await sessionExpiry;
+        sessionExpiry = null;
         var closingShell = shell;
         var closingLifecycle = lifecycle;
         var closingVault = vault;

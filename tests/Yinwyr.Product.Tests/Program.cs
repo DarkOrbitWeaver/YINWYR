@@ -37,6 +37,7 @@ internal static class Program
 
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
+        await ExerciseEntryAsync(window, captures);
         var messages = Enumerable.Range(0, 100_000).Select(i => new MessageEntry(
             $"message-{i}", i % 2 == 0 ? "Mira" : "You",
             i == 42 ? "A unique local search result" : $"Message {i}: " + new string('x', i % 150),
@@ -120,9 +121,10 @@ internal static class Program
         var compactPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
         Require(compactPane.CaptureHistoryPosition().FollowLatest, "Resize retains latest-message follow mode.");
         Capture(window, captures, "compact-chat.png");
-        shell.Back();
+        Require(shell.TryBack(), "Back must consume compact conversation navigation.");
         await SettleAsync(window);
         Require(shell.ListVisible && !shell.ChatVisible, "Back returns to the list.");
+        Require(!shell.TryBack(), "Back at the message root remains available to the OS.");
         Capture(window, captures, "compact-list.png");
         shell.SelectConversation("mira");
         Require(shell.Draft == "A draft that stays with this chat.", "Return retains draft.");
@@ -130,6 +132,58 @@ internal static class Program
         Require(shell.Draft == "", "Drafts are conversation scoped.");
         shell.SelectConversation("mira");
         Require(shell.Draft == "A draft that stays with this chat.", "Switching back restores draft.");
+    }
+
+    private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-product-fixture-" + Guid.NewGuid().ToString("N"));
+        string account = Path.Combine(root, "account");
+        try
+        {
+            var login = new LoginView();
+            var host = new AccountHost(login, account, null, () => null, _ => null, false);
+            window.SetView(host);
+            await SettleAsync(window);
+            host.ShowWelcomeOnce(root, true);
+            Require(File.Exists(Path.Combine(root, "welcome.shown")), "First launch must be recorded even with reduced motion.");
+            Require(login.FindControl<Image>("Wordmark")!.Opacity == 1, "Reduced motion renders the completed mark.");
+            Capture(window, captures, "desktop-welcome.png");
+            await host.StopAsync();
+
+            var animated = new LoginView();
+            window.SetView(animated);
+            await SettleAsync(window);
+            animated.PlayReveal();
+            Require(animated.FindControl<Image>("Wordmark")!.Opacity == 0, "Intro begins without wordmark.");
+            await Task.Delay(150);
+            Capture(window, captures, "welcome-intro.png");
+            await Task.Delay(600);
+            Require(animated.FindControl<Image>("Wordmark")!.Opacity == 1, "Intro completes.");
+            window.Width = 410;
+            window.Height = 780;
+            await SettleAsync(window);
+            Capture(window, captures, "compact-welcome.png");
+
+            Directory.CreateDirectory(account);
+            File.WriteAllBytes(Path.Combine(account, "orphan.vault"), [1, 2, 3]);
+            var orphan = new AccountHost(new LoginView(), account, null, () => null, _ => null, false);
+            window.SetView(orphan);
+            await SettleAsync(window);
+            Require(orphan.Content is LockView, "Interrupted vault must use the lock screen.");
+            Require(!orphan.TryNavigateBack(), "Back at the lock root remains available to the OS.");
+            Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Create an account")), "Interrupted vault cannot create over local data.");
+            Require(orphan.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock")).IsEnabled == false,
+                "Unqualified unlock must stay disabled.");
+            Capture(window, captures, "compact-lock.png");
+            await orphan.StopAsync();
+            Require(File.Exists(Path.Combine(account, "orphan.vault")), "Lock must preserve interrupted data.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
     }
 
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>

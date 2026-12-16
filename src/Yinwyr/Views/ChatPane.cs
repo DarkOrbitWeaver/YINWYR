@@ -56,6 +56,8 @@ internal sealed class ChatPane : UserControl
     private int historyRevision;
     private double maxBubbleWidth = 460;
     private HistoryPosition? resizeAnchor;
+    private Size lastMeasureSize;
+    private bool restorePending;
     private readonly TextBox composerBox;
     private readonly TextBlock byteCounterText;
     private readonly Button attachButton;
@@ -117,9 +119,12 @@ internal sealed class ChatPane : UserControl
     private void RestoreHistoryPosition(HistoryPosition? position)
     {
         int revision = ++historyRevision;
+        restorePending = true;
         Dispatcher.UIThread.Post(() =>
         {
-            if (revision != historyRevision || current is null || TopLevel.GetTopLevel(this) is null) return;
+            if (revision != historyRevision) return;
+            restorePending = false;
+            if (current is null || TopLevel.GetTopLevel(this) is null) return;
             if (position is null || position.FollowLatest)
             {
                 if (timelineRows.Count > 0)
@@ -486,8 +491,6 @@ internal sealed class ChatPane : UserControl
         Content = root;
         SizeChanged += (_, e) =>
         {
-            if (current is not null && e.PreviousSize.Width > 0)
-                resizeAnchor ??= CaptureHistoryPosition();
             UpdateResponsiveMetrics(e.NewSize.Width);
             if (resizeAnchor is { } anchor)
             {
@@ -496,6 +499,15 @@ internal sealed class ChatPane : UserControl
             }
         };
         UpdateComposerHint();
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        if (current is not null && !restorePending && lastMeasureSize.Width > 0 &&
+            lastMeasureSize != availableSize)
+            resizeAnchor ??= CaptureHistoryPosition();
+        lastMeasureSize = availableSize;
+        return base.MeasureOverride(availableSize);
     }
 
     public void LoadConversation(ConversationEntry entry, string draft, HistoryPosition? savedPosition, bool compact)
@@ -1023,6 +1035,8 @@ internal sealed class ChatPane : UserControl
         if (bringIntoView && activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count)
         {
             historyRevision++;
+            restorePending = false;
+            resizeAnchor = null;
             timelineHost.ScrollIntoView(searchMatchTargets[activeMatchIndex]);
         }
     }
@@ -1103,6 +1117,9 @@ internal sealed class ChatPane : UserControl
         chatSearchBox.Text = "";
         searchTerm = "";
         historyRevision++;
+        restorePending = false;
+        lastMeasureSize = default;
+        resizeAnchor = null;
         timelineRows.Clear();
         messageIndices.Clear();
         searchMatchTargets.Clear();

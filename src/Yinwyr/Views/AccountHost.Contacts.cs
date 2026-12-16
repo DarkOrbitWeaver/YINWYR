@@ -42,7 +42,7 @@ public sealed partial class AccountHost
             await action(cancellation.Token);
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
-            InvalidOperationException or ArgumentException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException)
         {
             if(fence.IsStillValid(generation) && shell is not null)

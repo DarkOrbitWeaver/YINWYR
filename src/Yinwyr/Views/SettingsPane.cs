@@ -31,6 +31,9 @@ internal sealed class SettingsPane : UserControl
     private bool enterSends = true;
     private bool reduceMotion;
     private bool serviceAvailable;
+    private bool localWorkspace;
+
+    internal void SetLocalWorkspace() => localWorkspace = true;
     private bool serviceAuthenticated;
 
     public void SetServiceAccess(bool available, bool authenticated)
@@ -136,6 +139,7 @@ internal sealed class SettingsPane : UserControl
     internal void ClearPrivateText()
     {
         snapshot = WorkspaceSnapshot.Empty;
+        localWorkspace = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
     }
@@ -262,7 +266,7 @@ internal sealed class SettingsPane : UserControl
                 {
                     new TextBlock
                     {
-                        Text = "YINWYR hides conversations and closes local secrets on manual lock (Ctrl+Shift+L), OS lock, suspend, or two minutes of desktop inactivity.",
+                        Text = "YINWYR hides conversations and closes local secrets on manual lock (Ctrl+Shift+L), OS lock, suspend, or two minutes of inactivity or Android backgrounding.",
                         FontSize = 13,
                         LineHeight = 19,
                         Foreground = SecondaryBrush,
@@ -280,7 +284,7 @@ internal sealed class SettingsPane : UserControl
                 Children =
                 {
                     KeyValueRow("Blocked contacts", snapshot.Conversations.Count(c => c.Trust == FriendTrustState.Blocked).ToString()),
-                    KeyValueRow("Read receipts and typing", "Always off"),
+                    KeyValueRow("Read receipts and typing", "Not available"),
                     new TextBlock
                     {
                         Text = "YINWYR never inspects your clipboard automatically. Copying a message warns that other apps or clipboard history may keep a copy.",
@@ -379,7 +383,7 @@ internal sealed class SettingsPane : UserControl
                 Children =
                 {
                     KeyValueRow("Status", "Off (not qualified)"),
-                    KeyValueRow("Saved online", "0 B"),
+                    KeyValueRow("Saved online", "Not available"),
                     new TextBlock
                     {
                         Text = "Cloud sync is optional and off by default. It is never a manual backup system.",
@@ -537,11 +541,11 @@ internal sealed class SettingsPane : UserControl
                 Spacing = 10,
                 Children =
                 {
-                    KeyValueRow("Encrypted local vault", "Not initialized"),
-                    KeyValueRow("Downloaded media cache", "0 B (0 files)"),
+                    KeyValueRow("Encrypted local vault", localWorkspace ? "Open" : "Not initialized"),
+                    KeyValueRow("Downloaded media cache", "Not available"),
                     new TextBlock
                     {
-                        Text = "Clearing downloads removes cached media files only. Your messages, drafts, and encryption keys are never deleted by storage cleanup.",
+                        Text = "Media cache management is not available in this build.",
                         FontSize = 12.5,
                         LineHeight = 18,
                         Foreground = SecondaryBrush,
@@ -560,7 +564,7 @@ internal sealed class SettingsPane : UserControl
                 Spacing = 10,
                 Children =
                 {
-                    KeyValueRow("Stage", "Desktop UI implementation (pre-qualification)"),
+                    KeyValueRow("Stage", "Pre-qualification build"),
                     KeyValueRow("Update checking", "Off by default (manual verification only)"),
                     new TextBlock
                     {

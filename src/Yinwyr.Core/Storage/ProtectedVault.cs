@@ -3,6 +3,8 @@ using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Core.Storage;
 
+public enum VaultPresence { Absent, Present, Interrupted, Unavailable }
+
 public sealed class ProtectedVault(string directory, IVaultKeyProtector protector)
 {
     private const byte FormatVersion = 1;
@@ -12,7 +14,33 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
 
     private string DescriptorPath => Path.Combine(root, "vault.key");
 
-    public bool Exists => File.Exists(DescriptorPath);
+    public bool Exists => Presence == VaultPresence.Present;
+
+    public VaultPresence Presence
+    {
+        get
+        {
+            try
+            {
+                var files = Directory.EnumerateFileSystemEntries(root);
+                bool interrupted = false;
+                foreach (string path in files)
+                {
+                    string name = Path.GetFileName(path);
+                    if (name.Equals("vault.key", StringComparison.OrdinalIgnoreCase))
+                        return File.GetAttributes(path).HasFlag(FileAttributes.Directory)
+                            ? VaultPresence.Interrupted : VaultPresence.Present;
+                    if (name.StartsWith("vault.key.", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains(".vault", StringComparison.OrdinalIgnoreCase))
+                        interrupted = true;
+                }
+                return interrupted ? VaultPresence.Interrupted : VaultPresence.Absent;
+            }
+            catch (DirectoryNotFoundException) { return VaultPresence.Absent; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { return VaultPresence.Unavailable; }
+        }
+    }
     public bool IsProtectionQualified => protector.ProbeQualification().CanProtectKeys;
 
     public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default)
@@ -22,8 +50,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         Directory.CreateDirectory(root);
         using var guard = AcquireLifecycleLock();
         // A missing descriptor with surviving data is not a new installation.
-        if (File.Exists(DescriptorPath) || Directory.EnumerateFiles(root, "*.vault").Any() ||
-            Directory.EnumerateFiles(root, "vault.key.*").Any())
+        if (Presence != VaultPresence.Absent)
             throw new InvalidOperationException("An existing or interrupted vault requires recovery.");
 
         byte[] id = RandomNumberGenerator.GetBytes(16);
@@ -102,7 +129,13 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         {
             ct.ThrowIfCancellationRequested();
             if (key.Length != 32) throw new CryptographicException("Invalid unwrapped vault key.");
-            return EncryptedVault.OpenExisting(database, key);
+            var opened = EncryptedVault.OpenExisting(database, key);
+            if (ct.IsCancellationRequested)
+            {
+                opened.Dispose();
+                ct.ThrowIfCancellationRequested();
+            }
+            return opened;
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }

@@ -1,10 +1,7 @@
 ﻿using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Avalonia.Styling;
 using PathShape = Avalonia.Controls.Shapes.Path;
 
 namespace Yinwyr.Controls;
@@ -29,7 +26,7 @@ public sealed class WolfMark : UserControl
     private readonly PathShape crescentPath;
     private readonly PathShape wolfPath;
     private readonly Border badge;
-    private CancellationTokenSource? revealCts;
+    private readonly Canvas crescentCanvas;
 
     public IBrush MarkBrush
     {
@@ -62,11 +59,12 @@ public sealed class WolfMark : UserControl
             UseLayoutRounding = false
         };
 
+        crescentCanvas = new Canvas { Width = 340, Height = 340, Children = { crescentPath } };
         var canvas = new Canvas
         {
             Width = 340,
             Height = 340,
-            Children = { crescentPath, wolfPath }
+            Children = { crescentCanvas, wolfPath }
         };
 
         var viewbox = new Viewbox
@@ -103,63 +101,31 @@ public sealed class WolfMark : UserControl
         }
     }
 
-    public void SkipReveal()
+    internal void SetRevealProgress(double milliseconds)
     {
-        revealCts?.Cancel();
-        revealCts?.Dispose();
-        revealCts = null;
-        crescentPath.Opacity = 1;
-        wolfPath.Opacity = 1;
-    }
-
-    public async void PlayReveal(bool reduceMotion)
-    {
-        SkipReveal();
-        if (reduceMotion)
+        double trace = Math.Clamp(milliseconds / 280, 0, 1);
+        crescentPath.Opacity = trace == 0 ? 0 : 1;
+        wolfPath.Opacity = Math.Clamp((milliseconds - 180) / 260, 0, 1);
+        if (trace is 0 or 1)
         {
+            crescentCanvas.Clip = null;
             return;
         }
 
-        var cts = new CancellationTokenSource();
-        revealCts = cts;
-        crescentPath.Opacity = 0;
-        wolfPath.Opacity = 0;
-
-        try
+        // Reveal the original brush silhouette clockwise, without redrawing its outline.
+        const double radius = 400;
+        double sweep = trace * Math.Tau;
+        var center = new Point(170, 170);
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
         {
-            var crescentAnim = new Animation
-            {
-                Duration = TimeSpan.FromMilliseconds(280),
-                Easing = new CubicEaseOut(),
-                FillMode = FillMode.Forward,
-                Children =
-                {
-                    new KeyFrame { Cue = new Cue(0), Setters = { new Setter(OpacityProperty, 0d) } },
-                    new KeyFrame { Cue = new Cue(1), Setters = { new Setter(OpacityProperty, 1d) } }
-                }
-            };
-            var wolfAnim = new Animation
-            {
-                Duration = TimeSpan.FromMilliseconds(280),
-                Easing = new CubicEaseOut(),
-                FillMode = FillMode.Forward,
-                Children =
-                {
-                    new KeyFrame { Cue = new Cue(0), Setters = { new Setter(OpacityProperty, 0d) } },
-                    new KeyFrame { Cue = new Cue(1), Setters = { new Setter(OpacityProperty, 1d) } }
-                }
-            };
-
-            var t1 = crescentAnim.RunAsync(crescentPath, cts.Token);
-            await Task.Delay(160, cts.Token);
-            var t2 = wolfAnim.RunAsync(wolfPath, cts.Token);
-            await Task.WhenAll(t1, t2);
+            context.BeginFigure(center, true);
+            context.LineTo(new Point(center.X - radius, center.Y));
+            context.ArcTo(new Point(center.X - radius * Math.Cos(sweep), center.Y - radius * Math.Sin(sweep)),
+                new Size(radius, radius), 0, sweep > Math.PI, SweepDirection.Clockwise);
+            context.EndFigure(true);
         }
-        catch (OperationCanceledException)
-        {
-            crescentPath.Opacity = 1;
-            wolfPath.Opacity = 1;
-        }
+        crescentCanvas.Clip = geometry;
     }
 
     private void UpdateBadge()

@@ -26,14 +26,14 @@ public sealed class AndroidVaultKeyProtector
     {
         try
         {
-            var key = GetOrCreateKey(out var level);
+            var key = GetOrCreateKey(out var level, create: false);
             if (key is null || level is not (KeyProtectionKind.AndroidStrongBoxKeystore or KeyProtectionKind.AndroidTeeKeystore))
             {
                 return new PlatformQualificationReport(
                     KeyProtectionKind.Unsupported,
                     false,
                     false,
-                    "Android Keystore key is not hardware-backed (TEE/StrongBox required).");
+                    "No existing usable hardware-backed Keystore key (TEE/StrongBox required).");
             }
 
             return new PlatformQualificationReport(
@@ -63,10 +63,10 @@ public sealed class AndroidVaultKeyProtector
             cipher.Init(CipherMode.DecryptMode, key, new GCMParameterSpec(128, iv));
             return cipher;
         }
-        catch (KeyPermanentlyInvalidatedException ex)
+        catch (Java.Lang.Exception ex)
         {
             cipher.Dispose();
-            throw new CryptographicException("Hardware key invalidated after biometric or credential change.", ex);
+            throw new CryptographicException("Hardware key unavailable or invalidated.", ex);
         }
     }
 
@@ -92,8 +92,16 @@ public sealed class AndroidVaultKeyProtector
     {
         var key = GetOrCreateKey(out _) ?? throw new CryptographicException("Hardware Keystore key unavailable.");
         var cipher = Cipher.GetInstance(Transformation)!;
-        cipher.Init(CipherMode.EncryptMode, key);
-        return cipher;
+        try
+        {
+            cipher.Init(CipherMode.EncryptMode, key);
+            return cipher;
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            cipher.Dispose();
+            throw new CryptographicException("Hardware key unavailable.", ex);
+        }
     }
 
     internal byte[] WrapWithAuthorizedCipher(Cipher cipher, ReadOnlySpan<byte> secretKey, ReadOnlySpan<byte> purposeContext)
@@ -132,27 +140,28 @@ public sealed class AndroidVaultKeyProtector
     private ISecretKey? GetOrCreateKey(out KeyProtectionKind level, bool create = true)
     {
         level = KeyProtectionKind.Unsupported;
-        var ks = KeyStore.GetInstance(AndroidKeyStore)!;
+        using var ks = KeyStore.GetInstance(AndroidKeyStore)!;
         ks.Load(null);
 
         ISecretKey? key = ks.GetKey(keyAlias, null) as ISecretKey;
         if (key is null && create)
         {
-            var keyGen = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!;
+            using var keyGen = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!;
             try
             {
                 key = Generate(keyGen, true);
             }
             catch (StrongBoxUnavailableException)
             {
-                key = Generate(KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!, false);
+                using var teeGenerator = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!;
+                key = Generate(teeGenerator, false);
             }
         }
 
         if (key is null) return null;
 
-        var factory = SecretKeyFactory.GetInstance(key.Algorithm, AndroidKeyStore)!;
-        var spec = (KeyInfo)factory.GetKeySpec(key, Java.Lang.Class.FromType(typeof(KeyInfo)))!;
+        using var factory = SecretKeyFactory.GetInstance(key.Algorithm, AndroidKeyStore)!;
+        using var spec = (KeyInfo)factory.GetKeySpec(key, Java.Lang.Class.FromType(typeof(KeyInfo)))!;
         if (!spec.IsUserAuthenticationRequired || !spec.IsUserAuthenticationRequirementEnforcedBySecureHardware ||
             spec.UserAuthenticationValidityDurationSeconds > 0 || spec.KeySize != 256)
             return null;

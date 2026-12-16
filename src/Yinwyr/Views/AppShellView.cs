@@ -190,6 +190,7 @@ public sealed class AppShellView : UserControl
         var shell = new AppShellView(state) { draftSession = session, localVault = vault };
         shell.chatPane.SetLocalWorkspace();
         shell.inspectorPane.SetLocalWorkspace();
+        shell.settingsPane.SetLocalWorkspace();
         shell.chatPane.SetDraftPersistence(true);
         shell.RefreshList();
         shell.ProjectLayout();
@@ -784,16 +785,18 @@ public sealed class AppShellView : UserControl
         ProjectLayout();
     }
 
-    public void Back()
+    public void Back() => TryBack();
+
+    public bool TryBack()
     {
-        if (sheetScrim.IsVisible) { CloseSheet(); return; }
-        if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return;
+        if (sheetScrim.IsVisible) { CloseSheet(); return true; }
+        if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
 
         if (route == AppRoute.Messages && inspectorOpen && Bounds.Width < 1160)
         {
             inspectorOpen = false;
             ProjectLayout();
-            return;
+            return true;
         }
 
         if (Compact && compactDetailOpen)
@@ -802,7 +805,7 @@ public sealed class AppShellView : UserControl
             compactDetailOpen = false;
             if (route == AppRoute.Friends) inspectorOpen = false;
             ProjectLayout();
-            return;
+            return true;
         }
 
         if (route == AppRoute.Messages && viewingArchived)
@@ -810,10 +813,11 @@ public sealed class AppShellView : UserControl
             viewingArchived = false;
             listHeading.Text = "Messages";
             RefreshList();
-            return;
+            return true;
         }
 
-        if (route != AppRoute.Messages) Navigate(AppRoute.Messages);
+        if (route != AppRoute.Messages) { Navigate(AppRoute.Messages); return true; }
+        return false;
     }
 
     public void ShowAddFriendSheet()
@@ -1131,10 +1135,10 @@ public sealed class AppShellView : UserControl
             (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
             (SettingsSection.Privacy, Icons.ShieldCheck, "Screen lock, blocks, capture"),
             (SettingsSection.Devices, Icons.Devices, snapshot.Devices.Count == 0 ? "No linked devices" : $"{snapshot.Devices.Count} registered"),
-            (SettingsSection.CloudSync, Icons.Cloud, "Off"),
+            (SettingsSection.CloudSync, Icons.Cloud, "Not available"),
             (SettingsSection.Notifications, Icons.Bell, "Off"),
             (SettingsSection.Appearance, Icons.Sliders, $"Monochrome dark \u00B7 {(int)Math.Round(textScale * 100)}%"),
-            (SettingsSection.Storage, Icons.Storage, "0 B downloaded"),
+            (SettingsSection.Storage, Icons.Storage, localVault is not null ? "Local vault" : "Not initialized"),
             (SettingsSection.About, Icons.Info, "Pre-qualification build")
         };
 

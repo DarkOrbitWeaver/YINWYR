@@ -52,9 +52,11 @@ public sealed class ProtectedVaultTests
         try
         {
             var store = new ProtectedVault(root, protector);
+            Assert.Equal(VaultPresence.Absent, store.Presence);
             using (var vault = await store.CreateAsync())
             {
                 Assert.Equal("ok", vault.VerifyIntegrity());
+                Assert.Equal(VaultPresence.Present, store.Presence);
                 await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
                 await Assert.ThrowsAsync<InvalidOperationException>(() => store.OpenAsync());
             }
@@ -74,6 +76,7 @@ public sealed class ProtectedVaultTests
 
             string database = Assert.Single(Directory.GetFiles(root, "*.vault"));
             File.Delete(descriptor);
+            Assert.Equal(VaultPresence.Interrupted, store.Presence);
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
             Assert.True(File.Exists(database));
 
