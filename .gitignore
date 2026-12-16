@@ -5,6 +5,7 @@
 **/.vs/
 **/.idea/
 **/TestResults/
+/server/test/.private/
 **/*.user
 **/*.log
 **/*.db

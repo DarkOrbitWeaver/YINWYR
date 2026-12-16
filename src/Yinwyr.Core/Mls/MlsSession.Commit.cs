@@ -529,10 +529,12 @@ public sealed partial class MlsGroupSession
 
     private Dictionary<ulong, byte[]> CloneResumptionPsks()
     {
-        var copy = new Dictionary<ulong, byte[]>(resumptionPsks.Count);
-        foreach (var (k, v) in resumptionPsks)
-            copy[k] = v.ToArray();
-        return copy;
+        // Carry forward only the immediately preceding epoch's PSK.
+        // Older resumption secrets are not needed by the current client workflows.
+        return new Dictionary<ulong, byte[]>(1)
+        {
+            [GroupContext.Epoch] = resumptionPsk.ToArray()
+        };
     }
 
     private static (PskId Id, byte[] Psk)[] ResolvePsks(

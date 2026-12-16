@@ -282,6 +282,34 @@ public sealed class LeafRatchetChain : IDisposable
         return (key, nonce);
     }
 
+    internal LeafRatchetChain Clone()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var (secret, generation, skippedCopy) = ExportState();
+        var clone = new LeafRatchetChain(suite, secret.ToArray(), generation);
+        try
+        {
+            foreach (var (index, (key, nonce)) in skippedCopy)
+                clone.ImportSkipped(index, key.ToArray(), nonce.ToArray());
+            return clone;
+        }
+        catch
+        {
+            clone.Dispose();
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            foreach (var (_, (key, nonce)) in skippedCopy)
+            {
+                CryptographicOperations.ZeroMemory(key);
+                CryptographicOperations.ZeroMemory(nonce);
+            }
+        }
+    }
+
+
     internal (byte[] ChainSecret, uint NextGeneration, KeyValuePair<uint, (byte[] Key, byte[] Nonce)>[] Skipped) ExportState()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -385,6 +413,22 @@ public sealed class SecretTree : IDisposable
             throw new InvalidDataException($"Leaf {leafIndex} does not exist in SecretTree.");
 
         return contentType == ContentType.Application ? pair.Application : pair.Handshake;
+    }
+
+    internal void ReplaceChain(uint leafIndex, ContentType contentType, LeafRatchetChain expected, LeafRatchetChain replacement)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!chains.TryGetValue(leafIndex, out var pair))
+            throw new InvalidDataException($"Leaf {leafIndex} does not exist in SecretTree.");
+
+        LeafRatchetChain current = contentType == ContentType.Application ? pair.Application : pair.Handshake;
+        if (!ReferenceEquals(current, expected))
+            throw new InvalidOperationException("MLS receiver ratchet changed during message processing.");
+
+        chains[leafIndex] = contentType == ContentType.Application
+            ? (pair.Handshake, replacement)
+            : (replacement, pair.Application);
+        current.Dispose();
     }
 
     public int TotalSkippedKeys

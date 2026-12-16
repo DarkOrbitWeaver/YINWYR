@@ -1,4 +1,5 @@
-﻿using System.Security.Cryptography;
+﻿using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
@@ -9,9 +10,10 @@ namespace Yinwyr.Core.Tests;
 
 public sealed class MlsVectorTests
 {
-    private static readonly string MlsVectorsDir = FindRepoPath("Scratchpad/Tests/mls-implementations/test-vectors");
-    private static readonly string WycheproofDir = FindRepoPath("Scratchpad/Tests/wycheproof/testvectors_v1");
-    private static readonly string HpkePqFile = FindRepoPath("Scratchpad/Tests/hpke-pq/test-vectors.json");
+    private static readonly string FixtureRoot = FindRepoPath("artifacts/test-fixtures");
+    private static readonly string MlsVectorsDir = Path.Combine(FixtureRoot, "mls");
+    private static readonly string WycheproofDir = Path.Combine(FixtureRoot, "wycheproof/testvectors_v1");
+    private static readonly string HpkePqFile = Path.Combine(FixtureRoot, "hpke-pq/test-vectors.json");
 
     private static string FindRepoPath(string relative)
     {
@@ -23,7 +25,8 @@ public sealed class MlsVectorTests
                 return candidate;
             dir = Directory.GetParent(dir)?.FullName;
         }
-        throw new DirectoryNotFoundException($"Could not locate {relative} from {AppContext.BaseDirectory}");
+        throw new DirectoryNotFoundException(
+            $"Public cryptographic test fixtures are missing. Run `pwsh -NoProfile -File scripts/Prepare-TestFixtures.ps1` before executing this suite. Searched from {AppContext.BaseDirectory}.");
     }
 
     private static byte[] Hex(JsonElement el, string prop) => Convert.FromHexString(el.GetProperty(prop).GetString()!);
@@ -297,6 +300,91 @@ public sealed class MlsVectorTests
         alice4.Dispose();
         alice3.Dispose();
         alice2.Dispose();
+    }
+
+    [Fact]
+    public void FailedPrivateMessageAuthentication_DoesNotConsumeReceiveGeneration()
+    {
+        var suite = MlsCipherSuite.PqHybrid0x0020;
+        var (aliceSigPriv, aliceSigPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var (bobSigPriv, bobSigPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+
+        using var alice = MlsGroupSession.CreateNewGroup(
+            suite,
+            RandomNumberGenerator.GetBytes(16),
+            MlsCredential.Basic("alice"u8.ToArray()),
+            aliceSigPriv,
+            aliceSigPub);
+        using var bobKeyPackage = MlsGroupSession.CreateKeyPackage(
+            suite,
+            MlsCredential.Basic("bob"u8.ToArray()),
+            bobSigPriv,
+            bobSigPub,
+            0,
+            ulong.MaxValue);
+        using var addBob = alice.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: bobKeyPackage.KeyPackage)]);
+        using var bob = MlsGroupSession.JoinFromWelcome(addBob.WelcomeBytes!, bobKeyPackage);
+
+        byte[] payload = RandomNumberGenerator.GetBytes(128);
+        byte[] validMessage = addBob.NextSession.SealApplicationMessage(payload);
+        var reader = new TlsReader(validMessage);
+        Assert.Equal((ushort)ProtocolVersion.Mls10, reader.ReadUint16());
+        Assert.Equal((ushort)WireFormat.PrivateMessage, reader.ReadUint16());
+        var privateMessage = PrivateMessage.ReadFrom(ref reader);
+        reader.EnsureConsumed();
+
+        byte[] corruptedCiphertext = privateMessage.Ciphertext.ToArray();
+        corruptedCiphertext[^1] ^= 0x01;
+        byte[] unauthenticatedMessage = (privateMessage with { Ciphertext = corruptedCiphertext }).EncodeMlsMessage();
+
+        Assert.ThrowsAny<CryptographicException>(() => bob.OpenPrivateMessage(unauthenticatedMessage));
+
+        var opened = bob.OpenPrivateMessage(validMessage);
+        Assert.Equal(payload, opened.Content.ApplicationData);
+    }
+
+    [Fact]
+    public void ResumptionPskRetention_IsBounded_AndClearedOnDispose()
+    {
+        var suite = MlsCipherSuite.PqHybrid0x0020;
+        var (signaturePrivateKey, signaturePublicKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        MlsGroupSession current = MlsGroupSession.CreateNewGroup(
+            suite,
+            RandomNumberGenerator.GetBytes(16),
+            MlsCredential.Basic("resumption-owner"u8.ToArray()),
+            signaturePrivateKey,
+            signaturePublicKey);
+        MlsCommitResult? latest = null;
+
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var next = current.CreateCommit([]);
+                if (latest is null)
+                    current.Dispose();
+                else
+                    latest.Dispose();
+
+                latest = next;
+                current = next.NextSession;
+            }
+
+            var field = typeof(MlsGroupSession).GetField("resumptionPsks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var retained = (Dictionary<ulong, byte[]>)field.GetValue(current)!;
+            Assert.Equal(2, retained.Count);
+            byte[][] retainedSecrets = retained.Values.ToArray();
+
+            latest!.Dispose();
+            latest = null;
+
+            Assert.Empty(retained);
+            Assert.All(retainedSecrets, secret => Assert.All(secret, value => Assert.Equal(0, value)));
+        }
+        finally
+        {
+            latest?.Dispose();
+        }
     }
 
     [Fact]

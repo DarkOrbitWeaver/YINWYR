@@ -612,70 +612,83 @@ public sealed partial class MlsGroupSession : IDisposable
         var leafNode = Tree.GetLeaf(checked((int)senderLeaf))
             ?? throw new InvalidDataException($"Sender leaf {senderLeaf} is blank.");
 
-        var chain = secretTree.GetChain(senderLeaf, pm.ContentType);
-        var (key, nonce) = chain.ConsumeReceiverKey(generation);
-        for (int i = 0; i < 4; i++)
-            nonce[i] ^= reuseGuard[i];
-
-        byte[] plaintext;
+        var currentChain = secretTree.GetChain(senderLeaf, pm.ContentType);
+        var stagedChain = currentChain.Clone();
+        bool committed = false;
         try
         {
-            plaintext = suite.Hpke.AeadOpen(key, nonce, pm.EncodeContentAad(), pm.Ciphertext);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(key);
-            CryptographicOperations.ZeroMemory(nonce);
-        }
+            var (key, nonce) = stagedChain.ConsumeReceiverKey(generation);
+            for (int i = 0; i < 4; i++)
+                nonce[i] ^= reuseGuard[i];
 
-        try
-        {
-            var ptReader = new TlsReader(plaintext);
-            byte[]? appData = null;
-            Proposal? proposal = null;
-            MlsCommit? commit = null;
-
-            switch (pm.ContentType)
+            byte[] plaintext;
+            try
             {
-                case ContentType.Application:
-                    appData = ptReader.ReadVector(65_536).ToArray();
-                    break;
-                case ContentType.Proposal:
-                    proposal = Proposal.ReadFrom(ref ptReader);
-                    break;
-                case ContentType.Commit:
-                    commit = MlsCommit.ReadFrom(ref ptReader);
-                    break;
-                default:
-                    throw new InvalidDataException($"Invalid ContentType: {pm.ContentType}");
+                plaintext = suite.Hpke.AeadOpen(key, nonce, pm.EncodeContentAad(), pm.Ciphertext);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+                CryptographicOperations.ZeroMemory(nonce);
             }
 
-            var auth = FramedContentAuthData.ReadFrom(ref ptReader, pm.ContentType);
-            if (ptReader.RemainingSpan.IndexOfAnyExcept((byte)0) >= 0)
-                throw new InvalidDataException("Non-zero padding bytes in PrivateMessage.");
+            try
+            {
+                var ptReader = new TlsReader(plaintext);
+                byte[]? appData = null;
+                Proposal? proposal = null;
+                MlsCommit? commit = null;
 
-            var content = new FramedContent(
-                pm.GroupId,
-                pm.Epoch,
-                MlsSender.Member(senderLeaf),
-                pm.AuthenticatedData,
-                pm.ContentType,
-                appData,
-                proposal,
-                commit);
+                switch (pm.ContentType)
+                {
+                    case ContentType.Application:
+                        appData = ptReader.ReadVector(65_536).ToArray();
+                        break;
+                    case ContentType.Proposal:
+                        proposal = Proposal.ReadFrom(ref ptReader);
+                        break;
+                    case ContentType.Commit:
+                        commit = MlsCommit.ReadFrom(ref ptReader);
+                        break;
+                    default:
+                        throw new InvalidDataException($"Invalid ContentType: {pm.ContentType}");
+                }
 
-            var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, auth);
-            if (!ac.VerifySignature(suite, leafNode.SignatureKey, GroupContext))
-                throw new InvalidDataException("PrivateMessage signature verification failed.");
+                var auth = FramedContentAuthData.ReadFrom(ref ptReader, pm.ContentType);
+                if (ptReader.RemainingSpan.IndexOfAnyExcept((byte)0) >= 0)
+                    throw new InvalidDataException("Non-zero padding bytes in PrivateMessage.");
 
-            if (pm.ContentType == ContentType.Proposal && proposal is not null)
-                StageProposal(ac);
+                var content = new FramedContent(
+                    pm.GroupId,
+                    pm.Epoch,
+                    MlsSender.Member(senderLeaf),
+                    pm.AuthenticatedData,
+                    pm.ContentType,
+                    appData,
+                    proposal,
+                    commit);
 
-            return ac;
+                var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, auth);
+                if (!ac.VerifySignature(suite, leafNode.SignatureKey, GroupContext))
+                    throw new InvalidDataException("PrivateMessage signature verification failed.");
+
+                secretTree.ReplaceChain(senderLeaf, pm.ContentType, currentChain, stagedChain);
+                committed = true;
+
+                if (pm.ContentType == ContentType.Proposal && proposal is not null)
+                    StageProposal(ac);
+
+                return ac;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(plaintext);
+            if (!committed)
+                stagedChain.Dispose();
         }
     }
 
@@ -749,6 +762,9 @@ public sealed partial class MlsGroupSession : IDisposable
         CryptographicOperations.ZeroMemory(exporterSecret);
         CryptographicOperations.ZeroMemory(resumptionPsk);
         CryptographicOperations.ZeroMemory(epochAuthenticator);
+        foreach (byte[] psk in resumptionPsks.Values)
+            CryptographicOperations.ZeroMemory(psk);
+        resumptionPsks.Clear();
         foreach (byte[] k in nodePrivateKeys.Values)
             CryptographicOperations.ZeroMemory(k);
         nodePrivateKeys.Clear();
