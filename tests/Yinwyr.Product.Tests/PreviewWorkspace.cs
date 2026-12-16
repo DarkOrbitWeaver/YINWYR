@@ -19,7 +19,7 @@ internal static class PreviewWorkspace
             MakeChat("aya", "Aya", [new("a1", "You", "Thanks for the feedback!", "11:42", true, false, MessageDeliveryState.Sent)]),
             MakeChat("kai", "Kai", [new("k1", "Kai", "See you tomorrow.", "10:09", false, false, MessageDeliveryState.Delivered)])
         };
-        return new AppShellView(WorkspaceSnapshot.Empty with
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
         {
             AccountHandle = "preview",
             AccountDisplayName = "Layout preview",
@@ -27,6 +27,8 @@ internal static class PreviewWorkspace
             Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
         });
+        shell.EnableVoicePreview();
+        return shell;
     }
 
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>

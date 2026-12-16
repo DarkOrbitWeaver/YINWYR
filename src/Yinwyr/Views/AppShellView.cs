@@ -103,7 +103,7 @@ public sealed class AppShellView : UserControl
     public event Action<string>? RevokeDeviceRequested;
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
-    public event Action<string,string,string>? SendTextRequested;
+    public event Action<string,string,string,string?>? SendTextRequested;
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAuthenticated;
@@ -124,6 +124,8 @@ public sealed class AppShellView : UserControl
         workspaceBusy=busy;
         chatPane.SetMessagingAccess(serviceAuthenticated,busy);
     }
+
+    internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
 
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
@@ -595,7 +597,7 @@ public sealed class AppShellView : UserControl
                 SaveDraft(selectedConversationId, text);
             }
         };
-        chatPane.SendRequested += (c, text) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text); };
+        chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
         chatPane.RefreshRequested += () => RefreshMessagesRequested?.Invoke();
         chatPane.ManageMembershipRequested += c =>
         {
@@ -716,6 +718,8 @@ public sealed class AppShellView : UserControl
             RefreshList();
         }
     }
+
+    internal void EnableVoicePreview() => chatPane.EnableVoicePreview();
 
     public void Select(string nameOrId) => SelectConversation(nameOrId);
 

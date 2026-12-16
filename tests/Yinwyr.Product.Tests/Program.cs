@@ -5,8 +5,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.VisualTree;
 using Yinwyr.Core;
+using Yinwyr.Controls;
 using Yinwyr.Views;
 
 namespace Yinwyr.Product.Tests;
@@ -51,7 +53,42 @@ internal static class Program
 
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
+        var voice = new VoiceGesture();
+        Require(voice.Begin() == VoiceGestureAction.Begin && voice.State == VoiceGestureState.Held, "Voice hold begins.");
+        Require(voice.Move(new Vector(1, -70)) == VoiceGestureAction.Lock && voice.State == VoiceGestureState.Locked, "Upward swipe locks hands-free voice.");
+        Require(voice.Release() == VoiceGestureAction.None && voice.State == VoiceGestureState.Locked, "Releasing after lock does not finish.");
+        Require(voice.Cancel() == VoiceGestureAction.Cancel && voice.State == VoiceGestureState.Idle, "Locked voice can cancel.");
+        voice.Begin();
+        Require(voice.Move(new Vector(-70, -2)) == VoiceGestureAction.Cancel, "Left swipe cancels.");
+        Require(voice.Release() == VoiceGestureAction.None, "Release after cancellation cannot finish.");
+        voice.Begin();
+        Require(voice.Move(new Vector(8, -10)) == VoiceGestureAction.None && voice.Release() == VoiceGestureAction.Finish, "Ordinary release finishes a hold.");
+        voice.Begin();
+        Require(voice.Move(new Vector(-70, -70)) == VoiceGestureAction.None, "Diagonal movement does not accidentally lock or cancel.");
+        voice.Cancel();
         await ExerciseEntryAsync(window, captures);
+        var voiceShell = PreviewWorkspace.Create();
+        window.SetView(voiceShell);
+        voiceShell.SelectConversation("mira");
+        await SettleAsync(window);
+        var mic = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
+            AutomationProperties.GetName(b) == "Voice message gesture preview");
+        Require(mic.IsEffectivelyVisible, "Voice preview available only in synthetic fixture.");
+        var micPoint = mic.TranslatePoint(new Point(mic.Bounds.Width / 2, mic.Bounds.Height / 2), window)!.Value;
+        var voicePointer = new Pointer(101, PointerType.Touch, true);
+        TouchPress(mic, window, voicePointer, micPoint);
+        Require(voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains("Slide up to lock") == true),
+            "Routed touch press begins voice hold.");
+        TouchMove(mic, window, voicePointer, micPoint + new Vector(0, -80));
+        TouchRelease(mic, window, voicePointer, micPoint + new Vector(0, -80));
+        await SettleAsync(window);
+        Require(voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+            t.Text == "Preview · Hands-free"), "Accessible voice activation enters locked preview.");
+        Capture(window, captures, "voice-hands-free.png");
+        voiceShell.SelectConversation("ren");
+        await SettleAsync(window);
+        Require(!voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+            t.Text == "Preview · Hands-free"), "Switching chat cancels voice preview.");
         var messages = Enumerable.Range(0, 100_000).Select(i => new MessageEntry(
             $"message-{i}", i % 2 == 0 ? "Mira" : "You",
             i == 42 ? "A unique local search result" : $"Message {i}: " + new string('x', i % 150),
@@ -130,7 +167,46 @@ internal static class Program
         composer.SelectionStart = 6;
         composer.SelectionEnd = 11;
         var picker = (Flyout)emojiButton.Flyout!;
+        var pickerTimer = Stopwatch.StartNew();
         picker.ShowAt(emojiButton);
+        await SettleAsync(window);
+        pickerTimer.Stop();
+        Require(MediaPicker.CatalogCount == 4495, "Entire pinned OpenMoji repertoire is indexed.");
+        Console.WriteLine($"OpenMoji picker first open: {pickerTimer.ElapsedMilliseconds} ms including 100 ms fixture delay.");
+        var media = (MediaPicker)picker.Content!;
+        var all = media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "All emoji");
+        all.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        var emojiRows = media.GetVisualDescendants().OfType<ItemsControl>()
+            .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
+        int emojiRealized = emojiRows.GetRealizedContainers().Count();
+        Require(emojiRows.ItemCount >= 640 && emojiRealized > 0 && emojiRealized < 20, "Full catalog realizes only visible emoji rows.");
+        Console.WriteLine($"OpenMoji: {MediaPicker.CatalogCount} catalog entries, {emojiRows.ItemCount} virtual rows, {emojiRealized} realized.");
+        var emojiSearch = media.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search emoji");
+        emojiSearch.Text = "goldfish";
+        await SettleAsync(window);
+        var extra = media.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Goldfish");
+        extra.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text == "hello world", "Private-use icons cannot be sent as text.");
+        emojiSearch.Text = "grinning face";
+        await SettleAsync(window);
+        Require(media.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Grinning face"), "Full-catalog search works.");
+        var gifs = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "GIFs"));
+        gifs.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(media.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "GIFs aren’t available yet"), "GIF tab has honest unavailable state.");
+        CaptureControl(media, captures, "media-gifs-placeholder.png");
+        var stickers = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Stickers"));
+        stickers.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(media.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Stickers aren’t available yet"), "Sticker tab has honest unavailable state.");
+        CaptureControl(media, captures, "media-stickers-placeholder.png");
+        var emojiTab = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Emoji"));
+        emojiTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        emojiSearch.Text = "";
+        media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Smileys")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         CaptureControl((Control)picker.Content!, captures, "emoji-picker.png");
         var smile = ((Control)picker.Content!).GetVisualDescendants().OfType<Button>()
@@ -175,6 +251,42 @@ internal static class Program
         Require(Math.Abs(reactionText.TranslatePoint(default, editedBubble)!.Value.Y -
             timestamp.TranslatePoint(default, editedBubble)!.Value.Y) < 8, "Reactions and time share one line.");
         Capture(window, captures, "message-states.png");
+        var touchTarget = editedBubble.TranslatePoint(new Point(20, editedBubble.Bounds.Height / 2), window)!.Value;
+        var verticalPointer = new Pointer(102, PointerType.Touch, true);
+        TouchPress(editedBubble, window, verticalPointer, touchTarget);
+        TouchMove(editedBubble, window, verticalPointer, touchTarget + new Vector(2, 80));
+        TouchRelease(editedBubble, window, verticalPointer, touchTarget + new Vector(2, 80));
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "Vertical movement does not trigger reply.");
+        var replyPointer = new Pointer(103, PointerType.Touch, true);
+        TouchPress(editedBubble, window, replyPointer, touchTarget);
+        TouchMove(editedBubble, window, replyPointer, touchTarget + new Vector(80, 2));
+        var captured = replyPointer.Captured as Control ?? editedBubble;
+        TouchRelease(captured, window, replyPointer, touchTarget + new Vector(80, 2));
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "Reply composer opens for a valid message.");
+        Capture(window, captures, "reply-composer.png");
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "Other chat cannot inherit reply selection.");
+        pane.LoadConversation(states, "", null, false);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "Returning to chat preserves its reply selection.");
+        var invalidated = states with { Messages = [states.Messages[0] with { IsWithdrawn = true, Body = "Should not be visible" }, states.Messages[1]] };
+        pane.LoadConversation(invalidated, "", null, false);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+            t.Text == "Message unavailable"), "Withdrawn reply target is explicitly invalidated.");
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Cancel reply")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "Reply cancel clears unavailable target.");
+        var mixed = MediaPicker.TextRuns("hello 😀 世界 🌙").ToArray();
+        Require(mixed.Count(r => r.Emoji) == 2 && string.Concat(mixed.Select(r => r.Text)) == "hello 😀 世界 🌙",
+            "OpenMoji shaping preserves ordinary text and full Unicode sequences.");
 
         window.Width = 410;
         window.Height = 780;
@@ -400,6 +512,18 @@ internal static class Program
         bitmap.Render(root);
         bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
     }
+
+    private static void TouchPress(Control control, Window window, IPointer pointer, Point point) =>
+        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, window, point, 1,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+
+    private static void TouchMove(Control control, Window window, IPointer pointer, Point point) =>
+        control.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, control, pointer, window, point, 2,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other), KeyModifiers.None));
+
+    private static void TouchRelease(Control control, Window window, IPointer pointer, Point point) =>
+        control.RaiseEvent(new PointerReleasedEventArgs(control, pointer, window, point, 3,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
 
     private static void Require(bool condition, string message)
     {

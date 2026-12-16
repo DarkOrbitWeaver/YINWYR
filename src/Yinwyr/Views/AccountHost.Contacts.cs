@@ -284,16 +284,16 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void RequestSendText(string peerId,string chatId,string body)
+    private void RequestSendText(string peerId,string chatId,string body,string? replyId)
     {
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
         BeginWorkspace(async ct=>
         {
-            var result=await lifecycle!.SendDirectTextAsync(id,body,ct:ct,expectedChatId:chatId);
+            var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId);
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
-            if(result.EventId.Length==0)
-                shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
+            if(result.EventId.Length!=0) shell.CompleteReply(chatId,replyId);
+            else shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
         });
     }
 

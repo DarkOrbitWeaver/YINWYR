@@ -1,0 +1,4 @@
+OpenMoji 17.0.0 — https://openmoji.org/ — by the OpenMoji project (HfG Schwäbisch Gmünd and contributors). Graphics and font licensed CC BY-SA 4.0, see LICENSE.txt and https://creativecommons.org/licenses/by-sa/4.0/.
+Source: https://github.com/hfg-gmuend/openmoji/tree/17.0.0
+OpenMoji.ttf is the unmodified OpenMoji-color-glyf_colr_0.ttf (SHA-256 8376FEE074649ECE235FABA0D157D851F3D93632F0540AD1165FEBA1ABA9BA37).
+catalog.tsv is a compact selection of metadata from data/openmoji.json (SHA-256 AB181DD523021DFBE2B98A13D96AB384B7B3014D17815261BC267FB39D9A211B), transformed for YINWYR and distributed under CC BY-SA 4.0. Nonstandard OpenMoji icons are not inserted as private-use text messages.

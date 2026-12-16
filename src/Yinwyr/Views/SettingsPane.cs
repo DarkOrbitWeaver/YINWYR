@@ -422,6 +422,11 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(Note("Development build"));
         body.Children.Add(new Expander
         {
+            Header = "Credits",
+            Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org")
+        });
+        body.Children.Add(new Expander
+        {
             Header = "Privacy information",
             Content = new StackPanel
             {
