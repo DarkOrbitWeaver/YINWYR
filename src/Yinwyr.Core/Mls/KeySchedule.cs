@@ -226,7 +226,8 @@ public sealed class MlsEpochSecrets : IDisposable
 
 public sealed class LeafRatchetChain : IDisposable
 {
-    public const int MaxForwardSkip = 1024;
+    public const int MaxForwardSkip = 128;
+    public const int MaxSkippedKeys = 512;
 
     private readonly MlsCipherSuite suite;
     private byte[] chainSecret;
@@ -247,6 +248,8 @@ public sealed class LeafRatchetChain : IDisposable
     public (uint Generation, byte[] Key, byte[] Nonce) NextSenderKey()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        if (nextGeneration == uint.MaxValue)
+            throw new CryptographicException("MLS generation exhausted; advance the epoch.");
         uint gen = nextGeneration;
         byte[] key = suite.DeriveTreeSecret(chainSecret, "key", gen, suite.AeadKeySize);
         byte[] nonce = suite.DeriveTreeSecret(chainSecret, "nonce", gen, suite.AeadNonceSize);
@@ -254,7 +257,10 @@ public sealed class LeafRatchetChain : IDisposable
         return (gen, key, nonce);
     }
 
-    public (byte[] Key, byte[] Nonce) ConsumeReceiverKey(uint generation)
+    public (byte[] Key, byte[] Nonce) ConsumeReceiverKey(uint generation) =>
+        ConsumeReceiverKey(generation, MaxSkippedKeys);
+
+    internal (byte[] Key, byte[] Nonce) ConsumeReceiverKey(uint generation, int skippedKeyBudget)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -264,8 +270,13 @@ public sealed class LeafRatchetChain : IDisposable
         if (generation < nextGeneration)
             throw new CryptographicException($"Replayed or already consumed MLS generation {generation}.");
 
-        if (generation - nextGeneration > MaxForwardSkip)
-            throw new CryptographicException($"MLS generation jump {generation - nextGeneration} exceeds forward skip limit.");
+        if (generation == uint.MaxValue)
+            throw new CryptographicException("MLS generation exhausted; advance the epoch.");
+        uint gap = generation - nextGeneration;
+        if (gap > MaxForwardSkip)
+            throw new CryptographicException($"MLS generation jump {gap} exceeds forward skip limit.");
+        if ((long)skipped.Count + gap > skippedKeyBudget)
+            throw new CryptographicException("MLS skipped-key budget exhausted.");
 
         while (nextGeneration < generation)
         {
@@ -322,7 +333,9 @@ public sealed class LeafRatchetChain : IDisposable
     internal void ImportSkipped(uint generation, byte[] key, byte[] nonce)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        skipped[generation] = (key, nonce);
+        if (generation >= nextGeneration || key.Length != suite.AeadKeySize || nonce.Length != suite.AeadNonceSize ||
+            skipped.Count >= MaxSkippedKeys || !skipped.TryAdd(generation, (key, nonce)))
+            throw new InvalidDataException("Invalid persisted MLS skipped key.");
     }
 
     private void AdvanceChain()
@@ -330,7 +343,7 @@ public sealed class LeafRatchetChain : IDisposable
         byte[] next = suite.DeriveTreeSecret(chainSecret, "secret", nextGeneration, suite.HashSize);
         CryptographicOperations.ZeroMemory(chainSecret);
         chainSecret = next;
-        nextGeneration++;
+        nextGeneration = checked(nextGeneration + 1);
     }
 
     public void Dispose()
@@ -460,18 +473,46 @@ public sealed class SecretTree : IDisposable
     public static SecretTree DeserializeState(MlsCipherSuite suite, ReadOnlySpan<byte> bytes)
     {
         var r = new TlsReader(bytes);
-        int leafCount = checked((int)r.ReadUint32());
-        int chainCount = checked((int)r.ReadUint32());
-        var dict = new Dictionary<uint, (LeafRatchetChain, LeafRatchetChain)>(chainCount);
-        for (int i = 0; i < chainCount; i++)
+        uint leafCount = r.ReadUint32();
+        uint chainCount = r.ReadUint32();
+        int minimumLeafBytes = 4 + 2 * (1 + suite.HashSize + 8);
+        if (leafCount == 0 || (leafCount & (leafCount - 1)) != 0 ||
+            chainCount != leafCount || chainCount > r.Remaining / minimumLeafBytes)
+            throw new InvalidDataException("Invalid persisted MLS secret tree dimensions.");
+
+        var dict = new Dictionary<uint, (LeafRatchetChain, LeafRatchetChain)>((int)chainCount);
+        int budget = LeafRatchetChain.MaxSkippedKeys;
+        try
         {
-            uint leaf = r.ReadUint32();
-            var hs = ReadChain(suite, ref r);
-            var app = ReadChain(suite, ref r);
-            dict[leaf] = (hs, app);
+            for (int i = 0; i < chainCount; i++)
+            {
+                uint leaf = r.ReadUint32();
+                if (leaf >= leafCount || dict.ContainsKey(leaf))
+                    throw new InvalidDataException("Invalid persisted MLS secret tree leaf.");
+                var hs = ReadChain(suite, ref r, ref budget);
+                try
+                {
+                    var app = ReadChain(suite, ref r, ref budget);
+                    dict.Add(leaf, (hs, app));
+                }
+                catch
+                {
+                    hs.Dispose();
+                    throw;
+                }
+            }
+            r.EnsureConsumed();
+            return new SecretTree(suite, (int)leafCount, dict);
         }
-        r.EnsureConsumed();
-        return new SecretTree(suite, leafCount, dict);
+        catch
+        {
+            foreach (var (hs, app) in dict.Values)
+            {
+                hs.Dispose();
+                app.Dispose();
+            }
+            throw;
+        }
     }
 
     private static void WriteChain(TlsWriter w, LeafRatchetChain chain)
@@ -497,20 +538,40 @@ public sealed class SecretTree : IDisposable
         }
     }
 
-    private static LeafRatchetChain ReadChain(MlsCipherSuite suite, ref TlsReader r)
+    private static LeafRatchetChain ReadChain(MlsCipherSuite suite, ref TlsReader r, ref int budget)
     {
-        byte[] secret = r.ReadVector(256).ToArray();
+        var secret = r.ReadVector(suite.HashSize);
         uint nextGen = r.ReadUint32();
-        int skippedCount = checked((int)r.ReadUint32());
-        var chain = new LeafRatchetChain(suite, secret, nextGen);
-        for (int i = 0; i < skippedCount; i++)
+        uint skippedCount = r.ReadUint32();
+        if (secret.Length != suite.HashSize || skippedCount > budget)
+            throw new InvalidDataException("Invalid persisted MLS ratchet state.");
+        var chain = new LeafRatchetChain(suite, secret.ToArray(), nextGen);
+        try
         {
-            uint gen = r.ReadUint32();
-            byte[] k = r.ReadVector(64).ToArray();
-            byte[] n = r.ReadVector(32).ToArray();
-            chain.ImportSkipped(gen, k, n);
+            for (int i = 0; i < skippedCount; i++)
+            {
+                uint gen = r.ReadUint32();
+                var key = r.ReadVector(suite.AeadKeySize);
+                var nonce = r.ReadVector(suite.AeadNonceSize);
+                if (key.Length != suite.AeadKeySize || nonce.Length != suite.AeadNonceSize)
+                    throw new InvalidDataException("Invalid persisted MLS skipped key size.");
+                byte[] k = key.ToArray(), n = nonce.ToArray();
+                try { chain.ImportSkipped(gen, k, n); }
+                catch
+                {
+                    CryptographicOperations.ZeroMemory(k);
+                    CryptographicOperations.ZeroMemory(n);
+                    throw;
+                }
+            }
+            budget -= (int)skippedCount;
+            return chain;
         }
-        return chain;
+        catch
+        {
+            chain.Dispose();
+            throw;
+        }
     }
 
     public void Dispose()

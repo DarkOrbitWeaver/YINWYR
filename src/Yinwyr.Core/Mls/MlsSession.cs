@@ -609,7 +609,9 @@ public sealed partial class MlsGroupSession : IDisposable
         if (policy == MlsSecurityPolicy.StrictProduction && senderLeaf == OwnLeafIndex)
             throw new InvalidDataException("Reflected PrivateMessage from own leaf rejected.");
 
-        var leafNode = Tree.GetLeaf(checked((int)senderLeaf))
+        if (senderLeaf >= Tree.LeafCount)
+            throw new InvalidDataException("MLS sender leaf is outside the tree.");
+        var leafNode = Tree.GetLeaf((int)senderLeaf)
             ?? throw new InvalidDataException($"Sender leaf {senderLeaf} is blank.");
 
         var currentChain = secretTree.GetChain(senderLeaf, pm.ContentType);
@@ -617,7 +619,8 @@ public sealed partial class MlsGroupSession : IDisposable
         bool committed = false;
         try
         {
-            var (key, nonce) = stagedChain.ConsumeReceiverKey(generation);
+            int budget = LeafRatchetChain.MaxSkippedKeys - (secretTree.TotalSkippedKeys - currentChain.SkippedCount);
+            var (key, nonce) = stagedChain.ConsumeReceiverKey(generation, budget);
             for (int i = 0; i < 4; i++)
                 nonce[i] ^= reuseGuard[i];
 
