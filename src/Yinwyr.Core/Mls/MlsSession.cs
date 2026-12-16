@@ -565,7 +565,13 @@ public sealed partial class MlsGroupSession : IDisposable
         return pm.EncodeMlsMessage();
     }
 
-    public AuthenticatedContent OpenPrivateMessage(ReadOnlySpan<byte> mlsMessageBytes)
+    public AuthenticatedContent OpenPrivateMessage(ReadOnlySpan<byte> mlsMessageBytes) =>
+        OpenPrivateMessageCore(mlsMessageBytes, null);
+
+    internal AuthenticatedContent OpenPrivateMessageForReceive(ReadOnlySpan<byte> mlsMessageBytes, long now) =>
+        OpenPrivateMessageCore(mlsMessageBytes, now);
+
+    private AuthenticatedContent OpenPrivateMessageCore(ReadOnlySpan<byte> mlsMessageBytes, long? now)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -577,12 +583,24 @@ public sealed partial class MlsGroupSession : IDisposable
         var pm = PrivateMessage.ReadFrom(ref reader);
         reader.EnsureConsumed();
 
-        if (!pm.GroupId.AsSpan().SequenceEqual(GroupContext.GroupId) || pm.Epoch != GroupContext.Epoch)
-            throw new InvalidDataException("PrivateMessage group_id or epoch mismatch.");
+        if (!pm.GroupId.AsSpan().SequenceEqual(GroupContext.GroupId))
+            throw new InvalidDataException("PrivateMessage group_id mismatch.");
+
+        PreviousEpochReceiver? previous = null;
+        if (pm.Epoch != GroupContext.Epoch)
+        {
+            if (now is not long timestamp || previousReceiver is not { } retained ||
+                pm.ContentType != ContentType.Application || pm.Epoch != retained.Context.Epoch ||
+                timestamp < retained.RetainedAt || timestamp - retained.RetainedAt >= PreviousReceiveLifetimeSeconds)
+                throw new InvalidDataException("PrivateMessage epoch unavailable.");
+            previous = retained;
+        }
+        var context = previous?.Context ?? GroupContext;
+        byte[] dataSecret = previous?.SenderData ?? senderDataSecret;
 
         ReadOnlySpan<byte> sample = pm.Ciphertext.AsSpan(0, Math.Min(pm.Ciphertext.Length, suite.HashSize));
-        byte[] senderKey = suite.ExpandWithLabel(senderDataSecret, "key", sample, suite.AeadKeySize);
-        byte[] senderNonce = suite.ExpandWithLabel(senderDataSecret, "nonce", sample, suite.AeadNonceSize);
+        byte[] senderKey = suite.ExpandWithLabel(dataSecret, "key", sample, suite.AeadKeySize);
+        byte[] senderNonce = suite.ExpandWithLabel(dataSecret, "nonce", sample, suite.AeadNonceSize);
 
         byte[] senderPlain;
         try
@@ -606,7 +624,7 @@ public sealed partial class MlsGroupSession : IDisposable
         byte[] reuseGuard = senderPlain[8..12];
         CryptographicOperations.ZeroMemory(senderPlain);
 
-        if (policy == MlsSecurityPolicy.StrictProduction && senderLeaf == OwnLeafIndex)
+        if ((previous is not null || policy == MlsSecurityPolicy.StrictProduction) && senderLeaf == OwnLeafIndex)
             throw new InvalidDataException("Reflected PrivateMessage from own leaf rejected.");
 
         if (senderLeaf >= Tree.LeafCount)
@@ -614,12 +632,12 @@ public sealed partial class MlsGroupSession : IDisposable
         var leafNode = Tree.GetLeaf((int)senderLeaf)
             ?? throw new InvalidDataException($"Sender leaf {senderLeaf} is blank.");
 
-        var currentChain = secretTree.GetChain(senderLeaf, pm.ContentType);
+        var currentChain = previous?.GetChain(senderLeaf) ?? secretTree.GetChain(senderLeaf, pm.ContentType);
         var stagedChain = currentChain.Clone();
         bool committed = false;
         try
         {
-            int budget = LeafRatchetChain.MaxSkippedKeys - (secretTree.TotalSkippedKeys - currentChain.SkippedCount);
+            int budget = LeafRatchetChain.MaxSkippedKeys - (SavedReceiveKeyCount - currentChain.SkippedCount);
             var (key, nonce) = stagedChain.ConsumeReceiverKey(generation, budget);
             for (int i = 0; i < 4; i++)
                 nonce[i] ^= reuseGuard[i];
@@ -672,10 +690,16 @@ public sealed partial class MlsGroupSession : IDisposable
                     commit);
 
                 var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, auth);
-                if (!ac.VerifySignature(suite, leafNode.SignatureKey, GroupContext))
+                if (!ac.VerifySignature(suite, leafNode.SignatureKey, context))
                     throw new InvalidDataException("PrivateMessage signature verification failed.");
 
-                secretTree.ReplaceChain(senderLeaf, pm.ContentType, currentChain, stagedChain);
+                if (previous is null)
+                    secretTree.ReplaceChain(senderLeaf, pm.ContentType, currentChain, stagedChain);
+                else
+                {
+                    previous.ReplaceChain(senderLeaf, currentChain, stagedChain);
+                    PreviousReceiveChanged = true;
+                }
                 committed = true;
 
                 if (pm.ContentType == ContentType.Proposal && proposal is not null)
@@ -772,6 +796,8 @@ public sealed partial class MlsGroupSession : IDisposable
             CryptographicOperations.ZeroMemory(k);
         nodePrivateKeys.Clear();
         secretTree.Dispose();
+        previousReceiver?.Dispose();
+        previousReceiver = null;
         disposed = true;
     }
 }

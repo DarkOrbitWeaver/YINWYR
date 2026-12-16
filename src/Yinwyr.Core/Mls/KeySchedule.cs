@@ -515,7 +515,7 @@ public sealed class SecretTree : IDisposable
         }
     }
 
-    private static void WriteChain(TlsWriter w, LeafRatchetChain chain)
+    internal static void WriteChain(TlsWriter w, LeafRatchetChain chain)
     {
         var (secret, nextGen, skipped) = chain.ExportState();
         try
@@ -538,7 +538,7 @@ public sealed class SecretTree : IDisposable
         }
     }
 
-    private static LeafRatchetChain ReadChain(MlsCipherSuite suite, ref TlsReader r, ref int budget)
+    internal static LeafRatchetChain ReadChain(MlsCipherSuite suite, ref TlsReader r, ref int budget)
     {
         var secret = r.ReadVector(suite.HashSize);
         uint nextGen = r.ReadUint32();

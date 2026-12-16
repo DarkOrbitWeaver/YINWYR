@@ -4,6 +4,9 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Yinwyr.Core.Tests" />
+  </ItemGroup>
   <ItemGroup Condition="'$(YinwyrServiceOrigin)' != ''">
     <AssemblyMetadata Include="YinwyrServiceOrigin" Value="$(YinwyrServiceOrigin)" />
   </ItemGroup>
