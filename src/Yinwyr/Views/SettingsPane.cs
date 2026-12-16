@@ -96,9 +96,9 @@ internal sealed class SettingsPane : UserControl
 
         body = new StackPanel
         {
-            MaxWidth = 680,
+            MaxWidth = 480,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Spacing = 16,
+            Spacing = 12,
             Margin = new Thickness(24, 24, 24, 36)
         };
 
@@ -153,7 +153,7 @@ internal sealed class SettingsPane : UserControl
         SettingsSection.Devices => "Devices",
         SettingsSection.CloudSync => "Cloud sync",
         SettingsSection.Notifications => "Notifications",
-        SettingsSection.Appearance => "Appearance and accessibility",
+        SettingsSection.Appearance => "Appearance",
         SettingsSection.Storage => "Storage",
         SettingsSection.About => "About",
         _ => "Settings"
@@ -193,108 +193,53 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildAccount()
     {
-        var hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
-        body.Children.Add(Card(
-            "Identity on this device",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Display name", hasIdentity ? snapshot.AccountDisplayName : "No local account"),
-                    KeyValueRow("Username", hasIdentity ? $"@{snapshot.AccountHandle}" : "Not registered"),
-                    KeyValueRow("Sign-in authority", "Passkey + local device key"),
-                    KeyValueRow("Service session", serviceAuthenticated ? "Authenticated" : "Not connected"),
-                    new TextBlock
-                    {
-                        Text = "Your account ID and recovery verification key identify you across handle and device changes. Support cannot unlock a vault or recover lost messages.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
-
+        bool hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
+        body.Children.Add(new TextBlock
+        {
+            Text = hasIdentity ? snapshot.AccountDisplayName : "No account on this device",
+            FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        });
         if (hasIdentity)
         {
-            var connect = new Button { Content = "Sign in", IsEnabled = serviceAvailable && !serviceAuthenticated };
-            connect.Classes.Add("secondary");
-            connect.Click += (_, _) => SignInRequested?.Invoke();
-            var signOut = new Button { Content = "Sign out and lock" };
-            signOut.Classes.Add("secondary");
-            signOut.Click += (_, _) => SignOutRequested?.Invoke();
-            body.Children.Add(Card("Service access", new StackPanel { Spacing = 8, Children = { connect, signOut } }));
-        }
-
-        body.Children.Add(Card(
-            "Recovery key",
-            new StackPanel
+            body.Children.Add(new TextBlock { Text = $"@{snapshot.AccountHandle}", Foreground = SecondaryBrush });
+            if (serviceAvailable && !serviceAuthenticated)
+                body.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
+            if (localWorkspace)
+                body.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
+            body.Children.Add(new Expander
             {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "Your offline recovery key restores your identity and lets you reset devices. It never restores saved chat history if every device is lost.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    DisabledNotice("Account registration, handle rename, and account deletion remain disabled until protocol and vault checks qualify.")
-                }
-            }));
+                Header = "Recovery key",
+                Content = Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history.")
+            });
+        }
     }
+
+    private static Button ActionButton(string text, Action action)
+    {
+        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+        button.Classes.Add("secondary");
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static TextBlock Note(string text) => new()
+    {
+        Text = text, FontSize = 13, LineHeight = 19, Foreground = SecondaryBrush,
+        TextWrapping = TextWrapping.Wrap
+    };
 
     private void BuildPrivacy()
     {
-        var lockBtn = new Button
+        body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
+        body.Children.Add(KeyValueRow("Auto-lock", "2 minutes"));
+        body.Children.Add(Note("Also locks when you leave the app on Android or lock or suspend your computer."));
+        body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
+        body.Children.Add(new Expander
         {
-            Content = "Lock now",
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        lockBtn.Classes.Add("secondary");
-        lockBtn.Click += (_, _) => LockRequested?.Invoke();
-
-        body.Children.Add(Card(
-            "Screen and vault lock",
-            new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "YINWYR hides conversations and closes local secrets on manual lock (Ctrl+Shift+L), OS lock, suspend, or two minutes of inactivity or Android backgrounding.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    lockBtn
-                }
-            }));
-
-        body.Children.Add(Card(
-            "Capture, clipboard, and blocks",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Blocked contacts", snapshot.Conversations.Count(c => c.Trust == FriendTrustState.Blocked).ToString()),
-                    KeyValueRow("Read receipts and typing", "Not available"),
-                    new TextBlock
-                    {
-                        Text = "YINWYR never inspects your clipboard automatically. Copying a message warns that other apps or clipboard history may keep a copy.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+            Header = "Clipboard privacy",
+            Content = Note("Other apps and clipboard history may retain messages you copy.")
+        });
     }
 
     private void BuildDevices()
@@ -359,79 +304,29 @@ internal sealed class SettingsPane : UserControl
         {
             if(snapshot.Devices.Any(d=>d.IsCurrentDevice && !d.IsApprovingDevice))
             {
-                var join=new Button{Content="Import device-group Welcome"};
+                var join=new Button{Content="Finish linking this device"};
                 join.Classes.Add("secondary");
                 join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
                 list.Children.Add(join);
             }
-            var repair=new Button{Content="Repair established device group"};
+            var repair=new Button{Content="Repair device connection"};
             repair.Classes.Add("secondary");
             repair.Click+=(_,_)=>RepairOwnerGroupRequested?.Invoke();
             list.Children.Add(repair);
         }
-        else list.Children.Add(DisabledNotice("Linking and removing devices require qualified MLS membership and independent freshness checks."));
-        body.Children.Add(Card("Registered installations", list));
+
+        body.Children.Add(list);
     }
 
     private void BuildCloudSync()
     {
-        body.Children.Add(Card(
-            "Cloud sync is off",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Status", "Off (not qualified)"),
-                    KeyValueRow("Saved online", "Not available"),
-                    new TextBlock
-                    {
-                        Text = "Cloud sync is optional and off by default. It is never a manual backup system.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    DisabledNotice("Cloud history sync remains hidden/disabled until key grants, deletion floors, and storage controls pass qualification.")
-                }
-            }));
-
-        body.Children.Add(Card(
-            "What stays where",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    DisclosureItem("This device", "Conversations, drafts, and downloaded media stay in your local encrypted vault."),
-                    DisclosureItem("Saved online", "When enabled on an approving device, eligible history is encrypted with keys the service never sees."),
-                    DisclosureItem("Delivery", "Temporary encrypted envelopes stay queued only until devices acknowledge delivery or expire."),
-                    DisclosureItem("Other people", "Recipients and their devices keep their own copies. Turning off sync or deleting cloud data cannot remove them.")
-                }
-            }));
+        body.Children.Add(KeyValueRow("Cloud sync", "Off"));
+        body.Children.Add(Note("Your conversations remain on this device."));
     }
 
     private void BuildNotifications()
     {
-        body.Children.Add(Card(
-            "Private alerts",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Desktop notifications", "Off"),
-                    KeyValueRow("Lock-screen content", "Hidden"),
-                    new TextBlock
-                    {
-                        Text = "When notifications are enabled in a future qualified build, locked alerts only say \"Open YINWYR to check for messages.\" without sender names or message previews.",
-                        FontSize = 13,
-                        LineHeight = 19,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+        body.Children.Add(KeyValueRow("Notifications", "Off"));
     }
 
     private void BuildAppearance()
@@ -439,9 +334,9 @@ internal sealed class SettingsPane : UserControl
         var enterToggle = new ToggleSwitch
         {
             IsChecked = enterSends,
-            OnContent = "Enter sends",
-            OffContent = "Ctrl+Enter sends"
+            OnContent = "", OffContent = ""
         };
+        AutomationProperties.SetName(enterToggle, "Enter to send");
         enterToggle.IsCheckedChanged += (_, _) =>
         {
             enterSends = enterToggle.IsChecked == true;
@@ -451,9 +346,9 @@ internal sealed class SettingsPane : UserControl
         var motionToggle = new ToggleSwitch
         {
             IsChecked = reduceMotion,
-            OnContent = "Reduced",
-            OffContent = "Default"
+            OnContent = "", OffContent = ""
         };
+        AutomationProperties.SetName(motionToggle, "Reduce motion");
         motionToggle.IsCheckedChanged += (_, _) =>
         {
             reduceMotion = motionToggle.IsChecked == true;
@@ -478,46 +373,13 @@ internal sealed class SettingsPane : UserControl
             scaleButtons.Children.Add(btn);
         }
 
-        body.Children.Add(Card(
-            "Theme and readability",
-            new StackPanel
-            {
-                Spacing = 14,
-                Children =
-                {
-                    KeyValueRow("Palette", "Monochrome dark (Obsidian)"),
-                    new StackPanel
-                    {
-                        Spacing = 6,
-                        Children =
-                        {
-                            new TextBlock { Text = "Message text size", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            scaleButtons
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new TextBlock { Text = "Send key on desktop", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            enterToggle
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new TextBlock { Text = "Reduce motion", FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush },
-                            motionToggle
-                        }
-                    }
-                }
-            }));
+        body.Children.Add(SettingLabel("Message text size"));
+        body.Children.Add(scaleButtons);
+        if (!OperatingSystem.IsAndroid())
+            body.Children.Add(SettingRow("Enter to send", enterToggle));
+        body.Children.Add(SettingRow("Reduce motion", motionToggle));
 
-        body.Children.Add(Card(
-            "Keyboard shortcuts",
+        if (!OperatingSystem.IsAndroid()) body.Children.Add(new Expander { Header = "Keyboard shortcuts", Content =
             new StackPanel
             {
                 Spacing = 8,
@@ -529,85 +391,48 @@ internal sealed class SettingsPane : UserControl
                     KeyValueRow("Lock now", "Ctrl+Shift+L"),
                     KeyValueRow("Back / close transient panel", "Esc or Alt+Left")
                 }
-            }));
+            } });
     }
 
     private void BuildStorage()
     {
-        body.Children.Add(Card(
-            "This device",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    KeyValueRow("Encrypted local vault", localWorkspace ? "Open" : "Not initialized"),
-                    KeyValueRow("Downloaded media cache", "Not available"),
-                    new TextBlock
-                    {
-                        Text = "Media cache management is not available in this build.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }));
+        body.Children.Add(KeyValueRow("Local storage", localWorkspace ? "Encrypted" : "Not initialized"));
     }
 
     private void BuildAbout()
     {
-        body.Children.Add(Card(
-            "YINWYR",
-            new StackPanel
+        body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
+        body.Children.Add(Note("Development build"));
+        body.Children.Add(new Expander
+        {
+            Header = "Privacy information",
+            Content = new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    KeyValueRow("Stage", "Pre-qualification build"),
-                    KeyValueRow("Update checking", "Off by default (manual verification only)"),
-                    new TextBlock
-                    {
-                        Text = "Authentication, local encrypted storage, and MLS messaging remain disabled until independent cryptographic and platform checks pass.",
-                        FontSize = 12.5,
-                        LineHeight = 18,
-                        Foreground = SecondaryBrush,
-                        TextWrapping = TextWrapping.Wrap
-                    }
+                    Note("Your devices hold message keys. Relays can observe network metadata such as IP addresses and timing."),
+                    Note("Recipients may keep copies of messages they receive.")
                 }
-            }));
-
-        body.Children.Add(Card(
-            "What YINWYR can see",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    DisclosureItem("Content keys", "Your devices hold message and history keys. The service cannot decrypt message text or media."),
-                    DisclosureItem("Network metadata", "Relays observe connecting IP addresses, timing, packet sizes, and group routing identifiers."),
-                    DisclosureItem("Recipients", "People you message receive readable plaintext and may keep copies or demonstrate authorship.")
-                }
-            }));
+            }
+        });
     }
 
-    private static Border Card(string title, Control content) => new()
+    private static TextBlock SettingLabel(string title) => new()
     {
-        Background = RaisedBrush,
-        BorderBrush = StrokeBrush,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(18, 16),
-        Child = new StackPanel
-        {
-            Spacing = 12,
-            Children =
-            {
-                new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-                content
-            }
-        }
+        Text = title, FontSize = 14, Foreground = PrimaryBrush,
+        VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
     };
+
+    private static Grid SettingRow(string title, Control control)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinHeight = 44 };
+        row.Children.Add(SettingLabel(title));
+        control.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(control, 1);
+        row.Children.Add(control);
+        return row;
+    }
 
     private static Grid KeyValueRow(string key, string value)
     {
@@ -619,33 +444,6 @@ internal sealed class SettingsPane : UserControl
         grid.Children.Add(v);
         return grid;
     }
-
-    private static StackPanel DisclosureItem(string title, string detail) => new()
-    {
-        Spacing = 2,
-        Children =
-        {
-            new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-            new TextBlock { Text = detail, FontSize = 12.5, LineHeight = 18, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap }
-        }
-    };
-
-    private static Border DisabledNotice(string text) => new()
-    {
-        Background = PanelBrush,
-        BorderBrush = DividerBrush,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(12, 9),
-        Child = new TextBlock
-        {
-            Text = text,
-            FontSize = 12.5,
-            LineHeight = 18,
-            Foreground = MutedBrush,
-            TextWrapping = TextWrapping.Wrap
-        }
-    };
 
     private static Border CreatePill(string text, int column)
     {

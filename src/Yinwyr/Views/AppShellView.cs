@@ -471,7 +471,7 @@ public sealed class AppShellView : UserControl
         };
         emptyDetailSubtitle = new TextBlock
         {
-            Text = "Your messages stay in your local encrypted vault.",
+            Text = "",
             FontSize = 13,
             Foreground = MutedBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -619,7 +619,7 @@ public sealed class AppShellView : UserControl
             }
             ProjectLayout();
         };
-        inspectorPane.OpenMessageRequested += friendId => OpenChatForFriend(friendId, focusComposer: !Compact);
+        inspectorPane.OpenMessageRequested += friendId => OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         inspectorPane.PinToggled += TogglePin;
         inspectorPane.MuteToggled += ToggleMute;
         inspectorPane.ArchiveToggled += ToggleArchive;
@@ -850,7 +850,7 @@ public sealed class AppShellView : UserControl
                     Padding = new Thickness(12, 10),
                     Child = new TextBlock
                     {
-                        Text = "Creating and scanning invitations are disabled until identity signing, QR commitments, and local storage pass qualification.",
+                        Text = "Invitations are not available yet.",
                         FontSize = 12.5,
                         LineHeight = 18,
                         Foreground = MutedBrush,
@@ -1133,13 +1133,11 @@ public sealed class AppShellView : UserControl
         var sections = new (SettingsSection Section, string Icon, string Subtitle)[]
         {
             (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
-            (SettingsSection.Privacy, Icons.ShieldCheck, "Screen lock, blocks, capture"),
+            (SettingsSection.Privacy, Icons.ShieldCheck, ""),
             (SettingsSection.Devices, Icons.Devices, snapshot.Devices.Count == 0 ? "No linked devices" : $"{snapshot.Devices.Count} registered"),
-            (SettingsSection.CloudSync, Icons.Cloud, "Not available"),
-            (SettingsSection.Notifications, Icons.Bell, "Off"),
-            (SettingsSection.Appearance, Icons.Sliders, $"Monochrome dark \u00B7 {(int)Math.Round(textScale * 100)}%"),
-            (SettingsSection.Storage, Icons.Storage, localVault is not null ? "Local vault" : "Not initialized"),
-            (SettingsSection.About, Icons.Info, "Pre-qualification build")
+            (SettingsSection.Appearance, Icons.Sliders, ""),
+            (SettingsSection.Storage, Icons.Storage, ""),
+            (SettingsSection.About, Icons.Info, "")
         };
 
         foreach (var (section, icon, subtitle) in sections)
@@ -1172,7 +1170,7 @@ public sealed class AppShellView : UserControl
                 Children =
                 {
                     new TextBlock { Text = SettingsPane.SectionTitle(section), FontSize = 14.5, FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium, Foreground = PrimaryBrush },
-                    new TextBlock { Text = subtitle, FontSize = 12, Foreground = MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis }
+                    new TextBlock { Text = subtitle, IsVisible = subtitle.Length > 0, FontSize = 12, Foreground = MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis }
                 }
             };
             Grid.SetColumn(textStack, 2);
@@ -1181,7 +1179,7 @@ public sealed class AppShellView : UserControl
             var btn = new Button { Content = grid, MinHeight = 56, Margin = new Thickness(8, 2) };
             btn.Classes.Add("list-row");
             if (active) btn.Classes.Add("active");
-            AutomationProperties.SetName(btn, $"{SettingsPane.SectionTitle(section)}, {subtitle}");
+            AutomationProperties.SetName(btn, subtitle.Length == 0 ? SettingsPane.SectionTitle(section) : $"{SettingsPane.SectionTitle(section)}, {subtitle}");
             btn.Click += (_, _) => SelectSettings(section);
             AttachListRowKeyboard(btn);
 
@@ -1419,7 +1417,7 @@ public sealed class AppShellView : UserControl
 
         Control statusGlyph = f.Trust switch
         {
-            FriendTrustState.Verified => Icons.Stroke(Icons.ShieldCheck, 15, SecondaryBrush),
+            FriendTrustState.Verified => new Border { IsVisible = false },
             FriendTrustState.IdentityChanged => Icons.Stroke(Icons.ShieldAlert, 15, WarningText),
             FriendTrustState.Blocked => new TextBlock { Text = "Blocked", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center },
             _ => new TextBlock { Text = "Pending", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center }
@@ -1433,7 +1431,7 @@ public sealed class AppShellView : UserControl
         AutomationProperties.SetName(btn, $"{f.DisplayName}, @{f.Handle}");
         btn.Click += (_, _) =>
         {
-            if (route == AppRoute.Messages) OpenChatForFriend(f.Id, focusComposer: !Compact);
+            if (route == AppRoute.Messages) OpenChatForFriend(f.Id, focusComposer: !OperatingSystem.IsAndroid());
             else SelectFriend(f.Id);
         };
         AttachListRowKeyboard(btn);
@@ -1663,6 +1661,7 @@ public sealed class AppShellView : UserControl
 
     private void ConfirmCopyMessage(MessageEntry msg)
     {
+        if (msg.IsWithdrawn) return;
         var body = new TextBlock
         {
             Text = "Other apps and clipboard history on this device may keep text you copy.",
@@ -1694,7 +1693,8 @@ public sealed class AppShellView : UserControl
             {
                 DetailLine("Author", msg.IsOwn ? "You" : msg.Author),
                 DetailLine("Sent time", $"{msg.DateGroup}, {msg.Timestamp}"),
-                DetailLine("Status", msg.IsOwn ? msg.Delivery.ToString() : "Received on this device")
+                DetailLine("Status", ChatPane.DeliveryLabel(msg)),
+                DetailLine("Message", msg.IsWithdrawn ? "Withdrawn" : msg.IsEdited ? "Edited" : "Original")
             }
         };
         var close = new Button { Content = "Close" };
@@ -1707,7 +1707,7 @@ public sealed class AppShellView : UserControl
     {
         var body = new TextBlock
         {
-            Text = $"{req.DisplayName} (@{req.Handle}) \u2014 {req.StatusText}. Accepting or declining invitations requires qualified contact verification and mailbox capabilities.",
+            Text = $"{req.DisplayName} (@{req.Handle}) \u2014 {req.StatusText}. Invitations are not available yet.",
             FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var close = new Button { Content = "Close" };
@@ -1812,10 +1812,10 @@ public sealed class AppShellView : UserControl
 
     private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)
     {
-        var icon = Icons.Stroke(iconData, vertical ? 20 : 19, SecondaryBrush);
+        var icon = Icons.Stroke(iconData, vertical ? 23 : 21, SecondaryBrush);
         var label = new TextBlock
         {
-            Text = labelText, FontSize = 11, FontWeight = FontWeight.Medium,
+            Text = labelText, IsVisible = !vertical, FontSize = 11, FontWeight = FontWeight.Medium,
             Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
         };
         var stack = new StackPanel
@@ -1915,15 +1915,16 @@ public sealed class AppShellView : UserControl
         bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
         bool showDockedInspector = !Compact && canDockInspector && route == AppRoute.Messages && selectedConversationId is not null && inspectorOpen;
 
-        railContainer.IsVisible = !Compact;
-        bottomBarContainer.IsVisible = Compact && !showDetailPane;
+        bool desktopRail = !OperatingSystem.IsAndroid() && !showDetailPane;
+        railContainer.IsVisible = !Compact || desktopRail;
+        bottomBarContainer.IsVisible = Compact && !showDetailPane && !desktopRail;
         listContainer.IsVisible = !Compact || !showDetailPane;
         detailContainer.IsVisible = !Compact || showDetailPane;
         inspectorContainer.IsVisible = showDockedInspector;
 
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        lockNowTopButton.IsVisible = route == AppRoute.Settings;
+        lockNowTopButton.IsVisible = route == AppRoute.Settings && !railContainer.IsVisible;
         searchFrame.IsVisible = route != AppRoute.Settings;
 
         void PutInspectorInDetail()
@@ -1944,9 +1945,9 @@ public sealed class AppShellView : UserControl
             detailContainer.Child = emptyDetailPane;
             (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
             {
-                AppRoute.Friends => ("Select a contact", "View verification fingerprints or start a conversation."),
+                AppRoute.Friends => ("Select a contact", ""),
                 AppRoute.Settings => ("Select a setting", "Account, privacy, devices, and appearance preferences."),
-                _ => ("Choose a chat", "Your messages stay in your local encrypted vault.")
+                _ => ("Choose a chat", "")
             };
         }
         else if (route == AppRoute.Messages)
@@ -2009,7 +2010,7 @@ public sealed class AppShellView : UserControl
 
         if (Compact)
         {
-            railCol.Width = new GridLength(0);
+            railCol.Width = new GridLength(desktopRail ? 72 : 0);
             listCol.Width = showDetailPane ? new GridLength(0) : GridLength.Star;
             detailCol.Width = showDetailPane ? GridLength.Star : new GridLength(0);
             inspectorCol.Width = new GridLength(0);

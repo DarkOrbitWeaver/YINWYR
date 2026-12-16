@@ -410,7 +410,7 @@ internal sealed class ChatPane : UserControl
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            emojiFlyout.Content ??= CreateEmojiPicker(emojiFlyout);
+            emojiFlyout.Content ??= CreateEmojiPicker();
             if (emojiNotice is not null) emojiNotice.Text = "";
         };
         emojiFlyout.Closed += (_, _) => emojiTarget = null;
@@ -543,15 +543,13 @@ internal sealed class ChatPane : UserControl
 
         string trustLabel = entry.Trust switch
         {
-            FriendTrustState.Verified => "Verified",
+            FriendTrustState.Verified => "",
             FriendTrustState.PendingVerification => "Unverified contact",
             FriendTrustState.IdentityChanged => "Identity changed",
             FriendTrustState.Blocked => "Blocked",
             _ => ""
         };
-        subtitleText.Text = string.IsNullOrEmpty(entry.Handle)
-            ? trustLabel
-            : $"@{entry.Handle} \u00B7 {trustLabel}";
+        subtitleText.Text = string.Join(" · ", new[] { string.IsNullOrEmpty(entry.Handle) ? "" : $"@{entry.Handle}", trustLabel }.Where(t => t.Length > 0));
 
         UpdateStatusBanner(entry);
 
@@ -687,15 +685,7 @@ internal sealed class ChatPane : UserControl
             statusBanner.Background = PanelBrush;
             statusBanner.BorderBrush = DividerBrush;
             statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "Not verified yet. Compare fingerprints in Contact details before trusting this chat.";
-            statusBanner.IsVisible = true;
-        }
-        else if (!IsMessagingEnabled())
-        {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = MutedBrush;
-            statusBannerText.Text = "Sending is unavailable.";
+            statusBannerText.Text = "Confirm this contact’s identity before sending.";
             statusBanner.IsVisible = true;
         }
         else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
@@ -743,7 +733,7 @@ internal sealed class ChatPane : UserControl
                 bool joinedBelow = next is not null && next.IsOwn == msg.IsOwn &&
                     next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
                 rows.Add(new TimelineRow(msg, newDate, firstUnread, joinedAbove, joinedBelow,
-                    !joinedBelow || msg.IsOwn && msg.Delivery != next?.Delivery,
+                    !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.IsOwn && msg.Delivery != next?.Delivery,
                     joinedAbove ? 4 : newDate ? 8 : 12, i == 0));
             }
         }
@@ -813,7 +803,7 @@ internal sealed class ChatPane : UserControl
         return panel;
     }
 
-    private bool IsMatch(MessageEntry msg) => searchTerm.Length > 0 &&
+    private bool IsMatch(MessageEntry msg) => !msg.IsWithdrawn && searchTerm.Length > 0 &&
         msg.Body.Contains(searchTerm, StringComparison.OrdinalIgnoreCase);
 
     private string? ActiveMatchId() =>
@@ -902,7 +892,7 @@ internal sealed class ChatPane : UserControl
 
         var contentStack = new StackPanel { Spacing = 4 };
 
-        if (!string.IsNullOrWhiteSpace(msg.ReplyPreview))
+        if (!msg.IsWithdrawn && !string.IsNullOrWhiteSpace(msg.ReplyPreview))
         {
             var bar = new Border
             {
@@ -935,14 +925,47 @@ internal sealed class ChatPane : UserControl
             });
         }
 
-        contentStack.Children.Add(new SelectableTextBlock
+        if (msg.IsWithdrawn)
+            contentStack.Children.Add(new TextBlock
+            {
+                Text = "Message withdrawn", FontStyle = FontStyle.Italic,
+                FontSize = 14 * textScale, Foreground = SecondaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            });
+        else
         {
-            Text = msg.Body,
-            FontSize = 15 * textScale,
-            LineHeight = 21 * textScale,
-            Foreground = PrimaryBrush,
-            TextWrapping = TextWrapping.Wrap
-        });
+            contentStack.Children.Add(new SelectableTextBlock
+            {
+                Text = msg.Body,
+                FontSize = 15 * textScale,
+                LineHeight = 21 * textScale,
+                Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            });
+            if (msg.Reactions is { Count: > 0 })
+            {
+                var reactions = new WrapPanel { Orientation = Orientation.Horizontal };
+                foreach (var reaction in msg.Reactions.GroupBy(r => r, StringComparer.Ordinal))
+                {
+                    int count = reaction.Count();
+                    var chip = new Border
+                    {
+                        CornerRadius = new CornerRadius(12), Background = CanvasBrush,
+                        BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+                        Margin = new Thickness(0, 2, 4, 0), Padding = new Thickness(7, 3),
+                        Child = new TextBlock
+                        {
+                            Text = count == 1 ? reaction.Key : $"{reaction.Key} {count}",
+                            FontSize = 12.5 * textScale, Foreground = PrimaryBrush,
+                            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 160
+                        }
+                    };
+                    AutomationProperties.SetName(chip, $"{reaction.Key}: {count} reactions");
+                    reactions.Children.Add(chip);
+                }
+                contentStack.Children.Add(reactions);
+            }
+        }
 
         if (showFooter)
         {
@@ -955,7 +978,7 @@ internal sealed class ChatPane : UserControl
             };
             metaRow.Children.Add(new TextBlock
             {
-                Text = msg.Timestamp,
+                Text = msg.IsEdited && !msg.IsWithdrawn ? $"Edited · {msg.Timestamp}" : msg.Timestamp,
                 FontSize = 11.5,
                 Foreground = SecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center
@@ -976,17 +999,17 @@ internal sealed class ChatPane : UserControl
             HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
         };
 
-        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {msg.Body}");
+        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
         ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
         var copyItem = new MenuItem { Header = "Copy message" };
-        copyItem.Click += (_, _) => { if (IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
+        copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
         var detailsItem = new MenuItem { Header = "Message details" };
         detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
         var deleteItem = new MenuItem { Header = "Delete for me" };
         deleteItem.Click += (_, _) => { if (!localWorkspace && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
-        menu.Items.Add(copyItem);
+        if (!msg.IsWithdrawn) menu.Items.Add(copyItem);
         menu.Items.Add(detailsItem);
         if (!localWorkspace)
         {
@@ -1025,7 +1048,7 @@ internal sealed class ChatPane : UserControl
         _ => new Border()
     };
 
-    private static string DeliveryLabel(MessageEntry msg) => !msg.IsOwn ? "Received" : msg.Delivery switch
+    internal static string DeliveryLabel(MessageEntry msg) => !msg.IsOwn ? "Received" : msg.Delivery switch
     {
         MessageDeliveryState.Delivered => "Delivered to recipient",
         MessageDeliveryState.Sent => "Accepted by service",
@@ -1118,7 +1141,7 @@ internal sealed class ChatPane : UserControl
         UpdateSendButtonState();
     }
 
-    private Control CreateEmojiPicker(Flyout flyout)
+    private Control CreateEmojiPicker()
     {
         var choices = new (string Glyph, string Name)[]
         {
@@ -1159,8 +1182,7 @@ internal sealed class ChatPane : UserControl
                 composerBox.SelectedText = glyph;
                 composerBox.CaretIndex = first + glyph.Length;
                 composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
-                flyout.Hide();
-                if (!OperatingSystem.IsAndroid()) composerBox.Focus();
+                if (emojiNotice is not null) emojiNotice.Text = "";
             };
             grid.Children.Add(button);
         }
@@ -1170,7 +1192,6 @@ internal sealed class ChatPane : UserControl
             Spacing = 8,
             Children =
             {
-                new TextBlock { Text = "Emoji", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
                 grid, emojiNotice
             }
         };
@@ -1220,9 +1241,9 @@ internal sealed class ChatPane : UserControl
         composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : !IsMessagingEnabled()
             ? persistentDrafts switch
             {
-                true => "Drafts are saved on this device.",
+                true => "Sending unavailable · Draft saved locally.",
                 false => "Couldn’t save the draft. Keep this window open.",
-                null => "Closing the preview discards your draft."
+                null => "Preview · Drafts aren’t saved."
             }
             : (enterSends ? "Enter to send \u00B7 Shift+Enter for new line" : "Ctrl+Enter to send \u00B7 Enter for new line");
     }

@@ -15,6 +15,11 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.SequenceEqual(new[] { "--preview" }))
+        {
+            App.ConfigureDesktop = (window, _) => window.Opened += (_, _) => OpenPreview(window);
+            return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+        }
         string? captureDirectory = args.Length == 1 ? Path.GetFullPath(args[0]) : null;
         App.ConfigureDesktop = (window, _) => window.Opened += async (_, _) =>
         {
@@ -33,6 +38,33 @@ internal static class Program
                 lifetime.Shutdown(exitCode);
         };
         return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+    }
+
+    private static void OpenPreview(MainWindow window)
+    {
+        window.Title = "YINWYR — Layout preview (sample data)";
+        var chats = new[]
+        {
+            MakeChat("mira", "Mira", [
+                new("m1", "Mira", "Hey! Did you get a chance to look at the new designs?", "14:21", false, false, MessageDeliveryState.Delivered),
+                new("m2", "You", "Yes, the monochrome direction looks great.", "14:22", true, false, MessageDeliveryState.Delivered),
+                new("m3", "Mira", "I’ll send the remaining notes tomorrow.", "14:23", false, false, MessageDeliveryState.Delivered, Reactions: ["🤍", "🤍"]),
+                new("m4", "You", "Perfect. Let’s keep the interface simple and quick.", "14:24", true, false, MessageDeliveryState.Delivered, IsEdited: true),
+                new("m5", "Mira", "Agreed! 🌙", "14:25", false, false, MessageDeliveryState.Delivered)]),
+            MakeChat("ren", "Ren", [new("r1", "Ren", "Are you free later?", "13:10", false, true, MessageDeliveryState.Delivered)]),
+            MakeChat("aya", "Aya", [new("a1", "You", "Thanks for the feedback!", "11:42", true, false, MessageDeliveryState.Sent)]),
+            MakeChat("kai", "Kai", [new("k1", "Kai", "See you tomorrow.", "10:09", false, false, MessageDeliveryState.Delivered)])
+        };
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            AccountDisplayName = "Layout preview",
+            Conversations = chats,
+            Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
+                FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
+        });
+        window.SetView(shell);
+        shell.SelectConversation("mira");
     }
 
     private static async Task ExerciseAsync(MainWindow window, string? captures)
@@ -108,16 +140,38 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "Grinning face");
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text == "hello 😀", "Emoji replaces selection in draft.");
+        Require(picker.IsOpen, "Picker remains open after insertion.");
+        smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text == "hello 😀😀" && picker.IsOpen, "Repeated emoji insertion keeps the picker open.");
         composer.Text = new string('a', 8191);
         composer.CaretIndex = composer.Text.Length;
         composer.SelectionStart = composer.SelectionEnd = composer.CaretIndex;
-        picker.ShowAt(emojiButton);
         await SettleAsync(window);
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text.Length == 8191, "Emoji must respect UTF-8 budget.");
         pane.LoadConversation(chat, "Separate draft", null, false);
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text == "Separate draft", "Stale emoji choice cannot change another draft.");
+        pane.ClearPrivateText();
+
+        var states = other with { Messages =
+        [
+            new MessageEntry("edited", "Ren", "Corrected text", "12:32", false, false,
+                MessageDeliveryState.Delivered, IsEdited: true, Reactions: ["👍", "👍", "🤍"]),
+            new MessageEntry("withdrawn", "Ren", "Must never be displayed", "12:33", false, false,
+                MessageDeliveryState.Delivered, IsWithdrawn: true)
+        ] };
+        pane.LoadConversation(states, "", null, false);
+        await SettleAsync(window);
+        var stateText = pane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍 2"), "Authoritative edited and reaction states render.");
+        Require(stateText.Contains("Message withdrawn") && !stateText.Contains("Must never be displayed"),
+            "Withdrawn body must not render.");
+        var withdrawn = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == "withdrawn");
+        Require(!(AutomationProperties.GetName(withdrawn) ?? "").Contains("Must never be displayed"), "Withdrawn content must not enter accessibility name.");
+        Require(!withdrawn.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "Copy message")), "Withdrawn content cannot be copied.");
+        Capture(window, captures, "message-states.png");
         pane.ClearPrivateText();
 
         var sample = chat with { Messages = messages.Take(16).Select((m, i) => m with
@@ -139,6 +193,19 @@ internal static class Program
         await SettleAsync(window);
         Require(shell.ChatVisible && shell.ListVisible, "Desktop split view.");
         Capture(window, captures, "desktop-chat.png");
+        shell.OpenContactDetails();
+        await SettleAsync(window);
+        var inspector = shell.GetVisualDescendants().OfType<ContactInspectorView>().Single();
+        Require(!inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Identity verified" || t.Text == "fixture"), "Verified contact has no verification card.");
+        Capture(window, captures, "desktop-contact-clean.png");
+        shell.Back();
+        shell.Navigate(AppRoute.Settings);
+        shell.SelectSettings(SettingsSection.Appearance);
+        await SettleAsync(window);
+        Capture(window, captures, "desktop-settings-clean.png");
+        shell.Navigate(AppRoute.Messages);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
         window.Width = 410;
         window.Height = 780;
         await SettleAsync(window);
