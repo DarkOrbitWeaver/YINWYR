@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -26,7 +26,7 @@ internal sealed class ContactInspectorView : UserControl
     private readonly StackPanel body;
     private readonly Button backButton;
     private readonly TextBlock headerTitle;
-    private bool localWorkspace;
+    private bool localWorkspace; private bool knownContact = true;
     private bool serviceAuthenticated;
     private FriendEntry? currentFriend;
     private ConversationEntry? currentChat;
@@ -108,7 +108,7 @@ internal sealed class ContactInspectorView : UserControl
     {
         if (serviceAuthenticated == authenticated) return;
         serviceAuthenticated = authenticated;
-        if (currentFriend is { } friend) ShowContact(friend, currentChat, dockedView);
+        if (currentFriend is { } friend) ShowContact(friend, currentChat, dockedView, knownContact);
     }
 
     internal void ClearPrivateText()
@@ -118,9 +118,9 @@ internal sealed class ContactInspectorView : UserControl
         body.Children.Clear();
     }
 
-    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool docked)
+    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool docked, bool known = true)
     {
-        currentFriend = friend;
+        currentFriend = friend; knownContact = known;
         currentChat = chat;
         dockedView = docked;
         headerTitle.Text = "Contact details";
@@ -188,6 +188,22 @@ internal sealed class ContactInspectorView : UserControl
             serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
             body.Children.Add(messageBtn);
 
+        if (!knownContact)
+        {
+            body.Children.Add(new Border { Background = WarningFill, BorderBrush = WarningBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12),
+                Child = new StackPanel { Spacing = 6, Children = {
+                    new TextBlock { Text = "Not in your contacts", Foreground = WarningText, FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = "Names, usernames and avatars can change. Check the account identity before trusting a new contact.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
+        }
+        if (knownContact && !localWorkspace)
+        {
+            var nickname = new TextBox { PlaceholderText = "Private nickname (preview)", MaxLength = 64 };
+            AutomationProperties.SetName(nickname, "Private nickname preview");
+            var edit = new StackPanel { Spacing = 6, IsVisible = false, Children = {
+                nickname, new TextBlock { Text = "Local nickname only; does not change the account identity or verification.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } };
+            body.Children.Add(ActionRow("Edit nickname preview", Icons.Edit, () => edit.IsVisible = !edit.IsVisible));
+            body.Children.Add(edit);
+        }
         if (friend.Trust != FriendTrustState.Verified)
             body.Children.Add(BuildTrustCard(friend));
 
@@ -195,9 +211,9 @@ internal sealed class ContactInspectorView : UserControl
         {
             var chatControls = new StackPanel { Spacing = 8 };
             chatControls.Children.Add(new Border { Height = 1, Background = DividerBrush });
-            chatControls.Children.Add(ActionRow(chat.IsPinned ? "Unpin chat" : "Pin chat", Icons.Pin, () => PinToggled?.Invoke(chat.Id)));
-            chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", Icons.Mute, () => MuteToggled?.Invoke(chat.Id)));
-            chatControls.Children.Add(ActionRow(chat.IsArchived ? "Move to Messages" : "Archive chat", Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
+            chatControls.Children.Add(ActionRow(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin, () => PinToggled?.Invoke(chat.Id)));
+            chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
+            chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
             body.Children.Add(chatControls);
         }
 
@@ -205,7 +221,7 @@ internal sealed class ContactInspectorView : UserControl
         {
             var safetyActions = new StackPanel { Spacing = 8 };
             safetyActions.Children.Add(new Border { Height = 1, Background = DividerBrush });
-            if (!localWorkspace) safetyActions.Children.Add(ActionRow("Remove friend", Icons.User, () => RemoveFriendRequested?.Invoke(friend.Id)));
+            if (!localWorkspace && knownContact) safetyActions.Children.Add(ActionRow("Remove friend", Icons.UserMinus, () => RemoveFriendRequested?.Invoke(friend.Id)));
             safetyActions.Children.Add(ActionRow(
                 friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
                 Icons.ShieldAlert,

@@ -24,7 +24,8 @@ internal sealed class MediaPicker : UserControl
     private readonly TextBlock notice = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly Button[] tabs;
     private readonly TextBox search = new() { PlaceholderText = "Search emoji" };
-    private readonly ScrollViewer categories;
+    private readonly UniformGrid categories;
+    private readonly List<Emoji> recent = new();
     private readonly Button[] categoryButtons;
     private int selectedCategory;
     private readonly ScrollViewer scroll;
@@ -34,7 +35,7 @@ internal sealed class MediaPicker : UserControl
     private int selectedTab;
     private static readonly (string Name, string Key, string Icon)[] Categories =
     [
-        ("Smileys", "smileys-emotion", "😀"), ("People", "people-body", "👍"),
+        ("Recent", "#recent", "◷"), ("Smileys", "smileys-emotion", "😀"), ("People", "people-body", "👍"),
         ("Animals & nature", "animals-nature", "🐺"), ("Food & drink", "food-drink", "🍓"),
         ("Travel & places", "travel-places", "🚗"), ("Activities", "activities", "⚽"),
         ("Objects", "objects", "💡"), ("Symbols", "symbols", "❤️"), ("Flags", "flags", "🏁"),
@@ -58,13 +59,13 @@ internal sealed class MediaPicker : UserControl
         }).ToArray();
         search.Classes.Add("login");
         AutomationProperties.SetName(search, "Search emoji");
-        var categoryStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        categories = new UniformGrid { Columns = columns };
         categoryButtons = Categories.Select((category, i) =>
         {
             var button = new Button
             {
                 Content = new TextBlock { Text = category.Icon, FontFamily = EmojiFont, FontSize = 21 },
-                Width = 44, Height = 44, Padding = new Thickness(0),
+                MinWidth = 44, Height = 44, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -72,15 +73,11 @@ internal sealed class MediaPicker : UserControl
             AutomationProperties.SetName(button, category.Name);
             ToolTip.SetTip(button, category.Name);
             button.Click += (_, _) => SelectCategory(i);
-            categoryStrip.Children.Add(button);
+            categories.Children.Add(button);
             return button;
         }).ToArray();
-        categories = new ScrollViewer
-        {
-            Content = categoryStrip, HorizontalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
-        };
-        categoryButtons[0].Classes.Add("active");
+        selectedCategory = 1;
+        categoryButtons[1].Classes.Add("active");
         rows = new ItemsControl
         {
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
@@ -107,7 +104,8 @@ internal sealed class MediaPicker : UserControl
     {
         ShowNotice(null);
         search.Text = "";
-        SelectCategory(0);
+        recent.Clear();
+        SelectCategory(1);
         SelectTab(0);
     }
 
@@ -152,11 +150,11 @@ internal sealed class MediaPicker : UserControl
         int next = Math.Clamp((int)((width - 24) / 46), 4, 7);
         if (columns != next)
         {
-            columns = next;
+            columns = next; categories.Columns = columns;
             Width = columns * 46 + 8;
             Filter();
         }
-        scroll.Height = Math.Clamp(height - 160, 92, 276);
+        scroll.Height = Math.Clamp(height - 110 - Math.Ceiling((double)Categories.Length / columns) * 44, 92, 276);
         unavailable.Height = scroll.Height + 104;
     }
 
@@ -181,9 +179,10 @@ internal sealed class MediaPicker : UserControl
         var matches = Catalog.Value.Where(e => query.Length > 0
             ? e.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Keywords.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Glyph == query
             : group.Length == 0 || e.Group == group);
+        if (query.Length == 0 && group == "#recent") matches = recent;
         var matchingRows = matches.Chunk(columns).ToArray();
         rows.ItemsSource = matchingRows;
-        if (matchingRows.Length == 0) ShowNotice("No results");
+        if (matchingRows.Length == 0) ShowNotice(group == "#recent" && query.Length == 0 ? "No recent emoji yet" : "No results");
         else ShowNotice(null);
         scroll.Offset = default;
     }
@@ -200,7 +199,7 @@ internal sealed class MediaPicker : UserControl
                 HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
             };
-            button.Classes.Add("icon-btn");
+            button.Classes.Add("picker-category");
             AutomationProperties.SetName(button, emoji.Name);
             ToolTip.SetTip(button, emoji.Name);
             button.Click += (_, _) =>
@@ -211,6 +210,16 @@ internal sealed class MediaPicker : UserControl
             grid.Children.Add(button);
         }
         return grid;
+    }
+
+    internal void RecordRecent(string glyph)
+    {
+        var emoji = Catalog.Value.FirstOrDefault(e => e.Sendable && e.Glyph == glyph);
+        if (emoji is null) return;
+        recent.RemoveAll(e => e.Glyph == glyph);
+        recent.Insert(0, emoji);
+        if (recent.Count > 28) recent.RemoveAt(recent.Count - 1);
+        if (selectedCategory == 0) Filter();
     }
 
     private static Emoji[] ReadCatalog()

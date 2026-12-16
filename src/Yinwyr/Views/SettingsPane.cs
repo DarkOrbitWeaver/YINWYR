@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -96,7 +96,7 @@ internal sealed class SettingsPane : UserControl
 
         body = new StackPanel
         {
-            MaxWidth = 480,
+            MaxWidth = 520,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Spacing = 12,
             Margin = new Thickness(24, 24, 24, 36)
@@ -108,6 +108,11 @@ internal sealed class SettingsPane : UserControl
             Content = body
         };
 
+        scroll.SizeChanged += (_, e) =>
+        {
+            body.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Width = Math.Clamp(e.NewSize.Width - 48, 0, 520);
+        };
         var root = new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,*"),
@@ -203,16 +208,45 @@ internal sealed class SettingsPane : UserControl
         if (hasIdentity)
         {
             body.Children.Add(new TextBlock { Text = $"@{snapshot.AccountHandle}", Foreground = SecondaryBrush });
+            if (!localWorkspace)
+                body.Children.Add(ActionButton("Edit profile preview", BuildProfilePreview));
             if (serviceAvailable && !serviceAuthenticated)
                 body.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
             if (localWorkspace)
                 body.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
-            body.Children.Add(new Expander
-            {
-                Header = "Recovery key",
-                Content = Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history.")
-            });
+            body.Children.Add(SettingLabel("Recovery key"));
+            body.Children.Add(Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history."));
         }
+    }
+
+    private void BuildProfilePreview()
+    {
+        body.Children.Clear();
+        body.Children.Add(SettingLabel("Edit profile · Preview"));
+        body.Children.Add(Note("Changes in this preview are not published. Display names, usernames and avatars do not verify an identity."));
+        var name = new TextBox { Text = snapshot.AccountDisplayName, MaxLength = 64, PlaceholderText = "Display name" };
+        var handle = new TextBox { Text = snapshot.AccountHandle, MaxLength = 64, PlaceholderText = "Username" };
+        var avatar = new Border { Width = 72, Height = 72, CornerRadius = new CornerRadius(36), Background = RaisedBrush,
+            HorizontalAlignment = HorizontalAlignment.Left, Child = Icons.Stroke(Icons.User, 34, SecondaryBrush) };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (string color in new[] { "#383838", "#34444F", "#4E3D49" })
+        {
+            var option = new Button { Content = new Border { Width = 22, Height = 22, Background = Brush(color), CornerRadius = new CornerRadius(11) }, MinHeight = 44 };
+            AutomationProperties.SetName(option, "Sample avatar color " + color);
+            option.Click += (_, _) => avatar.Background = Brush(color);
+            choices.Children.Add(option);
+        }
+        body.Children.Add(avatar);
+        body.Children.Add(SettingLabel("Sample avatar"));
+        body.Children.Add(choices);
+        body.Children.Add(SettingLabel("Display name"));
+        AutomationProperties.SetName(name, "Display name");
+        body.Children.Add(name);
+        body.Children.Add(SettingLabel("Username"));
+        AutomationProperties.SetName(handle, "Username");
+        body.Children.Add(handle);
+        body.Children.Add(Note("Username availability and image upload require account services."));
+        body.Children.Add(ActionButton("Close preview", Rebuild));
     }
 
     private static Button ActionButton(string text, Action action)
@@ -235,11 +269,8 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(KeyValueRow("Auto-lock", "2 minutes"));
         body.Children.Add(Note(OperatingSystem.IsAndroid() ? "Also locks when you leave the app." : "Also locks when you lock or suspend your computer."));
         body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
-        body.Children.Add(new Expander
-        {
-            Header = "Clipboard privacy",
-            Content = Note("Other apps and clipboard history may retain messages you copy.")
-        });
+        body.Children.Add(SettingLabel("Clipboard privacy"));
+        body.Children.Add(Note("Other apps and clipboard history may retain messages you copy."));
     }
 
     private void BuildDevices()
@@ -396,19 +427,7 @@ internal sealed class SettingsPane : UserControl
             body.Children.Add(SettingRow("Enter to send", enterToggle));
         body.Children.Add(SettingRow("Reduce motion", motionToggle));
 
-        if (!OperatingSystem.IsAndroid()) body.Children.Add(new Expander { Header = "Keyboard shortcuts", Content =
-            new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    KeyValueRow("Messages / Friends / Settings", "Ctrl+1, Ctrl+2, Ctrl+3"),
-                    KeyValueRow("Search chats and friends", "Ctrl+K"),
-                    KeyValueRow("Search inside conversation", "Ctrl+F"),
-                    KeyValueRow("Lock now", "Ctrl+Shift+L"),
-                    KeyValueRow("Back / close transient panel", "Esc or Alt+Left")
-                }
-            } });
+
     }
 
     private void BuildStorage()
@@ -419,25 +438,19 @@ internal sealed class SettingsPane : UserControl
     private void BuildAbout()
     {
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("Development build"));
-        body.Children.Add(new Expander
+        body.Children.Insert(0, new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left }); body.Children.Add(Note("Development build"));
+        body.Children.Add(SettingLabel("Privacy"));
+        body.Children.Add(Note("Your devices hold message keys. Relays can observe network metadata such as IP addresses and timing. Recipients may retain copies."));
+        if (!OperatingSystem.IsAndroid())
         {
-            Header = "Credits",
-            Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org")
-        });
-        body.Children.Add(new Expander
-        {
-            Header = "Privacy information",
-            Content = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    Note("Your devices hold message keys. Relays can observe network metadata such as IP addresses and timing."),
-                    Note("Recipients may keep copies of messages they receive.")
-                }
-            }
-        });
+            body.Children.Add(SettingLabel("Keyboard shortcuts"));
+            body.Children.Add(KeyValueRow("Messages / Friends / Settings", "Ctrl+1 / 2 / 3"));
+            body.Children.Add(KeyValueRow("Search chats and friends", "Ctrl+K"));
+            body.Children.Add(KeyValueRow("Search conversation", "Ctrl+F"));
+            body.Children.Add(KeyValueRow("Lock now", "Ctrl+Shift+L"));
+            body.Children.Add(KeyValueRow("Back / close panel", "Esc / Alt+Left"));
+        }
+        body.Children.Add(new Expander { Header = "Open-source licenses", Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org") });
     }
 
     private static TextBlock SettingLabel(string title) => new()
@@ -469,4 +482,3 @@ internal sealed class SettingsPane : UserControl
 
     private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }
-

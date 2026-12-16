@@ -1,4 +1,4 @@
-﻿using Avalonia.Input.Platform;
+using Avalonia.Input.Platform;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -755,19 +755,7 @@ public sealed class AppShellView : UserControl
         callPreviewMinimized = true;
         callPreview.IsVisible = false;
         shellGrid.IsEnabled = true;
-        var open = new Button { Content = $"{callPreview.Title} · Call preview", MinHeight = 44,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
-        open.Classes.Add("list-row");
-        AutomationProperties.SetName(open, "Return to call preview");
-        open.Click += (_, _) => RestoreCallPreview();
-        var end = new Button { Content = callPreview.LeaveLabel, MinHeight = 44 };
-        end.Classes.Add("call-end");
-        end.Click += (_, _) => CloseCallPreview();
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        row.Children.Add(open);
-        Grid.SetColumn(end, 1);
-        row.Children.Add(end);
-        callStrip.Child = row;
+        callStrip.Child = callPreview.CreateCompactStrip(RestoreCallPreview);
         callStrip.Background = InsetBrush;
         callStrip.Padding = new Thickness(12, 4);
         callStrip.IsVisible = true;
@@ -779,6 +767,7 @@ public sealed class AppShellView : UserControl
         callPreviewMinimized = false;
         callStrip.IsVisible = false;
         callStrip.Child = null;
+        callPreview.ClearCompactStrip();
         shellGrid.IsEnabled = false;
         callPreview.IsVisible = true;
     }
@@ -861,7 +850,7 @@ public sealed class AppShellView : UserControl
         selectedFriendId = friend.Id;
         inspectorOpen = !inspectorOpen || Bounds.Width < 1160;
         bool docked = Bounds.Width >= 1160;
-        inspectorPane.ShowContact(friend, conv, docked);
+        inspectorPane.ShowContact(friend, conv, docked, friends.Any(f => f.Id == friend.Id));
         ProjectLayout();
     }
 
@@ -963,7 +952,7 @@ public sealed class AppShellView : UserControl
         {
             var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
                 ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
-            inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160);
+            inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160, known: friends.Any(f => f.Id == friend.Id));
         }
 
         RefreshList();
@@ -1303,7 +1292,7 @@ public sealed class AppShellView : UserControl
         grid.Children.Add(avatar);
 
         var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (c.IsPinned) topRight.Children.Add(Icons.Stroke(Icons.Pin, 12, MutedBrush));
+        if (c.IsPinned) topRight.Children.Add(Icons.Stroke(Icons.Pin, 15, SecondaryBrush));
         if (showArchivedTag)
         {
             topRight.Children.Add(new Border
@@ -1351,7 +1340,7 @@ public sealed class AppShellView : UserControl
 
         draftPreviews[c.Id] = previewText;
         var bottomRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.Mute, 13, MutedBrush));
+        if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.BellOff, 16, SecondaryBrush));
         if (c.UnreadCount > 0)
         {
             bottomRight.Children.Add(new Border
@@ -1390,15 +1379,15 @@ public sealed class AppShellView : UserControl
         AttachListRowKeyboard(btn);
 
         var menu = new ContextMenu();
-        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin" : "Pin" };
+        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin" : "Pin", Icon = Icons.Stroke(c.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
         pinItem.Click += (_, _) => TogglePin(c.Id);
-        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute" : "Mute" };
+        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute" : "Mute", Icon = Icons.Stroke(c.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
         muteItem.Click += (_, _) => ToggleMute(c.Id);
-        var archiveItem = new MenuItem { Header = c.IsArchived ? "Move to Messages" : "Archive" };
+        var archiveItem = new MenuItem { Header = c.IsArchived ? "Unarchive chat" : "Archive", Icon = Icons.Stroke(c.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
-        var detailsItem = new MenuItem { Header = "Contact details" };
+        var detailsItem = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
         detailsItem.Click += (_, _) => { OpenConversation(c.Id, focusComposer: false); OpenContactDetails(); };
-        var deleteItem = new MenuItem { Header = "Delete chat" };
+        var deleteItem = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
         deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
 
         menu.Items.Add(pinItem);
@@ -1635,7 +1624,7 @@ public sealed class AppShellView : UserControl
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (conv is null || selectedFriendId != conv.ContactId) return;
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId);
-        if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160);
+        if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160, known: friends.Any(f => f.Id == friend.Id));
     }
 
     private void ConfirmDeleteChat(ConversationEntry c)
@@ -1655,7 +1644,7 @@ public sealed class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
 
         var confirm = new Button { Content = "Delete" };
-        confirm.Classes.Add("primary");
+        confirm.Classes.Add("danger");
         confirm.Click += (_, _) =>
         {
             if (closed || localVault is not null || !conversations.Any(x => x.Id == c.Id)) return;
@@ -1696,7 +1685,7 @@ public sealed class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
 
         var confirm = new Button { Content = "Delete" };
-        confirm.Classes.Add("primary");
+        confirm.Classes.Add("danger");
         confirm.Click += (_, _) =>
         {
             if (!closed && localVault is null && selectedConversationId == targetConversation && targetConversation is not null)
@@ -1794,7 +1783,7 @@ public sealed class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
 
         var remove = new Button { Content = "Remove" };
-        remove.Classes.Add("primary");
+        remove.Classes.Add("danger");
         remove.Click += (_, _) =>
         {
             friends.RemoveAll(f => f.Id == friendId);
@@ -1830,7 +1819,7 @@ public sealed class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
 
         var block = new Button { Content = "Block" };
-        block.Classes.Add("primary");
+        block.Classes.Add("danger");
         block.Click += (_, _) =>
         {
             int fi = friends.FindIndex(f => f.Id == friendId);
@@ -2029,7 +2018,7 @@ public sealed class AppShellView : UserControl
                 {
                     inspectorPane.ShowContact(
                         friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
-                        conv, docked: false);
+                        conv, docked: false, known: friend is not null);
                 }
             }
             else
@@ -2046,7 +2035,7 @@ public sealed class AppShellView : UserControl
                     {
                         inspectorPane.ShowContact(
                             friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
-                            conv, docked: true);
+                            conv, docked: true, known: friend is not null);
                     }
                 }
             }

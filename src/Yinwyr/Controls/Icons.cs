@@ -26,6 +26,15 @@ internal static class Icons
     public const string MicOff = "M9 4.5A3 3 0 0 1 15 4.5V11 M5.5 10.5V11.5A6.5 6.5 0 0 0 18.5 11.5V10.5 M12 18V21 M9 21H15 M3 3L21 21";
     public const string Headphones = "M4 13V11A8 8 0 0 1 20 11V13 M4 12H7V19H4Z M17 12H20V19H17Z";
     public const string Monitor = "M3 4H21V16H3Z M12 16V20 M8 20H16";
+    public const string PhoneEnd = "M3 14V10C8 5 16 5 21 10V14L17 14L15 11H9L7 14Z";
+    public const string HeadphonesOff = "M4 13V11A8 8 0 0 1 20 11V13 M4 12H7V19H4Z M17 12H20V19H17Z M3 3L21 21";
+    public const string Unarchive = "M3.5 5.5H20.5V8.5H3.5Z M5 8.5V20H19V8.5 M12 17V10 M9 13L12 10L15 13";
+    public const string Unpin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z M3 3L21 21";
+    public const string BellOff = "M6 15.5H18L16.5 13.5V10A4.5 4.5 0 0 0 7.5 10V13.5L6 15.5Z M10.5 18.5A1.5 1.5 0 0 0 13.5 18.5 M3 3L21 21";
+    public const string Reply = "M9 5L3 11L9 17V13H15C19 13 21 15 21 19V12C21 8 17 7 9 7Z";
+    public const string Edit = "M4 16L15.5 4.5L19.5 8.5L8 20H4Z M13.5 6.5L17.5 10.5";
+    public const string Camera = "M3 7H7L9 4H15L17 7H21V20H3Z M12 16A4 4 0 1 0 12 8A4 4 0 1 0 12 16Z";
+    public const string UserMinus = "M14.5 19.5V18C14.5 15.79 12.71 14 10.5 14H6.5C4.29 14 2.5 15.79 2.5 18V19.5 M8.5 11A3.5 3.5 0 1 0 8.5 4A3.5 3.5 0 1 0 8.5 11Z M15.5 11H21.5";
     public const string Smile = "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21Z M8 14C10 17 14 17 16 14 M9 9H9.01 M15 9H15.01";
     public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
     public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";

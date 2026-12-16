@@ -104,12 +104,16 @@ internal static class Program
         Require(voiceShell.TryBack() && !call.IsVisible, "Back minimizes call preview without ending.");
         await SettleAsync(window);
         Capture(window, captures, "desktop-call-strip-preview.png");
+        var stripAudio = voiceShell.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Deafen");
+        stripAudio.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(AutomationProperties.GetName(stripAudio) == "Undeafen", "Compact call audio toggles.");
         var returnCall = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
             AutomationProperties.GetName(b) == "Return to call preview");
         returnCall.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(call.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Undeafen"), "Compact audio state is shared with full call.");
         Require(call.IsVisible && call.GetVisualDescendants().OfType<Button>().Any(b =>
             AutomationProperties.GetName(b) == "Unmute"), "Returning to preview preserves its state.");
-        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "End"))
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "End")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "End removes the call preview.");
         voiceShell.OpenCallPreview("Studio", true);
@@ -138,7 +142,7 @@ internal static class Program
         await SettleAsync(window);
         Capture(window, captures, "compact-audio-preview.png");
         Require(voiceShell.TryBack() && call.IsVisible, "Back closes audio settings before leaving the group call.");
-        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Leave"))
+        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Leave")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "Leave removes group call preview.");
         window.Width = 1120;
@@ -271,6 +275,10 @@ internal static class Program
         Require(picker.IsOpen, "Picker remains open after insertion.");
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text == "hello 😀😀" && picker.IsOpen, "Repeated emoji insertion keeps the picker open.");
+        media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Recent")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(emojiRows.ItemCount == 1 && media.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Grinning face"), "Successful emoji insertion creates a unique recent entry.");
         composer.Text = new string('a', 8191);
         composer.CaretIndex = composer.Text.Length;
         composer.SelectionStart = composer.SelectionEnd = composer.CaretIndex;

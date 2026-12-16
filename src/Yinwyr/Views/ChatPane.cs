@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
@@ -236,6 +236,7 @@ internal sealed class ChatPane : UserControl
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 4),
             CornerRadius = new CornerRadius(8),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -428,7 +429,7 @@ internal sealed class ChatPane : UserControl
 
         emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
         emojiButton.MinWidth = emojiButton.MinHeight = 44;
-        var emojiFlyout = new Flyout { Placement = PlacementMode.Top };
+        var emojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedLeft };
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
@@ -531,7 +532,7 @@ internal sealed class ChatPane : UserControl
         replyGrid.Children.Add(clearReply);
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
-        mobilePickerHost = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        mobilePickerHost = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
         var composerStack = new StackPanel { Children = { replyBar, voicePreview.Panel, composerFrame, composerHintText, mobilePickerHost } };
         composerColumn = new Grid
         {
@@ -1060,15 +1061,15 @@ internal sealed class ChatPane : UserControl
         ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
-        var copyItem = new MenuItem { Header = "Copy" };
+        var copyItem = new MenuItem { Header = "Copy", Icon = Icons.Stroke(Icons.Copy, 17, SecondaryBrush) };
         copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
-        var detailsItem = new MenuItem { Header = "Info" };
+        var detailsItem = new MenuItem { Header = "Info", Icon = Icons.Stroke(Icons.Info, 17, SecondaryBrush) };
         detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
-        var deleteItem = new MenuItem { Header = "Delete" };
+        var deleteItem = new MenuItem { Header = "Delete", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
         deleteItem.Click += (_, _) => { if (!localWorkspace && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
         if (!msg.IsWithdrawn)
         {
-            var reply = new MenuItem { Header = "Reply" };
+            var reply = new MenuItem { Header = "Reply", Icon = Icons.Stroke(Icons.Reply, 17, SecondaryBrush) };
             reply.Click += (_, _) => SelectReply(msg);
             menu.Items.Add(reply);
             menu.Items.Add(copyItem);
@@ -1290,7 +1291,7 @@ internal sealed class ChatPane : UserControl
         MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
             Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
         MessageDeliveryState.Failed or MessageDeliveryState.Uncertain or MessageDeliveryState.Expired or MessageDeliveryState.Cancelled =>
-            Icons.Stroke(Icons.Alert, 13, WarningText, 1.7),
+            Icons.Stroke(Icons.Alert, 16, new SolidColorBrush(Color.Parse("#F08B90")), 1.8),
         _ => new Border()
     };
 
@@ -1425,6 +1426,7 @@ internal sealed class ChatPane : UserControl
             return;
         }
         composerBox.SelectedText = glyph;
+        mediaPicker?.RecordRecent(glyph);
         composerBox.CaretIndex = first + glyph.Length;
         composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
         mediaPicker?.ShowNotice(null);
@@ -1517,28 +1519,28 @@ internal sealed class ChatPane : UserControl
         headerMenu = flyout;
         bool StillCurrent() => current?.Id == target.Id;
 
-        var details = new MenuItem { Header = "Contact details" };
+        var details = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
         details.Click += (_, _) => { if (StillCurrent()) DetailsRequested?.Invoke(); };
         var refresh = new MenuItem { Header = "Check for messages", IsEnabled = IsMessagingEnabled() && !workspaceBusy };
         refresh.Click += (_, _) => { if (StillCurrent()) RefreshRequested?.Invoke(); };
-        var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat" };
+        var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat", Icon = Icons.Stroke(current.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
         pin.Click += (_, _) => { if (StillCurrent()) PinToggled?.Invoke(target); };
-        var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications" };
+        var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications", Icon = Icons.Stroke(current.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
         mute.Click += (_, _) => { if (StillCurrent()) MuteToggled?.Invoke(target); };
-        var archive = new MenuItem { Header = current.IsArchived ? "Move to Messages" : "Archive chat" };
+        var archive = new MenuItem { Header = current.IsArchived ? "Unarchive chat" : "Archive chat", Icon = Icons.Stroke(current.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
         archive.Click += (_, _) => { if (StillCurrent()) ArchiveToggled?.Invoke(target); };
         var clearDraft = new MenuItem { Header = "Discard draft", IsEnabled = !string.IsNullOrEmpty(composerBox.Text) };
         clearDraft.Click += (_, _) =>
         {
             if (StillCurrent()) composerBox.Text = "";
         };
-        var delete = new MenuItem { Header = "Delete chat" };
+        var delete = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
         delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
 
         flyout.Items.Add(details);
         if (callPreviewEnabled && !localWorkspace)
         {
-            var groupCall = new MenuItem { Header = "Group call preview" };
+            var groupCall = new MenuItem { Header = "Group call preview", Icon = Icons.Stroke(Icons.Phone, 17, SecondaryBrush) };
             groupCall.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
             flyout.Items.Add(groupCall);
         }
