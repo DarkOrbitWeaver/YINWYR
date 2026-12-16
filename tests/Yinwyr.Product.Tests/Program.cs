@@ -4,6 +4,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Yinwyr.Core;
 using Yinwyr.Views;
@@ -43,26 +44,7 @@ internal static class Program
     private static void OpenPreview(MainWindow window)
     {
         window.Title = "YINWYR — Layout preview (sample data)";
-        var chats = new[]
-        {
-            MakeChat("mira", "Mira", [
-                new("m1", "Mira", "Hey! Did you get a chance to look at the new designs?", "14:21", false, false, MessageDeliveryState.Delivered),
-                new("m2", "You", "Yes, the monochrome direction looks great.", "14:22", true, false, MessageDeliveryState.Delivered),
-                new("m3", "Mira", "I’ll send the remaining notes tomorrow.", "14:23", false, false, MessageDeliveryState.Delivered, Reactions: ["🤍", "🤍"]),
-                new("m4", "You", "Perfect. Let’s keep the interface simple and quick.", "14:24", true, false, MessageDeliveryState.Delivered, IsEdited: true),
-                new("m5", "Mira", "Agreed! 🌙", "14:25", false, false, MessageDeliveryState.Delivered)]),
-            MakeChat("ren", "Ren", [new("r1", "Ren", "Are you free later?", "13:10", false, true, MessageDeliveryState.Delivered)]),
-            MakeChat("aya", "Aya", [new("a1", "You", "Thanks for the feedback!", "11:42", true, false, MessageDeliveryState.Sent)]),
-            MakeChat("kai", "Kai", [new("k1", "Kai", "See you tomorrow.", "10:09", false, false, MessageDeliveryState.Delivered)])
-        };
-        var shell = new AppShellView(WorkspaceSnapshot.Empty with
-        {
-            AccountHandle = "preview",
-            AccountDisplayName = "Layout preview",
-            Conversations = chats,
-            Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
-                FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
-        });
+        var shell = PreviewWorkspace.Create();
         window.SetView(shell);
         shell.SelectConversation("mira");
     }
@@ -126,6 +108,21 @@ internal static class Program
         await SettleAsync(window);
         Require(string.IsNullOrEmpty(composer.Text) && list.ItemCount == 0, "Lock must clear timeline and editor.");
 
+        pane.LoadConversation(other, "Keyboard draft", null, false);
+        await SettleAsync(window);
+        composer.CaretIndex = composer.Text!.Length;
+        composer.SelectionStart = composer.SelectionEnd = composer.CaretIndex;
+        var enter = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter };
+        composer.RaiseEvent(enter);
+        Require(enter.Handled && composer.Text == "Keyboard draft",
+            "Enter reserves send even when sending is unavailable; never inserts a newline.");
+        var shiftEnter = new KeyEventArgs
+        {
+            RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter, KeyModifiers = KeyModifiers.Shift
+        };
+        composer.RaiseEvent(shiftEnter);
+        Require(composer.Text!.EndsWith("\n", StringComparison.Ordinal), "Shift+Enter inserts a newline.");
+
         pane.LoadConversation(other, "hello world", null, false);
         await SettleAsync(window);
         var emojiButton = pane.GetVisualDescendants().OfType<Button>()
@@ -164,15 +161,46 @@ internal static class Program
         pane.LoadConversation(states, "", null, false);
         await SettleAsync(window);
         var stateText = pane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
-        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍 2"), "Authoritative edited and reaction states render.");
+        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍 🤍") && stateText.Contains("3"), "Authoritative edited and reaction states render.");
         Require(stateText.Contains("Message withdrawn") && !stateText.Contains("Must never be displayed"),
             "Withdrawn body must not render.");
         var withdrawn = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "withdrawn");
         Require(!(AutomationProperties.GetName(withdrawn) ?? "").Contains("Must never be displayed"), "Withdrawn content must not enter accessibility name.");
-        Require(!withdrawn.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "Copy message")), "Withdrawn content cannot be copied.");
+        Require(!withdrawn.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "Copy")), "Withdrawn content cannot be copied.");
+        var editedBubble = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == "edited");
+        var reactionText = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "👍 🤍");
+        var timestamp = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Edited · 12:32");
+        Require(Math.Abs(reactionText.TranslatePoint(default, editedBubble)!.Value.Y -
+            timestamp.TranslatePoint(default, editedBubble)!.Value.Y) < 8, "Reactions and time share one line.");
         Capture(window, captures, "message-states.png");
+
+        window.Width = 410;
+        window.Height = 780;
+        pane.ApplyPreferences(1.3, true);
+        var crowded = other with { Messages =
+        [
+            new MessageEntry("crowded", "Ren", "Many reactions", "12:35", true, false,
+                MessageDeliveryState.Delivered, IsEdited: true,
+                Reactions: [.. Enumerable.Repeat("👍", 25), "🤍", "😂", "🔥", "🎉", "🙏"]),
+            new MessageEntry("long", "Ren", "A longer message that wraps cleanly at larger text sizes.\nSecond line. 中文 العربية", "12:36", false, false,
+                MessageDeliveryState.Delivered)
+        ] };
+        pane.LoadConversation(crowded, "", null, true);
+        await SettleAsync(window);
+        var crowdedBubble = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == "crowded");
+        var countText = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "30");
+        Require(countText.Bounds.Width > 0 && countText.TranslatePoint(default, crowdedBubble)!.Value.X + countText.Bounds.Width <= crowdedBubble.Bounds.Width,
+            "Reaction count fits at compact width with large text.");
+        Require(crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "👍 🤍 😂"),
+            "Many reaction types collapse to three glyphs with total count.");
+        Capture(window, captures, "compact-reactions-large-text.png");
         pane.ClearPrivateText();
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
 
         var sample = chat with { Messages = messages.Take(16).Select((m, i) => m with
         {
@@ -225,6 +253,32 @@ internal static class Program
         Require(shell.Draft == "", "Drafts are conversation scoped.");
         shell.SelectConversation("mira");
         Require(shell.Draft == "A draft that stays with this chat.", "Switching back restores draft.");
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
+        var chatRow = shell.GetVisualDescendants().OfType<Button>()
+            .First(b => AutomationProperties.GetName(b) == "Mira" && b.ContextMenu is not null);
+        var delete = chatRow.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Delete chat"));
+        delete.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.SheetVisible, "Delete opens a confirmation.");
+        var confirm = shell.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Delete"));
+        Capture(window, captures, "delete-chat-clean.png");
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        Capture(window, captures, "compact-delete-chat-clean.png");
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
+        shell.Back();
+        Require(!shell.SheetVisible && shell.Draft == "A draft that stays with this chat.", "Cancel preserves the draft.");
+        delete.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        confirm = shell.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Delete"));
+        confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!shell.SheetVisible && !shell.ChatVisible && !shell.VisibleNames.Contains("Mira"), "Sample deletion clears selected conversation.");
+
     }
 
     private static async Task ExerciseEntryAsync(MainWindow window, string? captures)

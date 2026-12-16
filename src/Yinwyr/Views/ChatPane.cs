@@ -402,7 +402,8 @@ internal sealed class ChatPane : UserControl
             DraftChanged?.Invoke(composerBox.Text ?? "");
         };
         
-        composerBox.KeyDown += OnComposerKeyDown;
+        composerBox.AddHandler(InputElement.KeyDownEvent, OnComposerKeyDown,
+            Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
         emojiButton.MinWidth = emojiButton.MinHeight = 40;
@@ -439,7 +440,7 @@ internal sealed class ChatPane : UserControl
         };
         sendButton.Classes.Add("primary");
         AutomationProperties.SetName(sendButton, "Send");
-        ToolTip.SetTip(sendButton, "Send message");
+        ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
 
         var composerInnerGrid = new Grid
@@ -729,12 +730,12 @@ internal sealed class ChatPane : UserControl
                 bool firstUnread = msg.IsUnread && !shownUnread;
                 shownUnread |= firstUnread;
                 bool joinedAbove = prev is not null && prev.IsOwn == msg.IsOwn &&
-                    prev.DateGroup == msg.DateGroup && prev.IsUnread == msg.IsUnread && msg.ReplyPreview is null;
+                    prev.Author == msg.Author && prev.DateGroup == msg.DateGroup && prev.IsUnread == msg.IsUnread && msg.ReplyPreview is null;
                 bool joinedBelow = next is not null && next.IsOwn == msg.IsOwn &&
-                    next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
+                    next.Author == msg.Author && next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
                 rows.Add(new TimelineRow(msg, newDate, firstUnread, joinedAbove, joinedBelow,
-                    !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.IsOwn && msg.Delivery != next?.Delivery,
-                    joinedAbove ? 4 : newDate ? 8 : 12, i == 0));
+                    !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
+                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0));
             }
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
@@ -925,67 +926,49 @@ internal sealed class ChatPane : UserControl
             });
         }
 
-        if (msg.IsWithdrawn)
-            contentStack.Children.Add(new TextBlock
+        Control body = msg.IsWithdrawn
+            ? new TextBlock
             {
                 Text = "Message withdrawn", FontStyle = FontStyle.Italic,
                 FontSize = 14 * textScale, Foreground = SecondaryBrush,
                 TextWrapping = TextWrapping.Wrap
-            });
-        else
-        {
-            contentStack.Children.Add(new SelectableTextBlock
-            {
-                Text = msg.Body,
-                FontSize = 15 * textScale,
-                LineHeight = 21 * textScale,
-                Foreground = PrimaryBrush,
-                TextWrapping = TextWrapping.Wrap
-            });
-            if (msg.Reactions is { Count: > 0 })
-            {
-                var reactions = new WrapPanel { Orientation = Orientation.Horizontal };
-                foreach (var reaction in msg.Reactions.GroupBy(r => r, StringComparer.Ordinal))
-                {
-                    int count = reaction.Count();
-                    var chip = new Border
-                    {
-                        CornerRadius = new CornerRadius(12), Background = CanvasBrush,
-                        BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
-                        Margin = new Thickness(0, 2, 4, 0), Padding = new Thickness(7, 3),
-                        Child = new TextBlock
-                        {
-                            Text = count == 1 ? reaction.Key : $"{reaction.Key} {count}",
-                            FontSize = 12.5 * textScale, Foreground = PrimaryBrush,
-                            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 160
-                        }
-                    };
-                    AutomationProperties.SetName(chip, $"{reaction.Key}: {count} reactions");
-                    reactions.Children.Add(chip);
-                }
-                contentStack.Children.Add(reactions);
             }
-        }
+            : new SelectableTextBlock
+            {
+                Text = msg.Body, FontSize = 15 * textScale,
+                LineHeight = 21 * textScale, Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            };
 
+        bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (showFooter)
         {
-            var metaRow = new StackPanel
+            var meta = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
+                Orientation = Orientation.Horizontal, Spacing = 4,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 2, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            metaRow.Children.Add(new TextBlock
+            meta.Children.Add(new TextBlock
             {
                 Text = msg.IsEdited && !msg.IsWithdrawn ? $"Edited · {msg.Timestamp}" : msg.Timestamp,
-                FontSize = 11.5,
-                Foreground = SecondaryBrush,
+                FontSize = 11.5, Foreground = SecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            if (msg.IsOwn) metaRow.Children.Add(DeliveryGlyph(msg.Delivery));
-            contentStack.Children.Add(metaRow);
+            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery));
+            if (hasReactions)
+            {
+                // Keep the reaction summary and delivery/time on the same line.
+                var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+                footer.Children.Add(CreateReactionSummary(msg.Reactions!));
+                Grid.SetColumn(meta, 1);
+                footer.Children.Add(meta);
+                contentStack.Children.Add(body);
+                contentStack.Children.Add(footer);
+            }
+            else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
+        else contentStack.Children.Add(body);
 
         var bubble = new Border
         {
@@ -994,7 +977,7 @@ internal sealed class ChatPane : UserControl
             BorderBrush = isSearchMatch ? MatchBorder : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
             BorderThickness = new Thickness(isSearchMatch ? 1.5 : 1),
             CornerRadius = radius,
-            Padding = new Thickness(12, 8),
+            Padding = new Thickness(11, 6),
             MaxWidth = maxBubbleWidth,
             HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
         };
@@ -1003,11 +986,11 @@ internal sealed class ChatPane : UserControl
         ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
-        var copyItem = new MenuItem { Header = "Copy message" };
+        var copyItem = new MenuItem { Header = "Copy" };
         copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
-        var detailsItem = new MenuItem { Header = "Message details" };
+        var detailsItem = new MenuItem { Header = "Info" };
         detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
-        var deleteItem = new MenuItem { Header = "Delete for me" };
+        var deleteItem = new MenuItem { Header = "Delete" };
         deleteItem.Click += (_, _) => { if (!localWorkspace && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
         if (!msg.IsWithdrawn) menu.Items.Add(copyItem);
         menu.Items.Add(detailsItem);
@@ -1019,6 +1002,80 @@ internal sealed class ChatPane : UserControl
         bubble.ContextMenu = menu;
 
         return bubble;
+    }
+
+    private static Border CreateReactionSummary(IReadOnlyList<string> reactions)
+    {
+        var counts = reactions.GroupBy(r => r, StringComparer.Ordinal)
+            .Select(g => (Glyph: g.Key, Count: g.Count())).OrderByDescending(g => g.Count).ToArray();
+        string glyphs = string.Join(" ", counts.Take(3).Select(g => g.Glyph));
+        var summary = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+        summary.Children.Add(new TextBlock
+        {
+            Text = glyphs, FontSize = 12.5, Foreground = PrimaryBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        });
+        if (reactions.Count > 1)
+        {
+            var total = new TextBlock { Text = reactions.Count.ToString(), FontSize = 12, Foreground = PrimaryBrush,
+                VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(total, 1);
+            summary.Children.Add(total);
+        }
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(11), Background = CanvasBrush,
+            BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 1), HorizontalAlignment = HorizontalAlignment.Left,
+            Child = summary
+        };
+        string detail = string.Join(", ", counts.Take(12).Select(g => $"{g.Glyph}: {g.Count}"));
+        if (counts.Length > 12) detail += $", {counts.Length - 12} more types";
+        AutomationProperties.SetName(chip, $"{reactions.Count} reactions: {detail}");
+        ToolTip.SetTip(chip, detail);
+        return chip;
+    }
+
+    // Short text and time share a line. Wrapped text retains the full bubble width.
+    private sealed class MessageBodyLayout : Panel
+    {
+        private readonly Control body;
+        private readonly Control meta;
+        private readonly double lineHeight;
+        private bool inline;
+        private const double Gap = 9;
+
+        public MessageBodyLayout(Control body, Control meta, double lineHeight)
+        {
+            this.body = body;
+            this.meta = meta;
+            this.lineHeight = lineHeight;
+            Children.Add(body);
+            Children.Add(meta);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            body.Measure(availableSize);
+            meta.Measure(availableSize);
+            var b = body.DesiredSize;
+            var m = meta.DesiredSize;
+            inline = b.Height <= lineHeight + 2 && b.Width + Gap + m.Width <= availableSize.Width;
+            return inline
+                ? new Size(b.Width + Gap + m.Width, Math.Max(b.Height, m.Height))
+                : new Size(Math.Max(b.Width, m.Width), b.Height + 2 + m.Height);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var b = body.DesiredSize;
+            var m = meta.DesiredSize;
+            double right = Math.Max(0, finalSize.Width - m.Width);
+            body.Arrange(new Rect(0, 0, inline ? Math.Max(0, right - Gap) : finalSize.Width, b.Height));
+            meta.Arrange(new Rect(right, inline ? Math.Max(0, b.Height - m.Height) : b.Height + 2,
+                Math.Min(m.Width, finalSize.Width), m.Height));
+            return finalSize;
+        }
     }
 
     private bool IsCurrentMessage(MessageEntry message) => current?.Messages.Any(m => m == message) == true;
@@ -1238,6 +1295,8 @@ internal sealed class ChatPane : UserControl
 
     private void UpdateComposerHint()
     {
+        ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? "Send" : enterSends ? "Send (Enter)" : "Send (Ctrl+Enter)");
+        composerHintText.IsVisible = persistentDrafts == false || !IsMessagingEnabled();
         composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : !IsMessagingEnabled()
             ? persistentDrafts switch
             {
@@ -1250,12 +1309,12 @@ internal sealed class ChatPane : UserControl
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || e.Key != Key.Enter || !sendButton.IsEnabled || OperatingSystem.IsAndroid()) return;
+        if (e.Handled || e.Key != Key.Enter || OperatingSystem.IsAndroid()) return;
         bool sendCombo = (enterSends && e.KeyModifiers == KeyModifiers.None) || e.KeyModifiers == KeyModifiers.Control;
         if (sendCombo)
         {
             e.Handled = true;
-            RequestSend();
+            if (sendButton.IsEnabled) RequestSend();
         }
     }
 
@@ -1272,8 +1331,6 @@ internal sealed class ChatPane : UserControl
         details.Click += (_, _) => { if (StillCurrent()) DetailsRequested?.Invoke(); };
         var refresh = new MenuItem { Header = "Check for messages", IsEnabled = IsMessagingEnabled() && !workspaceBusy };
         refresh.Click += (_, _) => { if (StillCurrent()) RefreshRequested?.Invoke(); };
-        var search = new MenuItem { Header = "Search in chat" };
-        search.Click += (_, _) => { if (StillCurrent()) ToggleSearch(); };
         var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat" };
         pin.Click += (_, _) => { if (StillCurrent()) PinToggled?.Invoke(target); };
         var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications" };
@@ -1285,11 +1342,10 @@ internal sealed class ChatPane : UserControl
         {
             if (StillCurrent()) composerBox.Text = "";
         };
-        var delete = new MenuItem { Header = "Delete chat from this device" };
+        var delete = new MenuItem { Header = "Delete chat" };
         delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
 
         flyout.Items.Add(details);
-        flyout.Items.Add(search);
         if (IsMessagingEnabled()) flyout.Items.Add(refresh);
         if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
         {
@@ -1301,7 +1357,7 @@ internal sealed class ChatPane : UserControl
         flyout.Items.Add(pin);
         flyout.Items.Add(mute);
         flyout.Items.Add(archive);
-        flyout.Items.Add(clearDraft);
+        if (!string.IsNullOrEmpty(composerBox.Text)) flyout.Items.Add(clearDraft);
         if (!localWorkspace)
         {
             flyout.Items.Add(new Separator());

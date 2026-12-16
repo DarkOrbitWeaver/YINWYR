@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
+    <ApplicationId>com.darkorbitweaver.yinwyr.layoutpreview</ApplicationId>
+    <ApplicationTitle>YINWYR Layout Preview</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <RunAOTCompilation>false</RunAOTCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Android" />
+    <ProjectReference Include="../../src/Yinwyr/Yinwyr.csproj" />
+    <Compile Include="../Yinwyr.Product.Tests/PreviewWorkspace.cs" Link="PreviewWorkspace.cs" />
+    <AndroidResource Include="../../src/Yinwyr.Android/Resources/values/styles.xml" Link="Resources/values/styles.xml" />
+  </ItemGroup>
+</Project>
