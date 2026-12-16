@@ -1151,6 +1151,7 @@ public sealed partial class EncryptedVault
                 SELECT 1
                 FROM account_meta a
                 JOIN contacts c ON c.account_id = $peer
+                JOIN peer_authority p ON p.account_id = c.account_id
                 WHERE a.id = 1
                   AND a.account_id = $own
                   AND a.head_digest = $ownHead
@@ -1159,11 +1160,8 @@ public sealed partial class EncryptedVault
                   AND a.hw_witness_ts <= $ownTs
                   AND c.recovery_pub = $peerRoot
                   AND c.trust_state = $verified
-                  AND NOT EXISTS (
-                      SELECT 1 FROM peer_authority p
-                      WHERE p.account_id = $peer
-                        AND (p.head_digest <> $peerHead OR p.witness_timestamp > $peerTs)
-                  )
+                  AND p.head_digest = $peerHead
+                  AND p.witness_timestamp <= $peerTs
             );
             """;
         cmd.Parameters.AddWithValue("$own", guard.OwnAccountId);

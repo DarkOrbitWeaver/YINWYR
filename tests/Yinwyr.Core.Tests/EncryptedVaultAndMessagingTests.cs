@@ -108,7 +108,15 @@ public sealed class EncryptedVaultAndMessagingTests
         CryptographicOperations.ZeroMemory(signed);
     }
 
-    private static (StoredAccountState Account, ControlChainState Chain, byte[] AdminPriv) CreatePersona(string handle, string displayName)
+    private static void PinPeer(EncryptedVault vault, ControlChainState chain, long now, params byte[][] log)
+    {
+        byte[] fingerprint = RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
+        Assert.True(vault.SaveWitnessedPeerDirectory(fingerprint, log,
+            IdentityAndFreshnessTests.SignedProof(chain, now), now, allowNewPin: true));
+    }
+
+    private static (StoredAccountState Account, ControlChainState Chain, byte[] AdminPriv, byte[] Genesis)
+        CreatePersona(string handle, string displayName)
     {
         var (recPriv, recPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
         var (adminPriv, adminPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
@@ -128,7 +136,7 @@ public sealed class EncryptedVaultAndMessagingTests
             RandomNumberGenerator.GetBytes(32), svcPub, mlsPriv, mlsPub, archPriv, archPub,
             WrappedAdminPrivateSeed: null, chain.HeadDigest, 1, 0, 0, 1_700_000_000, false, false);
         CryptographicOperations.ZeroMemory(recPriv);
-        return (stored, chain, adminPriv);
+        return (stored, chain, adminPriv, genesis);
     }
 
     [Fact]
@@ -143,7 +151,7 @@ public sealed class EncryptedVaultAndMessagingTests
 
         try
         {
-            var (acct, chain, _) = CreatePersona("alice", "Alice");
+            var (acct, chain, _, _) = CreatePersona("alice", "Alice");
             using (var vault = EncryptedVault.OpenOrCreate(dbPath, key))
             {
                 vault.SaveInitialAccount(acct, [], chain);
@@ -256,8 +264,8 @@ public sealed class EncryptedVaultAndMessagingTests
 
         try
         {
-            var (aliceAcct, aliceChain, _) = CreatePersona("alice", "Alice");
-            var (bobAcct, bobChain, _) = CreatePersona("bob", "Bob");
+            var (aliceAcct, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bobAcct, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
 
             var relay = new HostileInProcessRelay();
             byte[] aliceCap = RandomNumberGenerator.GetBytes(32);
@@ -298,6 +306,16 @@ public sealed class EncryptedVaultAndMessagingTests
 
                 aliceVault.SaveMlsGroupSession(commit.NextSession, 1_700_000_001);
                 bobVault.SaveMlsGroupSession(bobGroup, 1_700_000_001);
+
+                const long now = 1_700_000_001;
+                var blocked = await new MessagingEngine(aliceVault, relay).EnqueueAndSendTextAsync(
+                    "chat-bob", groupId, bobAcct.AccountId, aliceChain, bobChain,
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, now), IdentityAndFreshnessTests.SignedProof(bobChain, now),
+                    "Needs a durable peer checkpoint", null, now);
+                Assert.Equal(MessageDeliveryState.WaitingProof, blocked.State);
+                Assert.Empty(aliceVault.GetPendingOutboxAttempts());
+                PinPeer(aliceVault, bobChain, now, bobGenesis);
+                PinPeer(bobVault, aliceChain, now, aliceGenesis);
             }
 
             // Reopen Alice, simulate offline/dropped relay put, crash/reopen, then retry identical bytes
@@ -403,9 +421,9 @@ public sealed class EncryptedVaultAndMessagingTests
 
         try
         {
-            var (aliceAcct, aliceChain, _) = CreatePersona("alice", "Alice");
-            var (bobAcct, bobChain, _) = CreatePersona("bob", "Bob");
-            var (carolAcct, carolChain, _) = CreatePersona("carol", "Carol");
+            var (aliceAcct, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bobAcct, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            var (carolAcct, carolChain, _, carolGenesis) = CreatePersona("carol", "Carol");
 
             var relay = new HostileInProcessRelay();
             byte[] aliceCap = RandomNumberGenerator.GetBytes(32);
@@ -433,10 +451,10 @@ public sealed class EncryptedVaultAndMessagingTests
             bobVault.SaveInitialAccount(bobAcct, [], bobChain);
             carolVault.SaveInitialAccount(carolAcct, [], carolChain);
 
-            aliceVault.UpsertContact(new StoredContact(bobAcct.AccountId, bobChain.RecoveryPublicKey, bobAcct.Handle, bobAcct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-B", null, t));
-            aliceVault.UpsertContact(new StoredContact(carolAcct.AccountId, carolChain.RecoveryPublicKey, carolAcct.Handle, carolAcct.DisplayName, FriendTrustState.Verified, carolCap, null, "FP-C", null, t));
-            bobVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-A", null, t));
-            carolVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, null, null, "FP-A", null, t));
+            PinPeer(aliceVault, bobChain, t, bobGenesis);
+            PinPeer(aliceVault, carolChain, t, carolGenesis);
+            PinPeer(bobVault, aliceChain, t, aliceGenesis);
+            PinPeer(carolVault, aliceChain, t, aliceGenesis);
             InstallGrant(aliceVault, aliceAcct, aliceChain, bobAcct, bobChain, bobCap, t);
             InstallGrant(aliceVault, aliceAcct, aliceChain, carolAcct, carolChain, carolCap, t);
             InstallGrant(bobVault, bobAcct, bobChain, aliceAcct, aliceChain, aliceCap, t);
@@ -545,8 +563,8 @@ public sealed class EncryptedVaultAndMessagingTests
         try
         {
             long t = 1_700_000_000;
-            var (aliceAcct, aliceChain, _) = CreatePersona("alice", "Alice");
-            var (bob1Acct, bobChain, bobAdminPriv) = CreatePersona("bob", "Bob");
+            var (aliceAcct, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bob1Acct, bobChain, bobAdminPriv, bobGenesis) = CreatePersona("bob", "Bob");
 
             var (bob2MlsPriv, bob2MlsPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
             var (bob2ArchPriv, bob2ArchPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
@@ -589,9 +607,9 @@ public sealed class EncryptedVaultAndMessagingTests
             bob1Vault.SaveInitialAccount(bob1Acct, [], bobChain);
             bob2Vault.SaveInitialAccount(bob2Acct, [], bobChain);
 
-            aliceVault.UpsertContact(new StoredContact(bob1Acct.AccountId, bobChain.RecoveryPublicKey, bob1Acct.Handle, bob1Acct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-B", null, t));
-            bob1Vault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-A", null, t));
-            bob2Vault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle, aliceAcct.DisplayName, FriendTrustState.Verified, null, null, "FP-A", null, t));
+            PinPeer(aliceVault, bobChain, t, bobGenesis, addDev2);
+            PinPeer(bob1Vault, aliceChain, t, aliceGenesis);
+            PinPeer(bob2Vault, aliceChain, t, aliceGenesis);
             InstallGrant(aliceVault, aliceAcct, aliceChain, bob1Acct, bobChain, bobCap, t);
             InstallGrant(aliceVault, aliceAcct, aliceChain, bob2Acct, bobChain, bob2Cap, t);
             InstallGrant(bob1Vault, bob1Acct, bobChain, aliceAcct, aliceChain, aliceCap, t);

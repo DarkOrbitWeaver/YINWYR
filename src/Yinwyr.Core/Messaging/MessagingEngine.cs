@@ -17,6 +17,9 @@ public sealed class MessagingEngine
     public const long EnvelopeTtlSeconds = 7 * 24 * 3600;
     public const int PullBatchLimit = 32;
     public const int MaxPagesPerDrain = 16;
+    // The relay permits 1,024 items and 8 MiB per mailbox. Allow for both 32-item
+    // and 512 KiB page limits before an ordered transition, including an empty final page.
+    private const int MaxPagesBeforeAdvance = 64;
     public const int MaxEnvelopeCiphertextBytes = 65_536;
 
     internal enum GroupRosterStatus
@@ -436,7 +439,7 @@ public sealed class MessagingEngine
         ControlChainState ownChain, ControlChainState peerChain, FreshnessDecision ownProof,
         FreshnessDecision peerProof, long nowUnixSeconds, CancellationToken ct) =>
         ReceiveInboxCoreAsync(ownChain, [new PeerMessagingContext(chatId, groupId, peerChain, peerProof)],
-            ownProof, 0, false, nowUnixSeconds, ct);
+            ownProof, 0, false, nowUnixSeconds, ct, maxPages: MaxPagesBeforeAdvance);
 
     public Task<InboxDrainResult> ReceiveInboxAsync(
         ControlChainState ownChain,
@@ -460,7 +463,8 @@ public sealed class MessagingEngine
         long? afterSequenceOverride,
         bool quarantineUnknownGroups,
         long nowUnixSeconds,
-        CancellationToken ct)
+        CancellationToken ct,
+        int maxPages = MaxPagesPerDrain)
     {
         if (nowUnixSeconds < 0)
             return new InboxDrainResult(0, 0, 0);
@@ -521,7 +525,7 @@ public sealed class MessagingEngine
         bool sawSkippedDeferred = false;
         bool exhaustedScanBudget = false;
 
-        for (int page = 0; page < MaxPagesPerDrain; page++)
+        for (int page = 0; page < maxPages; page++)
         {
             ct.ThrowIfCancellationRequested();
             long pageStartCursor = cursor;
@@ -529,9 +533,18 @@ public sealed class MessagingEngine
             if (envelopes.Count == 0) break;
 
             var ackIds = new List<byte[]>(envelopes.Count);
-
-            foreach (var env in envelopes)
+            int acceptedAtPageStart = processed + unsupported;
+            List<RelayEnvelope>? ratchetRetries = null;
+            for (int index = 0; index < envelopes.Count + (ratchetRetries?.Count ?? 0); index++)
             {
+                bool retrying = index >= envelopes.Count;
+                if (retrying && processed + unsupported == acceptedAtPageStart) break;
+                var env = retrying ? ratchetRetries![index - envelopes.Count] : envelopes[index];
+                if (retrying)
+                {
+                    deferred--;
+                    gaps--;
+                }
                 ct.ThrowIfCancellationRequested();
                 if (env.DeliveryId.Length != 16 || env.Sequence <= 0)
                     throw new InvalidDataException("Invalid relay envelope metadata.");
@@ -819,6 +832,8 @@ public sealed class MessagingEngine
                                 isForwardSkip ? ReceiveGapKind.ForwardSkipExceeded : ReceiveGapKind.SkippedKeyBudgetExhausted,
                                 rf.ExpectedGeneration, toGen, missing,
                                 requiresRejoin: false, isAuthenticated: false, nowUnixSeconds);
+                            if (!retrying && (ratchetRetries?.Count ?? 0) < PullBatchLimit)
+                                (ratchetRetries ??= []).Add(env);
                             sawSkippedDeferred = true;
                             deferred++;
                             gaps++;
@@ -1063,7 +1078,7 @@ public sealed class MessagingEngine
 
             // A byte-limited relay page can be short even with more queued items.
             // Only an empty page proves that this bounded scan reached its end.
-            exhaustedScanBudget = page == MaxPagesPerDrain - 1;
+            exhaustedScanBudget = page == maxPages - 1;
         }
 
         return new InboxDrainResult(processed, quarantined, highestContiguousAcked, exhaustedScanBudget, deferred, gaps, unsupported);
@@ -1072,9 +1087,9 @@ public sealed class MessagingEngine
     private static bool MatchesDurablePeerAuthority(EncryptedVault vault, ControlChainState peerChain, FreshnessDecision peerProof)
     {
         var checkpoint = vault.ReadPeerCheckpoint(peerChain.AccountId);
-        return checkpoint is null ||
-               (checkpoint.HeadDigest.AsSpan().SequenceEqual(peerChain.HeadDigest) &&
-                peerProof.WitnessTimestamp >= checkpoint.WitnessTimestamp);
+        return checkpoint is not null &&
+               checkpoint.HeadDigest.AsSpan().SequenceEqual(peerChain.HeadDigest) &&
+               peerProof.WitnessTimestamp >= checkpoint.WitnessTimestamp;
     }
 
     private static bool MatchesOwnLeaf(MlsGroupSession session, StoredAccountState account) =>

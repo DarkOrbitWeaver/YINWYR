@@ -1751,6 +1751,36 @@ public sealed class DurablePreviousEpochTests
     }
 
     [Fact]
+    public async Task PreAdvanceDrain_ReachesTargetAfterDeferredMailboxPages()
+    {
+        using var dir = new TempDir();
+        using var alice = new Persona("alice");
+        using var bob = new Persona("bob");
+        var relay = new TestRelay();
+        using var av = EncryptedVault.OpenOrCreate(dir.File("a.vault"), RandomNumberGenerator.GetBytes(32));
+        using var bv = EncryptedVault.OpenOrCreate(dir.File("b.vault"), RandomNumberGenerator.GetBytes(32));
+        var (gid, _, _) = SetupDirectPair(av, alice, bv, bob, relay);
+
+        using var unrelated = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, RandomNumberGenerator.GetBytes(32),
+            MlsCredential.Basic(alice.Account.OwnDeviceId), alice.Account.MlsSigningPrivateSeed, alice.Account.MlsSigningPublicKey);
+        byte[] deferred = unrelated.SealApplicationMessage("another chat"u8.ToArray());
+        int deferredCount = MessagingEngine.MaxPagesPerDrain * MessagingEngine.PullBatchLimit + 1;
+        for (int i = 0; i < deferredCount; i++)
+            relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), deferred);
+
+        string chatId = Convert.ToHexString(gid);
+        await new MessagingEngine(av, relay).EnqueueAndSendTextAsync(chatId, gid, bob.Account.AccountId,
+            alice.Chain, bob.Chain, Proof(alice.Chain, BaseTime), Proof(bob.Chain, BaseTime), "after the backlog", null, BaseTime);
+        var result = await new MessagingEngine(bv, relay).DrainDirectEpochAsync(chatId, gid,
+            bob.Chain, alice.Chain, Proof(bob.Chain, BaseTime), Proof(alice.Chain, BaseTime), BaseTime, CancellationToken.None);
+
+        Assert.False(result.ExhaustedScanBudget);
+        Assert.Equal(1, result.ProcessedCount);
+        Assert.Equal(deferredCount, result.DeferredCount);
+        Assert.Equal(deferredCount, relay.Count(bob.Account.OwnDeviceId));
+    }
+
+    [Fact]
     public async Task ForwardSkip128_CrossEpoch512_And_GapEvictionPriority()
     {
         using var dir = new TempDir();
@@ -1819,9 +1849,7 @@ public sealed class DurablePreviousEpochTests
 
         // Once gen 0 arrives (nextGen = 1), gen 129 is within 128 (129 - 1 = 128) and resolves ForwardSkipExceeded.
         relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), e1g0);
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
-            Proof(bob.Chain, BaseTime), Proof(alice.Chain, BaseTime), 0, BaseTime));
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
+        Assert.Equal(2, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
             Proof(bob.Chain, BaseTime), Proof(alice.Chain, BaseTime), 0, BaseTime));
         Assert.False(bv.RequiresGroupRejoin(gid));
         Assert.Equal(128, bv.GetGroupSavedReceiveKeyCount(gid));
@@ -1870,18 +1898,13 @@ public sealed class DurablePreviousEpochTests
 
         // In-order epoch-2 gen 129 (gap 0) still succeeds at 512, then unblocks gen 130 (also gap 0).
         relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), e2g129);
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
-            Proof(bob.Chain, t2), Proof(alice.Chain, t2), 0, t2));
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
+        Assert.Equal(2, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
             Proof(bob.Chain, t2), Proof(alice.Chain, t2), 0, t2));
         Assert.Equal(512, bv.GetGroupSavedReceiveKeyCount(gid));
 
         // Consuming saved epoch-2 gen 0 drops count to 511, freeing 1 slot for epoch-1 gen 389.
         relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), e2g0);
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
-            Proof(bob.Chain, t2), Proof(alice.Chain, t2), 0, t2));
-        Assert.Equal(511, bv.GetGroupSavedReceiveKeyCount(gid));
-        Assert.Equal(1, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
+        Assert.Equal(2, await be.ReceivePendingAsync(chatId, gid, bob.Chain, alice.Chain,
             Proof(bob.Chain, t2), Proof(alice.Chain, t2), 0, t2));
         Assert.Equal(512, bv.GetGroupSavedReceiveKeyCount(gid));
 
