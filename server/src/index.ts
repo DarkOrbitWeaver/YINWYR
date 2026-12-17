@@ -18,6 +18,7 @@ import { ApiError, Env, LIMITS } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
 export { HistoryArchive } from "./history.js";
+export { AttachmentStore } from "./attachments.js";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -76,6 +77,7 @@ export default {
       if (url.search) throw new ApiError(400, "unexpected_query", "Query parameters are not supported.");
       // Structural COSE parsing cannot authorize a directory change or history deletion.
       if ((url.pathname.startsWith("/v1/groups/") && env.YINWYR_ENABLE_GROUP_ORDERING !== "true") ||
+          (url.pathname.startsWith("/v1/attachments/") && (env.YINWYR_ENABLE_ATTACHMENTS !== "true" || !env.YINWYR_MEDIA)) ||
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
@@ -203,6 +205,19 @@ export default {
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body}));
         }
+        case "/v1/attachments/reserve":
+        case "/v1/attachments/put":
+        case "/v1/attachments/complete":
+        case "/v1/attachments/read":
+        case "/v1/attachments/cancel": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          const media = env.YINWYR_MEDIA!;
+          const stub = media.get(media.idFromName("bounded-pilot-v1"));
+          return stub.fetch(new Request("https://yinwyr-media/" + url.pathname.split("/").at(-1), {
+            method: "POST", body,
+            headers: { "X-Account": session.accountId, "X-Device": session.deviceId },
+          }));
+        }
         case "/v1/history/stage":
         case "/v1/history/publish":
         case "/v1/history/read":
@@ -246,6 +261,7 @@ function classifyPriority(pathname: string): TrafficPriority {
   if (pathname === "/v1/control" || pathname === "/v1/history/retire") return "critical_revocation";
   if (pathname === "/v1/accounts") return "registration";
   if (pathname.startsWith("/v1/history/")) return "bulk_sync";
+  if (pathname.startsWith("/v1/attachments/") && !pathname.endsWith("/cancel")) return "bulk_sync";
   return "ordinary";
 }
 

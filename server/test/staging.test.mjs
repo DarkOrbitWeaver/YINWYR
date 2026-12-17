@@ -18,17 +18,37 @@ const encoder = new TextEncoder();
 test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticated pull and retry", async () => {
   const key = hex(bytes(32));
   const rp = "yinwyr.test";
-  const bundle = await build({ entryPoints: ["src/staging.ts"], bundle: true, format: "esm", write: false, external: ["cloudflare:workers"] });
+  const bundle = await build({
+    stdin: {
+      contents: `
+        export { default, InboxMailbox, HistoryArchive } from "./src/staging.ts";
+        import { AttachmentStore } from "./src/attachments.ts";
+        export class TestAttachmentStore extends AttachmentStore {
+          async fetch(request) {
+            if (new URL(request.url).pathname === "/expire-test") {
+              this.ctx.storage.sql.exec("UPDATE attachments SET expires_at=0");
+              await this.alarm();
+              return new Response("expired");
+            }
+            return super.fetch(request);
+          }
+        }
+      `,
+      resolveDir: resolve("."), sourcefile: "staging-fixture.ts",
+    },
+    bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  });
   const storage = mkdtempSync(resolve("../artifacts/yw-d1-"));
   const options = await convertV4MiniflareOptions({
     host: "127.0.0.1", port: 0, workers: [{
       name: "yw-stage", modules: true, script: bundle.outputFiles[0].text,
       compatibilityDate: "2026-12-01",
-      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_RP_ID: rp, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true" },
+      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_RP_ID: rp, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
       d1Databases: { YINWYR_ACCOUNTS: "yw-stage-db" },
       durableObjects: {
         YINWYR_INBOX: { className: "InboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
-        YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-hist" }
+        YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-hist" },
+        YINWYR_MEDIA: { className: "TestAttachmentStore", useSQLite: true, unsafeUniqueKey: "yw-media" }
       }
     }]
   });
@@ -101,6 +121,34 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await post("auth/start", fields("register", a.account))).status).toBe(503);
 
     const at = await login(a), bt = await login(b);
+    const mediaId = bytes(16), first = bytes(256 * 1024 + 16), last = bytes(216);
+    const mediaSpec = fields(mediaId, 256 * 1024 + 200, [hash("sha384", first), hash("sha384", last)]);
+    const media = (person, token, action, body) => authorized(person, token, "attachments/" + action, body);
+    expect((await post("attachments/reserve", mediaSpec)).status).toBe(401);
+    expect((await media(a, at, "reserve", mediaSpec)).status).toBe(200);
+    expect((await media(a, at, "reserve", mediaSpec)).status).toBe(200);
+    expect((await media(b, bt, "reserve", mediaSpec)).status).toBe(409);
+    expect((await media(b, bt, "put", fields(mediaId, 0, first))).status).toBe(403);
+    expect((await media(a, at, "complete", fields(mediaId))).status).toBe(409);
+    expect((await media(b, bt, "read", fields(mediaId, 0))).status).toBe(404);
+    expect((await media(a, at, "put", fields(mediaId, 0, last))).status).toBe(400);
+    expect((await media(a, at, "put", fields(mediaId, 1, last))).status).toBe(200);
+    expect((await media(a, at, "put", fields(mediaId, 0, first))).status).toBe(200);
+    expect((await media(a, at, "put", fields(mediaId, 0, first))).status).toBe(200);
+    expect((await media(a, at, "complete", fields(mediaId))).status).toBe(200);
+    expect((await media(a, at, "complete", fields(mediaId))).status).toBe(200);
+    expect(new Uint8Array(await (await media(b, bt, "read", fields(mediaId, 0))).arrayBuffer())).toEqual(first);
+    expect(new Uint8Array(await (await media(b, bt, "read", fields(mediaId, 1))).arrayBuffer())).toEqual(last);
+    expect((await media(a, at, "cancel", fields(mediaId))).status).toBe(409);
+    const largeSpec = id => fields(id, 8 * 1024 * 1024, Array.from({ length: 32 }, () => bytes(48)));
+    const pendingId = bytes(16), pending = largeSpec(pendingId);
+    expect((await media(a, at, "reserve", pending)).status).toBe(200);
+    expect((await media(a, at, "reserve", largeSpec(bytes(16)))).status).toBe(507);
+    expect((await media(b, bt, "cancel", fields(pendingId))).status).toBe(403);
+    expect((await media(a, at, "cancel", fields(pendingId))).status).toBe(200);
+    expect((await media(a, at, "cancel", fields(pendingId))).status).toBe(200);
+    expect((await media(a, at, "reserve", pending)).status).toBe(409);
+    expect((await media(a, at, "reserve", largeSpec(bytes(16)))).status).toBe(200);
     const id = bytes(16), ciphertext = bytes(1024), digest = hash("sha384", ciphertext);
     const slot=bytes(16), cap=bytes(32), capHash=hash("sha256",cap);
     const update=(generation,hash,active)=>authorized(b,bt,"inbox/capability",fields(slot,generation,hash,active));
@@ -205,6 +253,11 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await put(siblingCap,bytes(16),ciphertext,digest)).status).toBe(403);
     expect((await siblingUpdate(sibling)).status).toBe(409);
     await db.prepare("UPDATE devices SET is_revoked=1 WHERE device_id=?").bind(hex(b.device)).run();
+    expect((await media(b, bt, "read", fields(mediaId, 0))).status).toBe(403);
+    const mediaNamespace = await worker.getDurableObjectNamespace("YINWYR_MEDIA", "yw-stage");
+    const mediaStore = mediaNamespace.get(mediaNamespace.idFromName("bounded-pilot-v1"));
+    expect((await mediaStore.fetch("https://test/expire-test")).status).toBe(200);
+    expect((await media(a, at, "read", fields(mediaId, 0))).status).toBe(404);
     expect((await authorized(b, bt, "inbox/pull", pull)).status).toBe(403);
     expect((await put(cap, bytes(16), ciphertext, digest)).status).toBe(404);
     const day=new Date().toISOString().slice(0,10);

@@ -17,6 +17,7 @@ YINWYR_ENABLE_RECOVERY = "false"
 YINWYR_ENABLE_GROUP_ORDERING = "false"
 YINWYR_ENABLE_OWNER_RELAY = "false"
 YINWYR_ENABLE_HISTORY = "false"
+YINWYR_ENABLE_ATTACHMENTS = "false"
 YINWYR_RP_ID = "yinwyr.example"
 YINWYR_REQUIRE_PQ_TLS = "false"
 
@@ -34,6 +35,14 @@ class_name = "InboxMailbox"
 name = "YINWYR_HISTORY"
 class_name = "HistoryArchive"
 
+[[durable_objects.bindings]]
+name = "YINWYR_MEDIA"
+class_name = "AttachmentStore"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["InboxMailbox", "HistoryArchive"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AttachmentStore"]

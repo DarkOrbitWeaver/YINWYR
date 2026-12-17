@@ -2,6 +2,7 @@ export interface Env {
   YINWYR_ACCOUNTS: D1Database;
   YINWYR_INBOX: DurableObjectNamespace;
   YINWYR_HISTORY: DurableObjectNamespace;
+  YINWYR_MEDIA?: DurableObjectNamespace;
   YINWYR_MAX_DAILY_REQUESTS: string;
   YINWYR_ENABLE_HISTORY: string;
   YINWYR_RP_ID: string;
@@ -13,6 +14,7 @@ export interface Env {
   YINWYR_ENABLE_RECOVERY?: string;
   YINWYR_ENABLE_GROUP_ORDERING?: string;
   YINWYR_ENABLE_OWNER_RELAY?: string;
+  YINWYR_ENABLE_ATTACHMENTS?: string;
 }
 
 export interface SessionContext {

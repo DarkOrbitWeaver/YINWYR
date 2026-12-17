@@ -1,0 +1,277 @@
+import { DurableObject } from "cloudflare:workers";
+import { decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
+import { constantTimeEqual, sha384, toHex } from "./crypto.js";
+import { ApiError, type Env } from "./types.js";
+
+const chunkBytes = 256 * 1024;
+const tagBytes = 16;
+const maxFileBytes = 8 * 1024 * 1024;
+const maxStoredBytes = 32 * 1024 * 1024;
+const maxAccountBytes = 16 * 1024 * 1024;
+const pendingSeconds = 30 * 60;
+const deliverySeconds = 7 * 24 * 3600;
+const daySeconds = 24 * 3600;
+const maxOperations = 4000;
+const maxAccountOperations = 512;
+
+type ObjectRow = {
+  account_id: string;
+  device_id: string;
+  descriptor: ArrayBuffer;
+  byte_count: number;
+  state: number;
+  expires_at: number;
+};
+
+// One bounded pilot store. The random attachment ID is a read capability carried
+// inside MLS. The store never receives the manifest, chunk keys or conversation ID.
+export class AttachmentStore extends DurableObject<Env> {
+  private schemaReady = false;
+
+  private ensureSchema(): void {
+    if (this.schemaReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY, account_id TEXT NOT NULL, device_id TEXT NOT NULL,
+        descriptor BLOB NOT NULL, byte_count INTEGER NOT NULL,
+        state INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS attachment_expiry ON attachments(expires_at);
+      CREATE TABLE IF NOT EXISTS attachment_chunks (
+        id TEXT NOT NULL, chunk_index INTEGER NOT NULL, ciphertext BLOB NOT NULL,
+        PRIMARY KEY(id, chunk_index)
+      );
+      CREATE TABLE IF NOT EXISTS attachment_operations (
+        account_id TEXT PRIMARY KEY, count INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS attachment_budget (
+        id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER NOT NULL, count INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO attachment_budget VALUES(1, 0, 0);
+    `);
+    this.schemaReady = true;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    this.ensureSchema();
+    try {
+      const route = new URL(request.url).pathname;
+      const account = request.headers.get("X-Account");
+      const device = request.headers.get("X-Device");
+      if (request.method !== "POST" || !account || !/^[0-9a-f]{64}$/.test(account) ||
+          !device || !/^[0-9a-f]{32}$/.test(device) ||
+          !["/reserve", "/put", "/complete", "/read", "/cancel"].includes(route))
+        throw new ApiError(403, "attachment_authority", "Linked device required.");
+
+      const now = Math.floor(Date.now() / 1000);
+      this.charge(account, now, route === "/cancel");
+      const fields = decodeCborIntMap(new Uint8Array(await request.arrayBuffer()));
+      const id = fieldBytes(fields, 1, 16);
+      if (id.every(b => b === 0)) throw new ApiError(400, "attachment_id", "Invalid attachment ID.");
+      const objectId = toHex(id);
+      let result: Uint8Array;
+      switch (route) {
+        case "/reserve":
+          this.reserve(objectId, account, device, fields, now);
+          break;
+        case "/put": {
+          if (fields.size !== 3) throw new ApiError(400, "attachment_chunk", "Invalid chunk.");
+          const index = fieldIndex(fields);
+          const ciphertext = fields.get(3);
+          if (!(ciphertext instanceof Uint8Array) || ciphertext.length <= tagBytes ||
+              ciphertext.length > chunkBytes + tagBytes)
+            throw new ApiError(400, "attachment_chunk", "Invalid chunk length.");
+          const digest = await sha384(ciphertext);
+          this.put(objectId, account, device, index, ciphertext, digest, now);
+          break;
+        }
+        case "/complete":
+          if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
+          this.complete(objectId, account, device, now);
+          break;
+        case "/read":
+          if (fields.size !== 2) throw new ApiError(400, "attachment_request", "Invalid request.");
+          result = this.read(objectId, fieldIndex(fields), now);
+          return new Response(result, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
+        case "/cancel":
+          if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
+          this.cancel(objectId, account, device, now);
+          break;
+      }
+      await this.scheduleExpiry();
+      return new Response(encodeCbor(new Map<number, CborValue>([[1, 1]])), {
+        headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" },
+      });
+    } catch (error) {
+      if (error instanceof ApiError) return new Response(JSON.stringify({ error: error.code }), {
+        status: error.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+      return new Response(JSON.stringify({ error: "internal_error" }), { status: 500 });
+    }
+  }
+
+  private charge(account: string, now: number, cancellation: boolean): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const day = Math.floor(now / daySeconds);
+      const budget = sql.exec<{ day: number; count: number }>("SELECT day,count FROM attachment_budget WHERE id=1").one();
+      if (day < budget.day) throw new ApiError(503, "attachment_clock", "Attachment service unavailable.");
+      if (day !== budget.day) {
+        sql.exec("DELETE FROM attachment_operations");
+        sql.exec("UPDATE attachment_budget SET day=?,count=0 WHERE id=1", day);
+      }
+      const count = day === budget.day ? budget.count : 0;
+      const accountCount = sql.exec<{ count: number }>(
+        "SELECT count FROM attachment_operations WHERE account_id=?", account).toArray()[0]?.count ?? 0;
+      // Leave a small allowance for cancelling incomplete uploads.
+      if (count >= (cancellation ? maxOperations : maxOperations - 200) ||
+          accountCount >= (cancellation ? maxAccountOperations : maxAccountOperations - 16))
+        throw new ApiError(429, "attachment_budget", "Attachment operation budget reached.");
+      sql.exec("UPDATE attachment_budget SET count=count+1 WHERE id=1");
+      sql.exec(`INSERT INTO attachment_operations VALUES(?,1)
+        ON CONFLICT(account_id) DO UPDATE SET count=count+1`, account);
+    });
+  }
+
+  private reserve(id: string, account: string, device: string, fields: Map<number, CborValue>, now: number): void {
+    const size = fields.get(2);
+    const digests = fields.get(3);
+    if (fields.size !== 3 || typeof size !== "number" || !Number.isSafeInteger(size) ||
+        size <= 8192 || size > maxFileBytes || !Array.isArray(digests) ||
+        digests.length !== Math.ceil(size / chunkBytes) ||
+        digests.some(d => !(d instanceof Uint8Array) || d.length !== 48))
+      throw new ApiError(400, "attachment_descriptor", "Invalid attachment descriptor.");
+
+    const descriptor = encodeCbor(fields);
+    const storedBytes = size + digests.length * tagBytes;
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      this.purge(now);
+      const existing = this.find(id);
+      if (existing) {
+        if (existing.account_id !== account || existing.device_id !== device ||
+            existing.state === 2 || !constantTimeEqual(new Uint8Array(existing.descriptor), descriptor))
+          throw new ApiError(409, "attachment_conflict", "Attachment ID already used.");
+        return;
+      }
+      const usage = sql.exec<{ bytes: number; count: number }>(
+        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments").one();
+      const owned = sql.exec<{ bytes: number; count: number }>(
+        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE account_id=? AND state<>2",
+        account).one();
+      if (usage.bytes + storedBytes > maxStoredBytes || usage.count >= 256 ||
+          owned.bytes + storedBytes > maxAccountBytes || owned.count >= 4)
+        throw new ApiError(507, "attachment_full", "Attachment storage quota reached.");
+      sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
+        id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);
+    });
+  }
+
+  private put(id: string, account: string, device: string, index: number,
+    ciphertext: Uint8Array, digest: Uint8Array, now: number): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.owner(id, account, device, now);
+      const descriptor = decodeCborIntMap(new Uint8Array(row.descriptor));
+      const size = descriptor.get(2) as number;
+      const digests = descriptor.get(3) as Uint8Array[];
+      if (index >= digests.length || ciphertext.length !== Math.min(chunkBytes, size - index * chunkBytes) + tagBytes ||
+          !constantTimeEqual(digest, digests[index]!))
+        throw new ApiError(400, "attachment_chunk", "Chunk does not match the reservation.");
+      const prior = sql.exec<{ ciphertext: ArrayBuffer }>(
+        "SELECT ciphertext FROM attachment_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
+      if (prior) {
+        if (!constantTimeEqual(new Uint8Array(prior.ciphertext), ciphertext))
+          throw new ApiError(409, "attachment_conflict", "Chunk is immutable.");
+        return;
+      }
+      if (row.state !== 0) throw new ApiError(409, "attachment_complete", "Attachment already complete.");
+      sql.exec("INSERT INTO attachment_chunks VALUES(?,?,?)", id, index, ciphertext.buffer.slice(
+        ciphertext.byteOffset, ciphertext.byteOffset + ciphertext.byteLength));
+    });
+  }
+
+  private complete(id: string, account: string, device: string, now: number): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.owner(id, account, device, now);
+      if (row.state === 1) return;
+      const descriptor = decodeCborIntMap(new Uint8Array(row.descriptor));
+      const count = (descriptor.get(3) as Uint8Array[]).length;
+      const stored = sql.exec<{ count: number; bytes: number }>(
+        "SELECT COUNT(*) AS count,COALESCE(SUM(length(ciphertext)),0) AS bytes FROM attachment_chunks WHERE id=?", id).one();
+      if (stored.count !== count || stored.bytes !== row.byte_count)
+        throw new ApiError(409, "attachment_incomplete", "Attachment is incomplete.");
+      sql.exec("UPDATE attachments SET state=1,expires_at=? WHERE id=?", now + deliverySeconds, id);
+    });
+  }
+
+  private read(id: string, index: number, now: number): Uint8Array {
+    const row = this.find(id);
+    if (!row || row.state !== 1 || row.expires_at <= now)
+      throw new ApiError(404, "attachment_missing", "Attachment unavailable.");
+    const chunk = this.ctx.storage.sql.exec<{ ciphertext: ArrayBuffer }>(
+      "SELECT ciphertext FROM attachment_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
+    if (!chunk) throw new ApiError(404, "attachment_missing", "Attachment chunk unavailable.");
+    return new Uint8Array(chunk.ciphertext);
+  }
+
+  private cancel(id: string, account: string, device: string, now: number): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.owner(id, account, device, now, true);
+      if (row.state === 2) return;
+      if (row.state !== 0) throw new ApiError(409, "attachment_complete", "Completed attachments cannot be cancelled.");
+      sql.exec("DELETE FROM attachment_chunks WHERE id=?", id);
+      // Keep the ID retired briefly so a delayed retry cannot recreate the upload.
+      sql.exec("UPDATE attachments SET state=2,byte_count=0,descriptor=X'',expires_at=? WHERE id=?", now + 3600, id);
+    });
+  }
+
+  private find(id: string): ObjectRow | undefined {
+    return this.ctx.storage.sql.exec<ObjectRow>(
+      "SELECT account_id,device_id,descriptor,byte_count,state,expires_at FROM attachments WHERE id=?", id).toArray()[0];
+  }
+
+  private owner(id: string, account: string, device: string, now: number, allowCancelled = false): ObjectRow {
+    const row = this.find(id);
+    if (!row || row.expires_at <= now) throw new ApiError(404, "attachment_missing", "Attachment unavailable.");
+    if (row.account_id !== account || row.device_id !== device)
+      throw new ApiError(403, "attachment_owner", "Attachment belongs to another device.");
+    if (row.state === 2 && !allowCancelled) throw new ApiError(409, "attachment_cancelled", "Attachment cancelled.");
+    return row;
+  }
+
+  private purge(now: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM attachment_chunks WHERE id IN (SELECT id FROM attachments WHERE expires_at<=?)", now);
+    sql.exec("DELETE FROM attachments WHERE expires_at<=?", now);
+  }
+
+  private async scheduleExpiry(): Promise<void> {
+    const next = this.ctx.storage.sql.exec<{ next: number | null }>("SELECT MIN(expires_at) AS next FROM attachments").one().next;
+    if (next === null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > next * 1000) await this.ctx.storage.setAlarm(next * 1000);
+  }
+
+  override async alarm(): Promise<void> {
+    this.ensureSchema();
+    this.ctx.storage.transactionSync(() => this.purge(Math.floor(Date.now() / 1000)));
+    await this.scheduleExpiry();
+  }
+}
+
+function fieldBytes(fields: Map<number, CborValue>, field: number, length: number): Uint8Array {
+  const value = fields.get(field);
+  if (!(value instanceof Uint8Array) || value.length !== length)
+    throw new ApiError(400, "attachment_request", "Invalid attachment field.");
+  return value;
+}
+
+function fieldIndex(fields: Map<number, CborValue>): number {
+  const index = fields.get(2);
+  if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= 32)
+    throw new ApiError(400, "attachment_index", "Invalid chunk index.");
+  return index;
+}
