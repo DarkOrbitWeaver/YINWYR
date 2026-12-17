@@ -4,6 +4,15 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    public Task<AttachmentDraft> StageDirectStickerAsync(string chatId, Guid stickerId, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            await Task.Run(() => vault.StageLocalSticker(group, chatId, stickerId, token), token).ConfigureAwait(false);
+            return vault.ReadAttachmentDraft(chatId, group)
+                ?? throw new InvalidOperationException("The sticker draft was not saved.");
+        }, ct);
+
     public Task<AttachmentDraft> StageDirectVoiceNoteAsync(string chatId, VoiceNotePcm note, CancellationToken ct = default) =>
         RunAsync(async token =>
         {
@@ -15,12 +24,18 @@ public sealed partial class AccountLifecycle
 
     // The caller owns and clears the returned plaintext after local review.
     public Task<byte[]> OpenDirectVoiceDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Voice, ct);
+
+    public Task<byte[]> OpenDirectStickerDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Sticker, ct);
+
+    private Task<byte[]> OpenDirectMediaDraftAsync(string chatId, Guid id, AttachmentKind kind, CancellationToken ct) =>
         RunAsync(token => Task.Run(() =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
             var draft = vault.ReadAttachmentDraft(chatId, group);
-            if (draft?.Id != id || draft.Info.Kind != AttachmentKind.Voice)
-                throw new InvalidOperationException("The voice note draft changed.");
+            if (draft?.Id != id || draft.Info.Kind != kind)
+                throw new InvalidOperationException("The media draft changed.");
             using var staged = vault.ReadStagedAttachmentForTransfer(group, id, token);
             return AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext, token);
         }, token), ct);

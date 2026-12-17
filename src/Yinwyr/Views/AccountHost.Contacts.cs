@@ -56,6 +56,7 @@ public sealed partial class AccountHost
         }
         finally
         {
+            attachmentPreviewActive = false;
             if (voiceSessionActive)
             {
                 voiceSessionActive = false;

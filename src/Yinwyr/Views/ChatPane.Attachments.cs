@@ -31,6 +31,8 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? VoiceDraftReviewRequested;
+    internal event Action<ConversationEntry>? StickerLibraryRequested;
+    internal event Action<ConversationEntry, AttachmentDraft>? StickerDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
     internal event Action<string>? AttachmentError;
@@ -81,8 +83,9 @@ internal sealed partial class ChatPane
         attachmentReview.HorizontalAlignment = HorizontalAlignment.Left;
         attachmentReview.Click += (_, _) =>
         {
-            if (CanUseAttachments() && current?.AttachmentDraft is { Info.Kind: AttachmentKind.Voice } draft)
-                VoiceDraftReviewRequested?.Invoke(current, draft);
+            if (!CanUseAttachments() || current?.AttachmentDraft is not { } draft) return;
+            if (draft.Info.Kind == AttachmentKind.Voice) VoiceDraftReviewRequested?.Invoke(current, draft);
+            else if (draft.Info.Kind == AttachmentKind.Sticker) StickerDraftReviewRequested?.Invoke(current, draft);
         };
         attachmentRemove.Click += (_, _) =>
         {
@@ -146,9 +149,11 @@ internal sealed partial class ChatPane
             : draft.IsTextDraft ? $"Text file for review · {draft.Info.Size:N0} bytes"
             : $"File for review · {draft.Info.Size:N0} bytes";
         attachmentSend.Content = changed ? "Review again" : "Send file";
-        attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes;
+        attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
+            draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
+        attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
         attachmentReview.IsEnabled = CanUseAttachments();
-        if (attachmentReview.IsVisible) attachmentSend.Content = "Send voice note";
+        if (attachmentReview.IsVisible) attachmentSend.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Send sticker" : "Send voice note";
         attachmentSend.IsEnabled = CanUseAttachments();
         attachmentRemove.Content = attachmentProgress is not null && workspaceBusy ? "Cancel upload" : "Remove";
         attachmentRemove.IsEnabled = CanUseAttachments() || attachmentProgress is not null && workspaceBusy;

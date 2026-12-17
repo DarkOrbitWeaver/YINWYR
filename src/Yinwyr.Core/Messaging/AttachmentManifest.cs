@@ -12,7 +12,8 @@ public enum AttachmentKind
     Video = 2,
     Audio = 3,
     Voice = 4,
-    Text = 5
+    Text = 5,
+    Sticker = 6
 }
 
 public sealed record AttachmentInfo(string Name, AttachmentKind Kind, int Size);
@@ -31,7 +32,7 @@ internal static class AttachmentManifest
         int size, AttachmentInfo? info = null)
     {
         writer.WriteArrayHeader(info is null ? 5 : 7);
-        writer.WriteUInt(info is null ? (ulong)Version : 2UL);
+        writer.WriteUInt(info is null ? (ulong)Version : info.Kind == AttachmentKind.Sticker ? 3UL : 2UL);
         writer.WriteBytes(group);
         writer.WriteBytes(id);
         writer.WriteInt(size);
@@ -135,7 +136,7 @@ internal static class AttachmentManifest
     {
         int fields = reader.ReadArrayHeader(7);
         long version = reader.ReadInt64();
-        if ((fields != 5 || version != Version) && (fields != 7 || version != 2) ||
+        if ((fields != 5 || version != Version) && (fields != 7 || version is not (2 or 3)) ||
             !reader.ReadBytes(32).SequenceEqual(expectedGroup))
             throw new InvalidDataException("Invalid attachment conversation or version.");
         byte[] id = reader.ReadBytes(16).ToArray();
@@ -148,6 +149,8 @@ internal static class AttachmentManifest
         else
         {
             var kind = (AttachmentKind)reader.ReadInt32();
+            if (version == 2 && kind > AttachmentKind.Text || version == 3 && kind != AttachmentKind.Sticker)
+                throw new InvalidDataException("Invalid attachment kind for this version.");
             info = new AttachmentInfo(reader.ReadText(255), kind, (int)size);
         }
         ValidateInfo(info);
@@ -156,7 +159,8 @@ internal static class AttachmentManifest
 
     internal static void ValidateInfo(AttachmentInfo info)
     {
-        if (!Enum.IsDefined(info.Kind) || info.Size is < 1 or > MaxBytes || string.IsNullOrWhiteSpace(info.Name) ||
+        if (!Enum.IsDefined(info.Kind) || info.Size is < 1 or > MaxBytes ||
+            info.Kind == AttachmentKind.Sticker && info.Size > LocalSticker.MaxBytes || string.IsNullOrWhiteSpace(info.Name) ||
             info.Name.Length > 255 || System.Text.Encoding.UTF8.GetByteCount(info.Name) > 255 ||
             info.Name is "." or ".." || info.Name.EndsWith(' ') || info.Name.EndsWith('.') ||
             info.Name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format ||

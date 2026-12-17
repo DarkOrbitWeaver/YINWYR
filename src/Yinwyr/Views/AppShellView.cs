@@ -113,6 +113,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, IStorageFile>? AttachmentFileSelected;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
+    internal event Action<string>? StickerLibraryRequested;
+    internal event Action<string, Guid>? StickerDraftReviewRequested;
     internal event Action<string, string>? TextAttachmentReviewRequested;
     internal event Action<string, string, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
@@ -630,6 +632,8 @@ public sealed partial class AppShellView : UserControl
             else gesture?.Dispose();
         };
         chatPane.VoiceDraftReviewRequested += (c, draft) => VoiceDraftReviewRequested?.Invoke(c.Id, draft.Id);
+        chatPane.StickerLibraryRequested += c => StickerLibraryRequested?.Invoke(c.Id);
+        chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
         chatPane.AttachmentSendRequested += (c, draft, text) =>
         {

@@ -8,6 +8,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Yinwyr.Core;
 
 namespace Yinwyr.Controls;
 
@@ -31,6 +32,7 @@ internal sealed class MediaPicker : UserControl
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
     private int columns;
+    internal event Action? StickersRequested;
     private static readonly (string Name, string Key, string Icon)[] Categories =
     [
         ("Recent", "#recent", "◷"), ("Smileys", "smileys-emotion", "😀"), ("People", "people-body", "👍"),
@@ -82,6 +84,13 @@ internal sealed class MediaPicker : UserControl
         content.Children.Add(search);
         content.Children.Add(categories);
         content.Children.Add(scroll);
+        if (AccountAvailability.CanUseStickers)
+        {
+            var stickers = new Button { Content = "Stickers", MinHeight = 44 };
+            stickers.Classes.Add("secondary");
+            stickers.Click += (_, _) => StickersRequested?.Invoke();
+            content.Children.Insert(0, stickers);
+        }
         Content = new StackPanel { Spacing = 8, Children = { content, notice } };
         Filter();
     }

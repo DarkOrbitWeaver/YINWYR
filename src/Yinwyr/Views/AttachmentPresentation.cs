@@ -16,6 +16,7 @@ internal static class AttachmentPresentation
         AttachmentKind.Video => Icons.Video,
         AttachmentKind.Audio => Icons.Music,
         AttachmentKind.Voice => Icons.Mic,
+        AttachmentKind.Sticker => Icons.Smile,
         _ => Icons.File
     };
 

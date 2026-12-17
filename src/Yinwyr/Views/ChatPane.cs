@@ -431,7 +431,7 @@ internal sealed partial class ChatPane : UserControl
         {
             emojiTarget = current?.Id;
             double width = Math.Min(506, Bounds.Width - 28);
-            mediaPicker ??= new MediaPicker(InsertEmoji, width);
+            mediaPicker ??= CreateMediaPicker(width);
             mediaPicker.SetViewport(width, Math.Min(444, Bounds.Height * 0.74));
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
@@ -1649,7 +1649,7 @@ internal sealed partial class ChatPane : UserControl
         if (mobilePickerHost.IsVisible) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
-        mediaPicker ??= new MediaPicker(InsertEmoji, Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right);
+        mediaPicker ??= CreateMediaPicker(Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right);
         UpdateMobilePickerViewport();
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
@@ -1660,6 +1660,19 @@ internal sealed partial class ChatPane : UserControl
     {
         var padding = mobilePickerHost.Padding;
         mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, Bounds.Height * 0.58);
+    }
+
+    private MediaPicker CreateMediaPicker(double width)
+    {
+        var picker = new MediaPicker(InsertEmoji, width);
+        picker.StickersRequested += () =>
+        {
+            if (!CanUseAttachments() || !AccountAvailability.CanUseStickers || current?.AttachmentDraft is not null || current is null) return;
+            var chat = current;
+            ClosePicker();
+            StickerLibraryRequested?.Invoke(chat);
+        };
+        return picker;
     }
 
     private void ClosePicker()

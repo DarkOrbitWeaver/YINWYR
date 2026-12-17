@@ -636,6 +636,14 @@ public sealed partial class EncryptedVault : IDisposable
                 attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS local_stickers (
+                id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
+                name TEXT NOT NULL,
+                png BLOB NOT NULL CHECK(length(png) BETWEEN 45 AND 524288),
+                favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0,1)),
+                last_used INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS message_attachments (
                 event_id TEXT PRIMARY KEY REFERENCES events(event_id) ON DELETE CASCADE,
                 group_id BLOB NOT NULL CHECK(length(group_id) = 32),

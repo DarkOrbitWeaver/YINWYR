@@ -296,6 +296,8 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentFileSelected += RequestAttachmentFile;
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
+        shell.StickerLibraryRequested += RequestStickerLibrary;
+        shell.StickerDraftReviewRequested += RequestStickerDraftReview;
         shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
         shell.AttachmentSendRequested += RequestAttachmentSend;
         shell.AttachmentRemoveRequested += RequestAttachmentRemove;
@@ -455,6 +457,8 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentFileSelected -= RequestAttachmentFile;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
+                closingShell.StickerLibraryRequested -= RequestStickerLibrary;
+                closingShell.StickerDraftReviewRequested -= RequestStickerDraftReview;
                 closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
                 closingShell.AttachmentSendRequested -= RequestAttachmentSend;
                 closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;

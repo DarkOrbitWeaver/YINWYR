@@ -572,6 +572,28 @@ internal static class Program
         byte[] encoded = data.ToArray();
         try
         {
+            byte[] sticker = StickerImageEncoder.Create(encoded, default);
+            try
+            {
+                LocalSticker.ValidatePng(sticker);
+                using var library = new StickerLibraryView(
+                    [new StickerEntry(new LocalSticker(Guid.NewGuid(), "Circle", true, 0), sticker)], new());
+                window.SetView(library);
+                await SettleAsync(window);
+                Capture(window, captures, "sticker-library-fixture.png");
+                Task<StickerChoice> choice = library.WaitForChoiceAsync(default);
+                library.GetVisualDescendants().OfType<Button>().Single(b => b.Content is StackPanel)
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Require((await choice).Action == StickerAction.Select, "The local sticker can be selected.");
+                using var creation = new StickerCreationView(sticker, "Circle");
+                window.SetView(creation);
+                await SettleAsync(window);
+                Task<string?> name = creation.WaitForNameAsync(default);
+                creation.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save sticker"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Require(await name == "Circle", "Sticker creation requires an explicit save.");
+            }
+            finally { CryptographicOperations.ZeroMemory(sticker); }
             using var decoded = AttachmentImageDecoder.Decode(encoded);
             Require(decoded.Width == 120 && decoded.Height == 80 && decoded.Pixels.Length == 120 * 80 * 4,
                 "A supported image decodes to a bounded bitmap.");
@@ -602,6 +624,26 @@ internal static class Program
             await closed;
         }
         finally { CryptographicOperations.ZeroMemory(encoded); }
+
+        using (var transparent = new SKBitmap(80, 80))
+        {
+            using (var canvas = new SKCanvas(transparent))
+            {
+                canvas.Clear(SKColors.Transparent);
+                using var paint = new SKPaint { Color = SKColors.Red, IsAntialias = true };
+                canvas.DrawCircle(40, 40, 20, paint);
+            }
+            using var transparentImage = SKImage.FromBitmap(transparent);
+            using var transparentData = transparentImage.Encode(SKEncodedImageFormat.Png, 100) ?? throw new Exception("Fixture encoding failed.");
+            byte[] input = transparentData.ToArray(), output = [];
+            try
+            {
+                output = StickerImageEncoder.Create(input, default);
+                using var sticker = AttachmentImageDecoder.Decode(output);
+                Require(sticker.Pixels[3] == 0, "Sticker creation preserves transparent pixels.");
+            }
+            finally { CryptographicOperations.ZeroMemory(input); CryptographicOperations.ZeroMemory(output); }
+        }
 
         using var large = new SKBitmap(3000, 2000);
         large.Erase(SKColors.DarkSlateGray);

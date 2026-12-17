@@ -96,6 +96,18 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(wave); }
     }
 
+    internal Guid StageLocalSticker(byte[] group, string chatId, Guid stickerId, CancellationToken ct)
+    {
+        byte[] png = ReadLocalSticker(stickerId);
+        try
+        {
+            var info = new AttachmentInfo("Sticker.png", AttachmentKind.Sticker, png.Length);
+            if (!MarkLocalStickerUsed(stickerId)) throw new InvalidOperationException("The sticker is unavailable.");
+            return StageAttachment(group, png, png.Length, info, ct, chatId, requireEmptyDraft: true);
+        }
+        finally { CryptographicOperations.ZeroMemory(png); }
+    }
+
     private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
         CancellationToken ct, string? chatId, bool isForward = false, bool requireEmptyDraft = false)
     {

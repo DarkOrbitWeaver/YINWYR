@@ -13,6 +13,7 @@ public static class AccountAvailability
     public static bool CanUseVoiceNotes => false;
     // Untrusted image decoding stays hidden until the platform and resource limits qualify.
     public static bool CanPreviewImages => false;
+    public static bool CanUseStickers => false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;
 }

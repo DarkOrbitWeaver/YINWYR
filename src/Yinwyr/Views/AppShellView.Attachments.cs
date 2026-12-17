@@ -57,6 +57,7 @@ public sealed partial class AppShellView
             TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
         });
         if (info.Kind == AttachmentKind.Text || info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
+            info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers ||
             info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages &&
                 Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp")
         {
@@ -64,6 +65,7 @@ public sealed partial class AppShellView
             {
                 AttachmentKind.Text => "Preview text",
                 AttachmentKind.Voice => "Play voice note",
+                AttachmentKind.Sticker => "View sticker",
                 _ => "View image"
             } };
             preview.Click += (_, _) => { CloseSheet(); AttachmentPreviewRequested?.Invoke(chatId, eventId); };

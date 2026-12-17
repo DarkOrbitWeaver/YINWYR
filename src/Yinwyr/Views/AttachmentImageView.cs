@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -7,7 +6,6 @@ using Avalonia.Input.GestureRecognizers;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 
 namespace Yinwyr.Views;
 
@@ -26,14 +24,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         width = decoded.Width;
         height = decoded.Height;
-        bitmap = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
-        try
-        {
-            using var frame = bitmap.Lock();
-            for (int y = 0; y < height; y++)
-                Marshal.Copy(decoded.Pixels, y * width * 4, IntPtr.Add(frame.Address, y * frame.RowBytes), width * 4);
-        }
-        catch { bitmap.Dispose(); throw; }
+        bitmap = AttachmentBitmap.Create(decoded);
         image = new Image { Source = bitmap, Stretch = Stretch.Fill, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center };
         scroll = new ScrollViewer
@@ -114,12 +105,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     public void Dispose()
     {
         image.Source = null;
-        try
-        {
-            using var frame = bitmap.Lock();
-            var blank = new byte[width * 4];
-            for (int y = 0; y < height; y++) Marshal.Copy(blank, 0, IntPtr.Add(frame.Address, y * frame.RowBytes), blank.Length);
-        }
-        finally { bitmap.Dispose(); }
+        AttachmentBitmap.ClearAndDispose(bitmap);
     }
 }
