@@ -1,0 +1,73 @@
+using Yinwyr.Core.Messaging;
+
+namespace Yinwyr.Core.Identity;
+
+public sealed partial class AccountLifecycle
+{
+    public Task<AttachmentDraft> StageDirectTextDraftAsync(string chatId, string draft, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            await Task.Run(() => vault.StageTextAttachment(group, draft, token, chatId), token).ConfigureAwait(false);
+            return vault.ReadAttachmentDraft(chatId, group)
+                ?? throw new InvalidOperationException("The attachment draft was not saved.");
+        }, ct);
+
+    public Task<AttachmentDraft> StageDirectFileAsync(string chatId, string name, Stream source, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            await vault.StageFileAttachmentAsync(group, name, source, token, chatId).ConfigureAwait(false);
+            return vault.ReadAttachmentDraft(chatId, group)
+                ?? throw new InvalidOperationException("The attachment draft was not saved.");
+        }, ct);
+
+    public Task<AttachmentDraft?> GetDirectAttachmentDraftAsync(string chatId, CancellationToken ct = default) =>
+        RunAsync(token =>
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(vault.ReadAttachmentDraft(chatId, DirectAttachmentGroup(chatId)));
+        }, ct);
+
+    public Task<bool> DiscardDirectAttachmentDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        RunAsync(token =>
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(vault.DiscardAttachmentDraft(chatId, DirectAttachmentGroup(chatId), id));
+        }, ct);
+
+    public Task<SendOutcome> SendDirectAttachmentAsync(byte[] peerAccountId, string chatId, Guid id,
+        string? originalDraft, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default)
+    {
+        byte[] peer = peerAccountId.ToArray();
+        return RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            var draft = vault.ReadAttachmentDraft(chatId, group);
+            if (draft is null || draft.Id != id || draft.IsTextDraft != (originalDraft is not null))
+                throw new InvalidOperationException("The attachment draft changed.");
+
+            async Task<DirectSendAuthority> Refresh(CancellationToken inner)
+            {
+                var (currentGroup, own, contact) = await PrepareDirectSendAsync(peer, chatId, inner).ConfigureAwait(false);
+                if (!currentGroup.AsSpan().SequenceEqual(group))
+                    throw new InvalidOperationException("The conversation changed.");
+                return new DirectSendAuthority(own.Chain, contact.Chain, own.Freshness, contact.Freshness);
+            }
+
+            return await new MessagingEngine(vault, wire).SendStagedAttachmentAsync(
+                chatId, group, peer, id, originalDraft, Refresh, token, progress: progress).ConfigureAwait(false);
+        }, ct);
+    }
+
+    // The caller owns the returned plaintext and must clear it after viewing or exporting.
+    public Task<byte[]> OpenDirectAttachmentAsync(string chatId, string eventId, CancellationToken ct = default) =>
+        RunAsync(token => new MessagingEngine(vault, wire).OpenAttachmentAsync(
+            chatId, eventId, DirectAttachmentGroup(chatId), token), ct);
+
+    private static byte[] DirectAttachmentGroup(string chatId)
+    {
+        if (chatId.Length != 64) throw new ArgumentException("Invalid conversation ID.", nameof(chatId));
+        return Convert.FromHexString(chatId);
+    }
+}

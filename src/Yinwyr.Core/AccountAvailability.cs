@@ -8,6 +8,7 @@ public static class AccountAvailability
     public static bool CanLinkDevices => false;
     public static bool CanRecoverAccount => false;
     public const bool CanSendMessages = false;
+    public static bool CanSendAttachments => false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;
 }

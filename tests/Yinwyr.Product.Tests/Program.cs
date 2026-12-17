@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.VisualTree;
 using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Controls;
 using Yinwyr.Views;
 
@@ -381,6 +382,29 @@ internal static class Program
         Require(crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "👍 🤍 😂"),
             "Many reaction types collapse to three glyphs with total count.");
         Capture(window, captures, "compact-reactions-large-text.png");
+        var attachmentChat = other with { PeerAccountId = new string('a', 64) };
+        pane.SetMessagingAccess(true, false, true);
+        string oversized = new('x', 9000);
+        string? reviewed = null;
+        pane.TextAttachmentReviewRequested += (_, text) => reviewed = text;
+        pane.LoadConversation(attachmentChat, oversized, null, false);
+        await SettleAsync(window);
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        Require(reviewed == oversized && composer.Text == oversized, "Oversized text is reviewed without clearing the draft.");
+        var attachment = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
+        pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized, null, false);
+        await SettleAsync(window);
+        var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send file"));
+        string? sentDraft = null;
+        pane.AttachmentSendRequested += (_, _, text) => sentDraft = text;
+        sendFile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(sentDraft == oversized, "The reviewed draft is passed to the authenticated send path.");
+        Capture(window, captures, "attachment-draft.png");
+        pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized + "y", null, false);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review again")),
+            "Changed text must be reviewed again.");
+        pane.SetMessagingAccess(false, false);
         pane.ClearPrivateText();
         window.Width = 1120;
         window.Height = 740;

@@ -286,6 +286,11 @@ public sealed partial class AccountHost : UserControl
         shell.ConnectContactRequested += ShowConnectContact;
         shell.SetupContactRequested += ShowContactSetup;
         shell.SendTextRequested += RequestSendText;
+        shell.AttachmentFileSelected += RequestAttachmentFile;
+        shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
+        shell.AttachmentSendRequested += RequestAttachmentSend;
+        shell.AttachmentRemoveRequested += RequestAttachmentRemove;
+        shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
         shell.SendReactionRequested += RequestSendReaction;
         shell.RefreshMessagesRequested += RequestRefreshMessages;
         shell.BlockContactRequested += ShowBlockContact;
@@ -427,6 +432,11 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ConnectContactRequested -= ShowConnectContact;
                 closingShell.SetupContactRequested -= ShowContactSetup;
                 closingShell.SendTextRequested -= RequestSendText;
+                closingShell.AttachmentFileSelected -= RequestAttachmentFile;
+                closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
+                closingShell.AttachmentSendRequested -= RequestAttachmentSend;
+                closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;
+                closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
                 closingShell.SendReactionRequested -= RequestSendReaction;
                 closingShell.RefreshMessagesRequested -= RequestRefreshMessages;
                 closingShell.BlockContactRequested -= ShowBlockContact;

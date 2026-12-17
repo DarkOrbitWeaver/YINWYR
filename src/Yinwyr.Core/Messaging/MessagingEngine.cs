@@ -139,7 +139,7 @@ public sealed class MessagingEngine
     internal async Task<SendOutcome> SendStagedAttachmentAsync(string chatId, byte[] groupId,
         byte[] peerAccountId, Guid stagedId, string? originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
-        CancellationToken ct = default, bool queueOnly = false)
+        CancellationToken ct = default, bool queueOnly = false, IProgress<AttachmentProgress>? progress = null)
     {
         if (transport is not IEncryptedAttachmentTransport media)
             throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
@@ -183,7 +183,7 @@ public sealed class MessagingEngine
         }
         finally { ClearAccountSecrets(account); }
 
-        await AttachmentTransfer.UploadAsync(media, descriptor, staged.Ciphertext, ct).ConfigureAwait(false);
+        await AttachmentTransfer.UploadAsync(media, descriptor, staged.Ciphertext, ct, progress).ConfigureAwait(false);
 
         // Upload can take time. Obtain new proofs after the read-back and let the
         // same transactional send guard check them again before sealing the event.

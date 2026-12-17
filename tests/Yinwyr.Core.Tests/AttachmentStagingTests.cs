@@ -11,6 +11,55 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public async Task ConversationAttachmentDraftIsAtomicScopedAndRestored()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-draft-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        byte[] wrongGroup = RandomNumberGenerator.GetBytes(32);
+        string text = new('x', 9000);
+        try
+        {
+            Guid id;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32), group,
+                    false, false, false, 1));
+                vault.SaveDraft("chat", text, 1);
+                id = vault.StageTextAttachment(group, text, chatId: "chat");
+                Execute(vault, """
+                    CREATE TEMP TRIGGER interrupt_draft BEFORE INSERT ON staged_attachment_chunks
+                    BEGIN SELECT RAISE(ABORT, 'interrupted'); END;
+                    """);
+                await Assert.ThrowsAsync<SqliteException>(() => vault.StageFileAttachmentAsync(group, "file.txt",
+                    new MemoryStream([1, 2, 3]), default, "chat"));
+                Assert.Equal(id, vault.ReadAttachmentDraft("chat", group)!.Id);
+                Assert.False(vault.DiscardAttachmentDraft("chat", wrongGroup, id));
+                Assert.False(vault.DiscardAttachmentDraft("other", group, id));
+                Assert.Throws<InvalidOperationException>(() => vault.StageTextAttachment(wrongGroup, text, chatId: "chat"));
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            var snapshot = Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations);
+            Assert.Equal(text, snapshot.Draft);
+            Assert.Equal(id, snapshot.AttachmentDraft!.Id);
+            Assert.True(snapshot.AttachmentDraft.IsTextDraft);
+            Guid replacement = await reopened.StageFileAttachmentAsync(group, "file.txt", new MemoryStream([1, 2, 3]), default, "chat");
+            Assert.NotEqual(id, replacement);
+            Assert.False(reopened.DiscardAttachmentDraft("chat", group, id));
+            Assert.False(reopened.ReadAttachmentDraft("chat", group)!.IsTextDraft);
+            Assert.True(reopened.DiscardAttachmentDraft("chat", group, replacement));
+            Assert.Null(reopened.ReadAttachmentDraft("chat", group));
+            Assert.Equal(text, Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations).Draft);
+            Assert.Equal(0, Count(reopened, "SELECT COUNT(*) FROM staged_attachment_chunks;"));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task FileStagingPreservesMetadataAndMigratesExistingTextChunks()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-file-stage-");

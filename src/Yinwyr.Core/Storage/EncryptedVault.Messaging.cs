@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core.Storage;
 
@@ -1039,7 +1040,14 @@ public sealed partial class EncryptedVault
             var conversations = new List<ConversationEntry>();
             using (var convCmd = conn.CreateCommand())
             {
-                convCmd.CommandText = "SELECT c.*, d.draft_text FROM conversations c LEFT JOIN drafts d ON d.chat_id = c.chat_id ORDER BY c.is_pinned DESC, c.last_activity DESC, c.chat_id;";
+                convCmd.CommandText = """
+                    SELECT c.*,d.draft_text,a.id AS attachment_id,a.byte_count AS attachment_size,
+                        a.file_name AS attachment_name,a.file_kind AS attachment_kind
+                    FROM conversations c LEFT JOIN drafts d ON d.chat_id=c.chat_id
+                    LEFT JOIN draft_attachments da ON da.chat_id=c.chat_id
+                    LEFT JOIN staged_attachments a ON a.id=da.attachment_id
+                    ORDER BY c.is_pinned DESC,c.last_activity DESC,c.chat_id;
+                    """;
                 using var cr = convCmd.ExecuteReader();
                 while (cr.Read())
                 {
@@ -1051,6 +1059,16 @@ public sealed partial class EncryptedVault
                     int unread = messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
+                    AttachmentDraft? attachmentDraft = null;
+                    if (cr["attachment_id"] is byte[] draftId)
+                    {
+                        int size = Convert.ToInt32(cr["attachment_size"]);
+                        bool textDraft = cr["attachment_name"] == DBNull.Value;
+                        var info = textDraft ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
+                            : new AttachmentInfo((string)cr["attachment_name"], (AttachmentKind)Convert.ToInt32(cr["attachment_kind"]), size);
+                        AttachmentManifest.ValidateInfo(info);
+                        attachmentDraft = new AttachmentDraft(new Guid(draftId), info, textDraft);
+                    }
 
                     conversations.Add(new ConversationEntry(
                         chatId,
@@ -1067,7 +1085,7 @@ public sealed partial class EncryptedVault
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
-                        cr["draft_text"] as string ?? ""));
+                        cr["draft_text"] as string ?? "", attachmentDraft));
                 }
             }
 
@@ -1150,9 +1168,11 @@ public sealed partial class EncryptedVault
                    p.author_account_id AS reply_author,
                    p.body_text AS reply_body,
                    p.is_withdrawn AS reply_withdrawn,
-                   p.is_deleted_local AS reply_deleted
+                   p.is_deleted_local AS reply_deleted,
+                   a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size
             FROM events e
             LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
+            LEFT JOIN message_attachments a ON a.event_id=e.event_id
             WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.event_type NOT IN ('receipt', 'control')
             ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
             """;
@@ -1182,6 +1202,9 @@ public sealed partial class EncryptedVault
             }
 
             reactionsByEvent.TryGetValue(eventId, out var reactList);
+            AttachmentInfo? attachment = r["attachment_name"] is string name
+                ? new AttachmentInfo(name, (AttachmentKind)Convert.ToInt32(r["attachment_kind"]), Convert.ToInt32(r["attachment_size"]))
+                : null;
 
             listOut.Add(new MessageEntry(
                 eventId,
@@ -1197,7 +1220,7 @@ public sealed partial class EncryptedVault
                 isEdited,
                 isWithdrawn,
                 reactList,
-                ownReactions.GetValueOrDefault(eventId)));
+                ownReactions.GetValueOrDefault(eventId), attachment));
         }
         return listOut;
     }

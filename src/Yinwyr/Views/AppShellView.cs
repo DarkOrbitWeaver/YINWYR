@@ -6,10 +6,12 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -109,6 +111,11 @@ public sealed class AppShellView : UserControl
     public event Action<string>? SetupContactRequested;
     public event Action<string,string,string,string?>? SendTextRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
+    internal event Action<string, IStorageFile>? AttachmentFileSelected;
+    internal event Action<string, string>? TextAttachmentReviewRequested;
+    internal event Action<string, string, AttachmentDraft, string?>? AttachmentSendRequested;
+    internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
+    internal event Action? AttachmentTransferCancelRequested;
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAuthenticated;
@@ -121,16 +128,17 @@ public sealed class AppShellView : UserControl
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        chatPane.SetMessagingAccess(serviceAuthenticated,workspaceBusy);
+        chatPane.SetMessagingAccess(serviceAuthenticated,workspaceBusy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
     }
 
     internal void SetWorkspaceBusy(bool busy)
     {
         workspaceBusy=busy;
-        chatPane.SetMessagingAccess(serviceAuthenticated,busy);
+        chatPane.SetMessagingAccess(serviceAuthenticated,busy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
+    internal void ShowAttachmentProgress(AttachmentProgress progress) => chatPane.ShowAttachmentProgress(progress);
 
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
@@ -607,6 +615,15 @@ public sealed class AppShellView : UserControl
             }
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
+        chatPane.FileSelected += (c, file) => AttachmentFileSelected?.Invoke(c.Id, file);
+        chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
+        chatPane.AttachmentSendRequested += (c, draft, text) =>
+        {
+            if (c.PeerAccountId is not null) AttachmentSendRequested?.Invoke(c.PeerAccountId, c.Id, draft, text);
+        };
+        chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
+        chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
+        chatPane.AttachmentError += ShowOperationError;
         chatPane.ReactionRequested += (chat, id, glyph) =>
         {
             if (chat.PeerAccountId is not null) SendReactionRequested?.Invoke(chat.PeerAccountId, chat.Id, id, glyph);

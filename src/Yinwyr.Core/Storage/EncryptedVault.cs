@@ -603,10 +603,18 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY (attachment_id, chunk_index)
             );
 
+            CREATE TABLE IF NOT EXISTS draft_attachments (
+                chat_id TEXT PRIMARY KEY REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS message_attachments (
                 event_id TEXT PRIMARY KEY REFERENCES events(event_id) ON DELETE CASCADE,
                 group_id BLOB NOT NULL CHECK(length(group_id) = 32),
-                manifest BLOB NOT NULL
+                manifest BLOB NOT NULL,
+                file_name TEXT NOT NULL,
+                file_kind INTEGER NOT NULL,
+                byte_count INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS message_attachment_chunks (
@@ -648,6 +656,12 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
+            if (EnsureColumn(conn, tx, "message_attachments", "file_name", "TEXT NULL"))
+            {
+                EnsureColumn(conn, tx, "message_attachments", "file_kind", "INTEGER NULL");
+                EnsureColumn(conn, tx, "message_attachments", "byte_count", "INTEGER NULL");
+                MigrateMessageAttachmentInfo(conn, tx);
+            }
             using (var trigger = conn.CreateCommand())
             {
                 trigger.Transaction = tx;

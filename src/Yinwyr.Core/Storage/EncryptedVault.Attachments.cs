@@ -14,7 +14,7 @@ public sealed partial class EncryptedVault
     private const int MaxStagedAttachments = 32;
     private static readonly UTF8Encoding AttachmentUtf8 = new(false, true);
 
-    internal Guid StageTextAttachment(ReadOnlySpan<byte> groupId, string text, CancellationToken ct = default)
+    internal Guid StageTextAttachment(ReadOnlySpan<byte> groupId, string text, CancellationToken ct = default, string? chatId = null)
     {
         ValidateAttachmentTarget(groupId);
         ct.ThrowIfCancellationRequested();
@@ -25,11 +25,12 @@ public sealed partial class EncryptedVault
             throw new ArgumentException("Only drafts between the message and attachment size limits can become text files.", nameof(text));
 
         byte[] plaintext = AttachmentUtf8.GetBytes(text);
-        try { return StageAttachment(groupId.ToArray(), plaintext, totalBytes, null, ct); }
+        try { return StageAttachment(groupId.ToArray(), plaintext, totalBytes, null, ct, chatId); }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    internal async Task<Guid> StageFileAttachmentAsync(byte[] group, string name, Stream source, CancellationToken ct)
+    internal async Task<Guid> StageFileAttachmentAsync(byte[] group, string name, Stream source, CancellationToken ct,
+        string? chatId = null)
     {
         ValidateAttachmentTarget(group);
         var kind = FileKind(name);
@@ -58,7 +59,7 @@ public sealed partial class EncryptedVault
             if (size == 0 || source.CanSeek && size != limit)
                 throw new InvalidDataException("The file changed while reading.");
             var info = new AttachmentInfo(name, kind, size);
-            return await Task.Run(() => StageAttachment(group, buffer, size, info, ct), ct).ConfigureAwait(false);
+            return await Task.Run(() => StageAttachment(group, buffer, size, info, ct, chatId), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -76,7 +77,8 @@ public sealed partial class EncryptedVault
         _ => AttachmentKind.File
     };
 
-    private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info, CancellationToken ct)
+    private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
+        CancellationToken ct, string? chatId)
     {
         ValidateAttachmentTarget(group);
         ct.ThrowIfCancellationRequested();
@@ -85,6 +87,21 @@ public sealed partial class EncryptedVault
         int count = ChunkCount(totalBytes);
         RunWriteTransaction((conn, tx) =>
         {
+            if (chatId is not null)
+            {
+                using var draft = conn.CreateCommand();
+                draft.Transaction = tx;
+                draft.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND group_id_hex=hex($group);";
+                draft.Parameters.AddWithValue("$chat", chatId);
+                draft.Parameters.AddWithValue("$group", group);
+                if (draft.ExecuteScalar() is null)
+                    throw new InvalidOperationException("This conversation is no longer available.");
+                draft.CommandText = """
+                    DELETE FROM staged_attachments WHERE id IN
+                        (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
+                    """;
+                draft.ExecuteNonQuery();
+            }
             using var quota = conn.CreateCommand();
             quota.Transaction = tx;
             quota.CommandText = """
@@ -145,9 +162,52 @@ public sealed partial class EncryptedVault
                 offset += length;
             }
             ct.ThrowIfCancellationRequested();
+            if (chatId is not null)
+            {
+                using var link = conn.CreateCommand();
+                link.Transaction = tx;
+                link.CommandText = "INSERT INTO draft_attachments VALUES($chat,$id);";
+                link.Parameters.AddWithValue("$chat", chatId);
+                link.Parameters.AddWithValue("$id", idBytes);
+                link.ExecuteNonQuery();
+            }
         });
         return id;
     }
+
+    internal AttachmentDraft? ReadAttachmentDraft(string chatId, byte[] group) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT a.id,a.byte_count,a.file_name,a.file_kind FROM draft_attachments d
+            JOIN staged_attachments a ON a.id=d.attachment_id
+            WHERE d.chat_id=$chat AND a.group_id=$group;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$group", group);
+        using var rows = cmd.ExecuteReader();
+        if (!rows.Read()) return null;
+        bool text = rows.IsDBNull(2);
+        int size = rows.GetInt32(1);
+        var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
+            : new AttachmentInfo(rows.GetString(2), (AttachmentKind)rows.GetInt32(3), size);
+        AttachmentManifest.ValidateInfo(info);
+        return new AttachmentDraft(new Guid((byte[])rows[0]), info, text);
+    });
+
+    internal bool DiscardAttachmentDraft(string chatId, byte[] group, Guid id) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            DELETE FROM staged_attachments WHERE id=$id AND group_id=$group AND id IN
+                (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToByteArray());
+        cmd.Parameters.AddWithValue("$group", group);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        return cmd.ExecuteNonQuery() == 1;
+    });
 
     // The caller owns the returned plaintext. Nothing is released until every chunk verifies.
     internal byte[] ReadStagedAttachment(ReadOnlySpan<byte> groupId, Guid id, CancellationToken ct = default)
@@ -232,14 +292,56 @@ public sealed partial class EncryptedVault
     private static void InsertMessageAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
         string eventId, byte[] group, byte[] manifest)
     {
-        AttachmentManifest.Validate(manifest, group);
+        var info = AttachmentManifest.Describe(manifest, group).Info;
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "INSERT INTO message_attachments VALUES($event,$group,$manifest);";
+        cmd.CommandText = """
+            INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count)
+            VALUES($event,$group,$manifest,$name,$kind,$size);
+            """;
         cmd.Parameters.AddWithValue("$event", eventId);
         cmd.Parameters.AddWithValue("$group", group);
         cmd.Parameters.AddWithValue("$manifest", manifest);
+        cmd.Parameters.AddWithValue("$name", info.Name);
+        cmd.Parameters.AddWithValue("$kind", (int)info.Kind);
+        cmd.Parameters.AddWithValue("$size", info.Size);
         cmd.ExecuteNonQuery();
+    }
+
+    private static void MigrateMessageAttachmentInfo(SqliteConnection conn, SqliteTransaction tx)
+    {
+        while (true)
+        {
+            var batch = new List<(string Id, AttachmentInfo Info)>();
+            using (var read = conn.CreateCommand())
+            {
+                read.Transaction = tx;
+                read.CommandText = "SELECT event_id,group_id,manifest FROM message_attachments WHERE file_name IS NULL LIMIT 64;";
+                using var rows = read.ExecuteReader();
+                while (rows.Read())
+                {
+                    byte[] manifest = (byte[])rows[2];
+                    try { batch.Add((rows.GetString(0), AttachmentManifest.Describe(manifest, (byte[])rows[1]).Info)); }
+                    finally { CryptographicOperations.ZeroMemory(manifest); }
+                }
+            }
+            if (batch.Count == 0) return;
+            using var update = conn.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE message_attachments SET file_name=$name,file_kind=$kind,byte_count=$size WHERE event_id=$id;";
+            var name = update.Parameters.AddWithValue("$name", "");
+            var kind = update.Parameters.AddWithValue("$kind", 0);
+            var size = update.Parameters.AddWithValue("$size", 0);
+            var id = update.Parameters.AddWithValue("$id", "");
+            foreach (var item in batch)
+            {
+                name.Value = item.Info.Name;
+                kind.Value = (int)item.Info.Kind;
+                size.Value = item.Info.Size;
+                id.Value = item.Id;
+                update.ExecuteNonQuery();
+            }
+        }
     }
 
     internal void PromoteStagedAttachmentInTx(SqliteConnection conn, SqliteTransaction tx, string eventId,

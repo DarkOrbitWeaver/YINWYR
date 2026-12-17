@@ -16,7 +16,7 @@ using Yinwyr.Core;
 
 namespace Yinwyr.Views;
 
-internal sealed class ChatPane : UserControl
+internal sealed partial class ChatPane : UserControl
 {
     private const int MaxUtf8Bytes = 8192;
 
@@ -406,7 +406,6 @@ internal sealed class ChatPane : UserControl
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
-        attachButton.IsEnabled = false;
 
         composerBox = new TextBox
         {
@@ -423,6 +422,7 @@ internal sealed class ChatPane : UserControl
         {
             if (updatingComposer) return;
             UpdateByteCounter();
+            UpdateAttachmentBar();
             UpdateSendButtonState();
             DraftChanged?.Invoke(composerBox.Text ?? "");
         };
@@ -538,7 +538,8 @@ internal sealed class ChatPane : UserControl
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
         mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(12, 0, 12, 10) };
-        var composerStack = new StackPanel { Children = { replyBar, voicePreview.Panel, composerFrame, composerHintText } };
+        attachmentBar = BuildAttachmentBar();
+        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, voicePreview.Panel, composerFrame, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -565,6 +566,8 @@ internal sealed class ChatPane : UserControl
         root.Children.Add(historyScroll);
         Grid.SetRow(composerBar, 4);
         root.Children.Add(composerBar);
+        InitializeAttachmentDrop(root);
+        attachButton.Click += async (_, _) => await PickAttachmentAsync();
 
         Content = root;
         SizeChanged += (_, e) =>
@@ -595,6 +598,7 @@ internal sealed class ChatPane : UserControl
         bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages);
         if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
         current = entry;
+        UpdateAttachmentBar();
         UpdateReplyBar();
         emojiButton.IsEnabled = !workspaceBusy;
         compactMode = compact;
@@ -627,6 +631,7 @@ internal sealed class ChatPane : UserControl
             updatingComposer = false;
         }
         UpdateByteCounter();
+        UpdateAttachmentBar();
         UpdateSendButtonState();
 
         if (!sameChat)
@@ -1491,13 +1496,15 @@ internal sealed class ChatPane : UserControl
 
     private void UpdateSendButtonState()
     {
-        bool canSend = IsMessagingEnabled() &&
+        int byteCount = Encoding.UTF8.GetByteCount(composerBox.Text ?? "");
+        bool canSend = (IsMessagingEnabled() || CanUseAttachments() && byteCount > MaxUtf8Bytes) &&
                        current is not null &&
                        current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
                        !workspaceBusy && persistentDrafts != false &&
                        (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
                        !string.IsNullOrWhiteSpace(composerBox.Text) &&
-                       Encoding.UTF8.GetByteCount(composerBox.Text ?? "") <= MaxUtf8Bytes;
+                       (byteCount <= MaxUtf8Bytes || CanUseAttachments() && byteCount <= 8 * 1024 * 1024 &&
+                           !replies.ContainsKey(current.Id) && current.AttachmentDraft is null or { IsTextDraft: true });
 
         bool showVoice = voicePreviewEnabled && !callPreviewActive && current is not null && !workspaceBusy && string.IsNullOrWhiteSpace(composerBox.Text);
         if (!showVoice) voicePreview.Cancel();
@@ -1508,11 +1515,14 @@ internal sealed class ChatPane : UserControl
         sendButton.Content = Icons.Stroke(Icons.Send, 16, canSend ? new SolidColorBrush(Color.Parse("#080808")) : MutedBrush);
     }
 
-    internal void SetMessagingAccess(bool allowed, bool busy)
+    internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
     {
-        if (messagingAccess == allowed && workspaceBusy == busy) return;
+        if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed) return;
         messagingAccess = allowed;
         workspaceBusy = busy;
+        attachmentAccess = attachmentsAllowed;
+        if (!busy) attachmentProgress = null;
+        UpdateAttachmentBar();
         composerBox.IsReadOnly = busy;
         emojiButton.IsEnabled = !busy && current is not null;
         if (busy) { voicePreview.Cancel(); ClosePicker(); reactionPicker?.Hide(); }
@@ -1569,6 +1579,11 @@ internal sealed class ChatPane : UserControl
     private void RequestSend()
     {
         if (!sendButton.IsEnabled || current is null) return;
+        if (Encoding.UTF8.GetByteCount(composerBox.Text ?? "") > MaxUtf8Bytes)
+        {
+            if (CanUseAttachments()) RequestTextReview(current, composerBox.Text ?? "");
+            return;
+        }
         string? replyId = replies.GetValueOrDefault(current.Id);
         if (replyId is not null && !current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn))
         {
@@ -1591,6 +1606,11 @@ internal sealed class ChatPane : UserControl
     {
         CloseMenus();
         current = null;
+        reviewedId = null;
+        reviewedText = null;
+        pendingTextReview = null;
+        attachmentProgress = null;
+        UpdateAttachmentBar();
         voicePreview.Cancel();
         voicePreview.Trigger.IsVisible = false;
         sendButton.IsVisible = true;

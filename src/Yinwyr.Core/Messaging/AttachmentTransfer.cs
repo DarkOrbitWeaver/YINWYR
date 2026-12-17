@@ -2,6 +2,10 @@ using System.Security.Cryptography;
 
 namespace Yinwyr.Core.Messaging;
 
+public enum AttachmentPhase { Uploading, Verifying, Downloading }
+public sealed record AttachmentProgress(AttachmentPhase Phase, int CompletedBytes, int TotalBytes);
+public sealed record AttachmentDraft(Guid Id, AttachmentInfo Info, bool IsTextDraft);
+
 public interface IEncryptedAttachmentTransport
 {
     Task ReserveAttachmentAsync(byte[] id, int size, IReadOnlyList<byte[]> digests, CancellationToken ct);
@@ -14,25 +18,33 @@ public interface IEncryptedAttachmentTransport
 internal static class AttachmentTransfer
 {
     internal static async Task UploadAsync(IEncryptedAttachmentTransport transport, AttachmentDescriptor descriptor,
-        IReadOnlyList<byte[]> chunks, CancellationToken ct)
+        IReadOnlyList<byte[]> chunks, CancellationToken ct, IProgress<AttachmentProgress>? progress = null)
     {
         if (chunks.Count != descriptor.Digests.Count) throw new InvalidDataException("Incomplete attachment.");
         await transport.ReserveAttachmentAsync(descriptor.Id, descriptor.Size, descriptor.Digests, ct).ConfigureAwait(false);
+        int uploaded = 0;
+        progress?.Report(new(AttachmentPhase.Uploading, 0, descriptor.Size));
         for (int i = 0; i < chunks.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             CheckDigest(chunks[i], descriptor.Digests[i]);
             await transport.PutAttachmentChunkAsync(descriptor.Id, i, chunks[i], ct).ConfigureAwait(false);
+            uploaded += chunks[i].Length - AttachmentManifest.TagBytes;
+            progress?.Report(new(AttachmentPhase.Uploading, uploaded, descriptor.Size));
         }
         await transport.CompleteAttachmentAsync(descriptor.Id, ct).ConfigureAwait(false);
 
         // A successful storage response is not evidence that the relay kept the bytes.
+        int verified = 0;
+        progress?.Report(new(AttachmentPhase.Verifying, 0, descriptor.Size));
         for (int i = 0; i < chunks.Count; i++)
         {
             byte[] received = await transport.ReadAttachmentChunkAsync(descriptor.Id, i, ct).ConfigureAwait(false);
             CheckDigest(received, descriptor.Digests[i]);
             if (!CryptographicOperations.FixedTimeEquals(received, chunks[i]))
                 throw new CryptographicException("Uploaded attachment differs from the staged ciphertext.");
+            verified += received.Length - AttachmentManifest.TagBytes;
+            progress?.Report(new(AttachmentPhase.Verifying, verified, descriptor.Size));
         }
     }
 

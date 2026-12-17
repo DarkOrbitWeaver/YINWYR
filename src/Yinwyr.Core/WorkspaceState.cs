@@ -1,3 +1,5 @@
+using Yinwyr.Core.Messaging;
+
 namespace Yinwyr.Core;
 
 public enum AppSurface
@@ -63,7 +65,8 @@ public sealed record MessageEntry(
     bool IsEdited = false,
     bool IsWithdrawn = false,
     IReadOnlyList<string>? Reactions = null,
-    string? OwnReaction = null);
+    string? OwnReaction = null,
+    AttachmentInfo? Attachment = null);
 
 public sealed record ConversationEntry(
     string Id,
@@ -80,7 +83,8 @@ public sealed record ConversationEntry(
     string? StatusNote,
     IReadOnlyList<MessageEntry> Messages,
     string? PeerAccountId = null,
-    string Draft = "")
+    string Draft = "",
+    AttachmentDraft? AttachmentDraft = null)
 {
     public string ContactId => PeerAccountId ?? Id;
 }
