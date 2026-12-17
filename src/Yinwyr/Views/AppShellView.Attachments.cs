@@ -13,9 +13,16 @@ public sealed partial class AppShellView
 {
     private void ShowAttachmentActions(string chatId, MessageEntry message)
     {
+        if (!message.IsWithdrawn && message.Attachment is { } info) ShowAttachmentActions(chatId, message.Id, info);
+    }
+
+    private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info)
+    {
         if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy ||
-            message.IsWithdrawn || message.Attachment is not { } info ||
-            conversations.FirstOrDefault(c => c.Id == chatId)?.Messages.Any(m => m.Id == message.Id && !m.IsWithdrawn) != true) return;
+            localVault is not { } vault) return;
+        try { if (vault.ReadSharedAttachmentInfo(chatId, eventId) != info) return; }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+        { ShowOperationError("Couldn’t verify the attachment."); return; }
 
         var close = new Button { Content = "Close" };
         close.Click += (_, _) => CloseSheet();
@@ -33,7 +40,7 @@ public sealed partial class AppShellView
                 });
                 if (destination is null || !serviceAuthenticated || workspaceBusy) return;
                 CloseSheet();
-                AttachmentExportRequested?.Invoke(chatId, message.Id, destination);
+                AttachmentExportRequested?.Invoke(chatId, eventId, destination);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
             {
@@ -52,7 +59,7 @@ public sealed partial class AppShellView
         if (info.Kind == AttachmentKind.Text)
         {
             var preview = new Button { Content = "Preview text" };
-            preview.Click += (_, _) => { CloseSheet(); AttachmentPreviewRequested?.Invoke(chatId, message.Id); };
+            preview.Click += (_, _) => { CloseSheet(); AttachmentPreviewRequested?.Invoke(chatId, eventId); };
             ShowSheet("Attachment", body, close, preview, export);
         }
         else ShowSheet("Attachment", body, close, export);

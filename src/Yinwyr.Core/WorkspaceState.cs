@@ -51,6 +51,16 @@ public enum FriendTrustState
     Blocked
 }
 
+public sealed record MessageCursor(long CreatedAt, long LogicalSequence, string EventId);
+
+public sealed record MessageWindow(IReadOnlyList<MessageEntry> Messages, bool HasOlder, bool HasNewer);
+
+public sealed record MessageSearchResults(IReadOnlyList<MessageCursor> Matches, bool Truncated);
+
+public enum SharedAttachmentFilter { All, Media, Files, Audio }
+
+public sealed record SharedAttachmentEntry(string EventId, AttachmentInfo Info, long CreatedAt);
+
 public sealed record MessageEntry(
     string Id,
     string Author,
@@ -72,7 +82,8 @@ public sealed record MessageEntry(
     MessageRevision? EditDraftRevision = null,
     bool CanForward = false,
     bool CanSave = false,
-    bool IsSaved = false);
+    bool IsSaved = false,
+    MessageCursor? Cursor = null);
 
 public sealed record SavedMessageEntry(string ChatId, string EventId, string ChatName, string Preview, long SavedAt);
 
@@ -93,7 +104,9 @@ public sealed record ConversationEntry(
     string? PeerAccountId = null,
     string Draft = "",
     AttachmentDraft? AttachmentDraft = null,
-    string? ProfileName = null)
+    string? ProfileName = null,
+    bool HasOlderMessages = false,
+    bool HasNewerMessages = false)
 {
     public string ContactId => PeerAccountId ?? Id;
 }

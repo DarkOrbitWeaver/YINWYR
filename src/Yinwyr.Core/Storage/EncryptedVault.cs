@@ -549,7 +549,8 @@ public sealed partial class EncryptedVault : IDisposable
                 is_deleted_local INTEGER NOT NULL DEFAULT 0
             );
 
-            CREATE INDEX IF NOT EXISTS idx_events_chat_time ON events(chat_id, created_at, logical_seq);
+            DROP INDEX IF EXISTS idx_events_chat_time;
+            CREATE INDEX IF NOT EXISTS idx_events_chat_cursor ON events(chat_id, created_at, logical_seq, event_id);
 
             CREATE TABLE IF NOT EXISTS saved_messages (
                 event_id TEXT PRIMARY KEY NOT NULL REFERENCES events(event_id) ON DELETE CASCADE,

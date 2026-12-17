@@ -395,6 +395,36 @@ internal static class Program
         var reviewLink = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Review link"));
         reviewLink.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(reviewedLinks?.Single().AbsoluteUri == "https://example.com/page", "Only reviewed HTTPS links reach the confirmation flow.");
+        var cursor = new MessageCursor(100, 5, "history-current");
+        var olderCursor = new MessageCursor(90, 1, "history-older");
+        var historyChat = states with
+        {
+            Messages = [new MessageEntry("history-current", "Ren", "Current", "12:34", false, false,
+                MessageDeliveryState.Delivered, Cursor: cursor)], HasOlderMessages = true
+        };
+        pane.LoadConversation(historyChat, "", null, false);
+        await SettleAsync(window);
+        MessageCursor? requestedPage = null, requestedMatch = null;
+        string? searched = null;
+        void Page(string _, MessageCursor c, bool older) { if (older) requestedPage = c; }
+        void Search(string _, string term) => searched = term;
+        void Target(string _, MessageCursor c) => requestedMatch = c;
+        pane.HistoryPageRequested += Page;
+        pane.HistorySearchRequested += Search;
+        pane.SearchTargetRequested += Target;
+        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Load earlier messages"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requestedPage == cursor, "History paging uses the visible boundary.");
+        pane.ToggleSearch();
+        pane.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search in conversation").Text = "Earlier";
+        await SettleAsync(window);
+        Require(searched == "Earlier", "History search requests the whole conversation.");
+        pane.SetHistorySearchResults(historyChat.Id, "Earlier", new MessageSearchResults([olderCursor], false));
+        Require(requestedMatch == olderCursor, "Search can navigate to a message outside the resident window.");
+        pane.ToggleSearch();
+        pane.HistoryPageRequested -= Page;
+        pane.HistorySearchRequested -= Search;
+        pane.SearchTargetRequested -= Target;
         var mixed = MediaPicker.TextRuns("hello 😀 世界 🌙").ToArray();
         Require(mixed.Count(r => r.Emoji) == 2 && string.Concat(mixed.Select(r => r.Text)) == "hello 😀 世界 🌙",
             "OpenMoji shaping preserves ordinary text and full Unicode sequences.");
@@ -452,7 +482,10 @@ internal static class Program
         pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Open notes.txt")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(openedAttachment == fileMessage, "Attachment cards open the selected message.");
-        var shared = new SharedAttachmentsView([fileMessage, imageMessage]);
+        SharedAttachmentEntry[] sharedItems = [new(fileMessage.Id, fileMessage.Attachment!, 1), new(imageMessage.Id, imageMessage.Attachment!, 2)];
+        var shared = new SharedAttachmentsView((filter, offset, count) => sharedItems
+            .Where(m => filter == SharedAttachmentFilter.All || filter == SharedAttachmentFilter.Media && m.Info.Kind == AttachmentKind.Image ||
+                filter == SharedAttachmentFilter.Files && m.Info.Kind == AttachmentKind.File).Skip(offset).Take(count).ToArray());
         window.SetView(shared);
         await SettleAsync(window);
         shared.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Media shared items")

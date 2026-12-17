@@ -40,7 +40,8 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? EditAliasRequested;
-    public event Action<string, MessageEntry>? AttachmentOpenRequested;
+    public event Action<string, SharedAttachmentEntry>? AttachmentOpenRequested;
+    internal Func<string, SharedAttachmentFilter, int, int, IReadOnlyList<SharedAttachmentEntry>>? SharedItemsReader { get; set; }
 
     public ContactInspectorView()
     {
@@ -219,10 +220,9 @@ internal sealed class ContactInspectorView : UserControl
             chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
             chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
             body.Children.Add(chatControls);
-            if (serviceAuthenticated && AccountAvailability.CanSendAttachments &&
-                chat.Messages.Any(m => !m.IsWithdrawn && m.Attachment is not null))
+            if (serviceAuthenticated && AccountAvailability.CanSendAttachments && SharedItemsReader is { } read)
             {
-                var shared = new SharedAttachmentsView(chat.Messages);
+                var shared = new SharedAttachmentsView((filter, offset, count) => read(chat.Id, filter, offset, count));
                 shared.OpenRequested += message => AttachmentOpenRequested?.Invoke(chat.Id, message);
                 body.Children.Add(new Border { Height = 1, Background = DividerBrush });
                 body.Children.Add(shared);

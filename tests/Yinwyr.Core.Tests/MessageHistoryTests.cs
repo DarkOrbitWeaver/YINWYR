@@ -1,0 +1,80 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Storage;
+using Xunit;
+
+namespace Yinwyr.Core.Tests;
+
+public sealed class MessageHistoryTests
+{
+    [Fact]
+    public void HistoryWindowsAndSearchCoverOlderMessagesWithoutLoadingTheWholeChat()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-history-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1050)
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    SELECT printf('m%04d',n),'chat',$peer,$device,n,'text',
+                        CASE WHEN n=1 THEN 'Éarlier 🌙' WHEN n%2=0 THEN 'Needle' ELSE 'Other' END,0,100,
+                        CASE WHEN n<=2 THEN 1 ELSE 0 END FROM numbers;
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            var chat = vault.BuildWorkspaceSnapshot(false, true).Conversations.Single();
+            Assert.Equal(150, chat.Messages.Count);
+            Assert.Equal("m0901", chat.Messages[0].Id);
+            Assert.True(chat.HasOlderMessages);
+            Assert.False(chat.HasNewerMessages);
+            Assert.Equal(2, chat.UnreadCount);
+            var older = vault.ReadConversationWindow("chat", chat.Messages[0].Cursor, before: true)!;
+            Assert.Equal("m0751", older.Messages[0].Id);
+            Assert.Equal("m0900", older.Messages[^1].Id);
+            Assert.True(older.HasOlder && older.HasNewer);
+            var newer = vault.ReadConversationWindow("chat", older.Messages[^1].Cursor, before: false)!;
+            Assert.Equal("m0901", newer.Messages[0].Id);
+            Assert.False(newer.HasNewer);
+            Assert.Equal("m0001", Assert.Single(vault.SearchConversation("chat", "ÉARLIER").Matches).EventId);
+            var matches = vault.SearchConversation("chat", "needle");
+            Assert.Equal(500, matches.Matches.Count);
+            Assert.True(matches.Truncated);
+            Assert.Throws<OperationCanceledException>(() => vault.SearchConversation("chat", "needle", new CancellationToken(true)));
+
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count)
+                    VALUES('m0001',zeroblob(32),X'01','notes.txt',5,42);
+                    """;
+                cmd.ExecuteNonQuery();
+            });
+            var shared = Assert.Single(vault.ReadSharedAttachments("chat", SharedAttachmentFilter.Files, 0, 51));
+            Assert.Equal("m0001", shared.EventId);
+            Assert.Equal(shared.Info, vault.ReadSharedAttachmentInfo("chat", shared.EventId));
+            Assert.Null(vault.ReadSharedAttachmentInfo("another-chat", shared.EventId));
+            Assert.Empty(vault.ReadSharedAttachments("chat", SharedAttachmentFilter.Media, 0, 51));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE events SET is_deleted_local=1 WHERE event_id='m0001';";
+                cmd.ExecuteNonQuery();
+            });
+            Assert.Empty(vault.ReadSharedAttachments("chat", SharedAttachmentFilter.All, 0, 51));
+            Assert.Null(vault.ReadSharedAttachmentInfo("chat", shared.EventId));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+}

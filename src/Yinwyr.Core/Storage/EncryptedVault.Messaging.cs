@@ -1079,8 +1079,9 @@ public sealed partial class EncryptedVault
                     contactsById.TryGetValue(peerKey, out var peer);
                     string name = aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
 
-                    var messages = LoadMessagesForChat(conn, chatId, acctDisplay, name, ownAccountId);
-                    int unread = messages.Count(m => m.IsUnread);
+                    var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId);
+                    var messages = window.Messages;
+                    int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
                     AttachmentDraft? attachmentDraft = null;
@@ -1109,7 +1110,7 @@ public sealed partial class EncryptedVault
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
-                        cr["draft_text"] as string ?? "", attachmentDraft, peer?.DisplayName));
+                        cr["draft_text"] as string ?? "", attachmentDraft, peer?.DisplayName, window.HasOlder, window.HasNewer));
                 }
             }
 
@@ -1155,20 +1156,22 @@ public sealed partial class EncryptedVault
         string chatId,
         string ownName,
         string peerName,
-        byte[]? ownAccountId)
+        byte[]? ownAccountId, MessageCursor? cursor, bool before, bool inclusive)
     {
+        string selection = MessageWindowSelection(cursor, before, inclusive);
         var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var ownReactions = new Dictionary<string, string>(StringComparer.Ordinal);
         using (var reactCmd = conn.CreateCommand())
         {
-            reactCmd.CommandText = """
+            reactCmd.CommandText = selection + """
                 SELECT er.event_id, er.reaction_text, er.author_account_id
                 FROM event_reactions er
-                JOIN events e ON e.event_id = er.event_id
-                WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.is_withdrawn = 0 AND er.reaction_text <> ''
+                JOIN selected s ON s.event_id=er.event_id
+                JOIN events e ON e.event_id=er.event_id
+                WHERE e.is_withdrawn = 0 AND er.reaction_text <> ''
                 ORDER BY er.updated_at ASC;
                 """;
-            reactCmd.Parameters.AddWithValue("$cid", chatId);
+            BindMessageWindow(reactCmd, chatId, cursor);
             using var rr = reactCmd.ExecuteReader();
             while (rr.Read())
             {
@@ -1187,7 +1190,7 @@ public sealed partial class EncryptedVault
 
         var listOut = new List<MessageEntry>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = selection + """
             SELECT e.*,
                    p.author_account_id AS reply_author,
                    p.body_text AS reply_body,
@@ -1196,14 +1199,13 @@ public sealed partial class EncryptedVault
                    a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,
                    d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision,
                    EXISTS(SELECT 1 FROM saved_messages s WHERE s.event_id=e.event_id) AS is_saved
-            FROM events e
+            FROM selected s JOIN events e ON e.event_id=s.event_id
             LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
             LEFT JOIN message_attachments a ON a.event_id=e.event_id
             LEFT JOIN message_edit_drafts d ON d.event_id=e.event_id AND d.chat_id=e.chat_id
-            WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.event_type NOT IN ('receipt', 'control')
             ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
             """;
-        cmd.Parameters.AddWithValue("$cid", chatId);
+        BindMessageWindow(cmd, chatId, cursor);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -1261,7 +1263,8 @@ public sealed partial class EncryptedVault
                 ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision,
                 CanForward: !isWithdrawn && (string)r["event_type"] == "text" && r["expires_at"] == DBNull.Value,
                 CanSave: !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
-                IsSaved: Convert.ToInt32(r["is_saved"]) != 0));
+                IsSaved: Convert.ToInt32(r["is_saved"]) != 0,
+                Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId)));
         }
         return listOut;
     }

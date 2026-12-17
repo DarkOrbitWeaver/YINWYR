@@ -297,6 +297,7 @@ internal sealed partial class ChatPane : UserControl
         chatSearchBox = new TextBox
         {
             PlaceholderText = "Search in conversation",
+            MaxLength = 256,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         chatSearchBox.Classes.Add("obsidian-inner");
@@ -304,6 +305,7 @@ internal sealed partial class ChatPane : UserControl
         chatSearchBox.TextChanged += (_, _) =>
         {
             searchTerm = chatSearchBox.Text?.Trim() ?? "";
+            if (!rebuildingTimeline) RequestHistorySearch();
             if (!rebuildingTimeline) UpdateSearchMatches(preserveMatch: false, bringIntoView: true);
         };
         chatSearchBox.KeyDown += (_, e) =>
@@ -604,7 +606,9 @@ internal sealed partial class ChatPane : UserControl
     public void LoadConversation(ConversationEntry entry, string draft, HistoryPosition? savedPosition, bool compact)
     {
         bool sameChat = current?.Id == entry.Id;
-        bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages);
+        bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages) ||
+            current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
+        if (!sameChat) ResetHistorySearch();
         if (!sameChat) ClearMessageSelection();
         if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
         current = entry;
@@ -814,7 +818,8 @@ internal sealed partial class ChatPane : UserControl
     }
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
-        bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false);
+        bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
+        HistoryPage? Page = null);
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
@@ -828,6 +833,7 @@ internal sealed partial class ChatPane : UserControl
         var messages = current?.Messages;
         if (messages is { Count: > 0 })
         {
+            if (current!.HasOlderMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Older));
             string? lastDate = null;
             bool shownUnread = false;
             for (int i = 0; i < messages.Count; i++)
@@ -847,6 +853,7 @@ internal sealed partial class ChatPane : UserControl
                     !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
                     joinedAbove ? 3 : newDate ? 6 : 9, i == 0));
             }
+            if (current.HasNewerMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Newer));
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
 
@@ -881,6 +888,17 @@ internal sealed partial class ChatPane : UserControl
     private Control? CreateTimelineRow(TimelineRow? row)
     {
         if (row is null) return null;
+        if (row.Page is { } page)
+        {
+            var button = new Button
+            {
+                Content = page == HistoryPage.Older ? "Load earlier messages" : "Load newer messages",
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12)
+            };
+            button.Classes.Add("secondary");
+            button.Click += (_, _) => RequestHistoryPage(page);
+            return button;
+        }
         if (row.Message is not { } msg)
         {
             return new StackPanel
@@ -926,6 +944,7 @@ internal sealed partial class ChatPane : UserControl
         msg.Body.Contains(searchTerm, StringComparison.OrdinalIgnoreCase);
 
     private string? ActiveMatchId() =>
+        HasHistorySearch ? ActiveHistoryMatch?.EventId :
         activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count &&
         searchMatchTargets[activeMatchIndex] < timelineRows.Count
             ? timelineRows[searchMatchTargets[activeMatchIndex]].Message?.Id : null;
@@ -935,6 +954,12 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateSearchMatches(string? previousMatch, bool bringIntoView)
     {
+        if (HasHistorySearch)
+        {
+            HighlightActiveMatch(bringIntoView);
+            UpdateSearchCount();
+            return;
+        }
         searchMatchTargets.Clear();
         activeMatchIndex = -1;
         if (searchTerm.Length > 0)
@@ -1543,6 +1568,7 @@ internal sealed partial class ChatPane : UserControl
 
     private void StepMatch(int delta)
     {
+        if (HasHistorySearch) { StepHistoryMatch(delta); return; }
         if (searchMatchTargets.Count == 0) return;
         activeMatchIndex = (activeMatchIndex + delta + searchMatchTargets.Count) % searchMatchTargets.Count;
         HighlightActiveMatch();
@@ -1565,6 +1591,15 @@ internal sealed partial class ChatPane : UserControl
     {
         foreach (var bubble in RealizedBubbles())
             if (bubble.Tag is MessageEntry msg) ApplyMatch(bubble, msg);
+        if (bringIntoView && HasHistorySearch)
+        {
+            if (ActiveHistoryMatch is { } match)
+            {
+                if (messageIndices.ContainsKey(match.EventId)) RevealMessage(match.EventId);
+                else if (current is { } chat) SearchTargetRequested?.Invoke(chat.Id, match);
+            }
+            return;
+        }
         if (bringIntoView && activeMatchIndex >= 0 && activeMatchIndex < searchMatchTargets.Count)
         {
             historyRevision++;
@@ -1576,6 +1611,7 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateSearchCount()
     {
+        if (HasHistorySearch) { UpdateHistorySearchCount(); return; }
         if (searchTerm.Length == 0) searchCountText.Text = "";
         else if (searchMatchTargets.Count == 0) searchCountText.Text = "No matches";
         else searchCountText.Text = $"{activeMatchIndex + 1} of {searchMatchTargets.Count}";

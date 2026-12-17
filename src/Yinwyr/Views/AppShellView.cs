@@ -159,6 +159,7 @@ public sealed partial class AppShellView : UserControl
         if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
         snapshot=next;
         conversations.Clear();conversations.AddRange(next.Conversations);
+        if (selectedConversationId is { } selectedId) RestoreHistoryWindow(selectedId);
         friends.Clear();friends.AddRange(next.Friends);
         requests.Clear();requests.AddRange(next.FriendRequests);
         drafts.Clear();
@@ -223,6 +224,8 @@ public sealed partial class AppShellView : UserControl
         IsEnabled = false;
         IsVisible = false;
         closed = true;
+        CancelHistorySearch();
+        historyAnchors.Clear();
         localVault = null;
         draftSession = null;
         var pending = preferenceWrite;
@@ -633,7 +636,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += ShowAttachmentActions;
-        inspectorPane.AttachmentOpenRequested += ShowAttachmentActions;
+        inspectorPane.AttachmentOpenRequested += (chatId, entry) => ShowAttachmentActions(chatId, entry.EventId, entry.Info);
+        inspectorPane.SharedItemsReader = (chatId, filter, offset, count) =>
+            localVault?.ReadSharedAttachments(chatId, filter, offset, count) ?? [];
         chatPane.AttachmentError += ShowOperationError;
         chatPane.ReactionRequested += (chat, id, glyph) =>
         {
@@ -656,6 +661,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.ReviewLinksRequested += ShowLinkReview;
         chatPane.ForwardMessageRequested += ShowForwardText;
         chatPane.SaveMessageRequested += SetMessageSaved;
+        chatPane.HistoryPageRequested += ShowHistoryPage;
+        chatPane.HistorySearchRequested += StartHistorySearch;
+        chatPane.SearchTargetRequested += ShowHistoryTarget;
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
@@ -969,6 +977,7 @@ public sealed partial class AppShellView : UserControl
     private void OpenConversation(string id, bool focusComposer)
     {
         SaveCurrentChatState();
+        RestoreHistoryWindow(id);
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (closed || conv is null) return;
         selectedConversationId = conv.Id;
@@ -1855,7 +1864,13 @@ public sealed partial class AppShellView : UserControl
                     viewingArchived = chat.IsArchived;
                     listHeading.Text = viewingArchived ? "Archived" : "Messages";
                     OpenConversation(entry.ChatId, focusComposer: false);
-                    chatPane.RevealMessage(entry.EventId);
+                    try
+                    {
+                        var cursor = vault.ReadMessageCursor(entry.ChatId, entry.EventId);
+                        if (cursor is null) ShowLocalError("This message is no longer available.");
+                        else ShowHistoryTarget(entry.ChatId, cursor);
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException) { ShowLocalError("Couldn’t open this saved message."); }
                 };
                 var remove = new Button { Content = "Remove" };
                 remove.Classes.Add("secondary");
