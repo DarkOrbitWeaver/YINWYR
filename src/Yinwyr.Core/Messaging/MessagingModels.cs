@@ -12,7 +12,8 @@ public enum ApplicationEventKind : int
     DeliveryReceipt = 5,
     CapabilityRotation = 6,
     HistoryKeyGrant = 7,
-    TextAttachment = 8
+    TextAttachment = 8,
+    FileAttachment = 9
 }
 
 // Authenticated payload carried inside MLS PrivateMessage application ciphertext.
@@ -57,11 +58,13 @@ public sealed record AuthenticatedAppEvent(
             (string.IsNullOrWhiteSpace(TargetEventId) || LogicalSequence > 253402300799 ||
              System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid reaction.");
-        if (Kind == ApplicationEventKind.TextAttachment)
+        if (Kind is ApplicationEventKind.TextAttachment or ApplicationEventKind.FileAttachment)
         {
             if (BodyText.Length != 0 || BinaryPayload is null)
-                throw new InvalidDataException("Invalid text attachment event.");
-            AttachmentManifest.Validate(BinaryPayload, ConversationGroupId);
+                throw new InvalidDataException("Invalid attachment event.");
+            var descriptor = AttachmentManifest.Describe(BinaryPayload, ConversationGroupId);
+            if (Kind == ApplicationEventKind.TextAttachment && descriptor.Info.Kind != AttachmentKind.Text)
+                throw new InvalidDataException("Invalid text attachment type.");
         }
     }
 

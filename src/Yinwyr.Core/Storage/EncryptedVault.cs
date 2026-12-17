@@ -588,7 +588,9 @@ public sealed partial class EncryptedVault : IDisposable
             CREATE TABLE IF NOT EXISTS staged_attachments (
                 id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
                 group_id BLOB NOT NULL CHECK(length(group_id) = 32),
-                byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 8193 AND 8388608)
+                byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 8388608),
+                file_name TEXT NULL,
+                file_kind INTEGER NULL
             );
 
             CREATE TABLE IF NOT EXISTS staged_attachment_chunks (
@@ -644,6 +646,8 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+            if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
+                MigrateStagedAttachments(conn, tx);
             using (var trigger = conn.CreateCommand())
             {
                 trigger.Transaction = tx;
@@ -700,6 +704,39 @@ public sealed partial class EncryptedVault : IDisposable
         alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
         alter.ExecuteNonQuery();
         return true;
+    }
+
+    private static void MigrateStagedAttachments(SqliteConnection conn, SqliteTransaction tx)
+    {
+        // The old table only accepted oversized text. Copy both tables together so
+        // interrupted migration cannot lose a staged draft or break its foreign key.
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE staged_attachments_next (
+                id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=16),
+                group_id BLOB NOT NULL CHECK(length(group_id)=32),
+                byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 8388608),
+                file_name TEXT NULL, file_kind INTEGER NULL
+            );
+            CREATE TABLE staged_attachment_chunks_next (
+                attachment_id BLOB NOT NULL REFERENCES staged_attachments_next(id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 0 AND 31),
+                key BLOB NOT NULL CHECK(length(key)=32),
+                nonce BLOB NOT NULL CHECK(length(nonce)=12),
+                digest BLOB NOT NULL CHECK(length(digest)=48),
+                ciphertext BLOB NOT NULL CHECK(length(ciphertext) BETWEEN 17 AND 262160),
+                PRIMARY KEY(attachment_id,chunk_index)
+            );
+            INSERT INTO staged_attachments_next(id,group_id,byte_count)
+                SELECT id,group_id,byte_count FROM staged_attachments;
+            INSERT INTO staged_attachment_chunks_next SELECT * FROM staged_attachment_chunks;
+            DROP TABLE staged_attachment_chunks;
+            DROP TABLE staged_attachments;
+            ALTER TABLE staged_attachments_next RENAME TO staged_attachments;
+            ALTER TABLE staged_attachment_chunks_next RENAME TO staged_attachment_chunks;
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     public void Dispose()

@@ -11,6 +11,59 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public async Task FileStagingPreservesMetadataAndMigratesExistingTextChunks()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-file-stage-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        byte[] file = RandomNumberGenerator.GetBytes(4096);
+        string draft = new string('x', 9000);
+        try
+        {
+            Guid textId;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                textId = vault.StageTextAttachment(group, draft);
+                Execute(vault, """
+                    CREATE TABLE old_stage(id BLOB PRIMARY KEY,group_id BLOB NOT NULL,
+                        byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 8193 AND 8388608));
+                    CREATE TABLE old_chunks(attachment_id BLOB NOT NULL REFERENCES old_stage(id) ON DELETE CASCADE,
+                        chunk_index INTEGER NOT NULL,key BLOB NOT NULL,nonce BLOB NOT NULL,digest BLOB NOT NULL,
+                        ciphertext BLOB NOT NULL,PRIMARY KEY(attachment_id,chunk_index));
+                    INSERT INTO old_stage SELECT id,group_id,byte_count FROM staged_attachments;
+                    INSERT INTO old_chunks SELECT * FROM staged_attachment_chunks;
+                    DROP TABLE staged_attachment_chunks;
+                    DROP TABLE staged_attachments;
+                    ALTER TABLE old_stage RENAME TO staged_attachments;
+                    ALTER TABLE old_chunks RENAME TO staged_attachment_chunks;
+                    """);
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            byte[] text = reopened.ReadStagedAttachment(group, textId);
+            try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(text)); }
+            finally { CryptographicOperations.ZeroMemory(text); }
+            using var source = new MemoryStream(file, writable: false);
+            Guid id = await reopened.StageFileAttachmentAsync(group, "photo.png", source, default);
+            using var staged = reopened.ReadStagedAttachmentForTransfer(group, id);
+            var descriptor = AttachmentManifest.Describe(staged.Manifest, group);
+            Assert.Equal(new AttachmentInfo("photo.png", AttachmentKind.Image, file.Length), descriptor.Info);
+            byte[] opened = AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext);
+            try { Assert.Equal(file, opened); }
+            finally { CryptographicOperations.ZeroMemory(opened); }
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                reopened.StageFileAttachmentAsync(group, "../photo.png", new MemoryStream(file), default));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                reopened.StageFileAttachmentAsync(group, "empty.txt", new MemoryStream(), default));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(file);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void TextStagingSurvivesReopenAndRejectsInterruptedOrSubstitutedChunks()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-attachment-");

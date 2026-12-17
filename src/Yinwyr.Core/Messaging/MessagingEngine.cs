@@ -130,8 +130,14 @@ public sealed class MessagingEngine
             ApplicationEventKind.Reaction, reactionText, targetEventId, nowUnixSeconds, ct, queueOnly);
     }
 
-    internal async Task<SendOutcome> SendStagedTextAttachmentAsync(string chatId, byte[] groupId,
+    internal Task<SendOutcome> SendStagedTextAttachmentAsync(string chatId, byte[] groupId,
         byte[] peerAccountId, Guid stagedId, string originalDraft,
+        Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
+        CancellationToken ct = default, bool queueOnly = false) =>
+        SendStagedAttachmentAsync(chatId, groupId, peerAccountId, stagedId, originalDraft, refreshAuthority, ct, queueOnly);
+
+    internal async Task<SendOutcome> SendStagedAttachmentAsync(string chatId, byte[] groupId,
+        byte[] peerAccountId, Guid stagedId, string? originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
         CancellationToken ct = default, bool queueOnly = false)
     {
@@ -140,20 +146,25 @@ public sealed class MessagingEngine
 
         using var staged = vault.ReadStagedAttachmentForTransfer(groupId, stagedId, ct);
         var descriptor = AttachmentManifest.Describe(staged.Manifest, groupId);
-        byte[] plaintext = AttachmentManifest.Open(staged.Manifest, groupId, staged.Ciphertext, ct);
-        byte[]? draftBytes = null;
-        try
+        if (originalDraft is not null)
         {
-            if (originalDraft.Length > AttachmentManifest.MaxBytes)
-                throw new ArgumentException("The draft exceeds the attachment limit.", nameof(originalDraft));
-            draftBytes = new UTF8Encoding(false, true).GetBytes(originalDraft);
-            if (!CryptographicOperations.FixedTimeEquals(plaintext, draftBytes))
-                throw new InvalidOperationException("The draft changed before the attachment was sent.");
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(plaintext);
-            if (draftBytes is not null) CryptographicOperations.ZeroMemory(draftBytes);
+            if (descriptor.Info.Kind != AttachmentKind.Text)
+                throw new InvalidOperationException("The staged attachment is not text.");
+            byte[] plaintext = AttachmentManifest.Open(staged.Manifest, groupId, staged.Ciphertext, ct);
+            byte[]? draftBytes = null;
+            try
+            {
+                if (originalDraft.Length > AttachmentManifest.MaxBytes)
+                    throw new ArgumentException("The draft exceeds the attachment limit.", nameof(originalDraft));
+                draftBytes = new UTF8Encoding(false, true).GetBytes(originalDraft);
+                if (!CryptographicOperations.FixedTimeEquals(plaintext, draftBytes))
+                    throw new InvalidOperationException("The draft changed before the attachment was sent.");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+                if (draftBytes is not null) CryptographicOperations.ZeroMemory(draftBytes);
+            }
         }
 
         var initial = await refreshAuthority(ct).ConfigureAwait(false);
@@ -180,11 +191,12 @@ public sealed class MessagingEngine
         now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         return await EnqueueAppEventAsync(chatId, groupId, peerAccountId,
             authority.OwnChain, authority.PeerChain, authority.OwnProof, authority.PeerProof,
-            ApplicationEventKind.TextAttachment, "", null, now, ct, queueOnly,
+            originalDraft is null ? ApplicationEventKind.FileAttachment : ApplicationEventKind.TextAttachment,
+            "", null, now, ct, queueOnly,
             staged.Manifest, stagedId, originalDraft).ConfigureAwait(false);
     }
 
-    internal async Task<byte[]> OpenTextAttachmentAsync(string chatId, string eventId, byte[] groupId,
+    internal async Task<byte[]> OpenAttachmentAsync(string chatId, string eventId, byte[] groupId,
         CancellationToken ct = default)
     {
         using var stored = vault.ReadMessageAttachment(chatId, eventId, groupId);
@@ -342,11 +354,15 @@ public sealed class MessagingEngine
             var authority = new DirectAuthorityGuard(
                 account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
                 peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
-            if (kind is ApplicationEventKind.TextMessage or ApplicationEventKind.TextAttachment)
+            if (kind is ApplicationEventKind.TextMessage or ApplicationEventKind.TextAttachment or ApplicationEventKind.FileAttachment)
             {
-                bool isAttachment = kind == ApplicationEventKind.TextAttachment;
-                if (isAttachment && (attachmentManifest is null || stagedId is null || matchingDraft is null))
+                bool isAttachment = kind != ApplicationEventKind.TextMessage;
+                if (isAttachment && (attachmentManifest is null || stagedId is null ||
+                    kind == ApplicationEventKind.TextAttachment && matchingDraft is null))
                     throw new InvalidOperationException("A verified staged attachment is required.");
+                string label = kind == ApplicationEventKind.FileAttachment
+                    ? AttachmentManifest.Describe(attachmentManifest!, groupId).Info.Name
+                    : isAttachment ? "Text file" : bodyText;
                 var storedEvent = new StoredChatEvent(
                     eventId,
                     chatId,
@@ -354,7 +370,7 @@ public sealed class MessagingEngine
                     account.OwnDeviceId,
                     logicalSeq,
                     isAttachment ? "attachment" : "text",
-                    isAttachment ? "Text file" : bodyText,
+                    label,
                     targetEventId,
                     MessageDeliveryState.Queued,
                     nowUnixSeconds,
@@ -366,7 +382,7 @@ public sealed class MessagingEngine
                     vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority,
                         loaded.Token, clearMatchingDraft: false, localMutation: (conn, tx) =>
                             vault.PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId,
-                                stagedId!.Value, attachmentManifest!, matchingDraft!));
+                                stagedId!.Value, attachmentManifest!, matchingDraft));
                 }
                 else
                 {
@@ -1051,7 +1067,7 @@ public sealed class MessagingEngine
                             continue;
                         }
 
-                        bool isAttachment = appEvent.Kind == ApplicationEventKind.TextAttachment &&
+                        bool isAttachment = appEvent.Kind is ApplicationEventKind.TextAttachment or ApplicationEventKind.FileAttachment &&
                             appEvent.BinaryPayload is not null && appEvent.BodyText.Length == 0;
                         if (!isAttachment && (appEvent.Kind != ApplicationEventKind.TextMessage ||
                             string.IsNullOrWhiteSpace(appEvent.BodyText) ||
@@ -1092,7 +1108,9 @@ public sealed class MessagingEngine
                             appEvent.AuthorDeviceId,
                             appEvent.LogicalSequence,
                             isAttachment ? "attachment" : "text",
-                            isAttachment ? "Text file" : appEvent.BodyText,
+                            appEvent.Kind == ApplicationEventKind.FileAttachment
+                                ? AttachmentManifest.Describe(appEvent.BinaryPayload!, envGroupId).Info.Name
+                                : isAttachment ? "Text file" : appEvent.BodyText,
                             appEvent.TargetEventId,
                             sibling ? MessageDeliveryState.Synced : MessageDeliveryState.Delivered,
                             appEvent.CreatedAtUnixSeconds,

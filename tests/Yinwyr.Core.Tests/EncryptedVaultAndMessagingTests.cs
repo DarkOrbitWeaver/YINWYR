@@ -280,7 +280,7 @@ public sealed class EncryptedVaultAndMessagingTests
                 Assert.Equal(MessageDeliveryState.Queued, sent.State);
                 eventId = sent.EventId;
                 Assert.Empty(av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
-                byte[] local = await sender.OpenTextAttachmentAsync("chat-bob", eventId, group);
+                byte[] local = await sender.OpenAttachmentAsync("chat-bob", eventId, group);
                 try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(local)); }
                 finally { CryptographicOperations.ZeroMemory(local); }
                 var proofs = await Authority(default);
@@ -291,14 +291,35 @@ public sealed class EncryptedVaultAndMessagingTests
                     proofs.PeerProof, proofs.OwnProof, 0, Now()));
                 relay.CorruptNextMediaRead = true;
                 await Assert.ThrowsAsync<CryptographicException>(() =>
-                    receiver.OpenTextAttachmentAsync("chat-alice", eventId, group));
-                byte[] opened = await receiver.OpenTextAttachmentAsync("chat-alice", eventId, group);
+                    receiver.OpenAttachmentAsync("chat-alice", eventId, group));
+                byte[] opened = await receiver.OpenAttachmentAsync("chat-alice", eventId, group);
                 try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(opened)); }
                 finally { CryptographicOperations.ZeroMemory(opened); }
+
+                byte[] file = RandomNumberGenerator.GetBytes(1024);
+                using var source = new MemoryStream(file, writable: false);
+                Guid fileId = await av.StageFileAttachmentAsync(group, "sample.bin", source, default);
+                av.SaveDraft("chat-bob", "Keep this draft", Now());
+                var fileSent = await sender.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
+                    fileId, null, Authority, queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, fileSent.State);
+                Assert.Equal("Keep this draft", av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
+                proofs = await Authority(default);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain,
+                    proofs.OwnProof, proofs.PeerProof, Now()));
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                byte[] downloaded = await receiver.OpenAttachmentAsync("chat-alice", fileSent.EventId, group);
+                try { Assert.Equal(file, downloaded); }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(downloaded);
+                    CryptographicOperations.ZeroMemory(file);
+                }
             }
             using var reopened = EncryptedVault.OpenExisting(bobPath, bobKey);
             relay.DenyMediaReads = true;
-            byte[] cached = await new MessagingEngine(reopened, relay).OpenTextAttachmentAsync("chat-alice", eventId, group);
+            byte[] cached = await new MessagingEngine(reopened, relay).OpenAttachmentAsync("chat-alice", eventId, group);
             try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(cached)); }
             finally { CryptographicOperations.ZeroMemory(cached); }
         }

@@ -149,6 +149,10 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await media(a, at, "cancel", fields(pendingId))).status).toBe(200);
     expect((await media(a, at, "reserve", pending)).status).toBe(409);
     expect((await media(a, at, "reserve", largeSpec(bytes(16)))).status).toBe(200);
+    const smallId = bytes(16), small = bytes(32);
+    expect((await media(b, bt, "reserve", fields(smallId, 16, [hash("sha384", small)]))).status).toBe(200);
+    expect((await media(b, bt, "put", fields(smallId, 0, small))).status).toBe(200);
+    expect((await media(b, bt, "complete", fields(smallId))).status).toBe(200);
     const id = bytes(16), ciphertext = bytes(1024), digest = hash("sha384", ciphertext);
     const slot=bytes(16), cap=bytes(32), capHash=hash("sha256",cap);
     const update=(generation,hash,active)=>authorized(b,bt,"inbox/capability",fields(slot,generation,hash,active));

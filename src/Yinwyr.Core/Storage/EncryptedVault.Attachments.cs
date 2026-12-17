@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Buffers;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
@@ -23,7 +24,62 @@ public sealed partial class EncryptedVault
         if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxBytes)
             throw new ArgumentException("Only drafts between the message and attachment size limits can become text files.", nameof(text));
 
-        byte[] group = groupId.ToArray();
+        byte[] plaintext = AttachmentUtf8.GetBytes(text);
+        try { return StageAttachment(groupId.ToArray(), plaintext, totalBytes, null, ct); }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    internal async Task<Guid> StageFileAttachmentAsync(byte[] group, string name, Stream source, CancellationToken ct)
+    {
+        ValidateAttachmentTarget(group);
+        var kind = FileKind(name);
+        AttachmentManifest.ValidateInfo(new AttachmentInfo(name, kind, 1));
+        long available = source.CanSeek ? source.Length - source.Position : MaxBytes;
+        if (available is < 1 or > MaxBytes)
+            throw new InvalidDataException("Choose a nonempty file up to 8 MiB.");
+        int limit = (int)available;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(limit);
+        try
+        {
+            int size = 0;
+            while (size < limit)
+            {
+                int read = await source.ReadAsync(buffer.AsMemory(size, limit - size), ct).ConfigureAwait(false);
+                if (read == 0) break;
+                size += read;
+            }
+            byte[] extra = new byte[1];
+            try
+            {
+                if (size == limit && await source.ReadAsync(extra, ct).ConfigureAwait(false) != 0)
+                    throw new InvalidDataException("The file changed or exceeds 8 MiB.");
+            }
+            finally { CryptographicOperations.ZeroMemory(extra); }
+            if (size == 0 || source.CanSeek && size != limit)
+                throw new InvalidDataException("The file changed while reading.");
+            var info = new AttachmentInfo(name, kind, size);
+            return await Task.Run(() => StageAttachment(group, buffer, size, info, ct), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static AttachmentKind FileKind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
+    {
+        ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" => AttachmentKind.Image,
+        ".mp4" or ".webm" or ".mov" => AttachmentKind.Video,
+        ".mp3" or ".m4a" or ".wav" or ".ogg" or ".opus" or ".flac" => AttachmentKind.Audio,
+        ".txt" => AttachmentKind.Text,
+        _ => AttachmentKind.File
+    };
+
+    private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info, CancellationToken ct)
+    {
+        ValidateAttachmentTarget(group);
+        ct.ThrowIfCancellationRequested();
         var id = Guid.NewGuid();
         byte[] idBytes = id.ToByteArray();
         int count = ChunkCount(totalBytes);
@@ -42,10 +98,15 @@ public sealed partial class EncryptedVault
 
             using var insert = conn.CreateCommand();
             insert.Transaction = tx;
-            insert.CommandText = "INSERT INTO staged_attachments VALUES($id, $group, $size);";
+            insert.CommandText = """
+                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind)
+                VALUES($id,$group,$size,$name,$kind);
+                """;
             insert.Parameters.AddWithValue("$id", idBytes);
             insert.Parameters.AddWithValue("$group", group);
             insert.Parameters.AddWithValue("$size", totalBytes);
+            insert.Parameters.AddWithValue("$name", (object?)info?.Name ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$kind", info is null ? DBNull.Value : (int)info.Kind);
             insert.ExecuteNonQuery();
 
             using var chunk = conn.CreateCommand();
@@ -61,34 +122,29 @@ public sealed partial class EncryptedVault
             var digestParam = chunk.Parameters.AddWithValue("$digest", Array.Empty<byte>());
             var ciphertextParam = chunk.Parameters.AddWithValue("$bytes", Array.Empty<byte>());
 
-            byte[] plaintext = AttachmentUtf8.GetBytes(text);
-            try
+            for (int index = 0, offset = 0; index < count; index++)
             {
-                for (int index = 0, offset = 0; index < count; index++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    int length = Math.Min(ChunkBytes, totalBytes - offset);
-                    byte[] key = RandomNumberGenerator.GetBytes(32);
-                    try
-                    {
-                        byte[] nonce = RandomNumberGenerator.GetBytes(12);
-                        byte[] ciphertext = new byte[length + TagBytes];
-                        using var aes = new AesGcm(key, TagBytes);
-                        aes.Encrypt(nonce, plaintext.AsSpan(offset, length), ciphertext.AsSpan(0, length),
-                            ciphertext.AsSpan(length), ChunkAad(group, idBytes, totalBytes, index, count));
-                        indexParam.Value = index;
-                        keyParam.Value = key;
-                        nonceParam.Value = nonce;
-                        digestParam.Value = SHA384.HashData(ciphertext);
-                        ciphertextParam.Value = ciphertext;
-                        chunk.ExecuteNonQuery();
-                    }
-                    finally { CryptographicOperations.ZeroMemory(key); }
-                    offset += length;
-                }
                 ct.ThrowIfCancellationRequested();
+                int length = Math.Min(ChunkBytes, totalBytes - offset);
+                byte[] key = RandomNumberGenerator.GetBytes(32);
+                try
+                {
+                    byte[] nonce = RandomNumberGenerator.GetBytes(12);
+                    byte[] ciphertext = new byte[length + TagBytes];
+                    using var aes = new AesGcm(key, TagBytes);
+                    aes.Encrypt(nonce, plaintext.AsSpan(offset, length), ciphertext.AsSpan(0, length),
+                        ciphertext.AsSpan(length), ChunkAad(group, idBytes, totalBytes, index, count));
+                    indexParam.Value = index;
+                    keyParam.Value = key;
+                    nonceParam.Value = nonce;
+                    digestParam.Value = SHA384.HashData(ciphertext);
+                    ciphertextParam.Value = ciphertext;
+                    chunk.ExecuteNonQuery();
+                }
+                finally { CryptographicOperations.ZeroMemory(key); }
+                offset += length;
             }
-            finally { CryptographicOperations.ZeroMemory(plaintext); }
+            ct.ThrowIfCancellationRequested();
         });
         return id;
     }
@@ -110,7 +166,8 @@ public sealed partial class EncryptedVault
             ct.ThrowIfCancellationRequested();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT a.byte_count, c.chunk_index, length(c.ciphertext), c.digest, c.ciphertext, c.nonce, c.key
+                SELECT a.byte_count, c.chunk_index, length(c.ciphertext), c.digest, c.ciphertext, c.nonce, c.key,
+                    a.file_name,a.file_kind
                 FROM staged_attachments a LEFT JOIN staged_attachment_chunks c ON c.attachment_id = a.id
                 WHERE a.id = $id AND a.group_id = $group
                 ORDER BY c.chunk_index;
@@ -120,13 +177,15 @@ public sealed partial class EncryptedVault
             using var rows = cmd.ExecuteReader();
             if (!rows.Read()) throw new InvalidOperationException("The staged attachment is unavailable for this chat.");
             int totalBytes = rows.GetInt32(0);
-            if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxBytes)
+            if (totalBytes is < 1 or > MaxBytes)
                 throw new InvalidDataException("Invalid staged attachment size.");
+            AttachmentInfo? info = rows.IsDBNull(7) ? null : new AttachmentInfo(rows.GetString(7),
+                (AttachmentKind)rows.GetInt32(8), totalBytes);
             int count = ChunkCount(totalBytes);
             byte[][] chunks = new byte[count][];
             // Preallocate so resizing never leaves an obsolete buffer containing chunk keys.
             using var writer = new CborCanonicalWriter(MaxEncodedBytes);
-            WriteHeader(writer, group, idBytes, totalBytes);
+            WriteHeader(writer, group, idBytes, totalBytes, info);
             int offset = 0;
             int index = 0;
             do
@@ -184,7 +243,7 @@ public sealed partial class EncryptedVault
     }
 
     internal void PromoteStagedAttachmentInTx(SqliteConnection conn, SqliteTransaction tx, string eventId,
-        string chatId, byte[] group, Guid id, byte[] manifest, string matchingDraft)
+        string chatId, byte[] group, Guid id, byte[] manifest, string? matchingDraft)
     {
         InsertMessageAttachmentInTx(conn, tx, eventId, group, manifest);
         using var cmd = conn.CreateCommand();
@@ -202,6 +261,7 @@ public sealed partial class EncryptedVault
             throw new InvalidOperationException("The staged attachment changed.");
         cmd.CommandText = "DELETE FROM staged_attachments WHERE id=$id AND group_id=$group;";
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The staged attachment changed.");
+        if (matchingDraft is null) return;
         cmd.CommandText = "DELETE FROM drafts WHERE chat_id=$chat AND draft_text=$draft;";
         cmd.Parameters.Clear();
         cmd.Parameters.AddWithValue("$chat", chatId);

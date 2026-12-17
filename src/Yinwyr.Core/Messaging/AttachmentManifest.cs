@@ -1,8 +1,21 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using Yinwyr.Core.Encoding;
 
 namespace Yinwyr.Core.Messaging;
+
+public enum AttachmentKind
+{
+    File = 0,
+    Image = 1,
+    Video = 2,
+    Audio = 3,
+    Voice = 4,
+    Text = 5
+}
+
+public sealed record AttachmentInfo(string Name, AttachmentKind Kind, int Size);
 
 internal static class AttachmentManifest
 {
@@ -14,13 +27,21 @@ internal static class AttachmentManifest
 
     internal static int ChunkCount(int size) => (size + ChunkBytes - 1) / ChunkBytes;
 
-    internal static void WriteHeader(CborCanonicalWriter writer, ReadOnlySpan<byte> group, ReadOnlySpan<byte> id, int size)
+    internal static void WriteHeader(CborCanonicalWriter writer, ReadOnlySpan<byte> group, ReadOnlySpan<byte> id,
+        int size, AttachmentInfo? info = null)
     {
-        writer.WriteArrayHeader(5);
-        writer.WriteUInt(Version);
+        writer.WriteArrayHeader(info is null ? 5 : 7);
+        writer.WriteUInt(info is null ? (ulong)Version : 2UL);
         writer.WriteBytes(group);
         writer.WriteBytes(id);
         writer.WriteInt(size);
+        if (info is not null)
+        {
+            if (info.Size != size) throw new InvalidDataException("Invalid attachment size.");
+            ValidateInfo(info);
+            writer.WriteInt((int)info.Kind);
+            writer.WriteText(info.Name);
+        }
         writer.WriteArrayHeader(ChunkCount(size));
     }
 
@@ -46,11 +67,7 @@ internal static class AttachmentManifest
     {
         Validate(manifest, expectedGroup);
         var reader = new CborCanonicalReader(manifest);
-        reader.ReadArrayHeader(5);
-        reader.ReadInt64();
-        reader.ReadBytes(32);
-        byte[] id = reader.ReadBytes(16).ToArray();
-        int size = checked((int)reader.ReadInt64());
+        var (id, size, info) = ReadHeader(ref reader, expectedGroup);
         int count = reader.ReadArrayHeader(MaxBytes / ChunkBytes);
         byte[][] digests = new byte[count][];
         for (int index = 0; index < count; index++)
@@ -61,7 +78,7 @@ internal static class AttachmentManifest
             reader.ReadBytes(32);
         }
         reader.EnsureConsumed();
-        return new AttachmentDescriptor(id, size, digests);
+        return new AttachmentDescriptor(id, size, digests, info);
     }
 
     private static byte[]? Read(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup,
@@ -71,14 +88,7 @@ internal static class AttachmentManifest
         if (manifest.Length > MaxEncodedBytes || expectedGroup.Length != 32)
             throw new InvalidDataException("Invalid attachment manifest size or conversation.");
         var reader = new CborCanonicalReader(manifest);
-        if (reader.ReadArrayHeader(5) != 5 || reader.ReadInt64() != Version ||
-            !reader.ReadBytes(32).SequenceEqual(expectedGroup))
-            throw new InvalidDataException("The attachment manifest belongs to a different conversation or version.");
-        var id = reader.ReadBytes(16);
-        long size = reader.ReadInt64();
-        if (id.Length != 16 || size is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxBytes)
-            throw new InvalidDataException("Invalid attachment identity or size.");
-        int byteCount = (int)size;
+        var (id, byteCount, _) = ReadHeader(ref reader, expectedGroup);
         int count = reader.ReadArrayHeader(MaxBytes / ChunkBytes);
         if (count != ChunkCount(byteCount) || (ciphertext is not null && count != ciphertext.Count))
             throw new InvalidDataException("The attachment is missing chunks.");
@@ -120,6 +130,40 @@ internal static class AttachmentManifest
         }
     }
 
+    private static (byte[] Id, int Size, AttachmentInfo Info) ReadHeader(ref CborCanonicalReader reader,
+        ReadOnlySpan<byte> expectedGroup)
+    {
+        int fields = reader.ReadArrayHeader(7);
+        long version = reader.ReadInt64();
+        if ((fields != 5 || version != Version) && (fields != 7 || version != 2) ||
+            !reader.ReadBytes(32).SequenceEqual(expectedGroup))
+            throw new InvalidDataException("Invalid attachment conversation or version.");
+        byte[] id = reader.ReadBytes(16).ToArray();
+        long size = reader.ReadInt64();
+        if (id.Length != 16 || size < 1 || size > MaxBytes ||
+            version == Version && size <= AuthenticatedAppEvent.MaxBodyUtf8Bytes)
+            throw new InvalidDataException("Invalid attachment identity or size.");
+        AttachmentInfo info;
+        if (version == Version) info = new AttachmentInfo("Message.txt", AttachmentKind.Text, (int)size);
+        else
+        {
+            var kind = (AttachmentKind)reader.ReadInt32();
+            info = new AttachmentInfo(reader.ReadText(255), kind, (int)size);
+        }
+        ValidateInfo(info);
+        return (id, (int)size, info);
+    }
+
+    internal static void ValidateInfo(AttachmentInfo info)
+    {
+        if (!Enum.IsDefined(info.Kind) || info.Size is < 1 or > MaxBytes || string.IsNullOrWhiteSpace(info.Name) ||
+            info.Name.Length > 255 || System.Text.Encoding.UTF8.GetByteCount(info.Name) > 255 ||
+            info.Name is "." or ".." || info.Name.EndsWith(' ') || info.Name.EndsWith('.') ||
+            info.Name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format ||
+                "<>:\"/\\|?*".Contains(c)))
+            throw new InvalidDataException("Invalid attachment name or type.");
+    }
+
     internal static byte[] ChunkAad(ReadOnlySpan<byte> group, ReadOnlySpan<byte> id, int totalBytes, int index, int count)
     {
         ReadOnlySpan<byte> domain = "yinwyr-attachment-chunk-v1"u8;
@@ -135,4 +179,4 @@ internal static class AttachmentManifest
     }
 }
 
-internal sealed record AttachmentDescriptor(byte[] Id, int Size, IReadOnlyList<byte[]> Digests);
+internal sealed record AttachmentDescriptor(byte[] Id, int Size, IReadOnlyList<byte[]> Digests, AttachmentInfo Info);

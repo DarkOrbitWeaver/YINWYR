@@ -137,7 +137,7 @@ export class AttachmentStore extends DurableObject<Env> {
     const size = fields.get(2);
     const digests = fields.get(3);
     if (fields.size !== 3 || typeof size !== "number" || !Number.isSafeInteger(size) ||
-        size <= 8192 || size > maxFileBytes || !Array.isArray(digests) ||
+        size < 1 || size > maxFileBytes || !Array.isArray(digests) ||
         digests.length !== Math.ceil(size / chunkBytes) ||
         digests.some(d => !(d instanceof Uint8Array) || d.length !== 48))
       throw new ApiError(400, "attachment_descriptor", "Invalid attachment descriptor.");
