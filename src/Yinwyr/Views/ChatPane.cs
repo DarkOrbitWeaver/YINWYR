@@ -119,6 +119,7 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? ForwardMessageRequested;
+    internal event Action<ConversationEntry, MessageEntry, bool>? SaveMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
@@ -1160,6 +1161,16 @@ internal sealed partial class ChatPane : UserControl
                 };
                 menu.Items.Add(forward);
             }
+            if (msg.CanSave && localWorkspace)
+            {
+                var save = new MenuItem { Header = msg.IsSaved ? "Remove from saved" : "Save on this device" };
+                save.Click += (_, _) =>
+                {
+                    if (!workspaceBusy && current is { } chat && IsCurrentMessage(msg))
+                        SaveMessageRequested?.Invoke(chat, msg, !msg.IsSaved);
+                };
+                menu.Items.Add(save);
+            }
             if (OperatingSystem.IsAndroid())
             {
                 bubble.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
@@ -1479,6 +1490,15 @@ internal sealed partial class ChatPane : UserControl
     }
 
     private bool IsCurrentMessage(MessageEntry message) => current?.Messages.Any(m => m == message) == true;
+
+    internal void RevealMessage(string eventId)
+    {
+        if (!messageIndices.TryGetValue(eventId, out int index)) return;
+        historyRevision++;
+        restorePending = false;
+        resizeAnchor = null;
+        timelineHost.ScrollIntoView(index);
+    }
 
     internal void SetLocalWorkspace() => localWorkspace = true;
 

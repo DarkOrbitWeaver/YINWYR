@@ -70,7 +70,11 @@ public sealed record MessageEntry(
     MessageRevision? Revision = null,
     string? EditDraft = null,
     MessageRevision? EditDraftRevision = null,
-    bool CanForward = false);
+    bool CanForward = false,
+    bool CanSave = false,
+    bool IsSaved = false);
+
+public sealed record SavedMessageEntry(string ChatId, string EventId, string ChatName, string Preview, long SavedAt);
 
 public sealed record ConversationEntry(
     string Id,

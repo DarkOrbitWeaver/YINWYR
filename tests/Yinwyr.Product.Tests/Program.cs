@@ -374,6 +374,15 @@ internal static class Program
         Require(pane.CloseTransientSearch(), "Back exits message selection.");
         Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me")),
             "Selection controls close after cancel.");
+        var savable = states with { Messages = [states.Messages[0] with { CanSave = true }, states.Messages[1]] };
+        pane.LoadConversation(savable, "", null, false);
+        await SettleAsync(window);
+        var saveBubble = pane.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is MessageEntry m && m.Id == "edited");
+        bool saveRequested = false;
+        pane.SaveMessageRequested += (_, m, saved) => saveRequested = m.Id == "edited" && saved;
+        saveBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Save on this device"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(saveRequested, "Saving a message requests a local bookmark for the selected message.");
         var linkChat = states with { Messages =
         [
             new MessageEntry("safe-link", "Ren", "Read https://example.com/page", "12:34", false, false, MessageDeliveryState.Delivered),

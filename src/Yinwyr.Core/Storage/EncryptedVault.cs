@@ -551,6 +551,11 @@ public sealed partial class EncryptedVault : IDisposable
 
             CREATE INDEX IF NOT EXISTS idx_events_chat_time ON events(chat_id, created_at, logical_seq);
 
+            CREATE TABLE IF NOT EXISTS saved_messages (
+                event_id TEXT PRIMARY KEY NOT NULL REFERENCES events(event_id) ON DELETE CASCADE,
+                saved_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS outbox_attempts (
                 attempt_id TEXT PRIMARY KEY,
                 event_id TEXT NOT NULL,
@@ -726,6 +731,12 @@ public sealed partial class EncryptedVault : IDisposable
                     WHEN NEW.is_withdrawn <> 0 OR NEW.is_deleted_local <> 0
                     BEGIN
                         DELETE FROM message_attachments WHERE event_id = NEW.event_id;
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS remove_unavailable_saved_message
+                    AFTER UPDATE OF is_withdrawn,is_deleted_local,expires_at ON events
+                    WHEN NEW.is_withdrawn<>0 OR NEW.is_deleted_local<>0 OR NEW.expires_at IS NOT NULL
+                    BEGIN
+                        DELETE FROM saved_messages WHERE event_id=NEW.event_id;
                     END;
                     """;
                 trigger.ExecuteNonQuery();

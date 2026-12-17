@@ -1194,7 +1194,8 @@ public sealed partial class EncryptedVault
                    p.is_withdrawn AS reply_withdrawn,
                    p.is_deleted_local AS reply_deleted,
                    a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,
-                   d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision
+                   d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision,
+                   EXISTS(SELECT 1 FROM saved_messages s WHERE s.event_id=e.event_id) AS is_saved
             FROM events e
             LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
             LEFT JOIN message_attachments a ON a.event_id=e.event_id
@@ -1258,7 +1259,9 @@ public sealed partial class EncryptedVault
                 isWithdrawn,
                 reactList,
                 ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision,
-                CanForward: !isWithdrawn && (string)r["event_type"] == "text" && r["expires_at"] == DBNull.Value));
+                CanForward: !isWithdrawn && (string)r["event_type"] == "text" && r["expires_at"] == DBNull.Value,
+                CanSave: !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
+                IsSaved: Convert.ToInt32(r["is_saved"]) != 0));
         }
         return listOut;
     }
