@@ -27,7 +27,7 @@ public sealed class AttachmentStagingTests
                 using var staged = vault.ReadStagedAttachmentForTransfer(group, forward);
             }
             using var reopened = EncryptedVault.OpenExisting(path, key);
-            Assert.Equal(draft, reopened.ReadAttachmentDraft("chat", group)!.Id);
+            Assert.Equal(draft, Assert.Single(reopened.ReadAttachmentDrafts("chat", group)).Id);
             Assert.Throws<InvalidOperationException>(() => reopened.ReadStagedAttachmentForTransfer(group, forward));
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
@@ -67,26 +67,45 @@ public sealed class AttachmentStagingTests
                     CREATE TEMP TRIGGER interrupt_draft BEFORE INSERT ON staged_attachment_chunks
                     BEGIN SELECT RAISE(ABORT, 'interrupted'); END;
                     """);
-                await Assert.ThrowsAsync<SqliteException>(() => vault.StageFileAttachmentAsync(group, "file.txt",
-                    new MemoryStream([1, 2, 3]), default, "chat"));
-                Assert.Equal(id, vault.ReadAttachmentDraft("chat", group)!.Id);
+                Assert.Throws<SqliteException>(() => vault.StageTextAttachment(group, text + "y", chatId: "chat"));
+                Assert.Equal(id, Assert.Single(vault.ReadAttachmentDrafts("chat", group)).Id);
                 Assert.False(vault.DiscardAttachmentDraft("chat", wrongGroup, id));
                 Assert.False(vault.DiscardAttachmentDraft("other", group, id));
                 Assert.Throws<InvalidOperationException>(() => vault.StageTextAttachment(wrongGroup, text, chatId: "chat"));
+                Execute(vault, """
+                    CREATE TABLE single_draft_attachment(
+                        chat_id TEXT PRIMARY KEY REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                        attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE
+                    );
+                    INSERT INTO single_draft_attachment SELECT chat_id,attachment_id FROM draft_attachments;
+                    DROP TABLE draft_attachments;
+                    ALTER TABLE single_draft_attachment RENAME TO draft_attachments;
+                    """);
             }
             using var reopened = EncryptedVault.OpenExisting(path, key);
             var snapshot = Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations);
             Assert.Equal(text, snapshot.Draft);
-            Assert.Equal(id, snapshot.AttachmentDraft!.Id);
-            Assert.True(snapshot.AttachmentDraft.IsTextDraft);
-            Guid replacement = await reopened.StageFileAttachmentAsync(group, "file.txt", new MemoryStream([1, 2, 3]), default, "chat");
-            Assert.NotEqual(id, replacement);
-            Assert.False(reopened.DiscardAttachmentDraft("chat", group, id));
-            Assert.False(reopened.ReadAttachmentDraft("chat", group)!.IsTextDraft);
-            Assert.True(reopened.DiscardAttachmentDraft("chat", group, replacement));
-            Assert.Null(reopened.ReadAttachmentDraft("chat", group));
-            Assert.Equal(text, Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations).Draft);
-            Assert.Equal(0, Count(reopened, "SELECT COUNT(*) FROM staged_attachment_chunks;"));
+            var migrated = Assert.Single(snapshot.StagedFiles);
+            Assert.Equal(id, migrated.Id);
+            Assert.True(migrated.IsTextDraft);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.StageFileAttachmentAsync(group, "file.txt",
+                new MemoryStream([1, 2, 3]), default, "chat"));
+            Assert.True(reopened.DiscardAttachmentDraft("chat", group, id));
+            var ids = new List<Guid>();
+            for (int i = 0; i < AttachmentDraft.MaxFiles; i++)
+                ids.Add(await reopened.StageFileAttachmentAsync(group, $"file-{i}.txt",
+                    new MemoryStream([1, 2, 3]), default, "chat"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.StageFileAttachmentAsync(group, "overflow.txt",
+                new MemoryStream([4]), default, "chat"));
+            Assert.Throws<InvalidOperationException>(() => reopened.StageTextAttachment(group, text, chatId: "chat"));
+            Assert.Equal(ids, reopened.ReadAttachmentDrafts("chat", group).Select(d => d.Id));
+            Assert.True(reopened.DiscardAttachmentDraft("chat", group, ids[1]));
+            reopened.Dispose();
+            using var final = EncryptedVault.OpenExisting(path, key);
+            var restored = Assert.Single(final.BuildWorkspaceSnapshot(false, false).Conversations);
+            Assert.Equal(text, restored.Draft);
+            Assert.Equal(ids.Where((_, index) => index != 1), restored.StagedFiles.Select(d => d.Id));
+            Assert.Equal(ids.Count - 1, Count(final, "SELECT COUNT(*) FROM staged_attachment_chunks;"));
         }
         finally
         {
@@ -94,6 +113,7 @@ public sealed class AttachmentStagingTests
             directory.Delete(recursive: true);
         }
     }
+
 
     [Fact]
     public async Task FileStagingPreservesMetadataAndMigratesExistingTextChunks()

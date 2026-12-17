@@ -23,6 +23,9 @@ internal static class AttachmentPresentation
     internal static string Size(int bytes) => bytes < 1024 ? $"{bytes:N0} B" :
         bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KiB" : $"{bytes / (1024d * 1024):0.#} MiB";
 
+    internal static bool IsPreviewableImage(AttachmentInfo info) => info.Kind == AttachmentKind.Image &&
+        Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp";
+
     internal static Control Row(AttachmentInfo info, IBrush foreground, IBrush secondary, string? subtitle = null)
     {
         var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };

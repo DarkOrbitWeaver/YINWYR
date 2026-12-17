@@ -632,8 +632,9 @@ public sealed partial class EncryptedVault : IDisposable
             );
 
             CREATE TABLE IF NOT EXISTS draft_attachments (
-                chat_id TEXT PRIMARY KEY REFERENCES conversations(chat_id) ON DELETE CASCADE,
-                attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE
+                chat_id TEXT NOT NULL REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE,
+                PRIMARY KEY(chat_id,attachment_id)
             );
 
             CREATE TABLE IF NOT EXISTS local_stickers (
@@ -747,6 +748,7 @@ public sealed partial class EncryptedVault : IDisposable
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
             EnsureColumn(conn, tx, "staged_attachments", "is_forward", "INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))");
+            MigrateDraftAttachments(conn, tx);
             using (var abandoned = conn.CreateCommand())
             {
                 abandoned.Transaction = tx;
@@ -853,6 +855,25 @@ public sealed partial class EncryptedVault : IDisposable
             DROP TABLE staged_attachments;
             ALTER TABLE staged_attachments_next RENAME TO staged_attachments;
             ALTER TABLE staged_attachment_chunks_next RENAME TO staged_attachment_chunks;
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static void MigrateDraftAttachments(SqliteConnection conn, SqliteTransaction tx)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT pk FROM pragma_table_info('draft_attachments') WHERE name='attachment_id';";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 2) return;
+        cmd.CommandText = """
+            CREATE TABLE draft_attachments_next (
+                chat_id TEXT NOT NULL REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE,
+                PRIMARY KEY(chat_id,attachment_id)
+            );
+            INSERT INTO draft_attachments_next SELECT chat_id,attachment_id FROM draft_attachments;
+            DROP TABLE draft_attachments;
+            ALTER TABLE draft_attachments_next RENAME TO draft_attachments;
             """;
         cmd.ExecuteNonQuery();
     }

@@ -106,12 +106,13 @@ public sealed record ConversationEntry(
     IReadOnlyList<MessageEntry> Messages,
     string? PeerAccountId = null,
     string Draft = "",
-    AttachmentDraft? AttachmentDraft = null,
+    IReadOnlyList<AttachmentDraft>? AttachmentDrafts = null,
     string? ProfileName = null,
     bool HasOlderMessages = false,
     bool HasNewerMessages = false)
 {
     public string ContactId => PeerAccountId ?? Id;
+    public IReadOnlyList<AttachmentDraft> StagedFiles => AttachmentDrafts ?? [];
 }
 
 public sealed record FriendEntry(

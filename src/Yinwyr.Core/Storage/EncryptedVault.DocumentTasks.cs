@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core.Storage;
 
@@ -79,12 +80,17 @@ public sealed partial class EncryptedVault
     private static void RequireDocumentTarget(SqliteConnection conn, SqliteTransaction? tx, PendingDocumentTask task)
     {
         if (task.Kind == DocumentTaskKind.Sticker) return;
+        if (task.Kind == DocumentTaskKind.Attachment)
+        {
+            var drafts = ReadAttachmentDraftRows(conn, task.ChatId, tx);
+            if (drafts.Count >= AttachmentDraft.MaxFiles || drafts.Any(row => !row.Draft.IsRegularFile))
+                throw new InvalidOperationException("This conversation cannot take more files.");
+        }
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = task.Kind == DocumentTaskKind.Attachment
             ? """
-                SELECT 1 FROM conversations c WHERE c.chat_id=$chat AND c.is_hidden_local=0
-                AND NOT EXISTS (SELECT 1 FROM draft_attachments d WHERE d.chat_id=c.chat_id);
+                SELECT 1 FROM conversations c WHERE c.chat_id=$chat AND c.is_hidden_local=0;
                 """
             : """
                 SELECT 1 FROM message_attachments a JOIN events e ON e.event_id=a.event_id

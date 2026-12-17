@@ -58,7 +58,7 @@ public sealed class VoiceNoteTests
             capture.Append([100, -200, 300]);
             using var note = capture.Finish();
             Guid id = vault.StageVoiceAttachment(group, "chat", note, default);
-            var draft = vault.ReadAttachmentDraft("chat", group)!;
+            var draft = Assert.Single(vault.ReadAttachmentDrafts("chat", group));
             Assert.Equal(id, draft.Id);
             Assert.Equal(AttachmentKind.Voice, draft.Info.Kind);
             Assert.False(draft.IsTextDraft);
@@ -73,7 +73,7 @@ public sealed class VoiceNoteTests
                 finally { CryptographicOperations.ZeroMemory(wave); }
             }
             Assert.Throws<InvalidOperationException>(() => vault.StageVoiceAttachment(group, "chat", note, default));
-            Assert.Equal(id, vault.ReadAttachmentDraft("chat", group)!.Id);
+            Assert.Equal(id, Assert.Single(vault.ReadAttachmentDrafts("chat", group)).Id);
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }

@@ -362,7 +362,8 @@ internal static class Program
         await SettleAsync(window);
         composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
         Require(reviewed is null && composer.Text == oversized, "Enter does not convert an oversized draft.");
-        var limit = pane.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "808 bytes over");
+        var limit = pane.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text == $"{oversized.Length:N0} chars · {oversized.Length - AuthenticatedAppEvent.MaxBodyUtf8Bytes:N0} B over");
         Require(limit.TranslatePoint(default, pane)!.Value.Y >=
             composer.TranslatePoint(default, pane)!.Value.Y + composer.Bounds.Height, "The limit sits below the text field.");
         Capture(window, captures, "over-limit-composer.png");
@@ -370,7 +371,7 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(reviewed == oversized && composer.Text == oversized, "Explicit review preserves the oversized draft.");
         var attachment = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
-        pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized, null, false);
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized, null, false);
         await SettleAsync(window);
         Require(!composer.IsEffectivelyVisible, "The reviewed long draft uses a compact card.");
         Capture(window, captures, "attachment-draft.png");
@@ -383,10 +384,55 @@ internal static class Program
         pane.AttachmentSendRequested += (_, _, text) => sentDraft = text;
         sendFile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(sentDraft == oversized, "The reviewed draft is passed to the authenticated send path.");
-        pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized + "y", null, false);
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized + "y", null, false);
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review again")),
             "Changed text must be reviewed again.");
+        AttachmentDraft[] selectedFiles =
+        [
+            new(Guid.NewGuid(), new("notes.pdf", AttachmentKind.File, 42000), false),
+            new(Guid.NewGuid(), new("song.wav", AttachmentKind.Audio, 85000), false),
+            .. Enumerable.Range(1, 4).Select(i => new AttachmentDraft(Guid.NewGuid(), new($"photo-{i}.png", AttachmentKind.Image, 2048), false))
+        ];
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = selectedFiles }, "", null, true);
+        var thumbnailColors = new[] { SKColors.DarkSlateGray, SKColors.DarkSlateBlue, SKColors.Sienna, SKColors.DarkOliveGreen };
+        for (int i = 0; i < thumbnailColors.Length; i++)
+        {
+            using var source = new SKBitmap(320, 200);
+            using var canvas = new SKCanvas(source);
+            using var paint = new SKPaint { Color = SKColors.LightGray, IsAntialias = true };
+            canvas.Clear(thumbnailColors[i]);
+            canvas.DrawCircle(110 + 30 * i, 95, 50, paint);
+            using var image = SKImage.FromBitmap(source);
+            using var png = image.Encode(SKEncodedImageFormat.Png, 100);
+            using var decoded = AttachmentImageDecoder.DecodeThumbnail(png.ToArray(), default);
+            Require(decoded.Width == 160 && decoded.Height == 100, "Tray previews are bounded and preserve their aspect ratio.");
+            var bitmap = AttachmentBitmap.Create(decoded);
+            bool displayed = pane.SetFileThumbnail(attachmentChat.Id, selectedFiles[i + 2].Id, bitmap);
+            if (!displayed) AttachmentBitmap.ClearAndDispose(bitmap);
+            Require(displayed, "Each preview belongs to its staged file in the active conversation.");
+        }
+        await SettleAsync(window);
+        var tiles = pane.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.UniformGrid>()
+            .Single(g => g.Children.Count == 4);
+        Require(tiles.Rows == 1, "Compact file tiles scroll in one row.");
+        Capture(window, captures, "compact-attachment-tray.png");
+        AttachmentDraft? removed = null;
+        pane.AttachmentRemoveRequested += (_, file) => removed = file;
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Remove photo-2.png")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(removed == selectedFiles[3], "Each file tray tile removes its exact draft.");
+        IReadOnlyList<AttachmentDraft>? sentFiles = null;
+        pane.AttachmentSendRequested += (_, files, _) => sentFiles = files;
+        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send 6 files"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(sentFiles?.SequenceEqual(selectedFiles) == true, "The composer sends the ordered set of reviewed drafts.");
+        window.Width = 1000;
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.UniformGrid>()
+            .Single(g => g.Children.Count == 4).Rows == 2, "The wide media group uses two rows.");
+        Capture(window, captures, "wide-attachment-tray.png");
+        window.Width = 410;
         var fileMessage = new MessageEntry("file", "Ren", "notes.txt", "12:35", false, false,
             MessageDeliveryState.Delivered, Attachment: new AttachmentInfo("notes.txt", AttachmentKind.Text, 42));
         var imageMessage = fileMessage with { Id = "image", Attachment = new AttachmentInfo("photo.png", AttachmentKind.Image, 2048) };

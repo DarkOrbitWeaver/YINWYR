@@ -4,7 +4,11 @@ namespace Yinwyr.Core.Messaging;
 
 public enum AttachmentPhase { Uploading, Verifying, Downloading }
 public sealed record AttachmentProgress(AttachmentPhase Phase, int CompletedBytes, int TotalBytes);
-public sealed record AttachmentDraft(Guid Id, AttachmentInfo Info, bool IsTextDraft);
+public sealed record AttachmentDraft(Guid Id, AttachmentInfo Info, bool IsTextDraft)
+{
+    public const int MaxFiles = 6;
+    public bool IsRegularFile => !IsTextDraft && Info.Kind is not (AttachmentKind.Voice or AttachmentKind.Sticker);
+}
 
 public interface IEncryptedAttachmentTransport
 {

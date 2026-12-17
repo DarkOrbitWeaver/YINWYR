@@ -13,7 +13,10 @@ internal static class AttachmentImageDecoder
     private const int MaxDisplayDimension = 4096;
     private const long MaxDisplayPixels = 4_194_304;
 
-    public static DecodedAttachmentImage Decode(byte[] encoded, CancellationToken ct = default)
+    public static DecodedAttachmentImage Decode(byte[] encoded, CancellationToken ct = default) =>
+        Decode(encoded, MaxDisplayDimension, ct);
+
+    private static DecodedAttachmentImage Decode(byte[] encoded, int preferredEdge, CancellationToken ct)
     {
         if (encoded.Length is < 12 or > MaxEncodedBytes || !IsSupportedSignature(encoded))
             throw new InvalidDataException("This image format cannot be previewed.");
@@ -28,7 +31,8 @@ internal static class AttachmentImageDecoder
             (long)source.Width * source.Height > MaxSourcePixels) throw new InvalidDataException("The image is too large to preview.");
 
         var size = new SKSizeI(source.Width, source.Height);
-        for (float scale = 0.5f; !Fits(size) && scale >= 0.125f; scale /= 2)
+        for (float scale = 0.5f; scale >= 0.125f &&
+            (!Fits(size) || Math.Max(size.Width, size.Height) > preferredEdge); scale /= 2)
             size = codec.GetScaledDimensions(scale);
         if (!Fits(size)) throw new InvalidDataException("The image is too large to preview on this device.");
 
@@ -78,6 +82,34 @@ internal static class AttachmentImageDecoder
                 return result;
             }
             finally { CryptographicOperations.ZeroMemory(oriented); }
+        }
+        finally { CryptographicOperations.ZeroMemory(pixels); }
+    }
+
+    public static DecodedAttachmentImage DecodeThumbnail(byte[] encoded, CancellationToken ct)
+    {
+        const int maxEdge = 160;
+        using var source = Decode(encoded, maxEdge * 2, ct);
+        double scale = Math.Min(1, maxEdge / (double)Math.Max(source.Width, source.Height));
+        int width = Math.Max(1, (int)(source.Width * scale));
+        int height = Math.Max(1, (int)(source.Height * scale));
+        byte[] pixels = new byte[width * height * 4];
+        try
+        {
+            for (int y = 0; y < height; y++)
+            {
+                ct.ThrowIfCancellationRequested();
+                int sourceY = y * source.Height / height;
+                for (int x = 0; x < width; x++)
+                {
+                    int sourceX = x * source.Width / width;
+                    source.Pixels.AsSpan((sourceY * source.Width + sourceX) * 4, 4)
+                        .CopyTo(pixels.AsSpan((y * width + x) * 4, 4));
+                }
+            }
+            var thumbnail = new DecodedAttachmentImage(width, height, pixels);
+            pixels = [];
+            return thumbnail;
         }
         finally { CryptographicOperations.ZeroMemory(pixels); }
     }

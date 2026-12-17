@@ -91,7 +91,7 @@ public sealed partial class EncryptedVault
         {
             var info = new AttachmentInfo("Voice.wav", AttachmentKind.Voice, wave.Length);
             AttachmentManifest.ValidateInfo(info);
-            return StageAttachment(group, wave, wave.Length, info, ct, chatId, requireEmptyDraft: true);
+            return StageAttachment(group, wave, wave.Length, info, ct, chatId);
         }
         finally { CryptographicOperations.ZeroMemory(wave); }
     }
@@ -103,13 +103,13 @@ public sealed partial class EncryptedVault
         {
             var info = new AttachmentInfo("Sticker.png", AttachmentKind.Sticker, png.Length);
             if (!MarkLocalStickerUsed(stickerId)) throw new InvalidOperationException("The sticker is unavailable.");
-            return StageAttachment(group, png, png.Length, info, ct, chatId, requireEmptyDraft: true);
+            return StageAttachment(group, png, png.Length, info, ct, chatId);
         }
         finally { CryptographicOperations.ZeroMemory(png); }
     }
 
     private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
-        CancellationToken ct, string? chatId, bool isForward = false, bool requireEmptyDraft = false)
+        CancellationToken ct, string? chatId, bool isForward = false)
     {
         ValidateAttachmentTarget(group);
         ct.ThrowIfCancellationRequested();
@@ -127,17 +127,23 @@ public sealed partial class EncryptedVault
                 draft.Parameters.AddWithValue("$group", group);
                 if (draft.ExecuteScalar() is null)
                     throw new InvalidOperationException("This conversation is no longer available.");
-                if (requireEmptyDraft)
+                var current = ReadAttachmentDraftRows(conn, chatId, tx).Select(row => row.Draft).ToArray();
+                if (info is null)
                 {
-                    draft.CommandText = "SELECT 1 FROM draft_attachments WHERE chat_id=$chat;";
-                    if (draft.ExecuteScalar() is not null)
-                        throw new InvalidOperationException("This conversation already has an attachment draft.");
+                    if (current.Any(d => !d.IsTextDraft))
+                        throw new InvalidOperationException("Remove or send the staged files before converting this text.");
+                    draft.CommandText = """
+                        DELETE FROM staged_attachments WHERE id IN
+                            (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
+                        """;
+                    draft.ExecuteNonQuery();
                 }
-                draft.CommandText = """
-                    DELETE FROM staged_attachments WHERE id IN
-                        (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
-                    """;
-                draft.ExecuteNonQuery();
+                else if (info.Kind is AttachmentKind.Voice or AttachmentKind.Sticker)
+                {
+                    if (current.Length != 0) throw new InvalidOperationException("This conversation already has staged files.");
+                }
+                else if (current.Length >= AttachmentDraft.MaxFiles || current.Any(d => !d.IsRegularFile))
+                    throw new InvalidOperationException("There is no room for another file in this conversation.");
             }
             using var quota = conn.CreateCommand();
             quota.Transaction = tx;
@@ -213,25 +219,36 @@ public sealed partial class EncryptedVault
         return id;
     }
 
-    internal AttachmentDraft? ReadAttachmentDraft(string chatId, byte[] group) => RunRead(conn =>
+    internal IReadOnlyList<AttachmentDraft> ReadAttachmentDrafts(string chatId, byte[] group) => RunRead(conn =>
+        ReadAttachmentDraftRows(conn, chatId, group: group).Select(row => row.Draft).ToArray());
+
+    private static List<(string ChatId, AttachmentDraft Draft)> ReadAttachmentDraftRows(
+        SqliteConnection conn, string? chatId = null, SqliteTransaction? tx = null, byte[]? group = null)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT a.id,a.byte_count,a.file_name,a.file_kind FROM draft_attachments d
+            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind FROM draft_attachments d
             JOIN staged_attachments a ON a.id=d.attachment_id
-            WHERE d.chat_id=$chat AND a.group_id=$group;
+            JOIN conversations c ON c.chat_id=d.chat_id AND c.group_id_hex=hex(a.group_id)
+            WHERE c.is_hidden_local=0 AND ($chat IS NULL OR d.chat_id=$chat) AND ($group IS NULL OR a.group_id=$group)
+            ORDER BY d.rowid;
             """;
-        cmd.Parameters.AddWithValue("$chat", chatId);
-        cmd.Parameters.AddWithValue("$group", group);
+        cmd.Parameters.AddWithValue("$chat", (object?)chatId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$group", (object?)group ?? DBNull.Value);
         using var rows = cmd.ExecuteReader();
-        if (!rows.Read()) return null;
-        bool text = rows.IsDBNull(2);
-        int size = rows.GetInt32(1);
-        var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
-            : new AttachmentInfo(rows.GetString(2), (AttachmentKind)rows.GetInt32(3), size);
-        AttachmentManifest.ValidateInfo(info);
-        return new AttachmentDraft(new Guid((byte[])rows[0]), info, text);
-    });
+        var drafts = new List<(string ChatId, AttachmentDraft Draft)>();
+        while (rows.Read())
+        {
+            bool text = rows.IsDBNull(3);
+            int size = rows.GetInt32(2);
+            var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
+                : new AttachmentInfo(rows.GetString(3), (AttachmentKind)rows.GetInt32(4), size);
+            AttachmentManifest.ValidateInfo(info);
+            drafts.Add((rows.GetString(0), new AttachmentDraft(new Guid((byte[])rows[1]), info, text)));
+        }
+        return drafts;
+    }
 
     internal bool DiscardAttachmentDraft(string chatId, byte[] group, Guid id) => RunWriteTransaction((conn, tx) =>
     {

@@ -9,7 +9,7 @@ public sealed partial class AccountLifecycle
         {
             byte[] group = DirectAttachmentGroup(chatId);
             await Task.Run(() => vault.StageLocalSticker(group, chatId, stickerId, token), token).ConfigureAwait(false);
-            return vault.ReadAttachmentDraft(chatId, group)
+            return vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault()
                 ?? throw new InvalidOperationException("The sticker draft was not saved.");
         }, ct);
 
@@ -18,7 +18,7 @@ public sealed partial class AccountLifecycle
         {
             byte[] group = DirectAttachmentGroup(chatId);
             await Task.Run(() => vault.StageVoiceAttachment(group, chatId, note, token), token).ConfigureAwait(false);
-            return vault.ReadAttachmentDraft(chatId, group)
+            return vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault()
                 ?? throw new InvalidOperationException("The voice note draft was not saved.");
         }, ct);
 
@@ -29,12 +29,15 @@ public sealed partial class AccountLifecycle
     public Task<byte[]> OpenDirectStickerDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
         OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Sticker, ct);
 
+    public Task<byte[]> OpenDirectImageDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Image, ct);
+
     private Task<byte[]> OpenDirectMediaDraftAsync(string chatId, Guid id, AttachmentKind kind, CancellationToken ct) =>
         RunAsync(token => Task.Run(() =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
-            var draft = vault.ReadAttachmentDraft(chatId, group);
-            if (draft?.Id != id || draft.Info.Kind != kind)
+            var draft = vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id);
+            if (draft?.Info.Kind != kind)
                 throw new InvalidOperationException("The media draft changed.");
             using var staged = vault.ReadStagedAttachmentForTransfer(group, id, token);
             return AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext, token);
@@ -63,7 +66,7 @@ public sealed partial class AccountLifecycle
         {
             byte[] group = DirectAttachmentGroup(chatId);
             await Task.Run(() => vault.StageTextAttachment(group, draft, token, chatId), token).ConfigureAwait(false);
-            return vault.ReadAttachmentDraft(chatId, group)
+            return vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault()
                 ?? throw new InvalidOperationException("The attachment draft was not saved.");
         }, ct);
 
@@ -71,16 +74,9 @@ public sealed partial class AccountLifecycle
         RunAsync(async token =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
-            await vault.StageFileAttachmentAsync(group, name, source, token, chatId).ConfigureAwait(false);
-            return vault.ReadAttachmentDraft(chatId, group)
+            Guid id = await vault.StageFileAttachmentAsync(group, name, source, token, chatId).ConfigureAwait(false);
+            return vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id)
                 ?? throw new InvalidOperationException("The attachment draft was not saved.");
-        }, ct);
-
-    public Task<AttachmentDraft?> GetDirectAttachmentDraftAsync(string chatId, CancellationToken ct = default) =>
-        RunAsync(token =>
-        {
-            token.ThrowIfCancellationRequested();
-            return Task.FromResult(vault.ReadAttachmentDraft(chatId, DirectAttachmentGroup(chatId)));
         }, ct);
 
     public Task<bool> DiscardDirectAttachmentDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
@@ -97,8 +93,8 @@ public sealed partial class AccountLifecycle
         return RunAsync(async token =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
-            var draft = vault.ReadAttachmentDraft(chatId, group);
-            if (draft is null || draft.Id != id || draft.IsTextDraft != (originalDraft is not null))
+            var draft = vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id);
+            if (draft is null || draft.IsTextDraft != (originalDraft is not null))
                 throw new InvalidOperationException("The attachment draft changed.");
 
             async Task<DirectSendAuthority> Refresh(CancellationToken inner)

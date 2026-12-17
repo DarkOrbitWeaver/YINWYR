@@ -2,16 +2,18 @@ using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
-    private sealed record DocumentSelection(Guid Id, DocumentTaskKind Kind, IStorageFile File, long Deadline);
+    private sealed record DocumentSelection(Guid Id, DocumentTaskKind Kind, IReadOnlyList<IStorageFile> Files, long Deadline);
     private DocumentSelection? pendingDocumentSelection;
     private DispatcherTimer? documentSelectionTimer;
     private bool documentPickerOpen;
+    private string? documentPickerNotice;
 
     private void RequestAndroidAttachmentPicker(string chatId) =>
         RequestAndroidDocumentPicker(DocumentTaskKind.Attachment, chatId);
@@ -26,7 +28,7 @@ public sealed partial class AccountHost
         long generation = fence.CurrentGeneration;
         BeginWorkspace(async ct =>
         {
-            if (chatId is not null) shell!.GetDocumentTargetName(chatId, kind == DocumentTaskKind.Attachment);
+            if (chatId is not null) shell!.GetDocumentTargetName(chatId, kind == DocumentTaskKind.Attachment ? 1 : 0);
             if (kind == DocumentTaskKind.Export)
                 _ = await lifecycle!.GetDirectAttachmentInfoAsync(chatId!, eventId!, ct);
             var task = await Task.Run(() => vault!.BeginDocumentTask(kind, chatId, eventId), ct);
@@ -50,37 +52,43 @@ public sealed partial class AccountHost
         }
 
         long deadline = Environment.TickCount64 + Math.Clamp(expiresAt - DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 0, 180) * 1000;
-        IStorageFile? file = null;
+        IReadOnlyList<IStorageFile> files = [];
         documentPickerOpen = true;
         try
         {
             if (kind == DocumentTaskKind.Export)
-                file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
                 {
                     Title = "Choose where to save an unencrypted copy", SuggestedFileName = "YINWYR-export"
                 });
+                if (file is not null) files = [file];
+            }
             else
             {
-                var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+                files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
                 {
-                    Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" : "Attach a file",
-                    AllowMultiple = false,
+                    Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" : "Attach files",
+                    AllowMultiple = kind == DocumentTaskKind.Attachment,
                     FileTypeFilter = kind == DocumentTaskKind.Sticker
                         ? [new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }] : null
                 });
-                if (files.Count == 1) file = files[0];
-                else foreach (var item in files) item.Dispose();
             }
 
-            if (file is null) return;
+            if (files.Count == 0) return;
+            if (files.Count > (kind == DocumentTaskKind.Attachment ? AttachmentDraft.MaxFiles : 1))
+            {
+                ShowDocumentPickerNotice($"Choose up to {AttachmentDraft.MaxFiles} files and try again.");
+                return;
+            }
             // Android may already have stopped the activity. Require a fresh unlock even
             // when a particular picker did not stop it.
             if (locking is not null) await locking;
             else if (vault is not null) await LockAsync();
             if (stopped || stopping || Environment.TickCount64 >= deadline) return;
             ClearPendingDocumentSelection();
-            pendingDocumentSelection = new(id, kind, file, deadline);
-            file = null;
+            pendingDocumentSelection = new(id, kind, files, deadline);
+            files = [];
             documentSelectionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             documentSelectionTimer.Tick += (_, _) =>
             {
@@ -92,12 +100,11 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            if (fence.IsStillValid(generation) && shell is not null)
-                shell.ShowOperationError("Couldn’t open the system file picker.");
+            ShowDocumentPickerNotice("Couldn’t open the system file picker.");
         }
         finally
         {
-            file?.Dispose();
+            DisposeDocumentFiles(files);
             documentPickerOpen = false;
             if (pendingDocumentSelection is null && vault is not null && fence.IsStillValid(generation))
                 vault.EndDocumentTask(id);
@@ -108,13 +115,26 @@ public sealed partial class AccountHost
     {
         documentSelectionTimer?.Stop();
         documentSelectionTimer = null;
-        pendingDocumentSelection?.File.Dispose();
+        if (pendingDocumentSelection is { } selection) DisposeDocumentFiles(selection.Files);
         pendingDocumentSelection = null;
+    }
+
+    private void ShowDocumentPickerNotice(string message)
+    {
+        if (stopped || stopping) return;
+        if (CanUseWorkspace()) shell!.ShowOperationError(message);
+        else documentPickerNotice = message;
     }
 
     private void ResumePendingDocument()
     {
-        if (!CanUseWorkspace() || pendingDocumentSelection is not { } selection) return;
+        if (!CanUseWorkspace()) return;
+        if (documentPickerNotice is { } notice)
+        {
+            documentPickerNotice = null;
+            shell!.ShowOperationError(notice);
+        }
+        if (pendingDocumentSelection is not { } selection) return;
         if (Environment.TickCount64 >= selection.Deadline) { ClearPendingDocumentSelection(); return; }
         documentSelectionTimer?.Stop();
         documentSelectionTimer = null;
@@ -130,16 +150,17 @@ public sealed partial class AccountHost
                     throw new InvalidOperationException("The feature is unavailable.");
                 string description;
                 if (task.Kind == DocumentTaskKind.Sticker)
-                    description = $"Create a local sticker from {DisplayDocumentName(selection.File)}?";
+                    description = $"Create a local sticker from {DisplayDocumentName(selection.Files[0])}?";
                 else
                 {
-                    string chat = shell!.GetDocumentTargetName(task.ChatId!, task.Kind == DocumentTaskKind.Attachment);
+                    string chat = shell!.GetDocumentTargetName(task.ChatId!, task.Kind == DocumentTaskKind.Attachment ? selection.Files.Count : 0);
                     if (task.Kind == DocumentTaskKind.Export)
                     {
                         var info = await lifecycle!.GetDirectAttachmentInfoAsync(task.ChatId!, task.EventId!, ct);
                         description = $"Save an unencrypted copy of {info.Name} from {chat}?";
                     }
-                    else description = $"Attach {DisplayDocumentName(selection.File)} to {chat}?";
+                    else description = selection.Files.Count == 1 ? $"Review {DisplayDocumentName(selection.Files[0])} in {chat}?"
+                        : $"Review {selection.Files.Count} selected files in {chat}?";
                 }
                 if (!await ConfirmDocumentSelectionAsync(description, ct)) return;
                 ct.ThrowIfCancellationRequested();
@@ -147,19 +168,16 @@ public sealed partial class AccountHost
                 _ = vault!.ReadDocumentTask(selection.Id, selection.Kind)
                     ?? throw new InvalidOperationException("The file selection expired.");
                 if (task.Kind == DocumentTaskKind.Sticker)
-                    await CreateLocalStickerFromFileAsync(selection.File, ct);
+                    await CreateLocalStickerFromFileAsync(selection.Files[0], ct);
                 else
                 {
-                    shell!.GetDocumentTargetName(task.ChatId!, task.Kind == DocumentTaskKind.Attachment);
                     if (task.Kind == DocumentTaskKind.Export)
-                        await ExportAttachmentAsync(task.ChatId!, task.EventId!, selection.File, ct);
-                    else
                     {
-                        await using var source = await selection.File.OpenReadAsync();
-                        ct.ThrowIfCancellationRequested();
-                        await lifecycle!.StageDirectFileAsync(task.ChatId!, selection.File.Name, source, ct);
-                        await shell.RefreshLocalWorkspaceAsync();
+                        shell!.GetDocumentTargetName(task.ChatId!, 0);
+                        await ExportAttachmentAsync(task.ChatId!, task.EventId!, selection.Files[0], ct);
                     }
+                    else
+                        await StageSelectedFilesAsync(task.ChatId!, selection.Files, ct);
                 }
             }
             finally
@@ -167,7 +185,7 @@ public sealed partial class AccountHost
                 vault?.EndDocumentTask(selection.Id);
                 if (!stopping && locking is null && shell is not null) Content = shell;
             }
-        }, selection.File.Dispose);
+        }, () => DisposeDocumentFiles(selection.Files));
     }
 
     private static string DisplayDocumentName(IStorageFile file)

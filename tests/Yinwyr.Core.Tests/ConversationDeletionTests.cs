@@ -86,7 +86,7 @@ public sealed class ConversationDeletionTests
             var chat = Assert.Single(vault.BuildWorkspaceSnapshot(false, true).Conversations);
             Assert.Empty(chat.Messages);
             Assert.Empty(chat.Draft);
-            Assert.Null(chat.AttachmentDraft);
+            Assert.Empty(chat.StagedFiles);
             vault.RunRead(conn =>
             {
                 using var cmd = conn.CreateCommand();

@@ -11,11 +11,12 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
-    internal string GetDocumentTargetName(string chatId, bool needsEmptyDraft)
+    internal string GetDocumentTargetName(string chatId, int filesToAdd)
     {
         var chat = conversations.SingleOrDefault(c => c.Id == chatId);
         if (!serviceAuthenticated || chat is not { Trust: FriendTrustState.Verified, PeerAccountId: not null } ||
-            needsEmptyDraft && chat.AttachmentDraft is not null)
+            filesToAdd > 0 && (chat.StagedFiles.Count + filesToAdd > AttachmentDraft.MaxFiles ||
+                chat.StagedFiles.Any(d => !d.IsRegularFile)))
             throw new InvalidOperationException("The conversation changed.");
         return chat.DisplayName;
     }
@@ -73,8 +74,7 @@ public sealed partial class AppShellView
         });
         if (info.Kind == AttachmentKind.Text || info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
             info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers ||
-            info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages &&
-                Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp")
+            AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(info))
         {
             var preview = new Button { Content = info.Kind switch
             {

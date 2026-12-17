@@ -487,13 +487,13 @@ internal sealed partial class ChatPane : UserControl
         voiceButton.IsVisible = false;
         voiceButton.Click += (_, _) =>
         {
-            if (CanUseAttachments() && AccountAvailability.CanUseVoiceNotes && current?.AttachmentDraft is null && current is not null)
+            if (CanUseAttachments() && AccountAvailability.CanUseVoiceNotes && current is { StagedFiles.Count: 0 })
                 VoiceNoteRequested?.Invoke(current, null);
         };
         if (OperatingSystem.IsAndroid())
             voiceButton.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
             {
-                if (!CanUseAttachments() || !AccountAvailability.CanUseVoiceNotes || current is null || current.AttachmentDraft is not null ||
+                if (!CanUseAttachments() || !AccountAvailability.CanUseVoiceNotes || current is not { StagedFiles.Count: 0 } ||
                     TopLevel.GetTopLevel(this) is not { } top || e.Pointer.Type != PointerType.Touch) return;
                 e.Handled = true;
                 VoiceNoteRequested?.Invoke(current, new VoiceRecordingGesture(top, e));
@@ -601,6 +601,7 @@ internal sealed partial class ChatPane : UserControl
         SizeChanged += (_, e) =>
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
+            RefreshFileTray();
             if (mobilePickerHost.IsVisible) UpdateMobilePickerViewport();
             if (resizeAnchor is { } anchor)
             {
@@ -1349,9 +1350,15 @@ internal sealed partial class ChatPane : UserControl
             .OrderByDescending(g => g.Own).ThenByDescending(g => g.Count).ToArray();
         var summary = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         int shown = 0;
+        bool previousUncounted = false;
         foreach (var reaction in counts.Take(3))
         {
-            var item = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, Margin = new Thickness(0, 1, 5, 1) };
+            bool uncounted = reaction.Count == 1 && !reaction.Own;
+            var item = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 3,
+                Margin = new Thickness(previousUncounted && uncounted ? -4 : 0, 1, uncounted ? 2 : 6, 1)
+            };
             item.Children.Add(new TextBlock
             {
                 Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 15, Foreground = PrimaryBrush,
@@ -1366,10 +1373,36 @@ internal sealed partial class ChatPane : UserControl
                 BorderThickness = new Thickness(0, 0, 0, 1)
             });
             shown += reaction.Count;
+            previousUncounted = uncounted;
         }
         if (shown < reactions.Count)
-            summary.Children.Add(new TextBlock { Text = $"+{reactions.Count - shown}", FontSize = 11, Foreground = SecondaryBrush,
-                VerticalAlignment = VerticalAlignment.Center });
+        {
+            int remaining = reactions.Count - shown;
+            var overflow = new Button
+            {
+                Content = new TextBlock { Text = $"+{remaining}", FontSize = 11, Foreground = SecondaryBrush },
+                Padding = new Thickness(3, 1), MinHeight = 21, VerticalAlignment = VerticalAlignment.Center
+            };
+            overflow.Classes.Add("link");
+            AutomationProperties.SetName(overflow, $"Show all {reactions.Count} reactions");
+            var flyout = new Flyout { Placement = PlacementMode.Top };
+            flyout.Opening += (_, _) =>
+            {
+                var breakdown = new StackPanel { Spacing = 5 };
+                foreach (var reaction in counts.Take(24))
+                {
+                    var glyph = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 16 };
+                    var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · Includes you" : reaction.Count.ToString() };
+                    breakdown.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { glyph, count } });
+                }
+                if (counts.Length > 24) breakdown.Children.Add(new TextBlock { Text = $"+{counts.Length - 24} more types" });
+                flyout.Content = new ScrollViewer { MaxHeight = 224, Content = breakdown };
+            };
+            flyout.Closed += (_, _) => flyout.Content = null;
+            summary.DetachedFromVisualTree += (_, _) => flyout.Hide();
+            overflow.Flyout = flyout;
+            summary.Children.Add(overflow);
+        }
         string detail = string.Join(", ", counts.Take(12).Select(g => $"{g.Glyph}: {g.Count}{(g.Own ? " (you)" : "")}"));
         if (counts.Length > 12) detail += $", {counts.Length - 12} more types";
         AutomationProperties.SetName(summary, $"{reactions.Count} reactions: {detail}");
@@ -1611,32 +1644,41 @@ internal sealed partial class ChatPane : UserControl
         else searchCountText.Text = $"{activeMatchIndex + 1} of {searchMatchTargets.Count}";
     }
 
-    private void UpdateByteCounter(int bytes)
+    private void UpdateByteCounter(string text, int bytes)
     {
         composerLimit.IsVisible = composerFrame.IsVisible && composerBox.IsVisible && bytes >= MaxUtf8Bytes - 1024;
         if (!composerLimit.IsVisible) return;
         byteCounterText.IsVisible = true;
+        int characters = text.Length;
+        if (bytes != text.Length)
+        {
+            characters = 0;
+            foreach (var _ in text.EnumerateRunes()) characters++;
+        }
         int remaining = MaxUtf8Bytes - bytes;
-        byteCounterText.Text = remaining >= 0 ? $"{remaining:N0} bytes left" : $"{-remaining:N0} bytes over";
+        string budget = remaining >= 0 ? $"{remaining:N0} B left" : $"{-remaining:N0} B over";
+        byteCounterText.Text = $"{characters:N0} chars · {budget}";
+        AutomationProperties.SetName(byteCounterText, $"{characters:N0} characters, {Math.Abs(remaining):N0} bytes {(remaining >= 0 ? "left" : "over limit")}");
         byteCounterText.Foreground = remaining >= 0 ? SecondaryBrush : ComposerLimitBrush;
     }
 
     private bool CanReviewLongText(int? bytes = null) =>
-        CanUseAttachments() && persistentDrafts != false && current is { AttachmentDraft: null } chat &&
+        CanUseAttachments() && persistentDrafts != false && current is { StagedFiles.Count: 0 } chat &&
         !replies.ContainsKey(chat.Id) &&
         (bytes ?? Encoding.UTF8.GetByteCount(composerBox.Text ?? "")) is > MaxUtf8Bytes and <= 8 * 1024 * 1024;
 
     private void UpdateSendButtonState()
     {
-        int byteCount = Encoding.UTF8.GetByteCount(composerBox.Text ?? "");
-        UpdateByteCounter(byteCount);
+        string text = composerBox.Text ?? "";
+        int byteCount = Encoding.UTF8.GetByteCount(text);
+        UpdateByteCounter(text, byteCount);
         reviewLongText.IsVisible = CanReviewLongText(byteCount);
         bool canSend = IsMessagingEnabled() &&
                        current is not null &&
                        current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
                        !workspaceBusy && persistentDrafts != false &&
                        (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
-                       !string.IsNullOrWhiteSpace(composerBox.Text) &&
+                       !string.IsNullOrWhiteSpace(text) &&
                        byteCount <= MaxUtf8Bytes;
 
         if (sendButton.IsEnabled == canSend) return;
@@ -1691,7 +1733,7 @@ internal sealed partial class ChatPane : UserControl
         var picker = new MediaPicker(InsertEmoji, width);
         picker.StickersRequested += () =>
         {
-            if (!CanUseAttachments() || !AccountAvailability.CanUseStickers || current?.AttachmentDraft is not null || current is null) return;
+            if (!CanUseAttachments() || !AccountAvailability.CanUseStickers || current is not { StagedFiles.Count: 0 }) return;
             var chat = current;
             ClosePicker();
             StickerLibraryRequested?.Invoke(chat);
@@ -1790,7 +1832,8 @@ internal sealed partial class ChatPane : UserControl
         voiceComposer.Child = controls;
         voiceComposer.IsVisible = controls is not null;
         UpdateComposerSurface();
-        UpdateByteCounter(Encoding.UTF8.GetByteCount(composerBox.Text ?? ""));
+        string text = composerBox.Text ?? "";
+        UpdateByteCounter(text, Encoding.UTF8.GetByteCount(text));
     }
 
     private void UpdateComposerHint()

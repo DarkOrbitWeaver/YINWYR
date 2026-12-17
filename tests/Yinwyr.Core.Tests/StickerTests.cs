@@ -31,7 +31,7 @@ public sealed class StickerTests
             using var reopened = EncryptedVault.OpenExisting(path, key);
             Assert.True(reopened.ListLocalStickers().Single().Favorite);
             Guid draft = reopened.StageLocalSticker(group, "chat", sticker, default);
-            Assert.Equal(AttachmentKind.Sticker, reopened.ReadAttachmentDraft("chat", group)!.Info.Kind);
+            Assert.Equal(AttachmentKind.Sticker, Assert.Single(reopened.ReadAttachmentDrafts("chat", group)).Info.Kind);
             using (var staged = reopened.ReadStagedAttachmentForTransfer(group, draft))
             {
                 Assert.Equal(3, staged.Manifest[1]);
@@ -48,10 +48,10 @@ public sealed class StickerTests
                 finally { CryptographicOperations.ZeroMemory(opened); }
             }
             Assert.Throws<InvalidOperationException>(() => reopened.StageLocalSticker(group, "chat", sticker, default));
-            Assert.Equal(draft, reopened.ReadAttachmentDraft("chat", group)!.Id);
+            Assert.Equal(draft, Assert.Single(reopened.ReadAttachmentDrafts("chat", group)).Id);
             Assert.True(reopened.DeleteLocalSticker(sticker));
             Assert.Empty(reopened.ListLocalStickers());
-            Assert.Equal(draft, reopened.ReadAttachmentDraft("chat", group)!.Id);
+            Assert.Equal(draft, Assert.Single(reopened.ReadAttachmentDrafts("chat", group)).Id);
         }
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(png); directory.Delete(true); }
     }

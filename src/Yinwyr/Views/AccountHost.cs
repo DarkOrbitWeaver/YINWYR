@@ -207,7 +207,7 @@ public sealed partial class AccountHost : UserControl
                 operation = null;
             }
             cancellation.Dispose();
-            if (shell is not null && pendingDocumentSelection is not null)
+            if (shell is not null && (pendingDocumentSelection is not null || documentPickerNotice is not null))
                 Dispatcher.UIThread.Post(ResumePendingDocument);
         }
     }
@@ -295,7 +295,7 @@ public sealed partial class AccountHost : UserControl
         shell.SendTextRequested += RequestSendText;
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
-        shell.AttachmentFileSelected += RequestAttachmentFile;
+        shell.AttachmentFilesSelected += RequestAttachmentFiles;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
         shell.AttachmentExportPickerRequested += RequestAndroidExportPicker;
         shell.VoiceNoteRequested += RequestVoiceNote;
@@ -308,6 +308,7 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentRemoveRequested += RequestAttachmentRemove;
         shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
         shell.AttachmentPreviewRequested += RequestAttachmentPreview;
+        shell.ImageDraftReviewRequested += RequestImageDraftReview;
         shell.AttachmentExportRequested += RequestAttachmentExport;
         shell.SendEditRequested += RequestMessageEdit;
         shell.WithdrawRequested += RequestMessageWithdrawal;
@@ -460,7 +461,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.SendTextRequested -= RequestSendText;
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;
-                closingShell.AttachmentFileSelected -= RequestAttachmentFile;
+                closingShell.AttachmentFilesSelected -= RequestAttachmentFiles;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
                 closingShell.AttachmentExportPickerRequested -= RequestAndroidExportPicker;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
@@ -473,6 +474,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;
                 closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
                 closingShell.AttachmentPreviewRequested -= RequestAttachmentPreview;
+                closingShell.ImageDraftReviewRequested -= RequestImageDraftReview;
                 closingShell.AttachmentExportRequested -= RequestAttachmentExport;
                 closingShell.SendEditRequested -= RequestMessageEdit;
                 closingShell.WithdrawRequested -= RequestMessageWithdrawal;

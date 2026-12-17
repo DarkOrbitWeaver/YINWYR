@@ -9,16 +9,51 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
-    private void RequestAttachmentFile(string chatId, IStorageFile file)
+    private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) { file.Dispose(); return; }
-        BeginWorkspace(async ct =>
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments)
         {
-            await using var source = await file.OpenReadAsync();
+            DisposeDocumentFiles(files);
+            return;
+        }
+        BeginWorkspace(ct => StageSelectedFilesAsync(chatId, files, ct), () => DisposeDocumentFiles(files));
+    }
+
+    private async Task StageSelectedFilesAsync(string chatId, IReadOnlyList<IStorageFile> files, CancellationToken ct)
+    {
+        shell!.GetDocumentTargetName(chatId, files.Count);
+        var staged = new List<AttachmentDraft>(files.Count);
+        string? failure = null;
+        try
+        {
+            foreach (var file in files)
+            {
+                ct.ThrowIfCancellationRequested();
+                await using var source = await file.OpenReadAsync();
+                staged.Add(await lifecycle!.StageDirectFileAsync(chatId, file.Name, source, ct));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or InvalidOperationException or UnauthorizedAccessException)
+        {
             ct.ThrowIfCancellationRequested();
-            await lifecycle!.StageDirectFileAsync(chatId, file.Name, source, ct);
-            await shell!.RefreshLocalWorkspaceAsync();
-        }, file.Dispose);
+            failure = staged.Count == 0 ? "Couldn’t add the selected files. Check their size and available draft space."
+                : $"Added {staged.Count} of {files.Count} files. The rest couldn’t be added.";
+        }
+        await shell.RefreshLocalWorkspaceAsync();
+        if (failure is not null) shell.ShowOperationError(failure);
+        if (!AccountAvailability.CanPreviewImages) return;
+        foreach (var draft in staged.Where(d => AttachmentPresentation.IsPreviewableImage(d.Info)))
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
+            try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+    }
+
+    private static void DisposeDocumentFiles(IReadOnlyList<IStorageFile> files)
+    {
+        foreach (var file in files) file.Dispose();
     }
 
     private void RequestTextAttachmentReview(string chatId, string text)
@@ -31,17 +66,26 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestAttachmentSend(string peerId, string chatId, AttachmentDraft draft, string? originalText)
+    private void RequestAttachmentSend(string peerId, string chatId, IReadOnlyList<AttachmentDraft> drafts, string? originalText)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !TryHex(peerId, 32, out var peer)) return;
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !TryHex(peerId, 32, out var peer) ||
+            drafts.Count is < 1 or > AttachmentDraft.MaxFiles || drafts.Count > 1 && drafts.Any(d => !d.IsRegularFile)) return;
         BeginWorkspace(async ct =>
         {
             var progress = new Progress<AttachmentProgress>(value => shell?.ShowAttachmentProgress(value));
-            var result = await lifecycle!.SendDirectAttachmentAsync(peer, chatId, draft.Id, originalText, progress, ct);
-            ct.ThrowIfCancellationRequested();
-            await shell!.RefreshLocalWorkspaceAsync();
-            if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the file. Your draft remains local.");
+            foreach (var draft in drafts)
+            {
+                ct.ThrowIfCancellationRequested();
+                var result = await lifecycle!.SendDirectAttachmentAsync(peer, chatId, draft.Id,
+                    draft.IsTextDraft ? originalText : null, progress, ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                {
+                    shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the file. Unsent drafts remain local.");
+                    break;
+                }
+            }
         });
     }
 
@@ -56,6 +100,37 @@ public sealed partial class AccountHost
     }
 
     private void CancelAttachmentTransfer() => operationCancellation?.Cancel();
+
+    private void RequestImageDraftReview(string chatId, AttachmentDraft draft)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanPreviewImages ||
+            draft.Info.Kind != AttachmentKind.Image) return;
+        BeginWorkspace(async ct =>
+        {
+            byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
+            try
+            {
+                await ReviewAttachmentImageAsync(draft.Info.Name, bytes, ct);
+                await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct);
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        });
+    }
+
+    private async Task ShowDraftThumbnailAsync(string chatId, Guid id, byte[] bytes, CancellationToken ct)
+    {
+        try
+        {
+            using var thumbnail = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct), ct);
+            ct.ThrowIfCancellationRequested();
+            var bitmap = AttachmentBitmap.Create(thumbnail);
+            if (!shell!.SetFileThumbnail(chatId, id, bitmap)) AttachmentBitmap.ClearAndDispose(bitmap);
+        }
+        catch (InvalidDataException)
+        {
+            // A file can still be sent when its local image preview is unsupported.
+        }
+    }
 
     private void RequestAttachmentPreview(string chatId, string eventId)
     {

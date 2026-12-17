@@ -1060,14 +1060,12 @@ public sealed partial class EncryptedVault
             }
 
             var conversations = new List<ConversationEntry>();
+            var attachmentDrafts = ReadAttachmentDraftRows(conn).ToLookup(row => row.ChatId, row => row.Draft);
             using (var convCmd = conn.CreateCommand())
             {
                 convCmd.CommandText = """
-                    SELECT c.*,d.draft_text,a.id AS attachment_id,a.byte_count AS attachment_size,
-                        a.file_name AS attachment_name,a.file_kind AS attachment_kind
+                    SELECT c.*,d.draft_text
                     FROM conversations c LEFT JOIN drafts d ON d.chat_id=c.chat_id
-                    LEFT JOIN draft_attachments da ON da.chat_id=c.chat_id
-                    LEFT JOIN staged_attachments a ON a.id=da.attachment_id
                     WHERE c.is_hidden_local=0
                     ORDER BY c.is_pinned DESC,c.last_activity DESC,c.chat_id;
                     """;
@@ -1085,17 +1083,6 @@ public sealed partial class EncryptedVault
                     int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
-                    AttachmentDraft? attachmentDraft = null;
-                    if (cr["attachment_id"] is byte[] draftId)
-                    {
-                        int size = Convert.ToInt32(cr["attachment_size"]);
-                        bool textDraft = cr["attachment_name"] == DBNull.Value;
-                        var info = textDraft ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
-                            : new AttachmentInfo((string)cr["attachment_name"], (AttachmentKind)Convert.ToInt32(cr["attachment_kind"]), size);
-                        AttachmentManifest.ValidateInfo(info);
-                        attachmentDraft = new AttachmentDraft(new Guid(draftId), info, textDraft);
-                    }
-
                     conversations.Add(new ConversationEntry(
                         chatId,
                         name,
@@ -1111,7 +1098,8 @@ public sealed partial class EncryptedVault
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
-                        cr["draft_text"] as string ?? "", attachmentDraft, peer?.DisplayName, window.HasOlder, window.HasNewer));
+                        cr["draft_text"] as string ?? "", attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
+                        window.HasOlder, window.HasNewer));
                 }
             }
 

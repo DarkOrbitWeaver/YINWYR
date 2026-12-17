@@ -110,7 +110,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
-    internal event Action<string, IStorageFile>? AttachmentFileSelected;
+    internal event Action<string, IReadOnlyList<IStorageFile>>? AttachmentFilesSelected;
     internal event Action<string>? AttachmentPickerRequested;
     internal event Action<string, string>? AttachmentExportPickerRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
@@ -119,10 +119,11 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string>? StickerLibraryRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
     internal event Action<string, string>? TextAttachmentReviewRequested;
-    internal event Action<string, string, AttachmentDraft, string?>? AttachmentSendRequested;
+    internal event Action<string, string, IReadOnlyList<AttachmentDraft>, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, string>? AttachmentPreviewRequested;
+    internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action<string, string, IStorageFile>? AttachmentExportRequested;
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
@@ -157,6 +158,9 @@ public sealed partial class AppShellView : UserControl
     }
 
     internal void ClearVoiceComposer() => chatPane.SetVoiceComposer(null);
+
+    internal bool SetFileThumbnail(string chatId, Guid id, Avalonia.Media.Imaging.WriteableBitmap bitmap) =>
+        !closed && route == AppRoute.Messages && (!Compact || compactDetailOpen) && chatPane.SetFileThumbnail(chatId, id, bitmap);
 
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
@@ -638,7 +642,11 @@ public sealed partial class AppShellView : UserControl
             }
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
-        chatPane.FileSelected += (c, file) => AttachmentFileSelected?.Invoke(c.Id, file);
+        chatPane.FilesSelected += (c, files) =>
+        {
+            if (AttachmentFilesSelected is { } request) request(c.Id, files);
+            else foreach (var file in files) file.Dispose();
+        };
         chatPane.FilePickerRequested += c => AttachmentPickerRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {
@@ -648,6 +656,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.VoiceDraftReviewRequested += (c, draft) => VoiceDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.StickerLibraryRequested += c => StickerLibraryRequested?.Invoke(c.Id);
         chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
+        chatPane.ImageDraftReviewRequested += (c, draft) => ImageDraftReviewRequested?.Invoke(c.Id, draft);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
         chatPane.AttachmentSendRequested += (c, draft, text) =>
         {
@@ -1029,6 +1038,7 @@ public sealed partial class AppShellView : UserControl
     private void SaveCurrentChatState()
     {
         VoiceComposerLeft?.Invoke();
+        chatPane.ClearFileThumbnails();
         if (selectedConversationId is null) return;
         SaveDraft(selectedConversationId, chatPane.CurrentDraft);
         scrolls[selectedConversationId] = chatPane.CaptureHistoryPosition();
@@ -1087,7 +1097,7 @@ public sealed partial class AppShellView : UserControl
         }
 
         bool HasVisibleActivity(ConversationEntry c) =>
-            c.Messages.Count > 0 || !string.IsNullOrEmpty(drafts.GetValueOrDefault(c.Id, ""));
+            c.Messages.Count > 0 || c.StagedFiles.Count > 0 || !string.IsNullOrEmpty(drafts.GetValueOrDefault(c.Id, ""));
 
         var matchedChats = conversations
             .Where(c => searching || (c.IsArchived == viewingArchived && HasVisibleActivity(c)))
@@ -1285,15 +1295,24 @@ public sealed partial class AppShellView : UserControl
             RefreshList();
             return;
         }
-        preview.Text = hasDraft ? $"Draft: {text}" : string.IsNullOrEmpty(chat.LastPreview) ? "No messages yet" : chat.LastPreview;
-        preview.Foreground = hasDraft ? PrimaryBrush : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
+        preview.Text = ChatRowPreview(chat, text);
+        preview.Foreground = hasDraft || chat.StagedFiles.Count > 0 ? PrimaryBrush
+            : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
     }
+
+    private static string ChatRowPreview(ConversationEntry chat, string draft) =>
+        draft.Length > 0 ? $"Draft: {ChatPane.TextExcerpt(draft)}" : chat.StagedFiles.Count switch
+        {
+            0 => string.IsNullOrEmpty(chat.LastPreview) ? "No messages yet" : chat.LastPreview,
+            1 => "Draft · 1 attachment",
+            _ => $"Draft · {chat.StagedFiles.Count} attachments"
+        };
 
     private Button CreateChatRow(ConversationEntry c, bool showArchivedTag)
     {
         bool active = c.Id == selectedConversationId;
         string draft = drafts.GetValueOrDefault(c.Id, "");
-        bool hasDraft = !string.IsNullOrEmpty(draft);
+        bool hasDraft = draft.Length > 0 || c.StagedFiles.Count > 0;
 
         var grid = new Grid
         {
@@ -1373,7 +1392,7 @@ public sealed partial class AppShellView : UserControl
 
         var previewText = new TextBlock
         {
-            Text = hasDraft ? $"Draft: {draft}" : (string.IsNullOrEmpty(c.LastPreview) ? "No messages yet" : c.LastPreview),
+            Text = ChatRowPreview(c, draft),
             FontSize = 13,
             Foreground = hasDraft ? new SolidColorBrush(Color.Parse("#DCDCDC")) : (c.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush),
             TextTrimming = TextTrimming.CharacterEllipsis,
