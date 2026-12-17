@@ -4,6 +4,24 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    public Task<SendOutcome> ForwardDirectAttachmentAsync(byte[] peerAccountId, string chatId, string sourceChatId,
+        string sourceEventId, AttachmentInfo reviewedInfo, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default)
+    {
+        byte[] peer = peerAccountId.ToArray();
+        return RunAsync(async token =>
+        {
+            var (group, _, _) = await PrepareDirectSendAsync(peer, chatId, token).ConfigureAwait(false);
+            async Task<DirectSendAuthority> Refresh(CancellationToken inner)
+            {
+                var (currentGroup, own, contact) = await PrepareDirectSendAsync(peer, chatId, inner).ConfigureAwait(false);
+                if (!currentGroup.AsSpan().SequenceEqual(group)) throw new InvalidOperationException("The conversation changed.");
+                return new DirectSendAuthority(own.Chain, contact.Chain, own.Freshness, contact.Freshness);
+            }
+            return await new MessagingEngine(vault, wire).ForwardAttachmentAsync(chatId, group, peer, sourceChatId,
+                DirectAttachmentGroup(sourceChatId), sourceEventId, reviewedInfo, Refresh, token, progress: progress).ConfigureAwait(false);
+        }, ct);
+    }
+
     public Task<AttachmentDraft> StageDirectTextDraftAsync(string chatId, string draft, CancellationToken ct = default) =>
         RunAsync(async token =>
         {

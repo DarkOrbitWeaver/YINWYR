@@ -112,6 +112,7 @@ public sealed partial class AppShellView : UserControl
     public event Action<string>? SetupContactRequested;
     public event Action<string,string,string,string?>? SendTextRequested;
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
+    internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
     internal event Action<string, IStorageFile>? AttachmentFileSelected;
     internal event Action<string, string>? TextAttachmentReviewRequested;
@@ -659,7 +660,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
         chatPane.DeleteMessagesRequested += ConfirmDeleteMessages;
         chatPane.ReviewLinksRequested += ShowLinkReview;
-        chatPane.ForwardMessageRequested += ShowForwardText;
+        chatPane.ForwardMessageRequested += ShowForwardMessage;
         chatPane.SaveMessageRequested += SetMessageSaved;
         chatPane.HistoryPageRequested += ShowHistoryPage;
         chatPane.HistorySearchRequested += StartHistorySearch;
@@ -1916,7 +1917,7 @@ public sealed partial class AppShellView : UserControl
         catch (Microsoft.Data.Sqlite.SqliteException) { ShowLocalError("Couldn’t read saved messages from this device."); }
     }
 
-    private void ShowForwardText(ConversationEntry source, MessageEntry message)
+    private void ShowForwardMessage(ConversationEntry source, MessageEntry message)
     {
         if (workspaceBusy || localVault is null || !message.CanForward) return;
         var targets = conversations.Where(c => c.Id != source.Id && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
@@ -1926,9 +1927,11 @@ public sealed partial class AppShellView : UserControl
         AutomationProperties.SetName(target, "Forward destination");
         var body = new StackPanel { Spacing = 10, Children =
         {
-            new TextBlock { Text = "Choose a verified chat. Only the text below will be sent as a new message.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = "Choose a verified chat to send this as a new message.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
             target,
-            new ScrollViewer { MaxHeight = 160, Content = new TextBlock { Text = message.Body, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap } }
+            new ScrollViewer { MaxHeight = 160, Content = message.Attachment is { } attachment
+                ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
+                : new TextBlock { Text = message.Body, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap } }
         } };
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
@@ -1942,9 +1945,11 @@ public sealed partial class AppShellView : UserControl
             var destination = targets[target.SelectedIndex];
             if (destination.PeerAccountId is null) return;
             CloseSheet();
-            ForwardTextRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, message.Body);
+            if (message.Attachment is { } attachment)
+                ForwardAttachmentRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, attachment);
+            else ForwardTextRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, message.Body);
         };
-        ShowSheet("Forward text", body, cancel, send);
+        ShowSheet("Forward message", body, cancel, send);
     }
 
     private void ShowLinkReview(IReadOnlyList<Uri> links)

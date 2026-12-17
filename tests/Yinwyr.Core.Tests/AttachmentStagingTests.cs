@@ -11,6 +11,29 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public void ReopenRemovesInterruptedForwardsWithoutRemovingDrafts()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-forward-reopen-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Guid forward, draft;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32), group, false, false, false, 1));
+                draft = vault.StageTextAttachment(group, new string('x', 9000), chatId: "chat");
+                forward = vault.StageForwardedAttachment(group, [1, 2, 3], new AttachmentInfo("forward.bin", AttachmentKind.File, 3), default);
+                using var staged = vault.ReadStagedAttachmentForTransfer(group, forward);
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal(draft, reopened.ReadAttachmentDraft("chat", group)!.Id);
+            Assert.Throws<InvalidOperationException>(() => reopened.ReadStagedAttachmentForTransfer(group, forward));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+
+    [Fact]
     public void TextPreviewIsBoundedAndRejectsInvalidUtf8()
     {
         byte[] prefix = Enumerable.Repeat((byte)'a', AttachmentTextPreview.MaxPreviewBytes - 1).ToArray();

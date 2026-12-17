@@ -77,8 +77,15 @@ public sealed partial class EncryptedVault
         _ => AttachmentKind.File
     };
 
+    internal Guid StageForwardedAttachment(byte[] group, byte[] plaintext, AttachmentInfo info, CancellationToken ct)
+    {
+        AttachmentManifest.ValidateInfo(info);
+        if (plaintext.Length != info.Size) throw new InvalidDataException("The attachment size changed.");
+        return StageAttachment(group, plaintext, plaintext.Length, info, ct, null, isForward: true);
+    }
+
     private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
-        CancellationToken ct, string? chatId)
+        CancellationToken ct, string? chatId, bool isForward = false)
     {
         ValidateAttachmentTarget(group);
         ct.ThrowIfCancellationRequested();
@@ -116,14 +123,15 @@ public sealed partial class EncryptedVault
             using var insert = conn.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText = """
-                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind)
-                VALUES($id,$group,$size,$name,$kind);
+                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,is_forward)
+                VALUES($id,$group,$size,$name,$kind,$forward);
                 """;
             insert.Parameters.AddWithValue("$id", idBytes);
             insert.Parameters.AddWithValue("$group", group);
             insert.Parameters.AddWithValue("$size", totalBytes);
             insert.Parameters.AddWithValue("$name", (object?)info?.Name ?? DBNull.Value);
             insert.Parameters.AddWithValue("$kind", info is null ? DBNull.Value : (int)info.Kind);
+            insert.Parameters.AddWithValue("$forward", isForward ? 1 : 0);
             insert.ExecuteNonQuery();
 
             using var chunk = conn.CreateCommand();
@@ -389,7 +397,30 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(manifest); }
     });
 
-    internal StagedAttachment ReadMessageAttachment(string chatId, string eventId, byte[] group)
+    internal static void RequireForwardAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
+        string chatId, string eventId, byte[] expectedDigest)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT a.manifest FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+              JOIN conversations c ON c.chat_id=e.chat_id
+            WHERE e.chat_id=$chat AND e.event_id=$event AND e.event_type='attachment' AND e.expires_at IS NULL
+              AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND c.is_hidden_local=0;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", eventId);
+        if (cmd.ExecuteScalar() is not byte[] manifest)
+            throw new InvalidOperationException("The source attachment is no longer available.");
+        try
+        {
+            if (!CryptographicOperations.FixedTimeEquals(SHA384.HashData(manifest), expectedDigest))
+                throw new InvalidOperationException("The source attachment changed.");
+        }
+        finally { CryptographicOperations.ZeroMemory(manifest); }
+    }
+
+    internal StagedAttachment ReadMessageAttachment(string chatId, string eventId, byte[] group, bool forForward = false)
     {
         ValidateAttachmentTarget(group);
         return RunRead(conn =>
@@ -397,9 +428,12 @@ public sealed partial class EncryptedVault
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT a.manifest FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+                  JOIN conversations c ON c.chat_id=e.chat_id
                 WHERE a.event_id=$event AND e.chat_id=$chat AND a.group_id=$group
                   AND e.is_withdrawn=0 AND e.is_deleted_local=0;
                 """;
+            if (forForward)
+                cmd.CommandText = cmd.CommandText.TrimEnd(';') + " AND e.expires_at IS NULL AND c.is_hidden_local=0 AND e.event_type='attachment';";
             cmd.Parameters.AddWithValue("$event", eventId);
             cmd.Parameters.AddWithValue("$chat", chatId);
             cmd.Parameters.AddWithValue("$group", group);

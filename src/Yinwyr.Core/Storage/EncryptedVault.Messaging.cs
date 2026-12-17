@@ -1262,7 +1262,8 @@ public sealed partial class EncryptedVault
                 isWithdrawn,
                 reactList,
                 ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision,
-                CanForward: !isWithdrawn && (string)r["event_type"] == "text" && r["expires_at"] == DBNull.Value,
+                CanForward: !isWithdrawn && ((string)r["event_type"] == "text" ||
+                    (string)r["event_type"] == "attachment" && attachment is not null) && r["expires_at"] == DBNull.Value,
                 CanSave: !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
                 IsSaved: Convert.ToInt32(r["is_saved"]) != 0,
                 Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId)));

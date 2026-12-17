@@ -1178,7 +1178,7 @@ internal sealed partial class ChatPane : UserControl
             menu.Items.Add(react);
             if (msg.CanForward && localWorkspace)
             {
-                var forward = new MenuItem { Header = "Forward text" };
+                var forward = new MenuItem { Header = "Forward" };
                 menu.Opening += (_, _) => forward.IsVisible = CanForwardMessage(msg);
                 forward.Click += (_, _) =>
                 {
@@ -1274,6 +1274,7 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanForwardMessage(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn &&
+        (message.Attachment is null || CanUseAttachments()) &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message)

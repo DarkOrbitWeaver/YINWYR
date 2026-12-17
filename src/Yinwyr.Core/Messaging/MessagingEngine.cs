@@ -16,6 +16,7 @@ internal sealed record DirectSendAuthority(ControlChainState OwnChain, ControlCh
 public sealed class MessagingEngine
 {
     private sealed record ForwardSource(string ChatId, string EventId);
+    internal sealed record ForwardAttachmentSource(string ChatId, string EventId, byte[] ManifestDigest);
     public const int HealingEventCadence = 100;
     public const long HealingTimeCadenceSeconds = 24 * 3600;
     public const long DormantLeafLimitSeconds = 7 * 24 * 3600;
@@ -153,7 +154,8 @@ public sealed class MessagingEngine
     internal async Task<SendOutcome> SendStagedAttachmentAsync(string chatId, byte[] groupId,
         byte[] peerAccountId, Guid stagedId, string? originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
-        CancellationToken ct = default, bool queueOnly = false, IProgress<AttachmentProgress>? progress = null)
+        CancellationToken ct = default, bool queueOnly = false, IProgress<AttachmentProgress>? progress = null,
+        ForwardAttachmentSource? forwardSource = null)
     {
         if (transport is not IEncryptedAttachmentTransport media)
             throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
@@ -207,7 +209,37 @@ public sealed class MessagingEngine
             authority.OwnChain, authority.PeerChain, authority.OwnProof, authority.PeerProof,
             originalDraft is null ? ApplicationEventKind.FileAttachment : ApplicationEventKind.TextAttachment,
             "", null, now, ct, queueOnly,
-            staged.Manifest, stagedId, originalDraft).ConfigureAwait(false);
+            staged.Manifest, stagedId, originalDraft, forwardAttachmentSource: forwardSource).ConfigureAwait(false);
+    }
+
+    internal async Task<SendOutcome> ForwardAttachmentAsync(string chatId, byte[] groupId, byte[] peerAccountId,
+        string sourceChatId, byte[] sourceGroup, string sourceEventId, AttachmentInfo reviewedInfo,
+        Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority, CancellationToken ct = default, bool queueOnly = false,
+        IProgress<AttachmentProgress>? progress = null)
+    {
+        if (chatId == sourceChatId) throw new InvalidOperationException("Choose another conversation.");
+        long cacheEpoch = vault.ReadDownloadCacheEpoch();
+        using var stored = vault.ReadMessageAttachment(sourceChatId, sourceEventId, sourceGroup, forForward: true);
+        var info = AttachmentManifest.Describe(stored.Manifest, sourceGroup).Info;
+        if (info != reviewedInfo) throw new InvalidOperationException("The source attachment changed.");
+        byte[] digest = SHA384.HashData(stored.Manifest);
+        byte[]? plaintext = null;
+        Guid? stagedId = null;
+        try
+        {
+            byte[] opened = await OpenStoredAttachmentAsync(sourceChatId, sourceEventId, sourceGroup, stored, cacheEpoch, ct).ConfigureAwait(false);
+            plaintext = opened;
+            stagedId = await Task.Run(() => vault.StageForwardedAttachment(groupId, opened, info, ct), ct).ConfigureAwait(false);
+            CryptographicOperations.ZeroMemory(plaintext);
+            plaintext = null;
+            return await SendStagedAttachmentAsync(chatId, groupId, peerAccountId, stagedId.Value, null,
+                refreshAuthority, ct, queueOnly, progress, new(sourceChatId, sourceEventId, digest)).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
+            if (stagedId is { } id) vault.DiscardStagedAttachment(groupId, id);
+        }
     }
 
     internal async Task<byte[]> OpenAttachmentAsync(string chatId, string eventId, byte[] groupId,
@@ -215,6 +247,12 @@ public sealed class MessagingEngine
     {
         long cacheEpoch = vault.ReadDownloadCacheEpoch();
         using var stored = vault.ReadMessageAttachment(chatId, eventId, groupId);
+        return await OpenStoredAttachmentAsync(chatId, eventId, groupId, stored, cacheEpoch, ct).ConfigureAwait(false);
+    }
+
+    private async Task<byte[]> OpenStoredAttachmentAsync(string chatId, string eventId, byte[] groupId,
+        StagedAttachment stored, long cacheEpoch, CancellationToken ct)
+    {
         var descriptor = AttachmentManifest.Describe(stored.Manifest, groupId);
         if (stored.Ciphertext.Count != 0)
             return AttachmentManifest.Open(stored.Manifest, groupId, stored.Ciphertext, ct);
@@ -253,7 +291,8 @@ public sealed class MessagingEngine
         Guid? stagedId = null,
         string? matchingDraft = null,
         MessageRevision? expectedRevision = null,
-        ForwardSource? forwardSource = null)
+        ForwardSource? forwardSource = null,
+        ForwardAttachmentSource? forwardAttachmentSource = null)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -407,8 +446,12 @@ public sealed class MessagingEngine
                 {
                     vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority,
                         loaded.Token, clearMatchingDraft: false, localMutation: (conn, tx) =>
+                        {
+                            if (forwardAttachmentSource is { } source)
+                                EncryptedVault.RequireForwardAttachmentInTx(conn, tx, source.ChatId, source.EventId, source.ManifestDigest);
                             vault.PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId,
-                                stagedId!.Value, attachmentManifest!, matchingDraft));
+                                stagedId!.Value, attachmentManifest!, matchingDraft);
+                        });
                 }
                 else
                 {

@@ -334,6 +334,71 @@ public sealed class EncryptedVaultAndMessagingTests
                 try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(restored)); }
                 finally { CryptographicOperations.ZeroMemory(restored); }
 
+                byte[] sourceGroup = RandomNumberGenerator.GetBytes(32);
+                byte[] sourceBytes = RandomNumberGenerator.GetBytes(64);
+                av.EnsureConversation(new StoredConversation("source-attachment-chat", bob.AccountId, sourceGroup,
+                    false, false, false, Now()));
+                using (var stream = new MemoryStream(sourceBytes, writable: false))
+                {
+                    Guid sourceId = await av.StageFileAttachmentAsync(sourceGroup, "forward.bin", stream, default);
+                    using var sourceAttachment = av.ReadStagedAttachmentForTransfer(sourceGroup, sourceId);
+                    av.RunWriteTransaction((conn, tx) =>
+                    {
+                        using var cmd = conn.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = """
+                            INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                              body_text,delivery_state,created_at) VALUES('source-attachment','source-attachment-chat',$peer,$device,1,'attachment','forward.bin',0,$now);
+                            """;
+                        cmd.Parameters.AddWithValue("$peer", bob.AccountId);
+                        cmd.Parameters.AddWithValue("$device", bob.OwnDeviceId);
+                        cmd.Parameters.AddWithValue("$now", Now());
+                        cmd.ExecuteNonQuery();
+                        av.PromoteStagedAttachmentInTx(conn, tx, "source-attachment", "source-attachment-chat", sourceGroup,
+                            sourceId, sourceAttachment.Manifest, null);
+                    });
+                }
+                var sourceInfo = av.ReadMessageAttachmentInfo("source-attachment-chat", "source-attachment", sourceGroup);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => sender.ForwardAttachmentAsync("chat-bob", group,
+                    bob.AccountId, "source-attachment-chat", sourceGroup, "source-attachment", sourceInfo with { Name = "changed.bin" }, Authority,
+                    queueOnly: true));
+                int forwardChecks = 0;
+                async Task<DirectSendAuthority> ExpireAfterUpload(CancellationToken ct)
+                {
+                    var proof = await Authority(ct);
+                    if (++forwardChecks == 2)
+                        av.RunWriteTransaction((conn, tx) =>
+                        {
+                            using var cmd = conn.CreateCommand();
+                            cmd.Transaction = tx;
+                            cmd.CommandText = "UPDATE events SET expires_at=1 WHERE event_id='source-attachment';";
+                            cmd.ExecuteNonQuery();
+                        });
+                    return proof;
+                }
+                await Assert.ThrowsAsync<InvalidOperationException>(() => sender.ForwardAttachmentAsync("chat-bob", group,
+                    bob.AccountId, "source-attachment-chat", sourceGroup, "source-attachment", sourceInfo, ExpireAfterUpload,
+                    queueOnly: true));
+                Assert.Empty(av.GetPendingOutboxAttempts());
+                av.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE events SET expires_at=NULL WHERE event_id='source-attachment';";
+                    cmd.ExecuteNonQuery();
+                });
+                var attachmentForward = await sender.ForwardAttachmentAsync("chat-bob", group, bob.AccountId,
+                    "source-attachment-chat", sourceGroup, "source-attachment", sourceInfo, Authority, queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, attachmentForward.State);
+                Assert.Equal("Keep this draft", av.BuildWorkspaceSnapshot(true, false).Conversations.Single(c => c.Id == "chat-bob").Draft);
+                proofs = await Authority(default);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof, Now()));
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                byte[] forwardedBytes = await receiver.OpenAttachmentAsync("chat-alice", attachmentForward.EventId, group);
+                try { Assert.Equal(sourceBytes, forwardedBytes); }
+                finally { CryptographicOperations.ZeroMemory(forwardedBytes); CryptographicOperations.ZeroMemory(sourceBytes); }
+
                 av.EnsureConversation(new StoredConversation("source-chat", RandomNumberGenerator.GetBytes(32),
                     RandomNumberGenerator.GetBytes(32), false, false, false, Now()));
                 av.RunWriteTransaction((conn, tx) =>

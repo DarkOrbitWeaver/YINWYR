@@ -617,7 +617,8 @@ public sealed partial class EncryptedVault : IDisposable
                 group_id BLOB NOT NULL CHECK(length(group_id) = 32),
                 byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 8388608),
                 file_name TEXT NULL,
-                file_kind INTEGER NULL
+                file_kind INTEGER NULL,
+                is_forward INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))
             );
 
             CREATE TABLE IF NOT EXISTS staged_attachment_chunks (
@@ -728,6 +729,14 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
+            EnsureColumn(conn, tx, "staged_attachments", "is_forward", "INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))");
+            using (var abandoned = conn.CreateCommand())
+            {
+                abandoned.Transaction = tx;
+                // The vault writer lock proves no forward from the previous process is still running.
+                abandoned.CommandText = "DELETE FROM staged_attachments WHERE is_forward=1;";
+                abandoned.ExecuteNonQuery();
+            }
             if (EnsureColumn(conn, tx, "message_attachments", "file_name", "TEXT NULL"))
             {
                 EnsureColumn(conn, tx, "message_attachments", "file_kind", "INTEGER NULL");
