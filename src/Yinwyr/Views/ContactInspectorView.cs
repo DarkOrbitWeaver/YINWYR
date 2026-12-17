@@ -11,17 +11,17 @@ namespace Yinwyr.Views;
 
 internal sealed class ContactInspectorView : UserControl
 {
-    private static readonly IBrush PanelBrush = Brush("#111111");
-    private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
-    private static readonly IBrush RaisedBrush = Brush("#181818");
-    private static readonly IBrush DividerBrush = Brush("#222222");
-    private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
-    private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
-    private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#787878");
-    private static readonly IBrush WarningFill = Brush("#1A1610");
-    private static readonly IBrush WarningBorder = Brush("#594A2E");
-    private static readonly IBrush WarningText = Brush("#E6CF9E");
+    private static readonly IBrush PanelBrush = Palette.Panel;
+    private static readonly IBrush ChromeBrush = Palette.Chrome;
+    private static readonly IBrush RaisedBrush = Palette.Raised;
+    private static readonly IBrush DividerBrush = Palette.Divider;
+    private static readonly IBrush StrokeBrush = Palette.Stroke;
+    private static readonly IBrush PrimaryBrush = Palette.Primary;
+    private static readonly IBrush SecondaryBrush = Palette.Secondary;
+    private static readonly IBrush MutedBrush = Palette.Muted;
+    private static readonly IBrush WarningFill = Palette.WarningFill;
+    private static readonly IBrush WarningBorder = Palette.WarningBorder;
+    private static readonly IBrush WarningText = Palette.WarningText;
 
     private readonly StackPanel body;
     private readonly Button backButton;
@@ -137,8 +137,8 @@ internal sealed class ContactInspectorView : UserControl
             Width = 64,
             Height = 64,
             CornerRadius = new CornerRadius(32),
-            Background = new SolidColorBrush(Color.Parse("#1F1F1F")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#343434")),
+            Background = Palette.NestedSurface,
+            BorderBrush = Palette.NestedBorder,
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = new TextBlock
@@ -301,7 +301,7 @@ internal sealed class ContactInspectorView : UserControl
                 Header = "Safety code",
                 Content = new Border
                 {
-                Background = new SolidColorBrush(Color.Parse("#0E0E0E")),
+                Background = Palette.DeepSurface,
                 BorderBrush = DividerBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
@@ -362,7 +362,6 @@ internal sealed class ContactInspectorView : UserControl
         return btn;
     }
 
-    private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }
 
 

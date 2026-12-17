@@ -1,10 +1,55 @@
 using Yinwyr.Core;
 using Yinwyr.Views;
+using Yinwyr.Core.Messaging;
+using SkiaSharp;
 
 namespace Yinwyr.Product.Tests;
 
 internal static class PreviewWorkspace
 {
+    internal static ChatPane CreateAttachmentReview()
+    {
+        var files = new List<AttachmentDraft>
+        {
+            new(Guid.NewGuid(), new("Landscape.png", AttachmentKind.Image, 2048), false),
+            new(Guid.NewGuid(), new("Night sky.png", AttachmentKind.Image, 2048), false),
+            new(Guid.NewGuid(), new("Walk.mov", AttachmentKind.Video, 42000), false),
+            new(Guid.NewGuid(), new("Soundtrack.mp3", AttachmentKind.Audio, 80000), false),
+            new(Guid.NewGuid(), new("Notes.pdf", AttachmentKind.File, 12000), false)
+        };
+        var chat = MakeChat("mira", "Mira", []) with { AttachmentDrafts = files };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        pane.LoadConversation(chat, "A sample caption", null, true);
+        for (int i = 0; i < 2; i++)
+        {
+            using var image = new SKBitmap(320, 200);
+            using var canvas = new SKCanvas(image);
+            canvas.Clear(i == 0 ? SKColors.DarkSlateGray : SKColors.DarkSlateBlue);
+            using var paint = new SKPaint { Color = SKColors.LightGray, IsAntialias = true };
+            canvas.DrawCircle(160, 100, 55, paint);
+            using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
+            using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(encoded.ToArray(), default);
+            var bitmap = AttachmentBitmap.Create(thumbnail);
+            if (!pane.SetFileThumbnail(chat.Id, files[i].Id, bitmap)) AttachmentBitmap.ClearAndDispose(bitmap);
+        }
+        pane.AttachmentRemoveRequested += (_, draft) =>
+        {
+            files.RemoveAll(f => f.Id == draft.Id);
+            chat = chat with { AttachmentDrafts = files.ToArray() };
+            pane.LoadConversation(chat, "A sample caption", null, true);
+        };
+        pane.FilePickerRequested += _ =>
+        {
+            if (files.Count >= AttachmentDraft.MaxFiles) return;
+            files.Add(new(Guid.NewGuid(), new("Another file.txt", AttachmentKind.Text, 500), false));
+            chat = chat with { AttachmentDrafts = files.ToArray() };
+            pane.LoadConversation(chat, "A sample caption", null, true);
+        };
+        pane.ShowMobileAttachmentReview(chat.Id);
+        return pane;
+    }
+
     internal static AppShellView Create()
     {
         var chats = new[]

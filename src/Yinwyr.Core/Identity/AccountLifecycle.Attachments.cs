@@ -70,6 +70,28 @@ public sealed partial class AccountLifecycle
                 ?? throw new InvalidOperationException("The attachment draft was not saved.");
         }, ct);
 
+    public Task<AttachmentDraft> StageDirectPastedTextAsync(string chatId, string text, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            Guid id = await Task.Run(() => vault.StagePastedTextAttachment(group, chatId, text, token), token).ConfigureAwait(false);
+            return vault.ReadAttachmentDrafts(chatId, group).Single(d => d.Id == id);
+        }, ct);
+
+    public Task<byte[]> OpenDirectPastedTextAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        RunAsync(token => Task.Run(() =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            var draft = vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id);
+            if (draft is not { IsPastedText: true, Info.Kind: AttachmentKind.Text })
+                throw new InvalidOperationException("The pasted text draft changed.");
+            using var staged = vault.ReadStagedAttachmentForTransfer(group, id, token);
+            return AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext, token);
+        }, token), ct);
+
+    public Task<byte[]> OpenDirectTextDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Text, ct);
+
     public Task<AttachmentDraft> StageDirectFileAsync(string chatId, string name, Stream source, CancellationToken ct = default) =>
         RunAsync(async token =>
         {

@@ -29,6 +29,20 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
+    internal Guid StagePastedTextAttachment(byte[] group, string chatId, string text, CancellationToken ct)
+    {
+        if (text.Length > MaxBytes) throw new ArgumentException("The paste exceeds the attachment limit.", nameof(text));
+        int size = AttachmentUtf8.GetByteCount(text);
+        if (size is < 1 or > MaxBytes) throw new ArgumentException("The paste exceeds the attachment limit.", nameof(text));
+        byte[] bytes = AttachmentUtf8.GetBytes(text);
+        try
+        {
+            return StageAttachment(group, bytes, size, new AttachmentInfo("Pasted text.txt", AttachmentKind.Text, size),
+                ct, chatId, isPastedText: true);
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
     internal async Task<Guid> StageFileAttachmentAsync(byte[] group, string name, Stream source, CancellationToken ct,
         string? chatId = null)
     {
@@ -109,7 +123,7 @@ public sealed partial class EncryptedVault
     }
 
     private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
-        CancellationToken ct, string? chatId, bool isForward = false)
+        CancellationToken ct, string? chatId, bool isForward = false, bool isPastedText = false)
     {
         ValidateAttachmentTarget(group);
         ct.ThrowIfCancellationRequested();
@@ -159,8 +173,8 @@ public sealed partial class EncryptedVault
             using var insert = conn.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText = """
-                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,is_forward)
-                VALUES($id,$group,$size,$name,$kind,$forward);
+                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,is_forward,is_pasted_text)
+                VALUES($id,$group,$size,$name,$kind,$forward,$pasted);
                 """;
             insert.Parameters.AddWithValue("$id", idBytes);
             insert.Parameters.AddWithValue("$group", group);
@@ -168,6 +182,7 @@ public sealed partial class EncryptedVault
             insert.Parameters.AddWithValue("$name", (object?)info?.Name ?? DBNull.Value);
             insert.Parameters.AddWithValue("$kind", info is null ? DBNull.Value : (int)info.Kind);
             insert.Parameters.AddWithValue("$forward", isForward ? 1 : 0);
+            insert.Parameters.AddWithValue("$pasted", isPastedText ? 1 : 0);
             insert.ExecuteNonQuery();
 
             using var chunk = conn.CreateCommand();
@@ -228,7 +243,7 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count FROM draft_attachments d
+            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count,a.is_pasted_text FROM draft_attachments d
             JOIN staged_attachments a ON a.id=d.attachment_id
             JOIN conversations c ON c.chat_id=d.chat_id AND c.group_id_hex=hex(a.group_id)
             WHERE c.is_hidden_local=0 AND ($chat IS NULL OR d.chat_id=$chat) AND ($group IS NULL OR a.group_id=$group)
@@ -245,7 +260,10 @@ public sealed partial class EncryptedVault
             var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
                 : new AttachmentInfo(rows.GetString(3), (AttachmentKind)rows.GetInt32(4), size);
             AttachmentManifest.ValidateInfo(info);
-            drafts.Add((rows.GetString(0), new AttachmentDraft(new Guid((byte[])rows[1]), info, text, ReadAlbumItem(rows, 5))));
+            bool pasted = rows.GetBoolean(8);
+            if (pasted && (text || info.Kind != AttachmentKind.Text))
+                throw new InvalidDataException("Invalid pasted text draft.");
+            drafts.Add((rows.GetString(0), new AttachmentDraft(new Guid((byte[])rows[1]), info, text, ReadAlbumItem(rows, 5), pasted)));
         }
         return drafts;
     }

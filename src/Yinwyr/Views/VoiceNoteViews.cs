@@ -13,7 +13,7 @@ namespace Yinwyr.Views;
 
 internal sealed class VoiceWaveform : Control, IDisposable
 {
-    private static readonly IBrush BarBrush = new SolidColorBrush(Color.Parse("#C5C5C5"));
+    private static readonly IBrush BarBrush = Palette.Waveform;
     private byte[] peaks = [];
 
     public void SetPeaks(byte[] owned)
@@ -52,7 +52,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     private readonly Border indicator = new()
     {
         Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
-        Background = new SolidColorBrush(Color.Parse("#FF8383")), VerticalAlignment = VerticalAlignment.Center
+        Background = Palette.Recording, VerticalAlignment = VerticalAlignment.Center
     };
     private TaskCompletionSource<VoiceRecordingAction> action = NewAction();
     private bool paused;
@@ -101,7 +101,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         paused = value;
         action = NewAction();
         VoiceNoteControls.SetAction(pause, value ? Icons.Mic : Icons.Pause, value ? "Resume recording" : "Pause recording");
-        indicator.Background = value ? Brushes.Gray : new SolidColorBrush(Color.Parse("#FF8383"));
+        indicator.Background = value ? Brushes.Gray : Palette.Recording;
         AutomationProperties.SetName(indicator, value ? "Recording paused" : "Recording");
         waveform.SetPeaks(buffer.Waveform());
         elapsed.Text = value ? $"Paused · {VoiceNoteReviewView.FormatDuration(buffer.Duration)}" : VoiceNoteReviewView.FormatDuration(buffer.Duration);

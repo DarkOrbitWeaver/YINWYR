@@ -9,6 +9,7 @@
     <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
     <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrAllowDebugCapture)' == 'true'">
     <ApplicationId>com.darkorbitweaver.yinwyr.capture</ApplicationId>

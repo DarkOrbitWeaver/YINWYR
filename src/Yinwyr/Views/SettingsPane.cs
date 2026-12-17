@@ -12,15 +12,15 @@ namespace Yinwyr.Views;
 
 internal sealed class SettingsPane : UserControl
 {
-    private static readonly IBrush CanvasBrush = Brush("#080808");
-    private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
-    private static readonly IBrush PanelBrush = Brush("#111111");
-    private static readonly IBrush RaisedBrush = Brush("#181818");
-    private static readonly IBrush DividerBrush = Brush("#222222");
-    private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
-    private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
-    private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#787878");
+    private static readonly IBrush CanvasBrush = Palette.Canvas;
+    private static readonly IBrush ChromeBrush = Palette.Chrome;
+    private static readonly IBrush PanelBrush = Palette.Panel;
+    private static readonly IBrush RaisedBrush = Palette.Raised;
+    private static readonly IBrush DividerBrush = Palette.Divider;
+    private static readonly IBrush StrokeBrush = Palette.Stroke;
+    private static readonly IBrush PrimaryBrush = Palette.Primary;
+    private static readonly IBrush SecondaryBrush = Palette.Secondary;
+    private static readonly IBrush MutedBrush = Palette.Muted;
 
     private readonly Button backButton;
     private readonly TextBlock headerTitle;

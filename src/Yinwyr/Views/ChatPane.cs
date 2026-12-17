@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Presenters;
@@ -22,25 +23,25 @@ internal sealed partial class ChatPane : UserControl
 {
     private const int MaxUtf8Bytes = AuthenticatedAppEvent.MaxBodyUtf8Bytes;
 
-    private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
-    private static readonly IBrush CanvasBrush = Brush("#080808");
-    private static readonly IBrush PanelBrush = Brush("#111111");
-    private static readonly IBrush InsetBrush = Brush("#141414");
-    private static readonly IBrush IncomingBrush = Brush("#161616");
-    private static readonly IBrush OutgoingBrush = Brush("#262626");
-    private static readonly IBrush SelectedMessageBrush = Brush("#353535");
-    private static readonly IBrush IncomingBorder = Brush("#252525");
-    private static readonly IBrush OutgoingBorder = Brush("#363636");
-    private static readonly IBrush MatchBorder = Brush("#D8D8D8");
-    private static readonly IBrush DividerBrush = Brush("#222222");
-    private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
-    private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
-    private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#969696");
-    private static readonly IBrush WarningFill = Brush("#1A1610");
-    private static readonly IBrush WarningBorder = Brush("#594A2E");
-    private static readonly IBrush WarningText = Brush("#E6CF9E");
-    private static readonly IBrush ComposerLimitBrush = Brush("#FF9A9A");
+    private static readonly IBrush ChromeBrush = Palette.Chrome;
+    private static readonly IBrush CanvasBrush = Palette.Canvas;
+    private static readonly IBrush PanelBrush = Palette.Panel;
+    private static readonly IBrush InsetBrush = Palette.Inset;
+    private static readonly IBrush IncomingBrush = Palette.Incoming;
+    private static readonly IBrush OutgoingBrush = Palette.Outgoing;
+    private static readonly IBrush SelectedMessageBrush = Palette.Selection;
+    private static readonly IBrush IncomingBorder = Palette.IncomingBorder;
+    private static readonly IBrush OutgoingBorder = Palette.OutgoingBorder;
+    private static readonly IBrush MatchBorder = Palette.Match;
+    private static readonly IBrush DividerBrush = Palette.Divider;
+    private static readonly IBrush StrokeBrush = Palette.Stroke;
+    private static readonly IBrush PrimaryBrush = Palette.Primary;
+    private static readonly IBrush SecondaryBrush = Palette.Secondary;
+    private static readonly IBrush MutedBrush = Palette.Meta;
+    private static readonly IBrush WarningFill = Palette.WarningFill;
+    private static readonly IBrush WarningBorder = Palette.WarningBorder;
+    private static readonly IBrush WarningText = Palette.WarningText;
+    private static readonly IBrush ComposerLimitBrush = Palette.Limit;
 
     private readonly Button backButton;
     private readonly Button headerIdentityButton;
@@ -54,6 +55,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly TextBlock searchCountText;
     private readonly Border statusBanner;
     private readonly TextBlock statusBannerText;
+    private readonly ContentControl statusBannerIcon;
+    private CancellationTokenSource? bannerMotion;
     private readonly ScrollViewer historyScroll;
     private readonly ItemsControl timelineHost;
     private ObservableCollection<TimelineRow> timelineRows = [];
@@ -65,7 +68,6 @@ internal sealed partial class ChatPane : UserControl
     private bool restorePending;
     private readonly TextBox composerBox;
     private readonly TextBlock byteCounterText;
-    private readonly Button reviewLongText;
     private readonly Grid composerLimit;
     private readonly Button attachButton;
     private readonly Button emojiButton;
@@ -76,6 +78,7 @@ internal sealed partial class ChatPane : UserControl
     private int displayedSendCount;
     private readonly Grid composerActions;
     private readonly Border composerFrame;
+    private bool reducedMotion;
     private readonly Border voiceComposer;
     private readonly Grid timelineColumn;
     private readonly Grid composerColumn;
@@ -203,8 +206,8 @@ internal sealed partial class ChatPane : UserControl
             Width = 36,
             Height = 36,
             CornerRadius = new CornerRadius(18),
-            Background = new SolidColorBrush(Color.Parse("#1D1D1D")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#303030")),
+            Background = Palette.Hover,
+            BorderBrush = Palette.InputBorder,
             BorderThickness = new Thickness(1),
             Child = avatarText
         };
@@ -369,20 +372,28 @@ internal sealed partial class ChatPane : UserControl
 
         statusBannerText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = 13,
             LineHeight = 18,
             Foreground = SecondaryBrush,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center
         };
+        statusBannerIcon = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
+        var bannerContent = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
+        bannerContent.Children.Add(statusBannerIcon);
+        Grid.SetColumn(statusBannerText, 1);
+        bannerContent.Children.Add(statusBannerText);
         statusBanner = new Border
         {
             IsVisible = false,
             Background = PanelBrush,
             BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(18, 8),
-            Child = statusBannerText
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            MinHeight = 36,
+            Margin = new Thickness(8, 4),
+            Padding = new Thickness(12, 6),
+            Child = bannerContent
         };
 
         timelineHost = new ItemsControl
@@ -459,19 +470,11 @@ internal sealed partial class ChatPane : UserControl
             HorizontalAlignment = HorizontalAlignment.Right
         };
         AutomationProperties.SetLiveSetting(byteCounterText, AutomationLiveSetting.Polite);
-        reviewLongText = new Button { Content = "Review as text file", IsVisible = false };
-        reviewLongText.Classes.Add("link");
-        reviewLongText.Click += (_, _) =>
-        {
-            if (CanReviewLongText() && current is { } chat) RequestTextReview(chat, composerBox.Text ?? "");
-        };
         composerLimit = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 8, Margin = new Thickness(4, 3, 4, 0),
-            Children = { reviewLongText, byteCounterText }
+            Margin = new Thickness(4, 3, 4, 0),
+            Children = { byteCounterText }
         };
-        Grid.SetColumn(byteCounterText, 1);
 
         sendButton = new Button
         {
@@ -528,9 +531,10 @@ internal sealed partial class ChatPane : UserControl
             Padding = new Thickness(8, 6),
             Child = composerInnerGrid
         };
+        SetReducedMotion(false);
         composerBox.GotFocus += (_, _) =>
         {
-            composerFrame.BorderBrush = new SolidColorBrush(Color.Parse("#4A4A4A"));
+            composerFrame.BorderBrush = Palette.FocusBorder;
             if (mobilePickerHost?.IsVisible == true) ClosePicker();
         };
         composerBox.LostFocus += (_, _) => composerFrame.BorderBrush = StrokeBrush;
@@ -599,6 +603,8 @@ internal sealed partial class ChatPane : UserControl
         root.Children.Add(historyScroll);
         Grid.SetRow(composerBar, 4);
         root.Children.Add(composerBar);
+        Grid.SetRowSpan(mobileAttachmentReview, 5);
+        root.Children.Add(mobileAttachmentReview);
         InitializeAttachmentDrop(root);
         if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
         else attachButton.Click += async (_, _) => await PickAttachmentAsync();
@@ -634,6 +640,7 @@ internal sealed partial class ChatPane : UserControl
             current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
         if (!sameChat)
         {
+            CloseMobileAttachmentReview();
             ResetHistorySearch();
             attachmentProgress = null;
             transferFileName = null;
@@ -722,6 +729,16 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
+    internal void SetReducedMotion(bool reduced)
+    {
+        reducedMotion = reduced;
+        if (reduced) bannerMotion?.Cancel();
+        composerFrame.Transitions = reduced ? null : new Transitions
+        {
+            new BrushTransition { Property = Border.BorderBrushProperty, Duration = MotionPrefs.Focus(false) }
+        };
+    }
+
     public void ToggleSearch()
     {
         if (current is null) return;
@@ -736,6 +753,7 @@ internal sealed partial class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (CloseMobileAttachmentReview()) return true;
         if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
         if (reactionPicker is { IsOpen: true } reactions)
         {
@@ -782,6 +800,9 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateStatusBanner(ConversationEntry entry)
     {
+        bool wasVisible = statusBanner.IsVisible;
+        bool warning = entry.Trust == FriendTrustState.IdentityChanged || !string.IsNullOrWhiteSpace(entry.StatusNote);
+        statusBannerIcon.Content = Icons.Stroke(warning ? Icons.Alert : Icons.Info, 16, warning ? WarningText : SecondaryBrush);
         if (entry.Trust == FriendTrustState.IdentityChanged)
         {
             statusBanner.Background = WarningFill;
@@ -808,16 +829,27 @@ internal sealed partial class ChatPane : UserControl
         }
         else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
         {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = SecondaryBrush;
+            statusBanner.Background = WarningFill;
+            statusBanner.BorderBrush = Palette.WarningBorder;
+            statusBannerText.Foreground = WarningText;
             statusBannerText.Text = entry.StatusNote;
             statusBanner.IsVisible = true;
         }
         else
         {
             statusBanner.IsVisible = false;
+            bannerMotion?.Cancel();
         }
+        if (!wasVisible && statusBanner.IsVisible && !reducedMotion) AnimateBanner();
+    }
+
+    private async void AnimateBanner()
+    {
+        bannerMotion?.Cancel();
+        using var motion = new CancellationTokenSource();
+        bannerMotion = motion;
+        try { await ViewMotion.EnterAsync(statusBanner, MotionPrefs.Panel(false), y: -8, cancellation: motion.Token); }
+        finally { if (ReferenceEquals(bannerMotion, motion)) bannerMotion = null; }
     }
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
@@ -1071,7 +1103,7 @@ internal sealed partial class ChatPane : UserControl
 
             contentStack.Children.Add(new Border
             {
-                Background = new SolidColorBrush(Color.Parse(msg.IsOwn ? "#1E1E1E" : "#111111")),
+                Background = msg.IsOwn ? Palette.DarkSurface : Palette.Panel,
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(8, 6),
                 Margin = new Thickness(0, 0, 0, 2),
@@ -1235,7 +1267,13 @@ internal sealed partial class ChatPane : UserControl
     private Control WithReactionButton(Border bubble, MessageEntry message)
     {
         var react = IconActionButton(Icons.Smile, "React to message", 16);
-        react.MinWidth = react.Width = 28;
+        react.MinWidth = react.Width = 40;
+        react.MinHeight = react.Height = 40;
+        react.Margin = new Thickness(8, 0);
+        if (!reducedMotion) react.Transitions = new Transitions
+        {
+            new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
+        };
         bool hovering = false;
         void UpdateAffordance()
         {
@@ -1407,8 +1445,22 @@ internal sealed partial class ChatPane : UserControl
             foreach (var reaction in counts.Take(24))
             {
                 var glyph = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 16 };
-                var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · Includes you" : reaction.Count.ToString() };
-                breakdown.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { glyph, count } });
+                var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · You · Remove" : reaction.Count.ToString(),
+                    VerticalAlignment = VerticalAlignment.Center };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { glyph, count } };
+                if (reaction.Own)
+                {
+                    var remove = new Button { Content = row, MinHeight = OperatingSystem.IsAndroid() ? 48 : 32 };
+                    AutomationProperties.SetName(remove, $"Remove your {reaction.Glyph} reaction");
+                    remove.Click += (_, _) =>
+                    {
+                        flyout.Hide();
+                        if (CanReact(message) && current is { } chat && message.OwnReaction == reaction.Glyph)
+                            ReactionRequested?.Invoke(chat, message.Id, "");
+                    };
+                    breakdown.Children.Add(remove);
+                }
+                else breakdown.Children.Add(row);
             }
             if (counts.Length > 24) breakdown.Children.Add(new TextBlock { Text = $"+{counts.Length - 24} more types" });
             flyout.Content = new ScrollViewer { MaxHeight = 224, Content = breakdown };
@@ -1586,7 +1638,7 @@ internal sealed partial class ChatPane : UserControl
         MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
             Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
         MessageDeliveryState.Failed or MessageDeliveryState.Uncertain or MessageDeliveryState.Expired or MessageDeliveryState.Cancelled =>
-            Icons.Stroke(Icons.Alert, 16, new SolidColorBrush(Color.Parse("#F08B90")), 1.8),
+            Icons.Stroke(Icons.Alert, 16, Palette.ErrorText, 1.8),
         _ => new Border()
     };
 
@@ -1676,17 +1728,11 @@ internal sealed partial class ChatPane : UserControl
         byteCounterText.Foreground = remaining >= 0 ? SecondaryBrush : ComposerLimitBrush;
     }
 
-    private bool CanReviewLongText(int? bytes = null) =>
-        CanUseAttachments() && persistentDrafts != false && current is { StagedFiles.Count: 0 } chat &&
-        !replies.ContainsKey(chat.Id) &&
-        (bytes ?? Encoding.UTF8.GetByteCount(composerBox.Text ?? "")) is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes;
-
     private void UpdateSendButtonState()
     {
         string text = composerBox.Text ?? "";
         int byteCount = Encoding.UTF8.GetByteCount(text);
         UpdateByteCounter(text, byteCount);
-        reviewLongText.IsVisible = CanReviewLongText(byteCount);
         bool hasStagedFiles = current is { StagedFiles.Count: > 0 };
         bool reviewChangedText = SpecialAttachment?.IsTextDraft == true &&
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
@@ -1717,7 +1763,7 @@ internal sealed partial class ChatPane : UserControl
         {
             sendButton.IsEnabled = canSend;
             displayedSendCount = countLabel;
-            var ink = canSend ? Brush("#080808") : MutedBrush;
+            var ink = canSend ? Palette.Canvas : MutedBrush;
             var icon = Icons.Stroke(Icons.Send, 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
@@ -1900,15 +1946,8 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateComposerHint()
     {
-        composerHintText.IsVisible = persistentDrafts == false || !IsMessagingEnabled();
-        composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : !IsMessagingEnabled()
-            ? persistentDrafts switch
-            {
-                true => "Sending unavailable · Draft saved locally.",
-                false => "Couldn’t save the draft. Keep this window open.",
-                null => "Preview · Drafts aren’t saved."
-            }
-            : (enterSends ? "Enter to send \u00B7 Shift+Enter for new line" : "Ctrl+Enter to send \u00B7 Enter for new line");
+        composerHintText.IsVisible = persistentDrafts == false;
+        composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : "";
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
@@ -1973,6 +2012,7 @@ internal sealed partial class ChatPane : UserControl
     private static Button IconActionButton(string iconData, string name, double iconSize)
     {
         var button = new Button { Content = Icons.Stroke(iconData, iconSize, SecondaryBrush) };
+        if (OperatingSystem.IsAndroid()) button.Width = button.Height = 44;
         button.Classes.Add("icon-btn");
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
@@ -1981,7 +2021,6 @@ internal sealed partial class ChatPane : UserControl
 
         private bool IsMessagingEnabled() => AccountAvailability.CanSendMessages && messagingAccess;
 
-    private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }
 
 

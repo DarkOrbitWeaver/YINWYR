@@ -44,6 +44,7 @@ public sealed partial class AccountHost : UserControl
     private AppShellView? shell;
     private bool stopped;
     private bool stopping;
+    private bool platformReducedMotion;
 
     public AccountHost(LoginView login, string directory, Uri? origin,
         Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
@@ -129,6 +130,8 @@ public sealed partial class AccountHost : UserControl
 
     public void ShowWelcomeOnce(string root, bool reducedMotion)
     {
+        platformReducedMotion = reducedMotion;
+        shell?.SetPlatformMotionPreference(reducedMotion);
         if (!ReferenceEquals(Content, login)) return;
         bool firstLaunch = false;
         try
@@ -285,6 +288,7 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         shell = AppShellView.OpenLocalWorkspace(vault);
+        shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.LockRequested += RequestLock;
         shell.SignOutRequested += RequestSignOut;
         shell.SignInRequested += RequestSignIn;
@@ -308,6 +312,9 @@ public sealed partial class AccountHost : UserControl
         shell.StickerLibraryRequested += RequestStickerLibrary;
         shell.StickerDraftReviewRequested += RequestStickerDraftReview;
         shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
+        shell.PastedTextRequested += RequestPastedText;
+        shell.PastedTextInsertRequested += InsertPastedText;
+        shell.TextDraftPreviewRequested += RequestTextDraftPreview;
         shell.AttachmentSendRequested += RequestAttachmentSend;
         shell.AttachmentRemoveRequested += RequestAttachmentRemove;
         shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
@@ -484,6 +491,9 @@ public sealed partial class AccountHost : UserControl
                 closingShell.StickerLibraryRequested -= RequestStickerLibrary;
                 closingShell.StickerDraftReviewRequested -= RequestStickerDraftReview;
                 closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
+                closingShell.PastedTextRequested -= RequestPastedText;
+                closingShell.PastedTextInsertRequested -= InsertPastedText;
+                closingShell.TextDraftPreviewRequested -= RequestTextDraftPreview;
                 closingShell.AttachmentSendRequested -= RequestAttachmentSend;
                 closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;
                 closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
@@ -573,7 +583,7 @@ public sealed partial class AccountHost : UserControl
         input.PastingFromClipboard += (_, e) => e.Handled = true;
         AutomationProperties.SetName(input, "Enter your key");
         var shown = Note(record ?? "");
-        shown.Foreground = new SolidColorBrush(Color.Parse("#F5F5F5"));
+        shown.Foreground = Palette.Primary;
         shown.FontFamily = new FontFamily("monospace");
         shown.FontSize = 15;
         shown.IsVisible = record is not null;
@@ -648,7 +658,7 @@ public sealed partial class AccountHost : UserControl
         heading.FontSize = 26;
         heading.LineHeight = 32;
         heading.FontWeight = FontWeight.SemiBold;
-        heading.Foreground = new SolidColorBrush(Color.Parse("#F5F5F5"));
+        heading.Foreground = Palette.Primary;
         var stack = new StackPanel
         {
             MaxWidth = 400, Spacing = 14, Margin = new Thickness(24, 32),
@@ -684,13 +694,13 @@ public sealed partial class AccountHost : UserControl
     private static TextBlock Note(string text) => new()
     {
         Text = text, FontSize = 14, LineHeight = 20, TextWrapping = TextWrapping.Wrap,
-        Foreground = new SolidColorBrush(Color.Parse("#AAAAAA"))
+        Foreground = Palette.Secondary
     };
 
     private static TextBlock ErrorNote()
     {
         var error = Note("");
-        error.Foreground = new SolidColorBrush(Color.Parse("#E6CF9E"));
+        error.Foreground = Palette.WarningText;
         error.IsVisible = false;
         error.PropertyChanged += (_, e) =>
         {
@@ -703,7 +713,7 @@ public sealed partial class AccountHost : UserControl
     private static CheckBox ConfirmCheck(string text)
     {
         var label = Note(text);
-        label.Foreground = new SolidColorBrush(Color.Parse("#F5F5F5"));
+        label.Foreground = Palette.Primary;
         var check = new CheckBox
         {
             Content = label, HorizontalContentAlignment = HorizontalAlignment.Stretch,

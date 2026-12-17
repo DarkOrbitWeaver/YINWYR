@@ -86,7 +86,11 @@ public sealed partial class AccountHost
         }
         await shell.RefreshLocalWorkspaceAsync();
         if (failure is not null) shell.ShowOperationError(failure);
-        if (!AccountAvailability.CanPreviewImages) return;
+        if (!AccountAvailability.CanPreviewImages)
+        {
+            if (staged.Count > 0 && failure is null) shell.ShowMobileAttachmentReview(chatId);
+            return;
+        }
         foreach (var draft in staged.Where(d => AttachmentPresentation.IsPreviewableImage(d.Info)))
         {
             ct.ThrowIfCancellationRequested();
@@ -94,6 +98,7 @@ public sealed partial class AccountHost
             try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
+        if (staged.Count > 0 && failure is null) shell.ShowMobileAttachmentReview(chatId);
     }
 
     private static void RequireScopedSource(IStorageFile file)
@@ -161,6 +166,7 @@ public sealed partial class AccountHost
                     try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
                     finally { CryptographicOperations.ZeroMemory(bytes); }
                 }
+                shell.ShowMobileAttachmentReview(chatId);
             }
             finally
             {
@@ -181,6 +187,55 @@ public sealed partial class AccountHost
         {
             await lifecycle!.StageDirectTextDraftAsync(chatId, text, ct);
             await shell!.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestPastedText(string chatId, string text)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            await lifecycle!.StageDirectPastedTextAsync(chatId, text, ct);
+            await shell!.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void InsertPastedText(string chatId, Guid id)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            byte[] bytes = await lifecycle!.OpenDirectPastedTextAsync(chatId, id, ct);
+            try
+            {
+                string text = new System.Text.UTF8Encoding(false, true).GetString(bytes);
+                if (!shell!.InsertPastedText(chatId, id, text))
+                {
+                    shell.ShowOperationError("The pasted text no longer fits in this message. It remains attached.");
+                    return;
+                }
+                // Keep the attachment until the updated message draft is durable.
+                if (!await shell.FlushDraftsAsync()) throw new IOException("The message draft could not be saved.");
+                await lifecycle.DiscardDirectAttachmentDraftAsync(chatId, id, ct);
+                await shell.RefreshLocalWorkspaceAsync();
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        });
+    }
+
+    private void RequestTextDraftPreview(string chatId, Guid id)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            byte[] bytes = await lifecycle!.OpenDirectTextDraftAsync(chatId, id, ct);
+            attachmentPreviewActive = true;
+            try { await shell!.ReviewAttachmentTextAsync("Text preview", bytes, ct); }
+            finally
+            {
+                attachmentPreviewActive = false;
+                CryptographicOperations.ZeroMemory(bytes);
+            }
         });
     }
 

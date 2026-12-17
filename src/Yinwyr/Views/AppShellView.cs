@@ -17,19 +17,19 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView : UserControl
 {
-    private static readonly IBrush CanvasBrush = Brush("#080808");
-    private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
-    private static readonly IBrush PanelBrush = Brush("#111111");
-    private static readonly IBrush InsetBrush = Brush("#141414");
-    private static readonly IBrush RaisedBrush = Brush("#181818");
-    private static readonly IBrush SelectedBrush = Brush("#242424");
-    private static readonly IBrush DividerBrush = Brush("#222222");
-    private static readonly IBrush StrokeBrush = Brush("#2E2E2E");
-    private static readonly IBrush StrongBorderBrush = Brush("#484848");
-    private static readonly IBrush PrimaryBrush = Brush("#F5F5F5");
-    private static readonly IBrush SecondaryBrush = Brush("#AAAAAA");
-    private static readonly IBrush MutedBrush = Brush("#969696");
-    private static readonly IBrush WarningText = Brush("#E6CF9E");
+    private static readonly IBrush CanvasBrush = Palette.Canvas;
+    private static readonly IBrush ChromeBrush = Palette.Chrome;
+    private static readonly IBrush PanelBrush = Palette.Panel;
+    private static readonly IBrush InsetBrush = Palette.Inset;
+    private static readonly IBrush RaisedBrush = Palette.Raised;
+    private static readonly IBrush SelectedBrush = Palette.Selected;
+    private static readonly IBrush DividerBrush = Palette.Divider;
+    private static readonly IBrush StrokeBrush = Palette.Stroke;
+    private static readonly IBrush StrongBorderBrush = Palette.StrongBorder;
+    private static readonly IBrush PrimaryBrush = Palette.Primary;
+    private static readonly IBrush SecondaryBrush = Palette.Secondary;
+    private static readonly IBrush MutedBrush = Palette.Meta;
+    private static readonly IBrush WarningText = Palette.WarningText;
 
     private WorkspaceSnapshot snapshot = WorkspaceSnapshot.Empty;
     private readonly List<ConversationEntry> conversations = [];
@@ -101,6 +101,9 @@ public sealed partial class AppShellView : UserControl
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool reduceMotion;
+    private bool platformReducedMotion;
+    private CancellationTokenSource? routeMotion;
+    private CancellationTokenSource? sheetMotion;
 
     public event Action? LockRequested;
     public event Action? SignInRequested;
@@ -128,6 +131,9 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string>? StickerLibraryRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
     internal event Action<string, string>? TextAttachmentReviewRequested;
+    internal event Action<string, string>? PastedTextRequested;
+    internal event Action<string, Guid>? PastedTextInsertRequested;
+    internal event Action<string, Guid>? TextDraftPreviewRequested;
     internal event Action<string, string, IReadOnlyList<AttachmentDraft>, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action? AttachmentTransferCancelRequested;
@@ -523,16 +529,16 @@ public sealed partial class AppShellView : UserControl
         emptyDetailTitle = new TextBlock
         {
             Text = "Choose a chat",
-            FontSize = 16,
-            FontWeight = FontWeight.Medium,
-            Foreground = SecondaryBrush,
+            FontSize = 17,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush,
             HorizontalAlignment = HorizontalAlignment.Center
         };
         emptyDetailSubtitle = new TextBlock
         {
             Text = "",
             FontSize = 13,
-            Foreground = MutedBrush,
+            Foreground = SecondaryBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center
         };
@@ -548,7 +554,7 @@ public sealed partial class AppShellView : UserControl
                 Margin = new Thickness(24),
                 Children =
                 {
-                    new WolfMark { Width = 44, Height = 44, Opacity = 0.24, HorizontalAlignment = HorizontalAlignment.Center },
+                    new WolfMark { Width = 64, Height = 64, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center },
                     emptyDetailTitle,
                     emptyDetailSubtitle
                 }
@@ -581,7 +587,7 @@ public sealed partial class AppShellView : UserControl
         // In-window modal sheet overlay
         sheetTitle = new TextBlock
         {
-            FontSize = 17,
+            FontSize = 19,
             FontWeight = FontWeight.SemiBold,
             Foreground = PrimaryBrush,
             TextWrapping = TextWrapping.Wrap
@@ -616,7 +622,7 @@ public sealed partial class AppShellView : UserControl
         sheetScrim = new Border
         {
             IsVisible = false,
-            Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)),
+            Background = Palette.Scrim,
             Child = sheetCard
         };
         sheetScrim.PointerPressed += (_, _) => CloseSheet();
@@ -635,7 +641,7 @@ public sealed partial class AppShellView : UserControl
         profileCard.PointerPressed += (_, e) => e.Handled = true;
         profileScrim = new Border
         {
-            IsVisible = false, Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)), Child = profileCard
+            IsVisible = false, Background = Palette.Scrim, Child = profileCard
         };
         profileScrim.PointerPressed += (_, _) => CloseProfile();
 
@@ -652,7 +658,7 @@ public sealed partial class AppShellView : UserControl
         sharedCard.PointerPressed += (_, e) => e.Handled = true;
         sharedScrim = new Border
         {
-            IsVisible = false, Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)), Child = sharedCard
+            IsVisible = false, Background = Palette.Scrim, Child = sharedCard
         };
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
 
@@ -707,6 +713,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.ImageDraftReviewRequested += (c, draft) => ImageDraftReviewRequested?.Invoke(c.Id, draft);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
+        chatPane.PastedTextRequested += (c, text) => PastedTextRequested?.Invoke(c.Id, text);
+        chatPane.PastedTextInsertRequested += (c, id) => PastedTextInsertRequested?.Invoke(c.Id, id);
+        chatPane.TextDraftPreviewRequested += (c, draft) => TextDraftPreviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.AttachmentSendRequested += ReviewAttachmentSend;
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
@@ -797,7 +806,41 @@ public sealed partial class AppShellView : UserControl
         enterSends = enterToSend;
         reduceMotion = motion;
         chatPane.ApplyPreferences(scale, enterToSend);
+        UpdateMotionPreference();
         RefreshList();
+    }
+
+    internal void SetPlatformMotionPreference(bool reduced)
+    {
+        platformReducedMotion = reduced;
+        UpdateMotionPreference();
+    }
+
+    private void UpdateMotionPreference()
+    {
+        if (reduceMotion || platformReducedMotion)
+        {
+            routeMotion?.Cancel();
+            sheetMotion?.Cancel();
+        }
+        chatPane.SetReducedMotion(reduceMotion || platformReducedMotion);
+    }
+
+    private async void AnimateRoute(AppRoute previous, AppRoute next)
+    {
+        routeMotion?.Cancel();
+        if (reduceMotion || platformReducedMotion) return;
+        using var motion = new CancellationTokenSource();
+        routeMotion = motion;
+        double offset = (int)next > (int)previous ? 12 : -12;
+        try
+        {
+            var duration = MotionPrefs.RootSwap(false);
+            await Task.WhenAll(
+                listContainer.IsVisible ? ViewMotion.EnterAsync(listContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask,
+                detailContainer.IsVisible ? ViewMotion.EnterAsync(detailContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask);
+        }
+        finally { if (ReferenceEquals(routeMotion, motion)) routeMotion = null; }
     }
 
     public void Navigate(AppRoute next)
@@ -805,6 +848,7 @@ public sealed partial class AppShellView : UserControl
         if (sheetScrim.IsVisible || route == next) return;
         if (ConfirmVoiceNavigation(() => Navigate(next))) return;
 
+        var previous = route;
         SaveCurrentChatState();
         route = next;
         viewingArchived = false;
@@ -827,6 +871,7 @@ public sealed partial class AppShellView : UserControl
 
         RefreshList();
         ProjectLayout();
+        AnimateRoute(previous, next);
     }
 
     public void Search(string query)
@@ -985,6 +1030,7 @@ public sealed partial class AppShellView : UserControl
 
     public void CloseSheet()
     {
+        sheetMotion?.Cancel();
         ClearOpenMessageDetails();
         sheetScrim.IsVisible = false;
         workspaceGrid.IsEnabled = !inspectorOpen;
@@ -1413,8 +1459,8 @@ public sealed partial class AppShellView : UserControl
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("3,40,*"),
-            ColumnSpacing = 11,
-            Margin = new Thickness(6, 10, 12, 10)
+            ColumnSpacing = 12,
+            Margin = new Thickness(4, 12, 12, 12)
         };
 
         grid.Children.Add(new Border
@@ -1431,8 +1477,8 @@ public sealed partial class AppShellView : UserControl
             Width = 40,
             Height = 40,
             CornerRadius = new CornerRadius(20),
-            Background = new SolidColorBrush(Color.Parse(active ? "#2C2C2C" : "#1C1C1C")),
-            BorderBrush = new SolidColorBrush(Color.Parse(active ? "#3E3E3E" : "#2D2D2D")),
+            Background = active ? Palette.SelectedAvatar : Palette.Avatar,
+            BorderBrush = active ? Palette.SelectedBorder : Palette.AvatarBorder,
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
@@ -1490,7 +1536,7 @@ public sealed partial class AppShellView : UserControl
         {
             Text = ChatRowPreview(c, draft),
             FontSize = 13,
-            Foreground = hasDraft ? new SolidColorBrush(Color.Parse("#DCDCDC")) : (c.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush),
+            Foreground = hasDraft ? Palette.Draft : (c.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -1528,7 +1574,7 @@ public sealed partial class AppShellView : UserControl
         Grid.SetColumn(textColumn, 2);
         grid.Children.Add(textColumn);
 
-        var btn = new Button { Content = grid, MinHeight = 66, Margin = new Thickness(8, 2) };
+        var btn = new Button { Content = grid, MinHeight = OperatingSystem.IsAndroid() ? 76 : 72, Margin = new Thickness(8, 2) };
         btn.Classes.Add("list-row");
         if (active) btn.Classes.Add("active");
         AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{c.DisplayName}, {c.UnreadCount} unread" : c.DisplayName);
@@ -1583,8 +1629,8 @@ public sealed partial class AppShellView : UserControl
             Width = 38,
             Height = 38,
             CornerRadius = new CornerRadius(19),
-            Background = new SolidColorBrush(Color.Parse(active ? "#2C2C2C" : "#1C1C1C")),
-            BorderBrush = new SolidColorBrush(Color.Parse(active ? "#3E3E3E" : "#2D2D2D")),
+            Background = active ? Palette.SelectedAvatar : Palette.Avatar,
+            BorderBrush = active ? Palette.SelectedBorder : Palette.AvatarBorder,
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
@@ -2332,6 +2378,16 @@ public sealed partial class AppShellView : UserControl
         profileScrim.IsEnabled = false;
         sharedScrim.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
+        if (!reduceMotion && !platformReducedMotion) AnimateSheet();
+    }
+
+    private async void AnimateSheet()
+    {
+        sheetMotion?.Cancel();
+        using var motion = new CancellationTokenSource();
+        sheetMotion = motion;
+        try { await ViewMotion.EnterAsync(sheetCard, MotionPrefs.DialogIn(false), y: 4, cancellation: motion.Token); }
+        finally { if (ReferenceEquals(sheetMotion, motion)) sheetMotion = null; }
     }
 
     private static Grid DetailLine(string label, string value)
@@ -2467,9 +2523,9 @@ public sealed partial class AppShellView : UserControl
             detailContainer.Child = emptyDetailPane;
             (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
             {
-                AppRoute.Friends => ("Select a contact", ""),
-                AppRoute.Settings => ("Select a setting", ""),
-                _ => ("Choose a chat", "")
+                AppRoute.Friends => ("Select a contact", "Choose a contact to see their details."),
+                AppRoute.Settings => ("Select a setting", "Choose a setting to view its options."),
+                _ => ("Choose a chat", "Select a conversation to read or write.")
             };
         }
         else if (route == AppRoute.Messages)
@@ -2509,7 +2565,6 @@ public sealed partial class AppShellView : UserControl
         }
     }
 
-    private static IBrush Brush(string hex) => new SolidColorBrush(Color.Parse(hex));
 }
 
 

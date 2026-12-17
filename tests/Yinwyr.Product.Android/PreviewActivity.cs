@@ -22,28 +22,37 @@ public sealed class PreviewApplication : AvaloniaAndroidApplication<App>
 public sealed class PreviewActivity : AvaloniaMainActivity
 {
     private AppShellView? shell;
+    private ChatPane? attachmentPreview;
     private TopLevel? root;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         App.ConfigureMobile = _ =>
         {
-            shell = PreviewWorkspace.Create();
-            shell.AttachedToVisualTree += (_, _) =>
+            if (Intent?.GetBooleanExtra("attachment-review", false) == true)
             {
-                if (root is not null) root.BackRequested -= OnBackRequested;
-                root = TopLevel.GetTopLevel(shell);
-                if (root is not null) root.BackRequested += OnBackRequested;
-            };
+                attachmentPreview = PreviewWorkspace.CreateAttachmentReview();
+                attachmentPreview.AttachedToVisualTree += (_, _) => AttachBackHandler(attachmentPreview);
+                return attachmentPreview;
+            }
+            shell = PreviewWorkspace.Create();
+            shell.AttachedToVisualTree += (_, _) => AttachBackHandler(shell);
             return shell;
         };
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
 
+    private void AttachBackHandler(Control view)
+    {
+        if (root is not null) root.BackRequested -= OnBackRequested;
+        root = TopLevel.GetTopLevel(view);
+        if (root is not null) root.BackRequested += OnBackRequested;
+    }
+
     private void OnBackRequested(object? sender, RoutedEventArgs e)
     {
-        if (!e.Handled && shell?.TryBack() == true) e.Handled = true;
+        if (!e.Handled && (attachmentPreview?.CloseTransientSearch() == true || shell?.TryBack() == true)) e.Handled = true;
     }
 
     protected override void OnDestroy()

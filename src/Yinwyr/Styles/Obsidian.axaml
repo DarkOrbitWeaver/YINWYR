@@ -189,8 +189,8 @@
 
   <!-- Icon / subtle toolbar button -->
   <Style Selector="Button.icon-btn">
-    <Setter Property="Width" Value="36"/>
-    <Setter Property="Height" Value="36"/>
+    <Setter Property="Width" Value="40"/>
+    <Setter Property="Height" Value="40"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0"/>

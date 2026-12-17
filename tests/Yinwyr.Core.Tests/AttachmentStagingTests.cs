@@ -11,6 +11,38 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public async Task PastedTextRemainsDistinctFromFilesAfterReopen()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-paste-stage-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        string text = "A pasted paragraph 🙂";
+        try
+        {
+            Guid first, file, second;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32), group, false, false, false, 1));
+                first = vault.StagePastedTextAttachment(group, "chat", text, default);
+                file = await vault.StageFileAttachmentAsync(group, "Pasted text.txt", new MemoryStream([1, 2, 3]), default, "chat");
+                second = vault.StagePastedTextAttachment(group, "chat", "Another paste", default);
+                Assert.Throws<ArgumentException>(() => vault.StagePastedTextAttachment(group, "chat", "", default));
+                Assert.Throws<InvalidOperationException>(() => vault.StagePastedTextAttachment(RandomNumberGenerator.GetBytes(32), "chat", text, default));
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            var drafts = reopened.ReadAttachmentDrafts("chat", group);
+            Assert.Equal(new[] { first, file, second }, drafts.Select(d => d.Id));
+            Assert.Equal(new[] { true, false, true }, drafts.Select(d => d.IsPastedText));
+            Assert.All(drafts, d => Assert.True(d.IsRegularFile));
+            using var staged = reopened.ReadStagedAttachmentForTransfer(group, first);
+            byte[] bytes = AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext);
+            try { Assert.Equal(text, System.Text.Encoding.UTF8.GetString(bytes)); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void ReopenRemovesInterruptedForwardsWithoutRemovingDrafts()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-forward-reopen-");

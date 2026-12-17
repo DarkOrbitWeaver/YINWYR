@@ -1,4 +1,4 @@
-﻿using Avalonia.Input;
+using Avalonia.Input;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -24,7 +24,7 @@ public sealed class MainWindow : Window
         MinWidth = 390;
         MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.Parse("#080808"));
+        Background = Palette.Canvas;
         ExtendClientAreaToDecorationsHint = true;
         ExtendClientAreaTitleBarHeightHint = 36;
         WindowDrawnDecorations.SetTitleBarDecorations(this, TitleBarDecorations.All & ~TitleBarDecorations.FullScreenButton);
@@ -46,8 +46,8 @@ public sealed class MainWindow : Window
 
         titleBarHost = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#080808")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#1A1A1A")),
+            Background = Palette.Canvas,
+            BorderBrush = Palette.WindowBorder,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = titleBarDragArea
         };

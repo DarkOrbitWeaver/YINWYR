@@ -12,6 +12,15 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    internal void ShowMobileAttachmentReview(string chatId)
+    {
+        if (!closed && route == AppRoute.Messages && selectedConversationId == chatId && (!Compact || compactDetailOpen))
+            chatPane.ShowMobileAttachmentReview(chatId);
+    }
+
+    internal bool InsertPastedText(string chatId, Guid id, string text) =>
+        selectedConversationId == chatId && route == AppRoute.Messages && chatPane.InsertPastedText(chatId, id, text);
+
     private void ReviewAttachmentSend(ConversationEntry chat, IReadOnlyList<AttachmentDraft> files, string? originalText,
         bool separateTextDraft)
     {
@@ -33,10 +42,11 @@ public sealed partial class AppShellView
             CloseSheet();
             AttachmentSendRequested?.Invoke(peer, chat.Id, files, null);
         };
-        string title = files.Count == 1 ? "Send attachment?" : $"Send {files.Count} attachments?";
+        string title = files.Count == 1 ? "Send the file without this message?" : $"Send {files.Count} files without this message?";
         ShowSheet(title, new TextBlock
         {
-            Text = "Your text stays in drafts.", TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
+            Text = ChatPane.TextExcerpt(chatPane.CurrentDraft), MaxLines = 3,
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap, Foreground = PrimaryBrush
         }, cancel, send);
     }
 

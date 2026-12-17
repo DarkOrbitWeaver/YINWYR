@@ -15,6 +15,7 @@ internal static class Icons
     public const string Settings = "M4 7H20 M4 12H20 M4 17H20 M9 4.5V9.5 M15 9.5V14.5 M10 14.5V19.5";
     public const string Search = "M11 18A7 7 0 1 0 11 4A7 7 0 1 0 11 18Z M16.2 16.2L20 20";
     public const string Close = "M6 6L18 18 M18 6L6 18";
+    public const string Plus = "M12 5V19 M5 12H19";
     public const string ChevronLeft = "M14.5 5.5L8 12L14.5 18.5";
     public const string ChevronRight = "M9.5 5.5L16 12L9.5 18.5";
     public const string ChevronUp = "M6 14.5L12 8.5L18 14.5";

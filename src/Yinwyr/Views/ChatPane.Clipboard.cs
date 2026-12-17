@@ -12,6 +12,7 @@ namespace Yinwyr.Views;
 internal sealed partial class ChatPane
 {
     private bool pasteInFlight;
+    internal event Action<ConversationEntry, string>? PastedTextRequested;
     internal event Action<ConversationEntry>? AndroidClipboardRequested;
 
     private void ConfigureAndroidAttachmentMenu()
@@ -90,14 +91,26 @@ internal sealed partial class ChatPane
                 !string.Equals(composerBox.Text ?? "", original, StringComparison.Ordinal)) return;
             int first = Math.Clamp(Math.Min(start, end), 0, original.Length);
             int last = Math.Clamp(Math.Max(start, end), first, original.Length);
-            if (text.Length > AttachmentDraft.MaxFileBytes ||
-                (long)Encoding.UTF8.GetByteCount(text) + Encoding.UTF8.GetByteCount(original.AsSpan(0, first)) +
-                Encoding.UTF8.GetByteCount(original.AsSpan(last)) > AttachmentDraft.MaxFileBytes)
+            text = text.Replace("\0", "", StringComparison.Ordinal);
+            if (text.Length > AttachmentDraft.MaxFileBytes || Encoding.UTF8.GetByteCount(text) > AttachmentDraft.MaxFileBytes)
             {
                 AttachmentError?.Invoke("That paste is over 8 MiB. The draft was kept.");
                 return;
             }
-            composerBox.SelectedText = text.Replace("\0", "", StringComparison.Ordinal);
+            long combined = (long)Encoding.UTF8.GetByteCount(text) + Encoding.UTF8.GetByteCount(original.AsSpan(0, first)) +
+                Encoding.UTF8.GetByteCount(original.AsSpan(last));
+            bool separate = text.Length >= 1024 || text.Count(c => c == '\n') >= 8 || combined > MaxUtf8Bytes;
+            if (separate && CanAddFiles() && PastedTextRequested is { } stage)
+            {
+                stage(chat, text);
+                return;
+            }
+            if (combined > MaxUtf8Bytes)
+            {
+                AttachmentError?.Invoke("That paste exceeds the message limit. The draft was kept.");
+                return;
+            }
+            composerBox.SelectedText = text;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
             NotSupportedException or ExternalException)

@@ -618,6 +618,7 @@ public sealed partial class EncryptedVault : IDisposable
                 byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 8388608),
                 file_name TEXT NULL,
                 file_kind INTEGER NULL,
+                is_pasted_text INTEGER NOT NULL DEFAULT 0 CHECK(is_pasted_text IN (0,1)),
                 is_forward INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))
             );
 
@@ -748,6 +749,7 @@ public sealed partial class EncryptedVault : IDisposable
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
             EnsureColumn(conn, tx, "staged_attachments", "is_forward", "INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))");
+            EnsureColumn(conn, tx, "staged_attachments", "is_pasted_text", "INTEGER NOT NULL DEFAULT 0 CHECK(is_pasted_text IN (0,1))");
             MigrateDraftAttachments(conn, tx);
             using (var abandoned = conn.CreateCommand())
             {

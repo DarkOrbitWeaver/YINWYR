@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -18,7 +18,7 @@ public sealed class LockView : UserControl
 
     public LockView(bool canUnlock, string? message = null)
     {
-        Background = new SolidColorBrush(Color.Parse("#080808"));
+        Background = Palette.Canvas;
 
         var mark = new WolfMark { Width = 64, Height = 64, HorizontalAlignment = HorizontalAlignment.Center };
 
@@ -36,7 +36,7 @@ public sealed class LockView : UserControl
         var lockBadge = new TextBlock
         {
             Text = "Locked", FontSize = 20, FontWeight = FontWeight.Medium,
-            Foreground = new SolidColorBrush(Color.Parse("#F5F5F5")),
+            Foreground = Palette.Primary,
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
@@ -46,7 +46,7 @@ public sealed class LockView : UserControl
             IsVisible = !string.IsNullOrWhiteSpace(message),
             FontSize = 14,
             LineHeight = 20,
-            Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),
+            Foreground = Palette.SubtleText,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center
         };
@@ -75,7 +75,7 @@ public sealed class LockView : UserControl
                     : "Use your saved unlock key. Account recovery does not restore lost local chats.",
                 FontSize = 12.5,
                 LineHeight = 18,
-                Foreground = new SolidColorBrush(Color.Parse("#A8A8A8")),
+                Foreground = Palette.SubtleText,
                 TextWrapping = TextWrapping.Wrap
             }
         };

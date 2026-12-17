@@ -362,6 +362,13 @@ internal static class Program
         plainClip.Add(DataTransferItem.Create(DataFormat.Text, " 🙂"));
         await pane.PasteIntoComposerAsync(() => Task.FromResult<IAsyncDataTransfer?>(plainClip));
         Require(composer.Text == "draft 🙂", "Text paste inserts at the composer selection.");
+        string? pastedText = null;
+        pane.PastedTextRequested += (_, text) => pastedText = text;
+        string largePaste = new('p', 1200);
+        var largeClip = new DataTransfer();
+        largeClip.Add(DataTransferItem.Create(DataFormat.Text, largePaste));
+        await pane.PasteIntoComposerAsync(() => Task.FromResult<IAsyncDataTransfer?>(largeClip));
+        Require(pastedText == largePaste && composer.Text == "draft 🙂", "Large pastes remain separate from the message draft.");
 
         string clipboardPath = Path.GetTempFileName();
         try
@@ -401,18 +408,21 @@ internal static class Program
         Require(limit.TranslatePoint(default, pane)!.Value.Y >=
             composer.TranslatePoint(default, pane)!.Value.Y + composer.Bounds.Height, "The limit sits below the text field.");
         Capture(window, captures, "over-limit-composer.png");
-        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Review as text file"))
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(reviewed == oversized && composer.Text == oversized, "Explicit review preserves the oversized draft.");
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review as text file")),
+            "Typed messages are never offered as text files.");
         var attachment = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
         pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized, null, false);
         await SettleAsync(window);
         Require(composer.IsEffectivelyVisible, "The editor remains visible alongside the reviewed long draft.");
         Capture(window, captures, "attachment-draft.png");
-        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Show in text field"))
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Show in text field")),
+            "Only pasted text can be inserted into the editor.");
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Review changed text")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(reviewed == oversized, "A legacy text attachment must be reviewed after reopening.");
+        pane.LoadConversation(attachmentChat, oversized, null, false);
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized, null, false);
         await SettleAsync(window);
-        Require(composer.IsEffectivelyVisible && composer.Text == oversized, "The full local draft can be reopened.");
         var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Send as text file");
         string? sentDraft = null;
         pane.AttachmentSendRequested += (_, _, text, _) => sentDraft = text;
@@ -422,6 +432,18 @@ internal static class Program
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Review changed text"),
             "Changed text must be reviewed again.");
+        var pasteDraft = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Pasted text.txt", AttachmentKind.Text, 1200),
+            false, IsPastedText: true);
+        var ordinaryText = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Pasted text.txt", AttachmentKind.Text, 1200), false);
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = [pasteDraft, ordinaryText] }, "draft", null, false);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Button>().Count(b => b.IsEffectivelyVisible && Equals(b.Content, "Show in text field")) == 1,
+            "A pasted draft has an insert action and a file with the same name does not.");
+        composer.SelectionStart = composer.SelectionEnd = 5;
+        Require(pane.InsertPastedText(attachmentChat.Id, pasteDraft.Id, largePaste) && composer.Text == "draft" + largePaste,
+            "Pasted text can be inserted when the complete message fits.");
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = [pasteDraft] }, oversized, null, false);
+        Require(!pane.InsertPastedText(attachmentChat.Id, pasteDraft.Id, largePaste), "Insertion cannot exceed the message limit.");
         AttachmentDraft[] selectedFiles =
         [
             new(Guid.NewGuid(), new("notes.pdf", AttachmentKind.File, 42000), false),
@@ -536,6 +558,7 @@ internal static class Program
         shell.Navigate(AppRoute.Settings);
         shell.SelectSettings(SettingsSection.Appearance);
         await SettleAsync(window);
+        await Task.Delay(500);
         Capture(window, captures, "desktop-settings-clean.png");
         shell.SelectSettings(SettingsSection.Devices);
         await SettleAsync(window);
@@ -563,6 +586,7 @@ internal static class Program
         window.Height = 740;
         await SettleAsync(window);
         shell.Navigate(AppRoute.Messages);
+        await Task.Delay(500);
         shell.SelectConversation("mira");
         await SettleAsync(window);
         window.Width = 410;
