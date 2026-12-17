@@ -3,7 +3,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using System.Security.Cryptography;
+using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
@@ -81,13 +84,28 @@ public sealed partial class AppShellView
         if (album is null) return false;
         var close = new Button { Content = "Close" };
         close.Click += (_, _) => CloseSheet();
-        var entries = new UniformGrid { Columns = 2 };
+        var entries = new UniformGrid { Columns = 3 };
+        var previews = new List<(SharedAttachmentEntry Item, Border Art)>();
         foreach (var item in album.Items)
         {
+            var icon = Icons.Stroke(AttachmentPresentation.Icon(item.Info.Kind), 26, SecondaryBrush);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            var art = new Border
+            {
+                Height = 78, CornerRadius = new CornerRadius(7), Background = Palette.Inset,
+                ClipToBounds = true, Child = icon
+            };
+            if (AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(item.Info))
+                previews.Add((item, art));
             var open = new Button
             {
-                Content = AttachmentPresentation.Row(item.Info, PrimaryBrush, SecondaryBrush),
-                Margin = new Thickness(3), Padding = new Thickness(7), MinHeight = 46,
+                Content = new StackPanel
+                {
+                    Spacing = 4, Children = { art, new TextBlock { Text = item.Info.Name, FontSize = 12,
+                        Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis } }
+                },
+                Margin = new Thickness(3), Padding = new Thickness(4),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             Avalonia.Automation.AutomationProperties.SetName(open, $"Open {item.Info.Name}");
@@ -101,7 +119,51 @@ public sealed partial class AppShellView
             body.Children.Add(new TextBlock { Text = $"{album.Items.Count} of {album.ExpectedCount} items available", Foreground = SecondaryBrush });
         body.Children.Add(entries);
         ShowSheet("Media album", body, close);
+        if (previews.Count > 0)
+        {
+            var loading = new CancellationTokenSource();
+            var bitmaps = new List<WriteableBitmap>();
+            body.DetachedFromVisualTree += (_, _) =>
+            {
+                loading.Cancel();
+                loading.Dispose();
+                foreach (var bitmap in bitmaps) AttachmentBitmap.ClearAndDispose(bitmap);
+                bitmaps.Clear();
+            };
+            _ = LoadAlbumPreviewsAsync(vault, chatId, body, previews, bitmaps, loading.Token);
+        }
         return true;
+    }
+
+    private async Task LoadAlbumPreviewsAsync(EncryptedVault vault, string chatId, StackPanel body,
+        IReadOnlyList<(SharedAttachmentEntry Item, Border Art)> previews, List<WriteableBitmap> bitmaps, CancellationToken ct)
+    {
+        if (chatId.Length != 64) return;
+        byte[] group;
+        try { group = Convert.FromHexString(chatId); }
+        catch (FormatException) { return; }
+
+        // Decode one cached image at a time. Opening an album must not download its contents.
+        foreach (var (item, art) in previews)
+        {
+            byte[]? bytes = null;
+            try
+            {
+                bytes = await Task.Run(() => vault.OpenCachedImageAttachment(chatId, item.EventId, group, ct), ct);
+                if (bytes is null) continue;
+                byte[] image = bytes;
+                using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(image, ct), ct);
+                ct.ThrowIfCancellationRequested();
+                if (closed || !ReferenceEquals(vault, localVault) || !sheetBody.Children.Contains(body)) return;
+                var bitmap = AttachmentBitmap.Create(decoded);
+                bitmaps.Add(bitmap);
+                art.Child = new Image { Source = bitmap, Stretch = Stretch.UniformToFill };
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or
+                Microsoft.Data.Sqlite.SqliteException or CryptographicException) { }
+            finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
+        }
     }
 
     private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info, Action? back = null)

@@ -11,6 +11,54 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public async Task CachedImagePreviewRequiresTheMatchingLiveAttachmentAndVerifiedChunks()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-image-cache-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        byte[] image = RandomNumberGenerator.GetBytes(120);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
+            byte[] peer = RandomNumberGenerator.GetBytes(32);
+            vault.EnsureConversation(new StoredConversation("chat", peer, group, false, false, false, 1));
+            Guid id = await vault.StageFileAttachmentAsync(group, "photo.png", new MemoryStream(image), default, "chat");
+            using var staged = vault.ReadStagedAttachmentForTransfer(group, id);
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at)
+                    VALUES('image','chat',$peer,$device,1,'attachment','photo.png',0,1);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+                vault.PromoteStagedAttachmentInTx(conn, tx, "image", "chat", group, id, staged.Manifest, null);
+            });
+            byte[]? opened = vault.OpenCachedImageAttachment("chat", "image", group);
+            try { Assert.Equal(image, opened); }
+            finally { if (opened is not null) CryptographicOperations.ZeroMemory(opened); }
+            Assert.Throws<InvalidOperationException>(() => vault.OpenCachedImageAttachment("chat", "image", new byte[32]));
+            Assert.Throws<OperationCanceledException>(() =>
+                vault.OpenCachedImageAttachment("chat", "image", group, new CancellationToken(true)));
+            Execute(vault, "UPDATE message_attachment_chunks SET ciphertext=zeroblob(length(ciphertext)) WHERE event_id='image';");
+            Assert.ThrowsAny<CryptographicException>(() => vault.OpenCachedImageAttachment("chat", "image", group));
+            Execute(vault, "DELETE FROM message_attachment_chunks WHERE event_id='image';");
+            Assert.Null(vault.OpenCachedImageAttachment("chat", "image", group));
+            Execute(vault, "UPDATE events SET is_withdrawn=1 WHERE event_id='image';");
+            Assert.Throws<InvalidOperationException>(() => vault.OpenCachedImageAttachment("chat", "image", group));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(image);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PastedTextRemainsDistinctFromFilesAfterReopen()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-paste-stage-");

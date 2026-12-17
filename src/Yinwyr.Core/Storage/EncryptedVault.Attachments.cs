@@ -468,6 +468,18 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(manifest); }
     });
 
+    // This read never contacts the transport. The caller owns and must clear the returned plaintext.
+    public byte[]? OpenCachedImageAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var stored = ReadMessageAttachment(chatId, eventId, group);
+        var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
+        if (descriptor.Info.Kind != AttachmentKind.Image)
+            throw new InvalidDataException("The attachment is not an image.");
+        if (stored.Ciphertext.Count == 0) return null;
+        return AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
+    }
+
     internal static void RequireForwardAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
         string chatId, string eventId, byte[] expectedDigest)
     {
