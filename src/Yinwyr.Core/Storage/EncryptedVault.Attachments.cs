@@ -1,33 +1,31 @@
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
+using static Yinwyr.Core.Messaging.AttachmentManifest;
 
 namespace Yinwyr.Core.Storage;
 
 public sealed partial class EncryptedVault
 {
-    internal const int MaxAttachmentBytes = 8 * 1024 * 1024;
-    internal const int AttachmentChunkBytes = 256 * 1024;
     private const int MaxStagedAttachmentBytes = 16 * 1024 * 1024;
     private const int MaxStagedAttachments = 32;
-    private const int AttachmentTagBytes = 16;
     private static readonly UTF8Encoding AttachmentUtf8 = new(false, true);
 
     internal Guid StageTextAttachment(ReadOnlySpan<byte> groupId, string text, CancellationToken ct = default)
     {
         ValidateAttachmentTarget(groupId);
         ct.ThrowIfCancellationRequested();
-        if (text.Length > MaxAttachmentBytes)
+        if (text.Length > MaxBytes)
             throw new ArgumentException("This draft exceeds the attachment size limit.", nameof(text));
         int totalBytes = AttachmentUtf8.GetByteCount(text);
-        if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxAttachmentBytes)
+        if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxBytes)
             throw new ArgumentException("Only drafts between the message and attachment size limits can become text files.", nameof(text));
 
         byte[] group = groupId.ToArray();
         var id = Guid.NewGuid();
         byte[] idBytes = id.ToByteArray();
-        int count = AttachmentChunkCount(totalBytes);
+        int count = ChunkCount(totalBytes);
         RunWriteTransaction((conn, tx) =>
         {
             using var quota = conn.CreateCommand();
@@ -68,15 +66,15 @@ public sealed partial class EncryptedVault
                 for (int index = 0, offset = 0; index < count; index++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    int length = Math.Min(AttachmentChunkBytes, totalBytes - offset);
+                    int length = Math.Min(ChunkBytes, totalBytes - offset);
                     byte[] key = RandomNumberGenerator.GetBytes(32);
                     try
                     {
                         byte[] nonce = RandomNumberGenerator.GetBytes(12);
-                        byte[] ciphertext = new byte[length + AttachmentTagBytes];
-                        using var aes = new AesGcm(key, AttachmentTagBytes);
+                        byte[] ciphertext = new byte[length + TagBytes];
+                        using var aes = new AesGcm(key, TagBytes);
                         aes.Encrypt(nonce, plaintext.AsSpan(offset, length), ciphertext.AsSpan(0, length),
-                            ciphertext.AsSpan(length), AttachmentAad(group, idBytes, totalBytes, index, count));
+                            ciphertext.AsSpan(length), ChunkAad(group, idBytes, totalBytes, index, count));
                         indexParam.Value = index;
                         keyParam.Value = key;
                         nonceParam.Value = nonce;
@@ -97,6 +95,12 @@ public sealed partial class EncryptedVault
     // The caller owns the returned plaintext. Nothing is released until every chunk verifies.
     internal byte[] ReadStagedAttachment(ReadOnlySpan<byte> groupId, Guid id, CancellationToken ct = default)
     {
+        using var attachment = ReadStagedAttachmentForTransfer(groupId, id, ct);
+        return AttachmentManifest.Open(attachment.Manifest, groupId, attachment.Ciphertext, ct);
+    }
+
+    internal StagedAttachment ReadStagedAttachmentForTransfer(ReadOnlySpan<byte> groupId, Guid id, CancellationToken ct = default)
+    {
         ValidateAttachmentTarget(groupId);
         byte[] group = groupId.ToArray();
         byte[] idBytes = id.ToByteArray();
@@ -115,47 +119,38 @@ public sealed partial class EncryptedVault
             using var rows = cmd.ExecuteReader();
             if (!rows.Read()) throw new InvalidOperationException("The staged attachment is unavailable for this chat.");
             int totalBytes = rows.GetInt32(0);
-            if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxAttachmentBytes)
+            if (totalBytes is <= AuthenticatedAppEvent.MaxBodyUtf8Bytes or > MaxBytes)
                 throw new InvalidDataException("Invalid staged attachment size.");
-            int count = AttachmentChunkCount(totalBytes);
-            byte[] plaintext = new byte[totalBytes];
+            int count = ChunkCount(totalBytes);
+            byte[][] chunks = new byte[count][];
+            // Preallocate so resizing never leaves an obsolete buffer containing chunk keys.
+            using var writer = new CborCanonicalWriter(MaxEncodedBytes);
+            WriteHeader(writer, group, idBytes, totalBytes);
             int offset = 0;
             int index = 0;
-            try
+            do
             {
-                do
-                {
-                    ct.ThrowIfCancellationRequested();
-                    int length = Math.Min(AttachmentChunkBytes, totalBytes - offset);
-                    if (index >= count || rows.IsDBNull(1) || rows.GetInt32(1) != index ||
-                        rows.GetInt64(2) != length + AttachmentTagBytes)
-                        throw new InvalidDataException("Invalid staged attachment chunk.");
-
-                    byte[] ciphertext = (byte[])rows[4];
-                    if (!CryptographicOperations.FixedTimeEquals(SHA384.HashData(ciphertext), (byte[])rows[3]))
-                        throw new CryptographicException("Staged attachment digest mismatch.");
-                    byte[] key = (byte[])rows[6];
-                    try
-                    {
-                        using var aes = new AesGcm(key, AttachmentTagBytes);
-                        aes.Decrypt((byte[])rows[5], ciphertext.AsSpan(0, length), ciphertext.AsSpan(length),
-                            plaintext.AsSpan(offset, length), AttachmentAad(group, idBytes, totalBytes, index, count));
-                    }
-                    finally { CryptographicOperations.ZeroMemory(key); }
-                    offset += length;
-                    index++;
-                } while (rows.Read());
-
                 ct.ThrowIfCancellationRequested();
-                if (index != count || offset != totalBytes)
-                    throw new InvalidDataException("The staged attachment is incomplete.");
-                return plaintext;
-            }
-            catch
-            {
-                CryptographicOperations.ZeroMemory(plaintext);
-                throw;
-            }
+                int length = Math.Min(ChunkBytes, totalBytes - offset);
+                if (index >= count || rows.IsDBNull(1) || rows.GetInt32(1) != index ||
+                    rows.GetInt64(2) != length + TagBytes)
+                    throw new InvalidDataException("Invalid staged attachment chunk.");
+
+                byte[] ciphertext = (byte[])rows[4];
+                byte[] digest = (byte[])rows[3];
+                if (!CryptographicOperations.FixedTimeEquals(SHA384.HashData(ciphertext), digest))
+                    throw new CryptographicException("Staged attachment digest mismatch.");
+                byte[] key = (byte[])rows[6];
+                try { WriteChunk(writer, (byte[])rows[5], digest, key); }
+                finally { CryptographicOperations.ZeroMemory(key); }
+                chunks[index++] = ciphertext;
+                offset += length;
+            } while (rows.Read());
+
+            ct.ThrowIfCancellationRequested();
+            if (index != count || offset != totalBytes)
+                throw new InvalidDataException("The staged attachment is incomplete.");
+            return new StagedAttachment(writer.ToArray(), chunks);
         });
     }
 
@@ -174,24 +169,18 @@ public sealed partial class EncryptedVault
         });
     }
 
-    private static int AttachmentChunkCount(int size) => (size + AttachmentChunkBytes - 1) / AttachmentChunkBytes;
-
     private static void ValidateAttachmentTarget(ReadOnlySpan<byte> groupId)
     {
         if (groupId.Length != 32) throw new ArgumentException("An attachment requires a full conversation group ID.", nameof(groupId));
     }
 
-    private static byte[] AttachmentAad(ReadOnlySpan<byte> group, ReadOnlySpan<byte> id, int totalBytes, int index, int count)
-    {
-        ReadOnlySpan<byte> domain = "yinwyr-attachment-chunk-v1"u8;
-        byte[] aad = new byte[domain.Length + 32 + 16 + 12];
-        domain.CopyTo(aad);
-        group.CopyTo(aad.AsSpan(domain.Length));
-        id.CopyTo(aad.AsSpan(domain.Length + 32));
-        var fields = aad.AsSpan(domain.Length + 48);
-        BinaryPrimitives.WriteInt32BigEndian(fields, totalBytes);
-        BinaryPrimitives.WriteInt32BigEndian(fields[4..], index);
-        BinaryPrimitives.WriteInt32BigEndian(fields[8..], count);
-        return aad;
-    }
+}
+
+internal sealed class StagedAttachment(byte[] manifest, IReadOnlyList<byte[]> ciphertext) : IDisposable
+{
+    // The manifest contains keys and must stay inside the MLS application message.
+    internal byte[] Manifest { get; } = manifest;
+    internal IReadOnlyList<byte[]> Ciphertext { get; } = ciphertext;
+
+    public void Dispose() => CryptographicOperations.ZeroMemory(Manifest);
 }

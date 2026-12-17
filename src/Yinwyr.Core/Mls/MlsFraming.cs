@@ -95,14 +95,17 @@ public sealed record FramedContent(
 
     public byte[] EncodeTbs(WireFormat wireFormat, MlsGroupContext? context)
     {
-        using var writer = new TlsWriter(4096);
+        byte[] encodedContext = Sender.Type is SenderType.Member or SenderType.NewMemberCommit
+            ? (context ?? throw new InvalidDataException("Member/NewMemberCommit TBS requires GroupContext.")).Encode()
+            : [];
+        int capacity = ApplicationData is not null
+            ? checked(ApplicationData.Length + AuthenticatedData.Length + GroupId.Length + encodedContext.Length + 64)
+            : 4096;
+        using var writer = new TlsWriter(capacity);
         writer.WriteUint16((ushort)ProtocolVersion.Mls10);
         writer.WriteUint16((ushort)wireFormat);
         WriteTo(writer);
-        if (Sender.Type is SenderType.Member or SenderType.NewMemberCommit)
-        {
-            writer.WriteBytes((context ?? throw new InvalidDataException("Member/NewMemberCommit TBS requires GroupContext.")).Encode());
-        }
+        writer.WriteBytes(encodedContext);
         return writer.ToArray();
     }
 }

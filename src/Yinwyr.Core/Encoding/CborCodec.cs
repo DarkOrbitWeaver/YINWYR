@@ -6,8 +6,12 @@ namespace Yinwyr.Core.Encoding;
 // Minimal RFC 8949 Section 4.2 deterministic CBOR writer and strict canonical reader.
 public sealed class CborCanonicalWriter : IDisposable
 {
-    private readonly MemoryStream stream = new(256);
+    private readonly MemoryStream stream;
     private bool disposed;
+
+    public CborCanonicalWriter() : this(256) { }
+
+    internal CborCanonicalWriter(int capacity) => stream = new MemoryStream(capacity);
 
     public void WriteUInt(ulong value) => WriteHead(0, value);
 

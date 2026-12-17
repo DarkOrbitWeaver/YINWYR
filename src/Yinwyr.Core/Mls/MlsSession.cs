@@ -476,27 +476,29 @@ public sealed partial class MlsGroupSession : IDisposable
             proposal,
             commit);
 
-        byte[] tbs = content.EncodeTbs(WireFormat.PrivateMessage, GroupContext);
-        byte[] signature;
         try
         {
-            signature = suite.SignWithLabel(leafSignaturePrivateKey, "FramedContentTBS", tbs);
+            byte[] tbs = content.EncodeTbs(WireFormat.PrivateMessage, GroupContext);
+            byte[] signature;
+            try { signature = suite.SignWithLabel(leafSignaturePrivateKey, "FramedContentTBS", tbs); }
+            finally { CryptographicOperations.ZeroMemory(tbs); }
+
+            if (contentType == ContentType.Commit)
+                throw new InvalidOperationException("Use CreateCommit to construct signed Commits.");
+
+            if (contentType == ContentType.Proposal && proposal is not null)
+            {
+                var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, new FramedContentAuthData(signature, null));
+                StageProposal(ac);
+            }
+
+            return SealPrivateContent(content, signature, null, paddingLength);
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(tbs);
+            if (content.ApplicationData is not null)
+                CryptographicOperations.ZeroMemory(content.ApplicationData);
         }
-
-        if (contentType == ContentType.Commit)
-            throw new InvalidOperationException("Use CreateCommit to construct signed Commits.");
-
-        if (contentType == ContentType.Proposal && proposal is not null)
-        {
-            var ac = new AuthenticatedContent(WireFormat.PrivateMessage, content, new FramedContentAuthData(signature, null));
-            StageProposal(ac);
-        }
-
-        return SealPrivateContent(content, signature, null, paddingLength);
     }
 
     private byte[] SealPrivateContent(FramedContent content, byte[] signature, byte[]? confirmationTag, int paddingLength)
@@ -508,7 +510,10 @@ public sealed partial class MlsGroupSession : IDisposable
         for (int i = 0; i < 4; i++)
             nonce[i] ^= guard[i];
 
-        using var plainWriter = new TlsWriter(512 + paddingLength);
+        int capacity = content.ApplicationData is not null
+            ? checked(content.ApplicationData.Length + signature.Length + paddingLength + 16)
+            : 512 + paddingLength;
+        using var plainWriter = new TlsWriter(capacity);
         switch (content.ContentType)
         {
             case ContentType.Application:

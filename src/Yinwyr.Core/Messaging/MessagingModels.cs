@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Yinwyr.Core.Encoding;
 
 namespace Yinwyr.Core.Messaging;
@@ -10,7 +11,8 @@ public enum ApplicationEventKind : int
     Reaction = 4,
     DeliveryReceipt = 5,
     CapabilityRotation = 6,
-    HistoryKeyGrant = 7
+    HistoryKeyGrant = 7,
+    TextAttachment = 8
 }
 
 // Authenticated payload carried inside MLS PrivateMessage application ciphertext.
@@ -28,6 +30,7 @@ public sealed record AuthenticatedAppEvent(
     byte[]? BinaryPayload)
 {
     public const int MaxBodyUtf8Bytes = 8192;
+    private const int MaxBinaryPayloadBytes = 32_768;
 
     private void Validate(bool allowUnknownKind)
     {
@@ -35,6 +38,9 @@ public sealed record AuthenticatedAppEvent(
             string.IsNullOrWhiteSpace(EventId) || System.Text.Encoding.UTF8.GetByteCount(EventId) > 128 ||
             LogicalSequence < 0 || (int)Kind <= 0 || (!allowUnknownKind && !Enum.IsDefined(Kind)))
             throw new InvalidDataException("Invalid application event identity or type.");
+        if (BinaryPayload is { Length: > MaxBinaryPayloadBytes } ||
+            TargetEventId is not null && System.Text.Encoding.UTF8.GetByteCount(TargetEventId) > 128)
+            throw new InvalidDataException("Oversized application event field.");
         if (CreatedAtUnixSeconds is < 0 or > 253402300799 ||
             (ExpiresAtUnixSeconds is long expiry && (expiry <= CreatedAtUnixSeconds || expiry > 253402300799)))
             throw new InvalidDataException("Invalid event time.");
@@ -51,6 +57,12 @@ public sealed record AuthenticatedAppEvent(
             (string.IsNullOrWhiteSpace(TargetEventId) || LogicalSequence > 253402300799 ||
              System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid reaction.");
+        if (Kind == ApplicationEventKind.TextAttachment)
+        {
+            if (BodyText.Length != 0 || BinaryPayload is null)
+                throw new InvalidDataException("Invalid text attachment event.");
+            AttachmentManifest.Validate(BinaryPayload, ConversationGroupId);
+        }
     }
 
     public byte[] Encode()
@@ -60,27 +72,44 @@ public sealed record AuthenticatedAppEvent(
         if (bodyLen > MaxBodyUtf8Bytes)
             throw new InvalidDataException($"Message text exceeds {MaxBodyUtf8Bytes} UTF-8 bytes.");
 
-        var entries = new List<(byte[], byte[])>
-        {
-            (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeText(EventId)),
-            (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeBytes(ConversationGroupId)),
-            (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeBytes(AuthorAccountId)),
-            (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(AuthorDeviceId)),
-            (CborCanonicalWriter.EncodeInt(5), CborCanonicalWriter.EncodeInt(LogicalSequence)),
-            (CborCanonicalWriter.EncodeInt(6), CborCanonicalWriter.EncodeInt((int)Kind)),
-            (CborCanonicalWriter.EncodeInt(7), CborCanonicalWriter.EncodeText(BodyText)),
-            (CborCanonicalWriter.EncodeInt(9), CborCanonicalWriter.EncodeInt(CreatedAtUnixSeconds)),
-        };
-
+        int fieldCount = 8;
+        if (TargetEventId is not null) fieldCount++;
+        if (ExpiresAtUnixSeconds.HasValue) fieldCount++;
+        if (BinaryPayload is not null) fieldCount++;
+        // Fixed fields and CBOR headers fit in 512 bytes. Reserve once so a secret-bearing buffer never grows.
+        using var w = new CborCanonicalWriter(512 + bodyLen + (BinaryPayload?.Length ?? 0));
+        w.WriteMapHeader(fieldCount);
+        w.WriteUInt(1);
+        w.WriteText(EventId);
+        w.WriteUInt(2);
+        w.WriteBytes(ConversationGroupId);
+        w.WriteUInt(3);
+        w.WriteBytes(AuthorAccountId);
+        w.WriteUInt(4);
+        w.WriteBytes(AuthorDeviceId);
+        w.WriteUInt(5);
+        w.WriteInt(LogicalSequence);
+        w.WriteUInt(6);
+        w.WriteInt((int)Kind);
+        w.WriteUInt(7);
+        w.WriteText(BodyText);
         if (TargetEventId is not null)
-            entries.Add((CborCanonicalWriter.EncodeInt(8), CborCanonicalWriter.EncodeText(TargetEventId)));
+        {
+            w.WriteUInt(8);
+            w.WriteText(TargetEventId);
+        }
+        w.WriteUInt(9);
+        w.WriteInt(CreatedAtUnixSeconds);
         if (ExpiresAtUnixSeconds.HasValue)
-            entries.Add((CborCanonicalWriter.EncodeInt(10), CborCanonicalWriter.EncodeInt(ExpiresAtUnixSeconds.Value)));
+        {
+            w.WriteUInt(10);
+            w.WriteInt(ExpiresAtUnixSeconds.Value);
+        }
         if (BinaryPayload is not null)
-            entries.Add((CborCanonicalWriter.EncodeInt(11), CborCanonicalWriter.EncodeBytes(BinaryPayload)));
-
-        using var w = new CborCanonicalWriter();
-        w.WriteCanonicalMap(entries.ToArray());
+        {
+            w.WriteUInt(11);
+            w.WriteBytes(BinaryPayload);
+        }
         return w.ToArray();
     }
 
@@ -96,7 +125,9 @@ public sealed record AuthenticatedAppEvent(
         int count = r.ReadMapHeader(16);
 
         string? eid = null, body = null, target = null;
-        byte[]? gid = null, aid = null, did = null, bin = null;
+        byte[]? gid = null, aid = null, did = null;
+        ReadOnlySpan<byte> binary = default;
+        bool hasBinary = false;
         long seq = 0, ts = 0, exp = 0;
         ApplicationEventKind kind = 0;
         bool sawSeq = false, sawKind = false, sawTs = false, sawExp = false;
@@ -129,7 +160,7 @@ public sealed record AuthenticatedAppEvent(
                 case 8: target = r.ReadText(128); break;
                 case 9: ts = r.ReadInt64(); sawTs = true; break;
                 case 10: exp = r.ReadInt64(); sawExp = true; break;
-                case 11: bin = r.ReadBytes(32_768).ToArray(); break;
+                case 11: binary = r.ReadBytes(MaxBinaryPayloadBytes); hasBinary = true; break;
                 default: throw new InvalidDataException("Unknown field in application event.");
             }
         }
@@ -139,10 +170,18 @@ public sealed record AuthenticatedAppEvent(
             !sawSeq || !sawKind || !sawTs)
             throw new InvalidDataException("Incomplete application event.");
 
-        var result = new AuthenticatedAppEvent(
-            eid, gid, aid, did, seq, kind, body, target, ts, sawExp ? exp : null, bin);
-        result.Validate(allowUnknownKind);
-        return result;
+        byte[]? bin = hasBinary ? binary.ToArray() : null;
+        try
+        {
+            var result = new AuthenticatedAppEvent(eid, gid, aid, did, seq, kind, body, target, ts, sawExp ? exp : null, bin);
+            result.Validate(allowUnknownKind);
+            return result;
+        }
+        catch
+        {
+            if (bin is not null) CryptographicOperations.ZeroMemory(bin);
+            throw;
+        }
     }
 }
 
