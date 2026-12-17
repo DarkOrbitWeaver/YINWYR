@@ -104,6 +104,7 @@ internal sealed partial class ChatPane : UserControl
     private int activeMatchIndex = -1;
     private bool updatingComposer;
     private bool messagingAccess;
+    private bool previewMessagingAccess;
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
     private Flyout? reactionPicker;
@@ -1802,6 +1803,9 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
+    // Isolated synthetic previews only; production hosts never set this. Real send paths recheck AccountAvailability.
+    internal void SetPreviewMessagingAccess(bool enabled) => previewMessagingAccess = enabled;
+
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
     {
         if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed) return;
@@ -2099,7 +2103,7 @@ internal sealed partial class ChatPane : UserControl
         return button;
     }
 
-        private bool IsMessagingEnabled() => AccountAvailability.CanSendMessages && messagingAccess;
+        private bool IsMessagingEnabled() => previewMessagingAccess || messagingAccess;
 
 }
 

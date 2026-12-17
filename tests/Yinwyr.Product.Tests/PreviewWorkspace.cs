@@ -2,6 +2,7 @@ using Yinwyr.Core;
 using Yinwyr.Views;
 using Yinwyr.Core.Messaging;
 using SkiaSharp;
+using Avalonia.VisualTree;
 
 namespace Yinwyr.Product.Tests;
 
@@ -17,7 +18,7 @@ internal static class PreviewWorkspace
             new(Guid.NewGuid(), new("Soundtrack.mp3", AttachmentKind.Audio, 80000), false),
             new(Guid.NewGuid(), new("Notes.pdf", AttachmentKind.File, 12000), false)
         };
-        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64), AttachmentDrafts = files.ToArray() };
+        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", AttachmentDrafts = files.ToArray() };
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
         pane.LoadConversation(chat, "Unsent draft", null, true);
@@ -72,10 +73,36 @@ internal static class PreviewWorkspace
             Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
         });
+        shell.SetPreviewMessagingAccess(true);
+        shell.SendReactionRequested += (_, chatId, messageId, glyph) =>
+        {
+            for (int i = 0; i < chats.Length; i++)
+            {
+                if (chats[i].Id != chatId) continue;
+                var messages = chats[i].Messages.ToList();
+                int index = messages.FindIndex(m => m.Id == messageId);
+                if (index < 0) return;
+                var message = messages[index];
+                var reactions = (message.Reactions ?? []).ToList();
+                if (message.OwnReaction is { } old) reactions.Remove(old);
+                if (glyph.Length > 0) reactions.Add(glyph);
+                messages[index] = message with
+                {
+                    OwnReaction = glyph.Length == 0 ? null : glyph,
+                    Reactions = reactions
+                };
+                var updated = chats[i] with { Messages = messages };
+                chats[i] = updated;
+                if (shell.GetVisualDescendants().OfType<ChatPane>().FirstOrDefault() is { } pane)
+                    pane.LoadConversation(updated, pane.CurrentDraft, null,
+                        OperatingSystem.IsAndroid() || pane.Bounds.Width < 700);
+                return;
+            }
+        };
         return shell;
     }
 
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
         new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
-            false, false, false, FriendTrustState.Verified, null, messages);
+            false, false, false, FriendTrustState.Verified, null, messages, PeerAccountId: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 }

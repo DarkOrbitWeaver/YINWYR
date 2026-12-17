@@ -145,6 +145,9 @@ public sealed partial class AppShellView : UserControl
     private bool serviceAuthenticated;
     private bool workspaceBusy;
 
+    // Synthetic preview hosts only; production hosts never call this.
+    internal void SetPreviewMessagingAccess(bool enabled) => chatPane.SetPreviewMessagingAccess(enabled);
+
     public void SetServiceAccess(bool available, bool authenticated)
     {
         serviceAuthenticated=available && authenticated;
@@ -152,13 +155,13 @@ public sealed partial class AppShellView : UserControl
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        chatPane.SetMessagingAccess(serviceAuthenticated,workspaceBusy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages,workspaceBusy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
     }
 
     internal void SetWorkspaceBusy(bool busy)
     {
         workspaceBusy=busy;
-        chatPane.SetMessagingAccess(serviceAuthenticated,busy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages,busy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
@@ -1200,7 +1203,7 @@ public sealed partial class AppShellView : UserControl
             }
             existing = new ConversationEntry(
                 friend.Id, friend.DisplayName, friend.Handle, friend.Initial,
-                "", "", 0, false, false, false, friend.Trust, null, []);
+                "", "", 0, false, false, false, friend.Trust, null, [], PeerAccountId: friend.Id);
             conversations.Add(existing);
         }
         inspectorOpen = false;
