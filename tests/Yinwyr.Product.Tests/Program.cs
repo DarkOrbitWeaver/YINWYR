@@ -560,6 +560,21 @@ internal static class Program
         await SettleAsync(window);
         await Task.Delay(500);
         Capture(window, captures, "desktop-settings-clean.png");
+        var appearance = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+        appearance.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "130%"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        appearance.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(b => AutomationProperties.GetName(b) == "Reduce motion").IsChecked = true;
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        var scaledComposer = shell.GetVisualDescendants().OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Message");
+        Require(Math.Abs(scaledComposer.FontSize - 19.5) < 0.1, "Appearance changes the actual composer text size.");
+        var scaledChat = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+        Require(scaledChat.GetVisualAncestors().OfType<Border>().All(b => b.RenderTransform is null),
+            "Reduced motion skips the conversation transition.");
+        shell.SetPreferences(1, true, false);
+        shell.Navigate(AppRoute.Settings);
         shell.SelectSettings(SettingsSection.Devices);
         await SettleAsync(window);
         var devicePane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
@@ -620,9 +635,12 @@ internal static class Program
         var confirm = shell.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Delete"));
         Capture(window, captures, "delete-chat-clean.png");
         window.Width = 410;
-        window.Height = 780;
+        window.Height = 520;
         await SettleAsync(window);
         Capture(window, captures, "compact-delete-chat-clean.png");
+        var confirmAtSmallSize = confirm.TranslatePoint(default, shell);
+        Require(confirmAtSmallSize is { } position && position.Y >= 0 && position.Y + confirm.Bounds.Height <= shell.Bounds.Height,
+            "Short-window confirmation keeps its action within the visible shell.");
         window.Width = 1120;
         window.Height = 740;
         await SettleAsync(window);

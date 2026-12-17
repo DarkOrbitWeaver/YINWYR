@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Runtime;
+using Avalonia;
 using Avalonia.Android;
 
 [assembly: UsesPermission(global::Android.Manifest.Permission.Internet)]
@@ -22,4 +23,6 @@ public class AndroidApp : AvaloniaAndroidApplication<App>
         : base(javaReference, transfer)
     {
     }
+
+    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) => App.UseAndroidEmojiFont(builder);
 }

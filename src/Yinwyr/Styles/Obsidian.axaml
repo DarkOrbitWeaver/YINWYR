@@ -260,6 +260,28 @@
   <Style Selector="Button.picker-category.active /template/ ContentPresenter">
     <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
   </Style>
+  <Style Selector="Button.touch-emoji:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.touch-emoji:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.touch-emoji.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
+  </Style>
+  <Style Selector="Button.touch-chat-row:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.reaction-badge:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.reaction-badge:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="TextBox.emoji-search">
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="Padding" Value="8,4"/>
+  </Style>
 
   <Style Selector="Button.call-control">
     <Setter Property="Background" Value="#252525"/>

@@ -10,6 +10,52 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private void BindTouchSheetDismissal(Border handle)
+    {
+        IPointer? pointer = null;
+        Point start = default;
+        TranslateTransform? drag = null;
+        void Reset()
+        {
+            pointer = null;
+            if (drag is not null && ReferenceEquals(sheetCard.RenderTransform, drag))
+                sheetCard.RenderTransform = null;
+            drag = null;
+        }
+
+        handle.PointerPressed += (_, e) =>
+        {
+            if (e.Pointer.Type != PointerType.Touch || pointer is not null) return;
+            pointer = e.Pointer;
+            start = e.GetPosition(this);
+            pointer.Capture(handle);
+            e.Handled = true;
+        };
+        handle.PointerMoved += (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            var delta = e.GetPosition(this) - start;
+            if (delta.Y < 6 || delta.Y < Math.Abs(delta.X) || reduceMotion || platformReducedMotion) return;
+            if (drag is null)
+            {
+                sheetMotion?.Cancel();
+                sheetCard.RenderTransform = drag = new TranslateTransform();
+            }
+            drag.Y = delta.Y;
+        };
+        handle.PointerReleased += (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            var delta = e.GetPosition(this) - start;
+            Reset();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            if (delta.Y >= 54 && delta.Y >= Math.Abs(delta.X)) CloseSheet();
+        };
+        handle.PointerCaptureLost += (_, _) => Reset();
+        handle.DetachedFromVisualTree += (_, _) => Reset();
+    }
+
     private void BindChatRowActions(Button row, string chatId)
     {
         row.SetValue(InputElement.IsHoldingEnabledProperty, true);

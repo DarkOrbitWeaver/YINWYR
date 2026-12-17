@@ -14,11 +14,17 @@ internal static class ViewMotion
     {
         if (duration == TimeSpan.Zero || cancellation.IsCancellationRequested) return;
 
-        var offset = new TranslateTransform(x, y);
-        view.RenderTransform = offset;
+        TranslateTransform? offset = null;
         try
         {
             var fade = Create(duration, Visual.OpacityProperty, initialOpacity, 1d);
+            if (x == 0 && y == 0)
+            {
+                await fade.RunAsync(view, cancellation);
+                return;
+            }
+            offset = new TranslateTransform(x, y);
+            view.RenderTransform = offset;
             Task fading = fade.RunAsync(view, cancellation);
             // Transform properties use transitions on the transform itself. Keyframe
             // transform animations target the visual that owns the transform.
@@ -34,7 +40,7 @@ internal static class ViewMotion
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
         {
-            if (ReferenceEquals(view.RenderTransform, offset)) view.RenderTransform = null;
+            if (offset is not null && ReferenceEquals(view.RenderTransform, offset)) view.RenderTransform = null;
         }
     }
 

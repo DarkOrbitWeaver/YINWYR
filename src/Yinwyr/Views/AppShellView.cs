@@ -240,17 +240,20 @@ public sealed partial class AppShellView : UserControl
     private DraftSession? draftSession;
     private EncryptedVault? localVault;
     private Task<bool>? preferenceWrite;
+    private TaskCompletionSource<bool>? appearanceWrite;
+    private AppearancePreferences? pendingAppearance;
     private bool closed;
 
     public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
     {
+        var appearance = vault.ReadAppearance();
         var (session, state) = DraftSession.Open(vault);
         var shell = new AppShellView(state) { draftSession = session, localVault = vault };
         shell.chatPane.SetLocalWorkspace();
         shell.inspectorPane.SetLocalWorkspace();
         shell.settingsPane.SetLocalWorkspace();
         shell.chatPane.SetDraftPersistence(true);
-        shell.RefreshList();
+        shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         shell.ProjectLayout();
         return shell;
     }
@@ -268,12 +271,14 @@ public sealed partial class AppShellView : UserControl
         draftSession = null;
         var pending = preferenceWrite;
         preferenceWrite = null;
+        var appearance = appearanceWrite?.Task;
         try
         {
             await session.DisposeAsync();
             bool preferencesSaved = pending is null || await pending;
+            bool appearanceSaved = appearance is null || await appearance;
             bool draftsSaved = await session.FlushAsync();
-            return preferencesSaved && draftsSaved;
+            return preferencesSaved && appearanceSaved && draftsSaved;
         }
         finally
         {
@@ -601,6 +606,11 @@ public sealed partial class AppShellView : UserControl
             Spacing = 10,
             Margin = new Thickness(0, 6, 0, 0)
         };
+        var bodyScroll = new ScrollViewer { Content = sheetBody, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var sheetLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 8,
+            Children = { sheetTitle, bodyScroll, sheetActions } };
+        Grid.SetRow(bodyScroll, 1);
+        Grid.SetRow(sheetActions, 2);
         sheetCard = new Border
         {
             Background = InsetBrush,
@@ -612,11 +622,7 @@ public sealed partial class AppShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(20),
             Padding = new Thickness(22, 20),
-            Child = new StackPanel
-            {
-                Spacing = 14,
-                Children = { sheetTitle, sheetBody, sheetActions }
-            }
+            Child = sheetLayout
         };
         sheetCard.PointerPressed += (_, e) => e.Handled = true;
 
@@ -773,7 +779,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
         settingsPane.RepairOwnerGroupRequested += () => RepairOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
-        settingsPane.PreferencesChanged += (scale, enter, motion) => SetPreferences(scale, enter, motion);
+        settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
 
@@ -813,6 +819,41 @@ public sealed partial class AppShellView : UserControl
         RefreshList();
     }
 
+    private async void ApplyAppearance(double scale, bool enterToSend, bool motion)
+    {
+        if (closed) return;
+        SetPreferences(scale, enterToSend, motion);
+        if (localVault is not { } vault) return;
+
+        pendingAppearance = new AppearancePreferences((int)Math.Round(scale * 100), enterToSend, motion);
+        if (appearanceWrite is not null) return;
+        var write = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        appearanceWrite = write;
+        bool saved = false;
+        try
+        {
+            while (pendingAppearance is { } next)
+            {
+                pendingAppearance = null;
+                try
+                {
+                    await Task.Run(() => vault.SaveAppearance(next));
+                    saved = true;
+                }
+                catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    saved = false;
+                }
+            }
+        }
+        finally
+        {
+            appearanceWrite = null;
+            write.TrySetResult(saved);
+        }
+        if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
+    }
+
     internal void SetPlatformMotionPreference(bool reduced)
     {
         platformReducedMotion = reduced;
@@ -832,10 +873,10 @@ public sealed partial class AppShellView : UserControl
     private void AnimateRoute(AppRoute previous, AppRoute next)
     {
         bool android = OperatingSystem.IsAndroid();
-        double distance = android ? 32 : 12;
+        double distance = android ? 24 : 0;
         double offset = (int)next > (int)previous ? distance : -distance;
         var duration = android ? MotionPrefs.Panel(false) : MotionPrefs.RootSwap(false);
-        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, 0.65);
+        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, 0.92);
     }
 
     private async void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
@@ -1042,6 +1083,7 @@ public sealed partial class AppShellView : UserControl
 
     public void CloseSheet()
     {
+        chatPane.ClearTouchActionTarget();
         sheetMotion?.Cancel();
         ClearOpenMessageDetails();
         sheetScrim.IsVisible = false;
@@ -1054,13 +1096,15 @@ public sealed partial class AppShellView : UserControl
         sheetActions.Children.Clear();
         var opener = sheetOpener;
         sheetOpener = null;
-        if (opener is not null) Dispatcher.UIThread.Post(() => opener.Focus());
+        if (opener is not null && (!OperatingSystem.IsAndroid() || opener is not TextBox))
+            Dispatcher.UIThread.Post(() => opener.Focus());
     }
 
     private void OpenConversation(string id, bool focusComposer)
     {
         if (selectedConversationId != id && ConfirmVoiceNavigation(() => OpenConversation(id, focusComposer))) return;
         bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
+        bool refreshList = !OperatingSystem.IsAndroid() || route != AppRoute.Messages;
         SaveCurrentChatState();
         if (selectedConversationId is { } previousId && previousId != id)
         {
@@ -1089,6 +1133,7 @@ public sealed partial class AppShellView : UserControl
         {
             conversations[idx] = conv with { UnreadCount = 0 };
             conv = conversations[idx];
+            refreshList = true;
         }
 
         string draft = drafts.GetValueOrDefault(conv.Id, "");
@@ -1102,12 +1147,12 @@ public sealed partial class AppShellView : UserControl
             inspectorPane.ShowContact(friend, conv, known: friends.Any(f => f.Id == friend.Id));
         }
 
-        RefreshList();
+        if (refreshList) RefreshList();
         ProjectLayout();
         if (entering)
         {
-            double offset = OperatingSystem.IsAndroid() ? 30 : 10;
-            AnimateWorkspace(list: false, detail: true, offset, MotionPrefs.DialogIn(false), 0.85);
+            double offset = OperatingSystem.IsAndroid() ? 24 : 0;
+            AnimateWorkspace(list: false, detail: true, offset, MotionPrefs.DialogIn(false), 0.94);
         }
 
         if (focusComposer)
@@ -1470,7 +1515,7 @@ public sealed partial class AppShellView : UserControl
 
     private Button CreateChatRow(ConversationEntry c, bool showArchivedTag)
     {
-        bool active = c.Id == selectedConversationId;
+        bool active = !OperatingSystem.IsAndroid() && c.Id == selectedConversationId;
         string draft = drafts.GetValueOrDefault(c.Id, "");
         bool hasDraft = draft.Length > 0 || c.StagedFiles.Count > 0;
 
@@ -1599,6 +1644,7 @@ public sealed partial class AppShellView : UserControl
         btn.Click += (_, _) => OpenConversation(c.Id, focusComposer: false);
         if (OperatingSystem.IsAndroid())
         {
+            btn.Classes.Add("touch-chat-row");
             BindChatRowActions(btn, c.Id);
             visibleRowButtons.Add((c.Id, btn));
             return btn;
@@ -1631,7 +1677,7 @@ public sealed partial class AppShellView : UserControl
 
     private Button CreateFriendRow(FriendEntry f)
     {
-        bool active = route == AppRoute.Friends && selectedFriendId == f.Id;
+        bool active = !OperatingSystem.IsAndroid() && route == AppRoute.Friends && selectedFriendId == f.Id;
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("3,38,*,Auto"),
@@ -1695,6 +1741,7 @@ public sealed partial class AppShellView : UserControl
 
         var btn = new Button { Content = grid, MinHeight = 58, Margin = new Thickness(8, 2) };
         btn.Classes.Add("list-row");
+        if (OperatingSystem.IsAndroid()) btn.Classes.Add("touch-chat-row");
         if (active) btn.Classes.Add("active");
         AutomationProperties.SetName(btn, $"{f.DisplayName}, @{f.Handle}");
         btn.Click += (_, _) =>
@@ -2383,14 +2430,16 @@ public sealed partial class AppShellView : UserControl
 
     private void ShowTouchActions(Control body)
     {
-        var close = new Button { Content = "Close" };
-        close.Classes.Add("secondary");
-        close.Click += (_, _) => CloseSheet();
-        var scroller = new ScrollViewer
+        var handle = new Border
         {
-            Content = body, IsScrollChainingEnabled = false, MaxHeight = Math.Max(80, Bounds.Height - 132)
+            Height = 24, Background = Brushes.Transparent,
+            Child = new Border { Width = 34, Height = 3, CornerRadius = new CornerRadius(2),
+                Background = StrongBorderBrush, HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center }
         };
-        ShowSheet("", scroller, bottom: true, [close]);
+        BindTouchSheetDismissal(handle);
+        var content = new StackPanel { Children = { handle, body } };
+        ShowSheet("", content, bottom: true, []);
     }
 
     private void ShowSheet(string title, Control body, params Button[] buttons) =>
@@ -2404,14 +2453,16 @@ public sealed partial class AppShellView : UserControl
         sheetTitle.Text = title;
         sheetTitle.IsVisible = title.Length > 0;
         sheetCard.MaxWidth = bottom ? double.PositiveInfinity : 400;
+        SetSheetHeight(bottom);
         sheetCard.HorizontalAlignment = bottom ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         sheetCard.VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Center;
         sheetCard.Margin = bottom ? new Thickness(0) : new Thickness(20);
-        sheetCard.Padding = bottom ? new Thickness(12, 12, 12, 8) : new Thickness(22, 20);
+        sheetCard.Padding = bottom ? new Thickness(10, 0, 10, 6) : new Thickness(22, 20);
         sheetCard.CornerRadius = bottom ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(14);
         sheetBody.Children.Clear();
         sheetBody.Children.Add(body);
         sheetActions.Children.Clear();
+        sheetActions.IsVisible = buttons.Length > 0;
         foreach (var btn in buttons)
         {
             btn.MinHeight = 44;
@@ -2424,6 +2475,11 @@ public sealed partial class AppShellView : UserControl
         profileScrim.IsEnabled = false;
         sharedScrim.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
+        else if (bottom)
+        {
+            sheetCard.Focusable = true;
+            sheetCard.Focus();
+        }
         if (!reduceMotion && !platformReducedMotion) AnimateSheet(bottom);
     }
 
@@ -2538,6 +2594,7 @@ public sealed partial class AppShellView : UserControl
     {
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
         Compact = width < 760;
+        if (sheetScrim.IsVisible) SetSheetHeight(sheetCard.VerticalAlignment == VerticalAlignment.Bottom);
         bool hasDetail = route switch
         {
             AppRoute.Messages => selectedConversationId is not null,
@@ -2610,6 +2667,9 @@ public sealed partial class AppShellView : UserControl
             detailCol.Width = GridLength.Star;
         }
     }
+
+    private void SetSheetHeight(bool bottom) =>
+        sheetCard.MaxHeight = Bounds.Height > 0 ? Math.Max(0, Bounds.Height - (bottom ? 24 : 40)) : 550;
 
 }
 

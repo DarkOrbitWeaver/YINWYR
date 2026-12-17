@@ -78,6 +78,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly Grid chatSurface;
     private IInputPane? pickerInputPane;
     private double mobilePickerHeight;
+    private double mobileFullHeight;
+    private DispatcherTimer? keyboardHandoff;
     private readonly Button sendButton;
     private int displayedSendCount;
     private readonly Grid composerActions;
@@ -274,7 +276,7 @@ internal sealed partial class ChatPane : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
             ColumnSpacing = 6,
-            Margin = new Thickness(14, 10)
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 4) : new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
@@ -289,7 +291,7 @@ internal sealed partial class ChatPane : UserControl
             Background = ChromeBrush,
             BorderBrush = DividerBrush,
             BorderThickness = new Thickness(0, 0, 0, 1),
-            MinHeight = 58,
+            MinHeight = OperatingSystem.IsAndroid() ? 54 : 58,
             Child = headerGrid
         };
 
@@ -529,9 +531,9 @@ internal sealed partial class ChatPane : UserControl
         composerFrame = new Border
         {
             Background = InsetBrush,
-            BorderBrush = StrokeBrush,
+            BorderBrush = OperatingSystem.IsAndroid() ? Brushes.Transparent : StrokeBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 12),
             Padding = OperatingSystem.IsAndroid() ? new Thickness(5, 3) : new Thickness(8, 6),
             Child = composerInnerGrid
         };
@@ -539,14 +541,14 @@ internal sealed partial class ChatPane : UserControl
         composerBox.GotFocus += (_, _) =>
         {
             composerFrame.BorderBrush = Palette.FocusBorder;
-            if (mobilePickerHost?.IsVisible == true) ClosePicker();
+            if (mobilePickerHost?.IsVisible == true && keyboardHandoff is null) ClosePicker();
         };
-        composerBox.LostFocus += (_, _) => composerFrame.BorderBrush = StrokeBrush;
+        composerBox.LostFocus += (_, _) => composerFrame.BorderBrush = OperatingSystem.IsAndroid() ? Brushes.Transparent : StrokeBrush;
         if (OperatingSystem.IsAndroid())
         {
             composerBox.AddHandler(InputElement.PointerPressedEvent, (_, _) =>
             {
-                if (emojiTarget is not null) ClosePicker();
+                if (emojiTarget is not null) SwitchPickerToKeyboard();
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             DetachedFromVisualTree += (_, _) => ClosePicker();
         }
@@ -580,7 +582,10 @@ internal sealed partial class ChatPane : UserControl
         replyGrid.Children.Add(clearReply);
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
-        mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(4, 0, 4, 6), ClipToBounds = true };
+        mobilePickerHost = new Border
+        {
+            IsVisible = false, Padding = new Thickness(4, 0, 4, 6), ClipToBounds = true, Background = ChromeBrush
+        };
         attachmentBar = BuildAttachmentBar();
         voiceComposer = new Border
         {
@@ -600,7 +605,7 @@ internal sealed partial class ChatPane : UserControl
         {
             Background = ChromeBrush,
             BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderThickness = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(0, 1, 0, 0),
             Child = new StackPanel { Children = { composerColumn, mobilePickerHost } }
         };
 
@@ -624,8 +629,17 @@ internal sealed partial class ChatPane : UserControl
         SizeChanged += (_, e) =>
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
+            composerBox.MaxHeight = OperatingSystem.IsAndroid()
+                ? Math.Clamp(e.NewSize.Height * 0.26, 64, 144)
+                : Math.Clamp(e.NewSize.Height * 0.42, 72, 256);
             RefreshFileTray();
-            if (mobilePickerHost.IsVisible) UpdateMobilePickerViewport();
+            if (mobilePickerHost.IsVisible)
+            {
+                if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 1)
+                    mobileFullHeight = e.NewSize.Height + (pickerInputPane?.State == InputPaneState.Open
+                        ? pickerInputPane.OccludedRect.Height : 0);
+                UpdateMobilePickerViewport();
+            }
             if (resizeAnchor is { } anchor)
             {
                 resizeAnchor = null;
@@ -730,6 +744,8 @@ internal sealed partial class ChatPane : UserControl
         textScale = scale;
         enterSends = enterToSend;
         composerBox.FontSize = 15 * scale;
+        replyName.FontSize = 12 * scale;
+        replyText.FontSize = 13 * scale;
         UpdateComposerHint();
         UpdateSendButtonState();
         if (changed && current is not null)
@@ -779,6 +795,7 @@ internal sealed partial class ChatPane : UserControl
             return true;
         }
         if (reactionDetails is { IsOpen: true } details) { details.Hide(); return true; }
+        if (mobilePickerHost.IsVisible && mediaPicker?.EndTouchSearch() == true) return true;
         if (emojiTarget is not null)
         {
             ClosePicker();
@@ -1363,13 +1380,13 @@ internal sealed partial class ChatPane : UserControl
         picker.ShowAt(anchor);
     }
 
-    private SelectableTextBlock CreateMessageText(string text)
+    private TextBlock CreateMessageText(string text)
     {
-        var body = new SelectableTextBlock
-        {
-            FontSize = 15 * textScale, LineHeight = 21 * textScale,
-            Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
-        };
+        TextBlock body = OperatingSystem.IsAndroid() ? new TextBlock() : new SelectableTextBlock();
+        body.FontSize = 15 * textScale;
+        body.LineHeight = 21 * textScale;
+        body.Foreground = PrimaryBrush;
+        body.TextWrapping = TextWrapping.Wrap;
         var runs = MediaPicker.TextRuns(text).ToArray();
         if (runs.Any(r => r.Emoji))
         {
@@ -1397,7 +1414,7 @@ internal sealed partial class ChatPane : UserControl
             {
                 Child = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 12,
                     Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center },
-                Background = reaction.Own ? StrokeBrush : null, CornerRadius = new CornerRadius(6),
+                Background = !OperatingSystem.IsAndroid() && reaction.Own ? StrokeBrush : null, CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(2, 0)
             });
         }
@@ -1408,7 +1425,8 @@ internal sealed partial class ChatPane : UserControl
         var pill = new Border
         {
             Padding = new Thickness(3, 0), CornerRadius = new CornerRadius(10), Height = 19,
-            Background = InsetBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1), Child = summary
+            Background = InsetBrush, BorderBrush = message.OwnReaction is null ? StrokeBrush : Palette.StrongBorder,
+            BorderThickness = new Thickness(1), Child = summary
         };
         bool touch = OperatingSystem.IsAndroid();
         var badge = new Button
@@ -1420,13 +1438,11 @@ internal sealed partial class ChatPane : UserControl
             Margin = new Thickness(7, touch ? -27 : -3, 7, 0), Tag = message.Id
         };
         badge.Classes.Add("link");
+        badge.Classes.Add("reaction-badge");
         AutomationProperties.SetName(badge, reactions.Count == 1 ? "1 reaction" : $"{reactions.Count} reactions");
         if (message.OwnReaction is { } own) AutomationProperties.SetHelpText(badge, $"You reacted {own}");
-        var flyout = new Flyout { Placement = PlacementMode.Top };
-        flyout.Opening += (_, _) =>
+        Control BuildBreakdown(Action dismiss)
         {
-            if (!ReferenceEquals(reactionDetails, flyout)) reactionDetails?.Hide();
-            reactionDetails = flyout;
             var breakdown = new StackPanel { Spacing = 5 };
             foreach (var reaction in counts.Take(24))
             {
@@ -1440,7 +1456,7 @@ internal sealed partial class ChatPane : UserControl
                     AutomationProperties.SetName(remove, $"Remove your {reaction.Glyph} reaction");
                     remove.Click += (_, _) =>
                     {
-                        flyout.Hide();
+                        dismiss();
                         if (CanReact(message) && current is { } chat && message.OwnReaction == reaction.Glyph)
                             ReactionRequested?.Invoke(chat, message.Id, "");
                     };
@@ -1449,7 +1465,29 @@ internal sealed partial class ChatPane : UserControl
                 else breakdown.Children.Add(row);
             }
             if (counts.Length > 24) breakdown.Children.Add(new TextBlock { Text = $"+{counts.Length - 24} more types" });
-            flyout.Content = new ScrollViewer { MaxHeight = 224, Content = breakdown };
+            return breakdown;
+        }
+
+        if (touch)
+        {
+            badge.Click += (_, _) =>
+            {
+                if (!IsCurrentMessage(message)) return;
+                var heading = new TextBlock { Text = reactions.Count == 1 ? "1 reaction" : $"{reactions.Count} reactions",
+                    FontSize = 15, FontWeight = FontWeight.SemiBold, Margin = new Thickness(8, 0, 8, 6) };
+                var details = new StackPanel { Margin = new Thickness(8, 0, 8, 4),
+                    Children = { heading, BuildBreakdown(() => TouchActionsClosed?.Invoke()) } };
+                TouchActionsRequested?.Invoke(details);
+            };
+            return badge;
+        }
+
+        var flyout = new Flyout { Placement = PlacementMode.Top };
+        flyout.Opening += (_, _) =>
+        {
+            if (!ReferenceEquals(reactionDetails, flyout)) reactionDetails?.Hide();
+            reactionDetails = flyout;
+            flyout.Content = new ScrollViewer { MaxHeight = 224, Content = BuildBreakdown(flyout.Hide) };
         };
         flyout.Closed += (_, _) =>
         {
@@ -1660,7 +1698,7 @@ internal sealed partial class ChatPane : UserControl
     {
         bool match = IsMatch(msg);
         bool active = match && msg.Id == ActiveMatchId();
-        bool selected = selectedMessages.Contains(msg.Id);
+        bool selected = selectedMessages.Contains(msg.Id) || ReferenceEquals(bubble, touchActionTarget);
         bubble.Background = selected ? SelectedMessageBrush : msg.IsOwn ? OutgoingBrush : IncomingBrush;
         bubble.BorderBrush = selected || active || selectedMessages.Count > 0 && bubble.IsFocused
             ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
@@ -1793,36 +1831,43 @@ internal sealed partial class ChatPane : UserControl
     {
         if (mobilePickerHost.IsVisible)
         {
-            ClosePicker();
-            composerBox.Focus();
+            SwitchPickerToKeyboard();
             return;
         }
         if (emojiTarget is not null) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
-        var input = TopLevel.GetTopLevel(this)?.InputPane;
-        if (input?.State == InputPaneState.Open)
-        {
-            mobilePickerHeight = input.OccludedRect.Height;
-            pickerInputPane = input;
-            input.StateChanged += OnPickerImeStateChanged;
-        }
-        else mobilePickerHeight = 0;
+        pickerInputPane = TopLevel.GetTopLevel(this)?.InputPane;
+        double keyboardHeight = pickerInputPane?.State == InputPaneState.Open ? pickerInputPane.OccludedRect.Height : 0;
+        mobilePickerHeight = keyboardHeight;
+        mobileFullHeight = Bounds.Height + keyboardHeight;
+        if (pickerInputPane is not null) pickerInputPane.StateChanged += OnPickerImeStateChanged;
+        OpenMobilePicker();
         emojiButton.Focus();
-        if (pickerInputPane is null && !mobilePickerHost.IsVisible) OpenMobilePicker();
     }
 
     private void OnPickerImeStateChanged(object? sender, InputPaneStateEventArgs e)
     {
-        if (e.NewState != InputPaneState.Closed) return;
-        StopWaitingForPickerIme();
-        Dispatcher.UIThread.Post(OpenMobilePicker, DispatcherPriority.Loaded);
+        if (!mobilePickerHost.IsVisible) return;
+        if (e.NewState == InputPaneState.Closed && mediaPicker?.IsSearching == true)
+            mediaPicker.EndTouchSearch();
+        UpdateMobilePickerViewport();
     }
 
-    private void StopWaitingForPickerIme()
+    private void SwitchPickerToKeyboard()
     {
-        if (pickerInputPane is { } input) input.StateChanged -= OnPickerImeStateChanged;
-        pickerInputPane = null;
+        if (!mobilePickerHost.IsVisible || keyboardHandoff is not null) return;
+        if (pickerInputPane is null || pickerInputPane.State == InputPaneState.Open)
+        {
+            ClosePicker();
+            composerBox.Focus();
+            return;
+        }
+        keyboardHandoff = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) };
+        keyboardHandoff.Tick += (_, _) => ClosePicker();
+        keyboardHandoff.Start();
+        mobilePickerHost.IsHitTestVisible = false;
+        composerBox.Focus();
     }
 
     private void OpenMobilePicker()
@@ -1830,24 +1875,37 @@ internal sealed partial class ChatPane : UserControl
         if (emojiTarget is null || current?.Id != emojiTarget || !this.IsAttachedToVisualTree()) return;
         var padding = mobilePickerHost.Padding;
         mediaPicker ??= CreateMediaPicker(Bounds.Width - padding.Left - padding.Right);
-        UpdateMobilePickerViewport();
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
+        UpdateMobilePickerViewport();
         SetMobilePickerButton(true);
-        if (!reducedMotion)
-            _ = ViewMotion.EnterAsync(mediaPicker, MotionPrefs.DialogOut(false), y: 12, initialOpacity: 0.85);
     }
 
     private void UpdateMobilePickerViewport()
     {
         var padding = mobilePickerHost.Padding;
-        double preferred = mobilePickerHeight > 0 ? mobilePickerHeight : 320;
-        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, Math.Min(preferred, Bounds.Height * 0.58));
+        if (mediaPicker?.IsSearching == true)
+        {
+            mobilePickerHost.MaxHeight = double.PositiveInfinity;
+            return;
+        }
+        if (pickerInputPane?.State != InputPaneState.Open && keyboardHandoff is null)
+            mobileFullHeight = Math.Max(mobileFullHeight, Bounds.Height);
+        double preferred = Math.Min(mobilePickerHeight > 0 ? mobilePickerHeight : 296, mobileFullHeight * 0.55);
+        double available = Math.Max(0, preferred - Math.Max(0, mobileFullHeight - Bounds.Height));
+        if (available <= 1 && keyboardHandoff is not null && pickerInputPane?.State == InputPaneState.Open)
+        {
+            ClosePicker();
+            return;
+        }
+        mobilePickerHost.MaxHeight = available + padding.Bottom;
+        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, preferred);
     }
 
     private MediaPicker CreateMediaPicker(double width)
     {
-        var picker = new MediaPicker(InsertEmoji, width);
+        var picker = new MediaPicker(InsertEmoji, width, docked: OperatingSystem.IsAndroid());
+        if (OperatingSystem.IsAndroid()) picker.SearchModeChanged += UpdateMobilePickerViewport;
         picker.StickersRequested += () =>
         {
             if (!CanUseAttachments() || !AccountAvailability.CanUseStickers || current is not { StagedFiles.Count: 0 }) return;
@@ -1861,10 +1919,15 @@ internal sealed partial class ChatPane : UserControl
     private void ClosePicker()
     {
         emojiTarget = null;
-        StopWaitingForPickerIme();
+        keyboardHandoff?.Stop();
+        keyboardHandoff = null;
+        if (pickerInputPane is { } input) input.StateChanged -= OnPickerImeStateChanged;
+        pickerInputPane = null;
         emojiButton.Flyout?.Hide();
         if (mobilePickerHost.IsVisible) SetMobilePickerButton(false);
         mobilePickerHost.IsVisible = false;
+        mobilePickerHost.IsHitTestVisible = true;
+        mediaPicker?.EndTouchSearch(restoreFocus: false);
         mobilePickerHost.Child = null;
     }
 

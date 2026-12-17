@@ -212,6 +212,13 @@ public sealed partial class EncryptedVault : IDisposable
     private static void EnsureSchema(SqliteConnection conn)
     {
         Exec(conn, """
+            CREATE TABLE IF NOT EXISTS local_appearance (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                text_percent INTEGER NOT NULL CHECK (text_percent IN (100, 115, 130)),
+                enter_to_send INTEGER NOT NULL CHECK (enter_to_send IN (0, 1)),
+                reduce_motion INTEGER NOT NULL CHECK (reduce_motion IN (0, 1))
+            );
+
             CREATE TABLE IF NOT EXISTS account_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 account_id BLOB NOT NULL,

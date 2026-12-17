@@ -1,6 +1,8 @@
 ﻿using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
+using Yinwyr.Controls;
 using Yinwyr.Views;
 
 namespace Yinwyr;
@@ -9,6 +11,18 @@ public sealed partial class App : Application
 {
     public static Action<MainWindow, LoginView>? ConfigureDesktop { get; set; }
     public static Func<LoginView, Avalonia.Controls.Control>? ConfigureMobile { get; set; }
+
+    public static AppBuilder UseAndroidEmojiFont(AppBuilder builder) => builder.With(new FontManagerOptions
+    {
+        FontFallbacks =
+        [
+            new FontFallback
+            {
+                FontFamily = MediaPicker.EmojiFont,
+                UnicodeRange = new UnicodeRange([new UnicodeRangeSegment(0x2600, 0x27BF), new UnicodeRangeSegment(0x1F000, 0x1FAFF)])
+            }
+        ]
+    });
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 

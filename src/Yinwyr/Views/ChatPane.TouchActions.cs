@@ -13,8 +13,16 @@ namespace Yinwyr.Views;
 
 internal sealed partial class ChatPane
 {
+    private Border? touchActionTarget;
     internal event Action<Control>? TouchActionsRequested;
     internal event Action? TouchActionsClosed;
+
+    internal void ClearTouchActionTarget()
+    {
+        var target = touchActionTarget;
+        touchActionTarget = null;
+        if (target?.Tag is MessageEntry message) ApplyMatch(target, message);
+    }
 
     private List<TouchAction> BuildConversationActions(ConversationEntry chat)
     {
@@ -56,6 +64,9 @@ internal sealed partial class ChatPane
 
     private void ShowTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
     {
+        ClearTouchActionTarget();
+        touchActionTarget = bubble;
+        ApplyMatch(bubble, message);
         var body = new StackPanel { Spacing = 2 };
         if (CanReact(message))
         {
@@ -72,6 +83,7 @@ internal sealed partial class ChatPane
                     HorizontalContentAlignment = HorizontalAlignment.Center
                 };
                 choice.Classes.Add("picker-category");
+                choice.Classes.Add("touch-emoji");
                 choice.Classes.Set("active", own);
                 AutomationProperties.SetName(choice, own ? $"Remove {name} reaction" : name);
                 choice.Click += (_, _) =>

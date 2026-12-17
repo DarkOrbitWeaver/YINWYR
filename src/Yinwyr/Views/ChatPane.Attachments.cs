@@ -359,8 +359,19 @@ internal sealed partial class ChatPane
         }
         else visual.Children.Add(previewArea);
 
-        var name = new TextBlock { Text = draft.IsPastedText ? "Pasted text" : draft.Info.Name, FontSize = 12,
+        string fileName = draft.IsPastedText ? "Pasted text" : draft.Info.Name;
+        string extension = Path.GetExtension(fileName);
+        bool split = extension.Length is > 1 and <= 9 && fileName.Length > extension.Length;
+        var stem = new TextBlock { Text = split ? fileName[..^extension.Length] : fileName, FontSize = 12,
             Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis };
+        var name = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { stem } };
+        if (split)
+        {
+            var suffix = new TextBlock { Text = extension, FontSize = 12, Foreground = PrimaryBrush };
+            Grid.SetColumn(suffix, 1);
+            name.Children.Add(suffix);
+        }
         ToolTip.SetTip(name, draft.Info.Name);
         Grid.SetRow(name, 1);
         visual.Children.Add(name);
