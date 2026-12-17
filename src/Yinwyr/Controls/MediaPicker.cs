@@ -176,6 +176,8 @@ internal sealed class MediaPicker : UserControl
         search.Classes.Remove("login");
         search.Classes.Add("obsidian-inner");
         search.Classes.Add("emoji-search");
+        search.BorderThickness = new Thickness(0);
+        search.Background = Brushes.Transparent;
         search.VerticalAlignment = VerticalAlignment.Center;
         var back = TouchPickerButton(Icons.ChevronLeft, "Back to emoji");
         back.Click += (_, _) => EndTouchSearch();
@@ -190,11 +192,11 @@ internal sealed class MediaPicker : UserControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, IsScrollChainingEnabled = false
         };
         var searchFrame = new Border { Child = search, Background = Views.Palette.Raised, BorderBrush = Views.Palette.Stroke,
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), Margin = new Thickness(0, 0, 4, 0) };
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), MinHeight = 44 };
         var field = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { back, searchFrame } };
         Grid.SetColumn(searchFrame, 1);
-        touchSearch = new Grid { IsVisible = false, RowDefinitions = new RowDefinitions("Auto,Auto"), Children = { searchResultScroll, field } };
-        Grid.SetRow(field, 1);
+        touchSearch = new Grid { IsVisible = false, RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = 8, Children = { field, searchResultScroll } };
+        Grid.SetRow(searchResultScroll, 1);
         return touchSearch;
     }
 

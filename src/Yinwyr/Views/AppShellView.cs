@@ -610,7 +610,7 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(0, 6, 0, 0)
         };
         var bodyScroll = new ScrollViewer { Content = sheetBody, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var sheetLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 8,
+        var sheetLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto"), RowSpacing = 8,
             Children = { sheetTitle, bodyScroll, sheetActions } };
         Grid.SetRow(bodyScroll, 1);
         Grid.SetRow(sheetActions, 2);
@@ -2455,6 +2455,7 @@ public sealed partial class AppShellView : UserControl
         ClearOpenMessageDetails();
         sheetTitle.Text = title;
         sheetTitle.IsVisible = title.Length > 0;
+        sheetCard.Height = double.NaN;
         sheetCard.MaxWidth = bottom ? double.PositiveInfinity : 400;
         SetSheetHeight(bottom);
         sheetCard.HorizontalAlignment = bottom ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;

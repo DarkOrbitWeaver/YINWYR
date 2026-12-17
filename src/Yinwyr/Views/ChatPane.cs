@@ -78,6 +78,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly Grid chatSurface;
     private IInputPane? pickerInputPane;
     private double mobilePickerHeight;
+    private MediaPicker? mobileReactionPicker;
+    private MessageEntry? mobileReactionTarget;
     private double mobileFullHeight;
     private DispatcherTimer? keyboardHandoff;
     private readonly Button sendButton;
@@ -667,6 +669,7 @@ internal sealed partial class ChatPane : UserControl
         if (!sameChat)
         {
             CloseMobileAttachmentReview();
+            ClosePicker();
             ResetHistorySearch();
             attachmentProgress = null;
             transferFileName = null;
@@ -796,7 +799,7 @@ internal sealed partial class ChatPane : UserControl
             return true;
         }
         if (reactionDetails is { IsOpen: true } details) { details.Hide(); return true; }
-        if (mobilePickerHost.IsVisible && mediaPicker?.EndTouchSearch() == true) return true;
+        if (mobilePickerHost.IsVisible && (mediaPicker?.EndTouchSearch() == true || mobileReactionPicker?.EndTouchSearch() == true)) return true;
         if (emojiTarget is not null)
         {
             ClosePicker();
@@ -1345,6 +1348,11 @@ internal sealed partial class ChatPane : UserControl
         picker.Closed += (_, _) => { if (ReferenceEquals(reactionPicker, picker)) reactionPicker = null; };
         if (fullCatalog)
         {
+            if (OperatingSystem.IsAndroid())
+            {
+                OpenMobileReactionPicker(message);
+                return;
+            }
             picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 480));
             picker.ShowAt(anchor);
             return;
@@ -1448,13 +1456,13 @@ internal sealed partial class ChatPane : UserControl
             foreach (var reaction in counts.Take(24))
             {
                 var glyph = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 16 };
-                var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · You · Remove" : reaction.Count.ToString(),
+                var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · You · Tap to remove" : reaction.Count.ToString(),
                     VerticalAlignment = VerticalAlignment.Center };
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { glyph, count } };
                 if (reaction.Own)
                 {
                     var remove = new Button { Content = row, MinHeight = OperatingSystem.IsAndroid() ? 48 : 32 };
-                    AutomationProperties.SetName(remove, $"Remove your {reaction.Glyph} reaction");
+                    AutomationProperties.SetName(remove, $"Tap to remove your {reaction.Glyph} reaction");
                     remove.Click += (_, _) =>
                     {
                         dismiss();
@@ -1853,7 +1861,7 @@ internal sealed partial class ChatPane : UserControl
     private void OnPickerImeStateChanged(object? sender, InputPaneStateEventArgs e)
     {
         if (!mobilePickerHost.IsVisible) return;
-        if (e.NewState == InputPaneState.Closed && mediaPicker?.IsSearching == true)
+        if (e.NewState == InputPaneState.Closed && (mediaPicker?.IsSearching == true || mobileReactionPicker?.IsSearching == true))
             mediaPicker.EndTouchSearch();
         UpdateMobilePickerViewport();
     }
@@ -1885,10 +1893,41 @@ internal sealed partial class ChatPane : UserControl
         SetMobilePickerButton(true);
     }
 
+    private void OpenMobileReactionPicker(MessageEntry message)
+    {
+        if (current is null || workspaceBusy || !CanReact(message)) return;
+        mobileReactionTarget = message;
+        emojiTarget = current.Id;
+        pickerInputPane = TopLevel.GetTopLevel(this)?.InputPane;
+        double keyboardHeight = pickerInputPane?.State == InputPaneState.Open ? pickerInputPane.OccludedRect.Height : 0;
+        mobilePickerHeight = keyboardHeight;
+        mobileFullHeight = Bounds.Height + keyboardHeight;
+        if (pickerInputPane is not null) pickerInputPane.StateChanged += OnPickerImeStateChanged;
+        var padding = mobilePickerHost.Padding;
+        if (mobileReactionPicker is null)
+        {
+            mobileReactionPicker = new MediaPicker(ChooseMobileReaction, Bounds.Width - padding.Left - padding.Right, docked: true);
+            mobileReactionPicker.SearchModeChanged += UpdateMobilePickerViewport;
+        }
+        keyboardHandoff?.Stop();
+        keyboardHandoff = null;
+        mobilePickerHost.Child = mobileReactionPicker;
+        mobilePickerHost.IsVisible = true;
+        UpdateMobilePickerViewport();
+        SetMobilePickerButton(true);
+    }
+
+    private void ChooseMobileReaction(string glyph)
+    {
+        var message = mobileReactionTarget;
+        ClosePicker();
+        if (message is not null && CanReact(message) && current is { } chat)
+            ReactionRequested?.Invoke(chat, message.Id, glyph == message.OwnReaction ? "" : glyph);
+    }
     private void UpdateMobilePickerViewport()
     {
         var padding = mobilePickerHost.Padding;
-        if (mediaPicker?.IsSearching == true)
+        if (mediaPicker?.IsSearching == true || mobileReactionPicker?.IsSearching == true)
         {
             mobilePickerHost.MaxHeight = double.PositiveInfinity;
             return;
@@ -1903,7 +1942,7 @@ internal sealed partial class ChatPane : UserControl
             return;
         }
         mobilePickerHost.MaxHeight = available + padding.Bottom;
-        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, preferred);
+        (mobilePickerHost.Child as MediaPicker)?.SetViewport(Bounds.Width - padding.Left - padding.Right, preferred);
     }
 
     private MediaPicker CreateMediaPicker(double width)
@@ -1932,6 +1971,8 @@ internal sealed partial class ChatPane : UserControl
         mobilePickerHost.IsVisible = false;
         mobilePickerHost.IsHitTestVisible = true;
         mediaPicker?.EndTouchSearch(restoreFocus: false);
+        mobileReactionPicker?.EndTouchSearch(restoreFocus: false);
+        mobileReactionTarget = null;
         mobilePickerHost.Child = null;
     }
 
