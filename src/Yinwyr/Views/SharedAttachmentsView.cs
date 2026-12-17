@@ -1,10 +1,12 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Yinwyr.Controls;
 using Yinwyr.Core;
-using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -12,22 +14,26 @@ internal sealed class SharedAttachmentsView : StackPanel
 {
     private static readonly IBrush Primary = Brush.Parse("#F5F5F5");
     private static readonly IBrush Secondary = Brush.Parse("#AAAAAA");
-    private readonly Func<SharedAttachmentFilter, int, int, IReadOnlyList<SharedAttachmentEntry>> read;
+    private const int PageSize = 50;
+    private readonly Func<SharedAttachmentFilter, int, int, CancellationToken, IReadOnlyList<SharedItem>> read;
     private readonly StackPanel rows = new() { Spacing = 4 };
     private readonly Dictionary<SharedAttachmentFilter, Button> filters = [];
     private SharedAttachmentFilter selected;
-    private const int PageSize = 50;
+    private CancellationTokenSource? loading;
     private int page;
 
     internal event Action<SharedAttachmentEntry>? OpenRequested;
+    internal event Action<Uri>? LinkRequested;
 
-    internal SharedAttachmentsView(Func<SharedAttachmentFilter, int, int, IReadOnlyList<SharedAttachmentEntry>> read)
+    internal SharedAttachmentsView(Func<SharedAttachmentFilter, int, int, CancellationToken, IReadOnlyList<SharedItem>> read)
     {
         Spacing = 10;
         this.read = read;
         Children.Add(new TextBlock { Text = "Shared items", Foreground = Primary, FontWeight = FontWeight.SemiBold });
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        foreach (SharedAttachmentFilter filter in Enum.GetValues<SharedAttachmentFilter>())
+        SharedAttachmentFilter[] order = [SharedAttachmentFilter.All, SharedAttachmentFilter.Media,
+            SharedAttachmentFilter.Files, SharedAttachmentFilter.Links, SharedAttachmentFilter.Audio];
+        foreach (var filter in order)
         {
             var button = new Button { Content = filter.ToString(), Padding = new Thickness(8, 5), MinHeight = 36 };
             AutomationProperties.SetName(button, $"{filter} shared items");
@@ -35,49 +41,121 @@ internal sealed class SharedAttachmentsView : StackPanel
             filters.Add(filter, button);
             tabs.Children.Add(button);
         }
-        Children.Add(tabs);
+        Children.Add(new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = tabs
+        });
         Children.Add(rows);
+        DetachedFromVisualTree += (_, _) => { loading?.Cancel(); loading = null; };
         Render();
     }
 
     private void Render()
     {
+        loading?.Cancel();
+        var source = new CancellationTokenSource();
+        loading = source;
         foreach (var (filter, button) in filters) button.Classes.Set("primary", filter == selected);
         rows.Children.Clear();
-        IReadOnlyList<SharedAttachmentEntry> matching;
-        try { matching = read(selected, checked(page * PageSize), PageSize + 1); }
+        rows.Children.Add(new TextBlock { Text = "Loading shared items…", Foreground = Secondary });
+        _ = LoadPageAsync(selected, page, source);
+    }
+
+    private async Task LoadPageAsync(SharedAttachmentFilter filter, int requestedPage, CancellationTokenSource source)
+    {
+        var token = source.Token;
+        try
+        {
+            var items = await Task.Run(() => read(filter, checked(requestedPage * PageSize), PageSize + 1, token), token);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(loading, source) || token.IsCancellationRequested) return;
+                ShowPage(items);
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or InvalidDataException)
         {
-            var retry = new Button { Content = "Retry shared items" };
-            retry.Click += (_, _) => Render();
-            rows.Children.Add(retry);
-            return;
-        }
-        if (matching.Count == 0)
-            rows.Children.Add(new TextBlock { Text = "Nothing shared here yet.", Foreground = Secondary });
-        foreach (var message in matching.Take(PageSize))
-        {
-            var button = new Button
+            await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                Content = AttachmentPresentation.Row(message.Info, Primary, Secondary,
-                    AttachmentPresentation.Size(message.Info.Size)),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
-            };
-            AutomationProperties.SetName(button, $"Open {message.Info.Name}");
-            button.Click += (_, _) => OpenRequested?.Invoke(message);
-            rows.Children.Add(button);
+                if (!ReferenceEquals(loading, source) || token.IsCancellationRequested) return;
+                rows.Children.Clear();
+                var retry = new Button { Content = "Retry shared items" };
+                retry.Click += (_, _) => Render();
+                rows.Children.Add(retry);
+            });
         }
-        if (page > 0 || matching.Count > PageSize)
+        finally
         {
-            var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var previous = new Button { Content = "Previous", IsEnabled = page > 0 };
-            previous.Click += (_, _) => { page--; Render(); };
-            var next = new Button { Content = "Next", IsEnabled = matching.Count > PageSize };
-            next.Click += (_, _) => { page++; Render(); };
-            navigation.Children.Add(previous);
-            navigation.Children.Add(next);
-            rows.Children.Add(navigation);
+            if (ReferenceEquals(loading, source)) loading = null;
+            source.Dispose();
         }
     }
 
+    private void ShowPage(IReadOnlyList<SharedItem> items)
+    {
+        rows.Children.Clear();
+        if (items.Count == 0)
+            rows.Children.Add(new TextBlock { Text = "Nothing shared here yet.", Foreground = Secondary });
+
+        var media = selected == SharedAttachmentFilter.Media ? new UniformGrid { Columns = 3 } : null;
+        foreach (var item in items.Take(PageSize))
+        {
+            Button button;
+            if (item is SharedLinkEntry link)
+            {
+                button = new Button
+                {
+                    Content = new TextBlock { Text = link.Link.AbsoluteUri, Foreground = Primary,
+                        TextTrimming = TextTrimming.CharacterEllipsis },
+                    HorizontalAlignment = HorizontalAlignment.Stretch
+                };
+                AutomationProperties.SetName(button, $"Review link {link.Link.AbsoluteUri}");
+                button.Click += (_, _) => LinkRequested?.Invoke(link.Link);
+            }
+            else if (item is SharedAttachmentEntry attachment)
+            {
+                button = new Button
+                {
+                    Content = media is null
+                        ? AttachmentPresentation.Row(attachment.Info, Primary, Secondary, AttachmentPresentation.Size(attachment.Info.Size))
+                        : MediaTile(attachment),
+                    HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Margin = media is null ? new Thickness(0) : new Thickness(3)
+                };
+                AutomationProperties.SetName(button, $"Open {attachment.Info.Name}");
+                button.Click += (_, _) => OpenRequested?.Invoke(attachment);
+            }
+            else continue;
+
+            if (media is null) rows.Children.Add(button);
+            else media.Children.Add(button);
+        }
+        if (media is not null) rows.Children.Add(media);
+        if (page == 0 && items.Count <= PageSize) return;
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var previous = new Button { Content = "Previous", IsEnabled = page > 0 };
+        previous.Click += (_, _) => { page--; Render(); };
+        var next = new Button { Content = "Next", IsEnabled = items.Count > PageSize };
+        next.Click += (_, _) => { page++; Render(); };
+        navigation.Children.Add(previous);
+        navigation.Children.Add(next);
+        rows.Children.Add(navigation);
+    }
+
+    private static Control MediaTile(SharedAttachmentEntry attachment)
+    {
+        return new StackPanel
+        {
+            Height = 88, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                Icons.Stroke(AttachmentPresentation.Icon(attachment.Info.Kind), 24, Secondary),
+                new TextBlock { Text = attachment.Info.Name, Foreground = Primary, FontSize = 12,
+                    TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center }
+            }
+        };
+    }
 }

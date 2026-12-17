@@ -30,7 +30,6 @@ internal sealed class ContactInspectorView : UserControl
     private bool serviceAuthenticated;
     private FriendEntry? currentFriend;
     private ConversationEntry? currentChat;
-    private bool dockedView;
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
@@ -40,8 +39,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? EditAliasRequested;
-    public event Action<string, SharedAttachmentEntry>? AttachmentOpenRequested;
-    internal Func<string, SharedAttachmentFilter, int, int, IReadOnlyList<SharedAttachmentEntry>>? SharedItemsReader { get; set; }
+    internal event Action<string>? SharedItemsRequested;
 
     public ContactInspectorView()
     {
@@ -107,11 +105,13 @@ internal sealed class ContactInspectorView : UserControl
 
     internal void SetLocalWorkspace() => localWorkspace = true;
 
+    internal void FocusCloseButton() => backButton.Focus();
+
     internal void SetServiceAccess(bool authenticated)
     {
         if (serviceAuthenticated == authenticated) return;
         serviceAuthenticated = authenticated;
-        if (currentFriend is { } friend) ShowContact(friend, currentChat, dockedView, knownContact);
+        if (currentFriend is { } friend) ShowContact(friend, currentChat, knownContact);
     }
 
     internal void ClearPrivateText()
@@ -121,15 +121,14 @@ internal sealed class ContactInspectorView : UserControl
         body.Children.Clear();
     }
 
-    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool docked, bool known = true)
+    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool known = true)
     {
         currentFriend = friend; knownContact = known;
         currentChat = chat;
-        dockedView = docked;
         headerTitle.Text = "Contact details";
-        backButton.Content = Icons.Stroke(docked ? Icons.Close : Icons.ChevronLeft, 16, SecondaryBrush);
-        AutomationProperties.SetName(backButton, docked ? "Close contact details" : "Back");
-        ToolTip.SetTip(backButton, docked ? "Close" : "Back");
+        backButton.Content = Icons.Stroke(Icons.Close, 16, SecondaryBrush);
+        AutomationProperties.SetName(backButton, "Close contact details");
+        ToolTip.SetTip(backButton, "Close");
 
         body.Children.Clear();
 
@@ -187,14 +186,20 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children = { avatar, nameText, handleText }
         });
+        if (friend.Trust == FriendTrustState.Verified)
+            body.Children.Add(new TextBlock
+            {
+                Text = "Identity verified", FontSize = 12, Foreground = SecondaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
         if (friend.LocalAlias is not null && friend.ProfileName is { } profileName)
             body.Children.Add(new TextBlock
             {
                 Text = $"Profile name · {profileName}", Foreground = SecondaryBrush,
                 HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
             });
-        if (!docked && (!localWorkspace || chat is not null ||
-            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
+        if (!localWorkspace || chat is not null ||
+            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified)
             body.Children.Add(messageBtn);
 
         if (!knownContact)
@@ -220,12 +225,10 @@ internal sealed class ContactInspectorView : UserControl
             chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
             chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
             body.Children.Add(chatControls);
-            if (serviceAuthenticated && AccountAvailability.CanSendAttachments && SharedItemsReader is { } read)
+            if (serviceAuthenticated && AccountAvailability.CanSendAttachments)
             {
-                var shared = new SharedAttachmentsView((filter, offset, count) => read(chat.Id, filter, offset, count));
-                shared.OpenRequested += message => AttachmentOpenRequested?.Invoke(chat.Id, message);
                 body.Children.Add(new Border { Height = 1, Background = DividerBrush });
-                body.Children.Add(shared);
+                body.Children.Add(ActionRow("Shared items", Icons.Image, () => SharedItemsRequested?.Invoke(chat.Id)));
             }
         }
 

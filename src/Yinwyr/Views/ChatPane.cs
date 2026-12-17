@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -74,7 +75,6 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button sendButton;
     private int displayedSendCount;
     private readonly Grid composerActions;
-    private readonly ContentControl composerActionHost;
     private readonly Border composerFrame;
     private readonly Border voiceComposer;
     private readonly Grid timelineColumn;
@@ -415,7 +415,7 @@ internal sealed partial class ChatPane : UserControl
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 24,
-            MaxHeight = 136,
+            MaxHeight = 256,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         composerBox.Classes.Add("obsidian-inner");
@@ -475,8 +475,8 @@ internal sealed partial class ChatPane : UserControl
 
         sendButton = new Button
         {
-            Width = OperatingSystem.IsAndroid() ? 44 : 34,
-            Height = OperatingSystem.IsAndroid() ? 44 : 34,
+            Width = OperatingSystem.IsAndroid() ? 44 : 40,
+            Height = OperatingSystem.IsAndroid() ? 44 : 40,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             IsEnabled = false,
@@ -504,7 +504,6 @@ internal sealed partial class ChatPane : UserControl
                 VoiceNoteRequested?.Invoke(current, new VoiceRecordingGesture(top, e));
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         composerActions = new Grid { Children = { sendButton, voiceButton } };
-        composerActionHost = new ContentControl { Content = composerActions };
 
         var composerInnerGrid = new Grid
         {
@@ -517,8 +516,8 @@ internal sealed partial class ChatPane : UserControl
         composerInnerGrid.Children.Add(emojiButton);
         Grid.SetColumn(composerBox, 2);
         composerInnerGrid.Children.Add(composerBox);
-        Grid.SetColumn(composerActionHost, 3);
-        composerInnerGrid.Children.Add(composerActionHost);
+        Grid.SetColumn(composerActions, 3);
+        composerInnerGrid.Children.Add(composerActions);
 
         composerFrame = new Border
         {
@@ -1726,7 +1725,7 @@ internal sealed partial class ChatPane : UserControl
                 Children = { icon, new TextBlock { Text = countLabel.ToString(), Foreground = ink, FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center } }
             };
-            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 44 : 52 : countLabel == 0 ? 34 : 46;
+            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 44 : 52 : countLabel == 0 ? 40 : 48;
         }
     }
 
@@ -1913,6 +1912,9 @@ internal sealed partial class ChatPane : UserControl
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Handled || e.Key != Key.Enter || OperatingSystem.IsAndroid()) return;
+        // The input method owns Enter while it is choosing a composition candidate.
+        var presenter = composerBox.GetVisualDescendants().OfType<TextPresenter>().FirstOrDefault();
+        if (!string.IsNullOrEmpty(presenter?.PreeditText)) return;
         bool sendCombo = (enterSends && e.KeyModifiers == KeyModifiers.None) || e.KeyModifiers == KeyModifiers.Control;
         if (sendCombo)
         {

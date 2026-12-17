@@ -25,7 +25,6 @@ internal sealed partial class ChatPane
     private readonly Button attachmentRemove = new();
     private readonly Button attachmentReview = new();
     private readonly Button attachmentEditor = new() { Content = "Show in text field" };
-    private readonly ContentControl longDraftActionHost = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid specialAttachmentTile = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
     private const double FileTileStride = 126;
     private readonly StackPanel fileTileGroups = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
@@ -43,7 +42,6 @@ internal sealed partial class ChatPane
     private Border? dropOverlay;
     private bool attachmentAccess;
     private Guid? reviewedId;
-    private Guid? expandedTextDraftId;
     private string? reviewedText;
     private (string ChatId, string Text)? pendingTextReview;
     private AttachmentProgress? attachmentProgress;
@@ -109,10 +107,8 @@ internal sealed partial class ChatPane
         attachmentEditor.Click += (_, _) =>
         {
             if (SpecialAttachment is not { IsTextDraft: true } draft) return;
-            expandedTextDraftId = expandedTextDraftId == draft.Id ? null : draft.Id;
-            UpdateAttachmentBar();
-            UpdateSendButtonState();
-            if (expandedTextDraftId is not null) composerBox.Focus();
+            composerBox.Focus();
+            composerBox.CaretIndex = composerBox.Text?.Length ?? 0;
         };
         attachmentReview.HorizontalAlignment = HorizontalAlignment.Left;
         attachmentReview.Click += (_, _) =>
@@ -141,7 +137,6 @@ internal sealed partial class ChatPane
         actions.Children.Add(attachmentEditor);
         actions.Children.Add(attachmentReview);
         actions.Children.Add(attachmentRemove);
-        actions.Children.Add(longDraftActionHost);
         var grid = new StackPanel { Spacing = 3 };
         grid.Children.Add(specialAttachmentTile);
         grid.Children.Add(fileTray);
@@ -173,7 +168,6 @@ internal sealed partial class ChatPane
         sendButton.IsVisible = !voiceButton.IsVisible;
         if (draft?.Id != reviewedId)
         {
-            expandedTextDraftId = null;
             reviewedId = draft?.Id;
             // A restored draft may have changed since it was staged. Require a new review
             // unless this view just requested the exact text for this conversation.
@@ -226,7 +220,7 @@ internal sealed partial class ChatPane
             : AttachmentPresentation.Size(draft.Info.Size));
         attachmentEditor.IsVisible = draft.IsTextDraft && !changed;
         attachmentEditor.IsEnabled = !workspaceBusy;
-        attachmentEditor.Content = expandedTextDraftId == draft.Id ? "Hide text field" : "Show in text field";
+        attachmentEditor.Content = "Show in text field";
         attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
             draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
@@ -236,22 +230,7 @@ internal sealed partial class ChatPane
 
     private void UpdateComposerSurface()
     {
-        bool showLongDraftCard = attachmentBar.IsVisible && SpecialAttachment is { IsTextDraft: true } draft &&
-            draft.Id != expandedTextDraftId && string.Equals(reviewedText, composerBox.Text, StringComparison.Ordinal);
-        if (showLongDraftCard && !ReferenceEquals(longDraftActionHost.Content, composerActions))
-        {
-            composerActionHost.Content = null;
-            longDraftActionHost.Content = composerActions;
-        }
-        else if (!showLongDraftCard && !ReferenceEquals(composerActionHost.Content, composerActions))
-        {
-            longDraftActionHost.Content = null;
-            composerActionHost.Content = composerActions;
-        }
-        longDraftActionHost.IsVisible = showLongDraftCard;
-        composerFrame.IsVisible = voiceComposer.Child is null && !showLongDraftCard;
-        composerBox.IsVisible = !showLongDraftCard;
-        emojiButton.IsVisible = !showLongDraftCard;
+        composerFrame.IsVisible = voiceComposer.Child is null;
     }
 
     internal static string TextExcerpt(string text)

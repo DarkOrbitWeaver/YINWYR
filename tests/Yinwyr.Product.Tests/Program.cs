@@ -407,7 +407,7 @@ internal static class Program
         var attachment = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
         pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized, null, false);
         await SettleAsync(window);
-        Require(!composer.IsEffectivelyVisible, "The reviewed long draft uses a compact card.");
+        Require(composer.IsEffectivelyVisible, "The editor remains visible alongside the reviewed long draft.");
         Capture(window, captures, "attachment-draft.png");
         pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Show in text field"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -482,7 +482,7 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(openedAttachment == fileMessage, "Attachment cards open the selected message.");
         SharedAttachmentEntry[] sharedItems = [new(fileMessage.Id, fileMessage.Attachment!, 1), new(imageMessage.Id, imageMessage.Attachment!, 2)];
-        var shared = new SharedAttachmentsView((filter, offset, count) => sharedItems
+        var shared = new SharedAttachmentsView((filter, offset, count, ct) => sharedItems
             .Where(m => filter == SharedAttachmentFilter.All || filter == SharedAttachmentFilter.Media && m.Info.Kind == AttachmentKind.Image ||
                 filter == SharedAttachmentFilter.Files && m.Info.Kind == AttachmentKind.File).Skip(offset).Take(count).ToArray());
         window.SetView(shared);
@@ -528,7 +528,9 @@ internal static class Program
         shell.OpenContactDetails();
         await SettleAsync(window);
         var inspector = shell.GetVisualDescendants().OfType<ContactInspectorView>().Single();
-        Require(!inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Identity verified" || t.Text == "fixture"), "Verified contact has no verification card.");
+        Require(shell.InspectorVisible && shell.ChatVisible, "The profile overlays the mounted conversation.");
+        Require(inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Identity verified"),
+            "The profile shows the current verified identity state.");
         Capture(window, captures, "desktop-contact-clean.png");
         shell.Back();
         shell.Navigate(AppRoute.Settings);

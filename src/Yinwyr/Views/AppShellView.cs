@@ -45,12 +45,17 @@ public sealed partial class AppShellView : UserControl
     private readonly ColumnDefinition railCol = new(72, GridUnitType.Pixel);
     private readonly ColumnDefinition listCol = new(320, GridUnitType.Pixel);
     private readonly ColumnDefinition detailCol = new(1, GridUnitType.Star);
-    private readonly ColumnDefinition inspectorCol = new(0, GridUnitType.Pixel);
     private readonly Border railContainer;
     private readonly Border bottomBarContainer;
     private readonly Border listContainer;
     private readonly Border detailContainer;
-    private readonly Border inspectorContainer;
+    private readonly Border profileScrim;
+    private readonly Border profileCard;
+    private readonly Border sharedScrim;
+    private readonly Border sharedCard;
+    private Control? profileOpener;
+    private Control? sharedOpener;
+    private Control? sheetOpener;
 
     private readonly TextBlock listHeading = new()
     {
@@ -219,7 +224,7 @@ public sealed partial class AppShellView : UserControl
     public AppRoute CurrentRoute => route;
     public bool ChatVisible => detailContainer.IsVisible && detailContainer.Child == chatPane;
     public bool ListVisible => listContainer.IsVisible;
-    public bool InspectorVisible => inspectorOpen && (inspectorContainer.IsVisible || detailContainer.Child == inspectorPane);
+    public bool InspectorVisible => inspectorOpen && profileScrim.IsVisible;
     public bool SheetVisible => sheetScrim.IsVisible;
     public string Draft => chatPane.CurrentDraft;
     public IReadOnlyList<string> VisibleNames { get; private set; } = [];
@@ -554,28 +559,17 @@ public sealed partial class AppShellView : UserControl
             Child = emptyDetailPane
         };
 
-        inspectorContainer = new Border
-        {
-            IsVisible = false,
-            Background = PanelBrush,
-            BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(1, 0, 0, 0)
-        };
-
         workspaceGrid.ColumnDefinitions.Add(railCol);
         workspaceGrid.ColumnDefinitions.Add(listCol);
         workspaceGrid.ColumnDefinitions.Add(detailCol);
-        workspaceGrid.ColumnDefinitions.Add(inspectorCol);
 
         Grid.SetColumn(railContainer, 0);
         Grid.SetColumn(listContainer, 1);
         Grid.SetColumn(detailContainer, 2);
-        Grid.SetColumn(inspectorContainer, 3);
 
         workspaceGrid.Children.Add(railContainer);
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
-        workspaceGrid.Children.Add(inspectorContainer);
 
         shellGrid.RowDefinitions = new RowDefinitions("*,Auto");
         shellGrid.Children.Add(workspaceGrid);
@@ -625,7 +619,44 @@ public sealed partial class AppShellView : UserControl
         };
         sheetScrim.PointerPressed += (_, _) => CloseSheet();
 
+        profileCard = new Border
+        {
+            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14), ClipToBounds = true,
+            MaxWidth = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 560,
+            MaxHeight = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 640,
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(16, 32),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = OperatingSystem.IsAndroid() ? VerticalAlignment.Stretch : VerticalAlignment.Center,
+            Child = inspectorPane
+        };
+        profileCard.PointerPressed += (_, e) => e.Handled = true;
+        profileScrim = new Border
+        {
+            IsVisible = false, Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)), Child = profileCard
+        };
+        profileScrim.PointerPressed += (_, _) => CloseProfile();
+
+        sharedCard = new Border
+        {
+            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14), ClipToBounds = true,
+            MaxWidth = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 560,
+            MaxHeight = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 640,
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(16, 32),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = OperatingSystem.IsAndroid() ? VerticalAlignment.Stretch : VerticalAlignment.Center
+        };
+        sharedCard.PointerPressed += (_, e) => e.Handled = true;
+        sharedScrim = new Border
+        {
+            IsVisible = false, Background = new SolidColorBrush(Color.FromArgb(168, 0, 0, 0)), Child = sharedCard
+        };
+        sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
+
         rootOverlayGrid.Children.Add(shellGrid);
+        rootOverlayGrid.Children.Add(profileScrim);
+        rootOverlayGrid.Children.Add(sharedScrim);
         rootOverlayGrid.Children.Add(sheetScrim);
         Content = rootOverlayGrid;
 
@@ -678,9 +709,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += ShowAttachmentActions;
-        inspectorPane.AttachmentOpenRequested += (chatId, entry) => ShowAttachmentActions(chatId, entry.EventId, entry.Info);
-        inspectorPane.SharedItemsReader = (chatId, filter, offset, count) =>
-            localVault?.ReadSharedAttachments(chatId, filter, offset, count) ?? [];
+        inspectorPane.SharedItemsRequested += OpenSharedItems;
         chatPane.AttachmentError += ShowOperationError;
         chatPane.ReactionRequested += (chat, id, glyph) =>
         {
@@ -709,16 +738,12 @@ public sealed partial class AppShellView : UserControl
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
-        inspectorPane.CloseRequested += () =>
+        inspectorPane.CloseRequested += CloseProfile;
+        inspectorPane.OpenMessageRequested += friendId =>
         {
-            inspectorOpen = false;
-            if (Compact && route == AppRoute.Friends)
-            {
-                compactDetailOpen = false;
-            }
-            ProjectLayout();
+            CloseProfile();
+            OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         };
-        inspectorPane.OpenMessageRequested += friendId => OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         inspectorPane.PinToggled += TogglePin;
         inspectorPane.MuteToggled += ToggleMute;
         inspectorPane.ArchiveToggled += ToggleArchive;
@@ -854,12 +879,9 @@ public sealed partial class AppShellView : UserControl
             ?? throw new ArgumentException($"No friend found for '{nameOrId}'.", nameof(nameOrId));
 
         selectedFriendId = friend.Id;
-        inspectorOpen = true;
-        compactDetailOpen = true;
         var chat = conversations.FirstOrDefault(c => c.ContactId == friend.Id);
-        inspectorPane.ShowContact(friend, chat, docked: false);
-        RefreshList();
-        ProjectLayout();
+        inspectorPane.ShowContact(friend, chat);
+        OpenProfile();
     }
 
     public void SelectSettings(SettingsSection section)
@@ -882,10 +904,30 @@ public sealed partial class AppShellView : UserControl
             ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
 
         selectedFriendId = friend.Id;
-        inspectorOpen = !inspectorOpen || Bounds.Width < 1160;
-        bool docked = Bounds.Width >= 1160;
-        inspectorPane.ShowContact(friend, conv, docked, friends.Any(f => f.Id == friend.Id));
+        inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id));
+        OpenProfile();
+    }
+
+    private void OpenProfile()
+    {
+        if (inspectorOpen) return;
+        profileOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
+        inspectorOpen = true;
         ProjectLayout();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (inspectorOpen && !sheetScrim.IsVisible) inspectorPane.FocusCloseButton();
+        });
+    }
+
+    private void CloseProfile()
+    {
+        if (!inspectorOpen) return;
+        inspectorOpen = false;
+        ProjectLayout();
+        var opener = profileOpener;
+        profileOpener = null;
+        if (opener is not null) Dispatcher.UIThread.Post(() => opener.Focus());
     }
 
     public void Back() => TryBack();
@@ -893,14 +935,9 @@ public sealed partial class AppShellView : UserControl
     public bool TryBack()
     {
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
+        if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
+        if (inspectorOpen) { CloseProfile(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
-
-        if (route == AppRoute.Messages && inspectorOpen && Bounds.Width < 1160)
-        {
-            inspectorOpen = false;
-            ProjectLayout();
-            return true;
-        }
 
         if (Compact && compactDetailOpen)
         {
@@ -945,11 +982,16 @@ public sealed partial class AppShellView : UserControl
     {
         ClearOpenMessageDetails();
         sheetScrim.IsVisible = false;
-        workspaceGrid.IsEnabled = true;
-        bottomBarContainer.IsEnabled = true;
+        workspaceGrid.IsEnabled = !inspectorOpen;
+        bottomBarContainer.IsEnabled = !inspectorOpen;
+        profileScrim.IsEnabled = !sharedScrim.IsVisible;
+        sharedScrim.IsEnabled = true;
         sheetTitle.Text = "";
         sheetBody.Children.Clear();
         sheetActions.Children.Clear();
+        var opener = sheetOpener;
+        sheetOpener = null;
+        if (opener is not null) Dispatcher.UIThread.Post(() => opener.Focus());
     }
 
     private void OpenConversation(string id, bool focusComposer)
@@ -992,7 +1034,7 @@ public sealed partial class AppShellView : UserControl
         {
             var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
                 ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
-            inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160, known: friends.Any(f => f.Id == friend.Id));
+            inspectorPane.ShowContact(friend, conv, known: friends.Any(f => f.Id == friend.Id));
         }
 
         RefreshList();
@@ -1697,7 +1739,7 @@ public sealed partial class AppShellView : UserControl
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (conv is null || selectedFriendId != conv.ContactId) return;
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId);
-        if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: Bounds.Width >= 1160, known: friends.Any(f => f.Id == friend.Id));
+        if (friend is not null) inspectorPane.ShowContact(friend, conv);
     }
 
     private void ConfirmDeleteChat(ConversationEntry c)
@@ -2232,6 +2274,8 @@ public sealed partial class AppShellView : UserControl
 
     private void ShowSheet(string title, Control body, params Button[] buttons)
     {
+        if (!sheetScrim.IsVisible)
+            sheetOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         ClearOpenMessageDetails();
         sheetTitle.Text = title;
         sheetBody.Children.Clear();
@@ -2246,6 +2290,8 @@ public sealed partial class AppShellView : UserControl
         sheetScrim.IsVisible = true;
         workspaceGrid.IsEnabled = false;
         bottomBarContainer.IsEnabled = false;
+        profileScrim.IsEnabled = false;
+        sharedScrim.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
     }
 
@@ -2326,7 +2372,7 @@ public sealed partial class AppShellView : UserControl
         if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
-        if (sheetScrim.IsVisible || e.KeyModifiers != KeyModifiers.Control) return;
+        if (sheetScrim.IsVisible || inspectorOpen || e.KeyModifiers != KeyModifiers.Control) return;
 
         switch (e.Key)
         {
@@ -2351,25 +2397,25 @@ public sealed partial class AppShellView : UserControl
     {
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
         Compact = width < 760;
-        bool canDockInspector = width >= 1160;
-
         bool hasDetail = route switch
         {
             AppRoute.Messages => selectedConversationId is not null,
-            AppRoute.Friends => selectedFriendId is not null && inspectorOpen,
             AppRoute.Settings => selectedSetting is not null,
             _ => false
         };
 
         bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
-        bool showDockedInspector = !Compact && canDockInspector && route == AppRoute.Messages && selectedConversationId is not null && inspectorOpen;
-
-        bool desktopRail = !OperatingSystem.IsAndroid() && !showDetailPane;
-        railContainer.IsVisible = !Compact || desktopRail;
-        bottomBarContainer.IsVisible = Compact && !showDetailPane && !desktopRail;
+        bool desktopRail = !OperatingSystem.IsAndroid() && !Compact;
+        railContainer.IsVisible = desktopRail;
+        bottomBarContainer.IsVisible = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
         listContainer.IsVisible = !Compact || !showDetailPane;
         detailContainer.IsVisible = !Compact || showDetailPane;
-        inspectorContainer.IsVisible = showDockedInspector;
+        profileScrim.IsVisible = inspectorOpen;
+        if (!inspectorOpen && sharedScrim.IsVisible) ClearSharedItems();
+        profileScrim.IsEnabled = !sharedScrim.IsVisible && !sheetScrim.IsVisible;
+        sharedScrim.IsEnabled = !sheetScrim.IsVisible;
+        workspaceGrid.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
+        bottomBarContainer.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
 
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
@@ -2377,21 +2423,8 @@ public sealed partial class AppShellView : UserControl
         lockNowTopButton.IsVisible = route == AppRoute.Settings && !railContainer.IsVisible;
         searchFrame.IsVisible = route != AppRoute.Settings;
 
-        void PutInspectorInDetail()
-        {
-            if (ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
-            detailContainer.Child = inspectorPane;
-        }
-
-        void PutInspectorInSideDock()
-        {
-            if (ReferenceEquals(detailContainer.Child, inspectorPane)) detailContainer.Child = null;
-            if (!ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = inspectorPane;
-        }
-
         if (!hasDetail)
         {
-            if (!showDockedInspector && ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
             detailContainer.Child = emptyDetailPane;
             (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
             {
@@ -2402,47 +2435,11 @@ public sealed partial class AppShellView : UserControl
         }
         else if (route == AppRoute.Messages)
         {
-            if (!canDockInspector && inspectorOpen)
-            {
-                PutInspectorInDetail();
-                var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
-                var friend = friends.FirstOrDefault(f => f.Id == conv?.ContactId);
-                if (conv is not null)
-                {
-                    inspectorPane.ShowContact(
-                        friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
-                        conv, docked: false, known: friend is not null);
-                }
-            }
-            else
-            {
-                if (!showDockedInspector && ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
-                detailContainer.Child = chatPane;
-                chatPane.SetCompactMode(Compact);
-                if (showDockedInspector)
-                {
-                    PutInspectorInSideDock();
-                    var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
-                    var friend = friends.FirstOrDefault(f => f.Id == conv?.ContactId);
-                    if (conv is not null)
-                    {
-                        inspectorPane.ShowContact(
-                            friend ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true),
-                            conv, docked: true, known: friend is not null);
-                    }
-                }
-            }
-        }
-        else if (route == AppRoute.Friends)
-        {
-            PutInspectorInDetail();
-            var friend = friends.FirstOrDefault(f => f.Id == selectedFriendId);
-            var conv = conversations.FirstOrDefault(c => c.ContactId == selectedFriendId);
-            if (friend is not null) inspectorPane.ShowContact(friend, conv, docked: false);
+            detailContainer.Child = chatPane;
+            chatPane.SetCompactMode(Compact);
         }
         else if (route == AppRoute.Settings)
         {
-            if (ReferenceEquals(inspectorContainer.Child, inspectorPane)) inspectorContainer.Child = null;
             detailContainer.Child = settingsPane;
             settingsPane.SetCompactMode(Compact);
         }
@@ -2460,18 +2457,16 @@ public sealed partial class AppShellView : UserControl
 
         if (Compact)
         {
-            railCol.Width = new GridLength(desktopRail ? 72 : 0);
+            railCol.Width = new GridLength(0);
             listCol.Width = showDetailPane ? new GridLength(0) : GridLength.Star;
             detailCol.Width = showDetailPane ? GridLength.Star : new GridLength(0);
-            inspectorCol.Width = new GridLength(0);
         }
         else
         {
             double listWidth = width < 960 ? 288 : Math.Clamp(width * 0.31, 304, width >= 1160 ? 372 : 356);
-            railCol.Width = new GridLength(72);
+            railCol.Width = new GridLength(desktopRail ? 72 : 0);
             listCol.Width = new GridLength(listWidth);
             detailCol.Width = GridLength.Star;
-            inspectorCol.Width = showDockedInspector ? new GridLength(304) : new GridLength(0);
         }
     }
 

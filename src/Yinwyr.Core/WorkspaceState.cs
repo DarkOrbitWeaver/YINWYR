@@ -60,9 +60,11 @@ public sealed record MessageSearchResults(IReadOnlyList<MessageCursor> Matches, 
 public sealed record MessageDetails(string Author, bool IsOwn, long CreatedAt, long? EditedAt, long? ExpiresAt,
     bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave, bool IsSaved);
 
-public enum SharedAttachmentFilter { All, Media, Files, Audio }
+public enum SharedAttachmentFilter { All, Media, Files, Audio, Links }
 
-public sealed record SharedAttachmentEntry(string EventId, AttachmentInfo Info, long CreatedAt);
+public abstract record SharedItem(string EventId, long CreatedAt);
+public sealed record SharedAttachmentEntry(string EventId, AttachmentInfo Info, long CreatedAt) : SharedItem(EventId, CreatedAt);
+public sealed record SharedLinkEntry(string EventId, Uri Link, long CreatedAt) : SharedItem(EventId, CreatedAt);
 
 public sealed record MessageEntry(
     string Id,
