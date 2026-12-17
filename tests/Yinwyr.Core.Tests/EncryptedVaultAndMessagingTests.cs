@@ -447,6 +447,36 @@ public sealed class EncryptedVaultAndMessagingTests
                     .Messages.Single(m => m.Id == forwarded.EventId);
                 Assert.Equal("Forward this", received.Body);
                 Assert.Null(received.ReplyPreview);
+
+                using var photo = new MemoryStream([1, 2, 3]);
+                using var video = new MemoryStream([4, 5, 6]);
+                Guid firstMedia = await av.StageFileAttachmentAsync(group, "photo.png", photo, default, "chat-bob");
+                Guid lastMedia = await av.StageFileAttachmentAsync(group, "video.mp4", video, default, "chat-bob");
+                av.BindDraftAlbum("chat-bob", group, [firstMedia, lastMedia]);
+                var binding = av.ReadAttachmentDrafts("chat-bob", group).Select(item => item.Album).ToArray();
+                av.BindDraftAlbum("chat-bob", group, [lastMedia, firstMedia]);
+                Assert.Equal(binding, av.ReadAttachmentDrafts("chat-bob", group).Select(item => item.Album));
+                Assert.Equal(binding[0]!.Value.Id, binding[1]!.Value.Id);
+
+                var later = await sender.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
+                    lastMedia, null, Authority, queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, later.State);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof, Now()));
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                var partialAlbum = bv.ReadSharedAttachmentAlbum("chat-alice", later.EventId)!;
+                Assert.Equal(2, partialAlbum.ExpectedCount);
+                Assert.Equal(later.EventId, Assert.Single(partialAlbum.Items).EventId);
+
+                var earlier = await sender.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
+                    firstMedia, null, Authority, queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, earlier.State);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof, Now()));
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                Assert.Null(bv.ReadSharedAttachmentAlbum("other-chat", earlier.EventId));
+                Assert.Equal(new[] { earlier.EventId, later.EventId },
+                    bv.ReadSharedAttachmentAlbum("chat-alice", later.EventId)!.Items.Select(item => item.EventId));
             }
             using var reopened = EncryptedVault.OpenExisting(bobPath, bobKey);
             relay.DenyMediaReads = true;

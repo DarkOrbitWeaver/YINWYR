@@ -228,7 +228,7 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind FROM draft_attachments d
+            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count FROM draft_attachments d
             JOIN staged_attachments a ON a.id=d.attachment_id
             JOIN conversations c ON c.chat_id=d.chat_id AND c.group_id_hex=hex(a.group_id)
             WHERE c.is_hidden_local=0 AND ($chat IS NULL OR d.chat_id=$chat) AND ($group IS NULL OR a.group_id=$group)
@@ -245,7 +245,7 @@ public sealed partial class EncryptedVault
             var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
                 : new AttachmentInfo(rows.GetString(3), (AttachmentKind)rows.GetInt32(4), size);
             AttachmentManifest.ValidateInfo(info);
-            drafts.Add((rows.GetString(0), new AttachmentDraft(new Guid((byte[])rows[1]), info, text)));
+            drafts.Add((rows.GetString(0), new AttachmentDraft(new Guid((byte[])rows[1]), info, text, ReadAlbumItem(rows, 5))));
         }
         return drafts;
     }
@@ -282,7 +282,7 @@ public sealed partial class EncryptedVault
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT a.byte_count, c.chunk_index, length(c.ciphertext), c.digest, c.ciphertext, c.nonce, c.key,
-                    a.file_name,a.file_kind
+                    a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count
                 FROM staged_attachments a LEFT JOIN staged_attachment_chunks c ON c.attachment_id = a.id
                 WHERE a.id = $id AND a.group_id = $group
                 ORDER BY c.chunk_index;
@@ -300,7 +300,7 @@ public sealed partial class EncryptedVault
             byte[][] chunks = new byte[count][];
             // Preallocate so resizing never leaves an obsolete buffer containing chunk keys.
             using var writer = new CborCanonicalWriter(MaxEncodedBytes);
-            WriteHeader(writer, group, idBytes, totalBytes, info);
+            WriteHeader(writer, group, idBytes, totalBytes, info, ReadAlbumItem(rows, 9));
             int offset = 0;
             int index = 0;
             do
@@ -347,12 +347,15 @@ public sealed partial class EncryptedVault
     private static void InsertMessageAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
         string eventId, byte[] group, byte[] manifest)
     {
-        var info = AttachmentManifest.Describe(manifest, group).Info;
+        var descriptor = AttachmentManifest.Describe(manifest, group);
+        var info = descriptor.Info;
+        var album = descriptor.Album;
+        if (album is { } item && HasAlbumConflict(conn, tx, eventId, item)) album = null;
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count)
-            VALUES($event,$group,$manifest,$name,$kind,$size);
+            INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count,album_id,album_index,album_count)
+            VALUES($event,$group,$manifest,$name,$kind,$size,$album,$position,$count);
             """;
         cmd.Parameters.AddWithValue("$event", eventId);
         cmd.Parameters.AddWithValue("$group", group);
@@ -360,6 +363,9 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$name", info.Name);
         cmd.Parameters.AddWithValue("$kind", (int)info.Kind);
         cmd.Parameters.AddWithValue("$size", info.Size);
+        cmd.Parameters.AddWithValue("$album", (object?)album?.Id.ToByteArray() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$position", (object?)album?.Index ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$count", (object?)album?.Count ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 

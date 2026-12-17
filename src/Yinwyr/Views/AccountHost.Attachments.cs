@@ -1,4 +1,6 @@
 using Avalonia.Platform.Storage;
+using Avalonia.Media.Imaging;
+using Avalonia.Controls;
 using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
@@ -9,14 +11,56 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
-    private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files)
+    private void RequestAndroidClipboardFiles(string chatId)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments)
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || readAndroidClipboardUris is null) return;
+        BeginWorkspace(async ct =>
+        {
+            IReadOnlyList<Uri> uris;
+            try { uris = readAndroidClipboardUris(); }
+            catch (InvalidDataException)
+            {
+                shell!.ShowOperationError("Copy up to six files or images, then try pasting again.");
+                return;
+            }
+            if (uris.Count == 0 || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+            {
+                shell!.ShowOperationError("Copy a file or image from an app that shares it with Android, then try again.");
+                return;
+            }
+            shell!.GetDocumentTargetName(chatId, uris.Count);
+            var files = new List<IStorageFile>(uris.Count);
+            try
+            {
+                foreach (var uri in uris)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (await storage.TryGetFileFromPathAsync(uri) is not { } file)
+                    {
+                        shell.ShowOperationError("Android couldn’t open a copied file. Choose it from Files instead.");
+                        return;
+                    }
+                    files.Add(file);
+                }
+                await StageSelectedFilesAsync(chatId, files, ct);
+            }
+            finally { DisposeDocumentFiles(files); }
+        });
+    }
+
+    private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files, IDisposable? clipboardData)
+    {
+        void Release()
         {
             DisposeDocumentFiles(files);
+            clipboardData?.Dispose();
+        }
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments)
+        {
+            Release();
             return;
         }
-        BeginWorkspace(ct => StageSelectedFilesAsync(chatId, files, ct), () => DisposeDocumentFiles(files));
+        BeginWorkspace(ct => StageSelectedFilesAsync(chatId, files, ct), Release);
     }
 
     private async Task StageSelectedFilesAsync(string chatId, IReadOnlyList<IStorageFile> files, CancellationToken ct)
@@ -29,6 +73,7 @@ public sealed partial class AccountHost
             foreach (var file in files)
             {
                 ct.ThrowIfCancellationRequested();
+                RequireScopedSource(file);
                 await using var source = await file.OpenReadAsync();
                 staged.Add(await lifecycle!.StageDirectFileAsync(chatId, file.Name, source, ct));
             }
@@ -49,6 +94,79 @@ public sealed partial class AccountHost
             try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
+    }
+
+    private static void RequireScopedSource(IStorageFile file)
+    {
+        Uri uri = file.Path;
+        if (OperatingSystem.IsAndroid())
+        {
+            if (!uri.IsAbsoluteUri || uri.Scheme != "content")
+                throw new InvalidDataException("Choose a file through Android’s document provider.");
+        }
+        else
+        {
+            if (!uri.IsAbsoluteUri || !uri.IsFile || uri.IsUnc || uri.Host.Length != 0)
+                throw new InvalidDataException("Choose a local file.");
+            string path = uri.LocalPath;
+            string root = Path.GetPathRoot(path) ?? "";
+            if (root.Length != 3 || root[1] != ':' || path.AsSpan(3).Contains(':') ||
+                new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable))
+                throw new InvalidDataException("Choose a file on a local drive.");
+            for (FileSystemInfo? item = new FileInfo(path); item is not null;)
+            {
+                var attributes = item.Attributes;
+                if (item is FileInfo && attributes.HasFlag(FileAttributes.Directory) ||
+                    attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Offline))
+                    throw new InvalidDataException("Linked and offline files cannot be attached.");
+                item = item is FileInfo info ? info.Directory : ((DirectoryInfo)item).Parent;
+            }
+        }
+        if (Path.GetExtension(file.Name).ToLowerInvariant() is ".lnk" or ".url" or ".website")
+            throw new InvalidDataException("Shortcuts cannot be attached.");
+    }
+
+    private void RequestClipboardImage(string chatId, Bitmap bitmap)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanPreviewImages)
+        {
+            bitmap.Dispose();
+            return;
+        }
+        BeginWorkspace(async ct =>
+        {
+            shell!.GetDocumentTargetName(chatId, 1);
+            var size = bitmap.PixelSize;
+            if (size.Width is < 1 or > 4096 || size.Height is < 1 or > 4096 || (long)size.Width * size.Height > 4_194_304)
+            {
+                shell.ShowOperationError("The copied image is too large. Save it as a file and choose it instead.");
+                return;
+            }
+            using var encoded = new MemoryStream();
+            try
+            {
+                await Task.Run(() => bitmap.Save(encoded, PngBitmapEncoderOptions.Default), ct);
+                ct.ThrowIfCancellationRequested();
+                if (encoded.Length > AttachmentDraft.MaxFileBytes)
+                {
+                    shell.ShowOperationError("The copied image exceeds 8 MiB. The draft was kept.");
+                    return;
+                }
+                encoded.Position = 0;
+                var draft = await lifecycle!.StageDirectFileAsync(chatId, "Pasted image.png", encoded, ct);
+                await shell.RefreshLocalWorkspaceAsync();
+                if (encoded.TryGetBuffer(out var buffer) && buffer.Count > 0)
+                {
+                    byte[] bytes = buffer.AsSpan().ToArray();
+                    try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
+                    finally { CryptographicOperations.ZeroMemory(bytes); }
+                }
+            }
+            finally
+            {
+                if (encoded.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan());
+            }
+        }, bitmap.Dispose);
     }
 
     private static void DisposeDocumentFiles(IReadOnlyList<IStorageFile> files)
@@ -72,6 +190,7 @@ public sealed partial class AccountHost
             drafts.Count is < 1 or > AttachmentDraft.MaxFiles || drafts.Count > 1 && drafts.Any(d => !d.IsRegularFile)) return;
         BeginWorkspace(async ct =>
         {
+            if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
             var progress = new Progress<AttachmentProgress>(value => shell?.ShowAttachmentProgress(value));
             foreach (var draft in drafts)
             {

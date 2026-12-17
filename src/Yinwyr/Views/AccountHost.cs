@@ -28,6 +28,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Uri? origin;
     private readonly bool platformReady;
     private readonly IVoiceNoteAudio? voiceAudio;
+    private readonly Func<IReadOnlyList<Uri>>? readAndroidClipboardUris;
     private VoiceRecordingGesture? activeVoiceGesture;
     private bool attachmentPreviewActive;
     private readonly LockGenerationFence fence = new();
@@ -46,7 +47,7 @@ public sealed partial class AccountHost : UserControl
 
     public AccountHost(LoginView login, string directory, Uri? origin,
         Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
-        IVoiceNoteAudio? voiceAudio = null)
+        IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null)
     {
         this.login = login;
         this.directory = directory;
@@ -55,6 +56,7 @@ public sealed partial class AccountHost : UserControl
         this.hardware = hardware;
         this.platformReady = platformReady;
         this.voiceAudio = voiceAudio;
+        this.readAndroidClipboardUris = readAndroidClipboardUris;
 
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -296,7 +298,9 @@ public sealed partial class AccountHost : UserControl
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
         shell.AttachmentFilesSelected += RequestAttachmentFiles;
+        shell.AttachmentClipboardImageSelected += RequestClipboardImage;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
+        shell.AndroidClipboardRequested += RequestAndroidClipboardFiles;
         shell.AttachmentExportPickerRequested += RequestAndroidExportPicker;
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceComposerLeft += CancelVoiceOnInterruption;
@@ -462,7 +466,9 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;
                 closingShell.AttachmentFilesSelected -= RequestAttachmentFiles;
+                closingShell.AttachmentClipboardImageSelected -= RequestClipboardImage;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
+                closingShell.AndroidClipboardRequested -= RequestAndroidClipboardFiles;
                 closingShell.AttachmentExportPickerRequested -= RequestAndroidExportPicker;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceComposerLeft -= CancelVoiceOnInterruption;

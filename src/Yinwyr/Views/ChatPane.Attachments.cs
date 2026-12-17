@@ -45,7 +45,8 @@ internal sealed partial class ChatPane
     private (string ChatId, string Text)? pendingTextReview;
     private AttachmentProgress? attachmentProgress;
 
-    internal event Action<ConversationEntry, IReadOnlyList<IStorageFile>>? FilesSelected;
+    internal event Action<ConversationEntry, IReadOnlyList<IStorageFile>, IDisposable?>? FilesSelected;
+    internal event Action<ConversationEntry, Bitmap>? ClipboardImageSelected;
     internal event Action<ConversationEntry>? FilePickerRequested;
     internal event Action<ConversationEntry, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action<ConversationEntry, string>? TextAttachmentReviewRequested;
@@ -72,7 +73,8 @@ internal sealed partial class ChatPane
     {
         var button = new Button
         {
-            Content = AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush),
+            Content = AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush,
+                message.Album is { } album ? $"Album · {album.Index + 1} of {album.Count}" : null),
             HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8),
             MinWidth = 130
         };
@@ -379,16 +381,16 @@ internal sealed partial class ChatPane
         }
     }
 
-    private void AcceptSelectedFiles(ConversationEntry chat, IReadOnlyList<IStorageFile> files)
+    private void AcceptSelectedFiles(ConversationEntry chat, IReadOnlyList<IStorageFile> files, IDisposable? clipboardData = null)
     {
-        if (files.Count == 0) return;
-        if (current?.Id == chat.Id && CanAddFiles(files.Count) && FilesSelected is { } selected)
+        if (files.Count > 0 && current?.Id == chat.Id && CanAddFiles(files.Count) && FilesSelected is { } selected)
         {
-            selected(chat, files);
+            selected(chat, files, clipboardData);
             return;
         }
         foreach (var file in files) file.Dispose();
-        if (current?.Id == chat.Id && CanUseAttachments())
+        clipboardData?.Dispose();
+        if (files.Count > 0 && current?.Id == chat.Id && CanUseAttachments())
             AttachmentError?.Invoke($"You can review up to {AttachmentDraft.MaxFiles} files at a time.");
     }
 

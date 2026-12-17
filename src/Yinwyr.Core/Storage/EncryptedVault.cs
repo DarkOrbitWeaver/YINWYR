@@ -762,6 +762,18 @@ public sealed partial class EncryptedVault : IDisposable
                 EnsureColumn(conn, tx, "message_attachments", "byte_count", "INTEGER NULL");
                 MigrateMessageAttachmentInfo(conn, tx);
             }
+            foreach (string table in new[] { "staged_attachments", "message_attachments" })
+            {
+                EnsureColumn(conn, tx, table, "album_id", "BLOB NULL");
+                EnsureColumn(conn, tx, table, "album_index", "INTEGER NULL");
+                EnsureColumn(conn, tx, table, "album_count", "INTEGER NULL");
+            }
+            using (var albumIndex = conn.CreateCommand())
+            {
+                albumIndex.Transaction = tx;
+                albumIndex.CommandText = "CREATE INDEX IF NOT EXISTS idx_message_attachment_album ON message_attachments(album_id) WHERE album_id IS NOT NULL;";
+                albumIndex.ExecuteNonQuery();
+            }
             using (var trigger = conn.CreateCommand())
             {
                 trigger.Transaction = tx;

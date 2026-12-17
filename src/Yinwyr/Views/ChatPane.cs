@@ -426,6 +426,7 @@ internal sealed partial class ChatPane : UserControl
         
         composerBox.AddHandler(InputElement.KeyDownEvent, OnComposerKeyDown,
             Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        composerBox.PastingFromClipboard += OnComposerPaste;
 
         emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
         emojiButton.MinWidth = emojiButton.MinHeight = 44;
@@ -595,7 +596,8 @@ internal sealed partial class ChatPane : UserControl
         Grid.SetRow(composerBar, 4);
         root.Children.Add(composerBar);
         InitializeAttachmentDrop(root);
-        attachButton.Click += async (_, _) => await PickAttachmentAsync();
+        if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
+        else attachButton.Click += async (_, _) => await PickAttachmentAsync();
 
         Content = root;
         SizeChanged += (_, e) =>
@@ -1665,7 +1667,7 @@ internal sealed partial class ChatPane : UserControl
     private bool CanReviewLongText(int? bytes = null) =>
         CanUseAttachments() && persistentDrafts != false && current is { StagedFiles.Count: 0 } chat &&
         !replies.ContainsKey(chat.Id) &&
-        (bytes ?? Encoding.UTF8.GetByteCount(composerBox.Text ?? "")) is > MaxUtf8Bytes and <= 8 * 1024 * 1024;
+        (bytes ?? Encoding.UTF8.GetByteCount(composerBox.Text ?? "")) is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes;
 
     private void UpdateSendButtonState()
     {

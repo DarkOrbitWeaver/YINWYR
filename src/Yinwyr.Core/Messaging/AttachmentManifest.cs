@@ -17,10 +17,18 @@ public enum AttachmentKind
 }
 
 public sealed record AttachmentInfo(string Name, AttachmentKind Kind, int Size);
+public readonly record struct AttachmentAlbumItem(Guid Id, int Index, int Count)
+{
+    internal void Validate()
+    {
+        if (Id == Guid.Empty || Count is < 2 or > AttachmentDraft.MaxFiles || Index < 0 || Index >= Count)
+            throw new InvalidDataException("Invalid attachment album position.");
+    }
+}
 
 internal static class AttachmentManifest
 {
-    internal const int MaxBytes = 8 * 1024 * 1024;
+    internal const int MaxBytes = AttachmentDraft.MaxFileBytes;
     internal const int ChunkBytes = 256 * 1024;
     internal const int TagBytes = 16;
     internal const int MaxEncodedBytes = 4096;
@@ -29,10 +37,11 @@ internal static class AttachmentManifest
     internal static int ChunkCount(int size) => (size + ChunkBytes - 1) / ChunkBytes;
 
     internal static void WriteHeader(CborCanonicalWriter writer, ReadOnlySpan<byte> group, ReadOnlySpan<byte> id,
-        int size, AttachmentInfo? info = null)
+        int size, AttachmentInfo? info = null, AttachmentAlbumItem? album = null)
     {
-        writer.WriteArrayHeader(info is null ? 5 : 7);
-        writer.WriteUInt(info is null ? (ulong)Version : info.Kind == AttachmentKind.Sticker ? 3UL : 2UL);
+        if (album is { } member) ValidateAlbum(info?.Kind, member);
+        writer.WriteArrayHeader(album.HasValue ? 8 : info is null ? 5 : 7);
+        writer.WriteUInt(album.HasValue ? 4UL : info is null ? (ulong)Version : info.Kind == AttachmentKind.Sticker ? 3UL : 2UL);
         writer.WriteBytes(group);
         writer.WriteBytes(id);
         writer.WriteInt(size);
@@ -42,6 +51,13 @@ internal static class AttachmentManifest
             ValidateInfo(info);
             writer.WriteInt((int)info.Kind);
             writer.WriteText(info.Name);
+        }
+        if (album is { } item)
+        {
+            writer.WriteArrayHeader(3);
+            writer.WriteBytes(item.Id.ToByteArray());
+            writer.WriteInt(item.Index);
+            writer.WriteInt(item.Count);
         }
         writer.WriteArrayHeader(ChunkCount(size));
     }
@@ -63,12 +79,12 @@ internal static class AttachmentManifest
     internal static void Validate(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup) =>
         Read(manifest, expectedGroup, null, default);
 
-    // Only this descriptor crosses the storage boundary. It contains no keys or group ID.
+    // Only the object ID, size and digests are sent to object storage.
     internal static AttachmentDescriptor Describe(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup)
     {
         Validate(manifest, expectedGroup);
         var reader = new CborCanonicalReader(manifest);
-        var (id, size, info) = ReadHeader(ref reader, expectedGroup);
+        var (id, size, info, album) = ReadHeader(ref reader, expectedGroup);
         int count = reader.ReadArrayHeader(MaxBytes / ChunkBytes);
         byte[][] digests = new byte[count][];
         for (int index = 0; index < count; index++)
@@ -79,7 +95,7 @@ internal static class AttachmentManifest
             reader.ReadBytes(32);
         }
         reader.EnsureConsumed();
-        return new AttachmentDescriptor(id, size, digests, info);
+        return new AttachmentDescriptor(id, size, digests, info, album);
     }
 
     private static byte[]? Read(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup,
@@ -89,7 +105,7 @@ internal static class AttachmentManifest
         if (manifest.Length > MaxEncodedBytes || expectedGroup.Length != 32)
             throw new InvalidDataException("Invalid attachment manifest size or conversation.");
         var reader = new CborCanonicalReader(manifest);
-        var (id, byteCount, _) = ReadHeader(ref reader, expectedGroup);
+        var (id, byteCount, _, _) = ReadHeader(ref reader, expectedGroup);
         int count = reader.ReadArrayHeader(MaxBytes / ChunkBytes);
         if (count != ChunkCount(byteCount) || (ciphertext is not null && count != ciphertext.Count))
             throw new InvalidDataException("The attachment is missing chunks.");
@@ -131,12 +147,13 @@ internal static class AttachmentManifest
         }
     }
 
-    private static (byte[] Id, int Size, AttachmentInfo Info) ReadHeader(ref CborCanonicalReader reader,
+    private static (byte[] Id, int Size, AttachmentInfo Info, AttachmentAlbumItem? Album) ReadHeader(ref CborCanonicalReader reader,
         ReadOnlySpan<byte> expectedGroup)
     {
-        int fields = reader.ReadArrayHeader(7);
+        int fields = reader.ReadArrayHeader(8);
         long version = reader.ReadInt64();
-        if ((fields != 5 || version != Version) && (fields != 7 || version is not (2 or 3)) ||
+        if ((fields != 5 || version != Version) && (fields != 7 || version is not (2 or 3)) &&
+            (fields != 8 || version != 4) ||
             !reader.ReadBytes(32).SequenceEqual(expectedGroup))
             throw new InvalidDataException("Invalid attachment conversation or version.");
         byte[] id = reader.ReadBytes(16).ToArray();
@@ -154,7 +171,24 @@ internal static class AttachmentManifest
             info = new AttachmentInfo(reader.ReadText(255), kind, (int)size);
         }
         ValidateInfo(info);
-        return (id, (int)size, info);
+        AttachmentAlbumItem? album = null;
+        if (version == 4)
+        {
+            if (reader.ReadArrayHeader(3) != 3) throw new InvalidDataException("Invalid attachment album.");
+            var albumId = reader.ReadBytes(16);
+            if (albumId.Length != 16) throw new InvalidDataException("Invalid album identity.");
+            var member = new AttachmentAlbumItem(new Guid(albumId), reader.ReadInt32(), reader.ReadInt32());
+            ValidateAlbum(info.Kind, member);
+            album = member;
+        }
+        return (id, (int)size, info, album);
+    }
+
+    private static void ValidateAlbum(AttachmentKind? kind, AttachmentAlbumItem album)
+    {
+        album.Validate();
+        if (kind is not (AttachmentKind.Image or AttachmentKind.Video))
+            throw new InvalidDataException("Only photos and videos can belong to an album.");
     }
 
     internal static void ValidateInfo(AttachmentInfo info)
@@ -183,4 +217,5 @@ internal static class AttachmentManifest
     }
 }
 
-internal sealed record AttachmentDescriptor(byte[] Id, int Size, IReadOnlyList<byte[]> Digests, AttachmentInfo Info);
+internal sealed record AttachmentDescriptor(byte[] Id, int Size, IReadOnlyList<byte[]> Digests, AttachmentInfo Info,
+    AttachmentAlbumItem? Album = null);

@@ -110,8 +110,10 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
-    internal event Action<string, IReadOnlyList<IStorageFile>>? AttachmentFilesSelected;
+    internal event Action<string, IReadOnlyList<IStorageFile>, IDisposable?>? AttachmentFilesSelected;
+    internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
     internal event Action<string>? AttachmentPickerRequested;
+    internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, string>? AttachmentExportPickerRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action? VoiceComposerLeft;
@@ -642,12 +644,22 @@ public sealed partial class AppShellView : UserControl
             }
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
-        chatPane.FilesSelected += (c, files) =>
+        chatPane.FilesSelected += (c, files, clipboardData) =>
         {
-            if (AttachmentFilesSelected is { } request) request(c.Id, files);
-            else foreach (var file in files) file.Dispose();
+            if (AttachmentFilesSelected is { } request) request(c.Id, files, clipboardData);
+            else
+            {
+                foreach (var file in files) file.Dispose();
+                clipboardData?.Dispose();
+            }
+        };
+        chatPane.ClipboardImageSelected += (c, bitmap) =>
+        {
+            if (AttachmentClipboardImageSelected is { } request) request(c.Id, bitmap);
+            else bitmap.Dispose();
         };
         chatPane.FilePickerRequested += c => AttachmentPickerRequested?.Invoke(c.Id);
+        chatPane.AndroidClipboardRequested += c => AndroidClipboardRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {
             if (VoiceNoteRequested is { } requested) requested(c.Id, gesture);

@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
@@ -23,10 +24,49 @@ public sealed partial class AppShellView
 
     private void ShowAttachmentActions(string chatId, MessageEntry message)
     {
-        if (!message.IsWithdrawn && message.Attachment is { } info) ShowAttachmentActions(chatId, message.Id, info);
+        if (message.IsWithdrawn || message.Attachment is not { } info) return;
+        if (message.Album is not null && ShowAttachmentAlbum(chatId, message.Id)) return;
+        ShowAttachmentActions(chatId, message.Id, info);
     }
 
-    private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info)
+    private bool ShowAttachmentAlbum(string chatId, string eventId)
+    {
+        if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy ||
+            localVault is not { } vault) return false;
+        SharedAttachmentAlbum? album;
+        try { album = vault.ReadSharedAttachmentAlbum(chatId, eventId); }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            ShowOperationError("Couldn’t open this album.");
+            return true;
+        }
+        if (album is null) return false;
+        var close = new Button { Content = "Close" };
+        close.Click += (_, _) => CloseSheet();
+        var entries = new UniformGrid { Columns = 2 };
+        foreach (var item in album.Items)
+        {
+            var open = new Button
+            {
+                Content = AttachmentPresentation.Row(item.Info, PrimaryBrush, SecondaryBrush),
+                Margin = new Thickness(3), Padding = new Thickness(7), MinHeight = 46,
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            Avalonia.Automation.AutomationProperties.SetName(open, $"Open {item.Info.Name}");
+            ToolTip.SetTip(open, item.Info.Name);
+            open.Click += (_, _) => ShowAttachmentActions(chatId, item.EventId, item.Info,
+                () => { if (!ShowAttachmentAlbum(chatId, eventId)) CloseSheet(); });
+            entries.Children.Add(open);
+        }
+        var body = new StackPanel { Spacing = 6 };
+        if (album.Items.Count != album.ExpectedCount)
+            body.Children.Add(new TextBlock { Text = $"{album.Items.Count} of {album.ExpectedCount} items available", Foreground = SecondaryBrush });
+        body.Children.Add(entries);
+        ShowSheet("Media album", body, close);
+        return true;
+    }
+
+    private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info, Action? back = null)
     {
         if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy ||
             localVault is not { } vault) return;
@@ -34,8 +74,8 @@ public sealed partial class AppShellView
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
         { ShowOperationError("Couldn’t verify the attachment."); return; }
 
-        var close = new Button { Content = "Close" };
-        close.Click += (_, _) => CloseSheet();
+        var close = new Button { Content = back is null ? "Close" : "Back to album" };
+        close.Click += (_, _) => { if (back is null) CloseSheet(); else back(); };
         var export = new Button { Content = "Save a copy" };
         export.Click += async (_, _) =>
         {

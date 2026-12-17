@@ -86,6 +86,17 @@ public sealed partial class AccountLifecycle
             return Task.FromResult(vault.DiscardAttachmentDraft(chatId, DirectAttachmentGroup(chatId), id));
         }, ct);
 
+    public Task BindDirectDraftAlbumAsync(string chatId, IReadOnlyList<Guid> selected, CancellationToken ct = default)
+    {
+        Guid[] ids = selected.ToArray();
+        return RunAsync(token =>
+        {
+            token.ThrowIfCancellationRequested();
+            vault.BindDraftAlbum(chatId, DirectAttachmentGroup(chatId), ids);
+            return Task.FromResult(true);
+        }, ct);
+    }
+
     public Task<SendOutcome> SendDirectAttachmentAsync(byte[] peerAccountId, string chatId, Guid id,
         string? originalDraft, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default)
     {

@@ -86,7 +86,8 @@ public sealed record MessageEntry(
     bool CanForward = false,
     bool CanSave = false,
     bool IsSaved = false,
-    MessageCursor? Cursor = null);
+    MessageCursor? Cursor = null,
+    AttachmentAlbumItem? Album = null);
 
 public sealed record SavedMessageEntry(string ChatId, string EventId, string ChatName, string Preview, long SavedAt);
 

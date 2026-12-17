@@ -355,6 +355,39 @@ internal static class Program
         Capture(window, captures, "compact-reactions-large-text.png");
         var attachmentChat = other with { PeerAccountId = new string('a', 64) };
         pane.SetMessagingAccess(true, false, true);
+        pane.LoadConversation(attachmentChat, "draft", null, false);
+        composer.SelectionStart = composer.SelectionEnd = 5;
+        var plainClip = new DataTransfer();
+        plainClip.Add(DataTransferItem.Create(DataFormat.Text, " 🙂"));
+        await pane.PasteIntoComposerAsync(() => Task.FromResult<IAsyncDataTransfer?>(plainClip));
+        Require(composer.Text == "draft 🙂", "Text paste inserts at the composer selection.");
+
+        string clipboardPath = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(clipboardPath, "Clipboard test file");
+            var clipboardFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(clipboardPath))
+                ?? throw new InvalidOperationException("Couldn’t open the clipboard fixture.");
+            string? pastedName = null;
+            void AcceptFiles(ConversationEntry chat, IReadOnlyList<Avalonia.Platform.Storage.IStorageFile> files, IDisposable? transfer)
+            {
+                if (chat.Id == attachmentChat.Id) pastedName = files.Single().Name;
+                foreach (var file in files) file.Dispose();
+                transfer?.Dispose();
+            }
+            pane.FilesSelected += AcceptFiles;
+            try
+            {
+                var fileClip = new DataTransfer();
+                fileClip.Add(DataTransferItem.Create(DataFormat.File, clipboardFile));
+                await pane.PasteIntoComposerAsync(() => Task.FromResult<IAsyncDataTransfer?>(fileClip));
+                Require(pastedName == Path.GetFileName(clipboardPath) && composer.Text == "draft 🙂",
+                    "A copied file enters review and preserves the composer text.");
+            }
+            finally { pane.FilesSelected -= AcceptFiles; }
+        }
+        finally { File.Delete(clipboardPath); }
+
         string oversized = new('x', 9000);
         string? reviewed = null;
         pane.TextAttachmentReviewRequested += (_, text) => reviewed = text;

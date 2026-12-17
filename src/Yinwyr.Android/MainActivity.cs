@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Views;
@@ -62,7 +63,7 @@ public class MainActivity : AvaloniaMainActivity
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
                 AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
-                captureProtected, new AndroidVoiceNoteAudio(this));
+                captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris);
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
             {
@@ -83,6 +84,25 @@ public class MainActivity : AvaloniaMainActivity
         App.ConfigureMobile = configureMobile;
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
+    }
+
+    private IReadOnlyList<System.Uri> ReadClipboardFileUris()
+    {
+        if (!HasWindowFocus || GetSystemService(ClipboardService) is not ClipboardManager clipboard) return [];
+        using var clip = clipboard.PrimaryClip;
+        if (clip is null || clip.ItemCount == 0) return [];
+        if (clip.ItemCount > Yinwyr.Core.Messaging.AttachmentDraft.MaxFiles)
+            throw new InvalidDataException("Too many clipboard files.");
+        var uris = new List<System.Uri>(clip.ItemCount);
+        for (int i = 0; i < clip.ItemCount; i++)
+        {
+            using var item = clip.GetItemAt(i);
+            using var uri = item?.Uri;
+            if (uri?.Scheme != "content" || !System.Uri.TryCreate(uri.ToString(), UriKind.Absolute, out var parsed))
+                return [];
+            uris.Add(parsed);
+        }
+        return uris;
     }
 
     private void OnBackRequested(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

@@ -1186,6 +1186,7 @@ public sealed partial class EncryptedVault
                    p.is_withdrawn AS reply_withdrawn,
                    p.is_deleted_local AS reply_deleted,
                    a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,
+                   a.album_id,a.album_index,a.album_count,
                    d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision,
                    EXISTS(SELECT 1 FROM saved_messages s WHERE s.event_id=e.event_id) AS is_saved
             FROM selected s JOIN events e ON e.event_id=s.event_id
@@ -1254,7 +1255,8 @@ public sealed partial class EncryptedVault
                     (string)r["event_type"] == "attachment" && attachment is not null) && r["expires_at"] == DBNull.Value,
                 CanSave: !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
                 IsSaved: Convert.ToInt32(r["is_saved"]) != 0,
-                Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId)));
+                Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId),
+                Album: !isWithdrawn && attachment is not null ? ReadAlbumItem(r, r.GetOrdinal("album_id")) : null));
         }
         return listOut;
     }

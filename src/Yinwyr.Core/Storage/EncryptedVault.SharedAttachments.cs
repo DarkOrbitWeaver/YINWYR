@@ -2,8 +2,44 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core.Storage;
 
+public sealed record SharedAttachmentAlbum(int ExpectedCount, IReadOnlyList<SharedAttachmentEntry> Items);
+
 public sealed partial class EncryptedVault
 {
+    public SharedAttachmentAlbum? ReadSharedAttachmentAlbum(string chatId, string eventId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT e.event_id,a.file_name,a.file_kind,a.byte_count,e.created_at,a.album_count
+            FROM events anchor
+            JOIN conversations c ON c.chat_id=anchor.chat_id AND c.is_hidden_local=0
+            JOIN message_attachments target ON target.event_id=anchor.event_id
+            JOIN message_attachments a ON a.album_id=target.album_id AND a.album_count=target.album_count
+            JOIN events e ON e.event_id=a.event_id AND e.chat_id=anchor.chat_id
+                AND e.author_account_id=anchor.author_account_id AND e.author_device_id=anchor.author_device_id
+            WHERE anchor.event_id=$event AND anchor.chat_id=$chat
+                AND anchor.is_withdrawn=0 AND anchor.is_deleted_local=0 AND anchor.expires_at IS NULL
+                AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND e.expires_at IS NULL
+            ORDER BY a.album_index LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$limit", AttachmentDraft.MaxFiles);
+        using var rows = cmd.ExecuteReader();
+        var items = new List<SharedAttachmentEntry>();
+        int expected = 0;
+        while (rows.Read())
+        {
+            var info = new AttachmentInfo(rows.GetString(1), (AttachmentKind)rows.GetInt32(2), rows.GetInt32(3));
+            AttachmentManifest.ValidateInfo(info);
+            if (info.Kind is not (AttachmentKind.Image or AttachmentKind.Video))
+                throw new InvalidDataException("Invalid album media.");
+            expected = rows.GetInt32(5);
+            items.Add(new SharedAttachmentEntry(rows.GetString(0), info, rows.GetInt64(4)));
+        }
+        return items.Count == 0 ? null : new SharedAttachmentAlbum(expected, items);
+    });
+
     public IReadOnlyList<SharedAttachmentEntry> ReadSharedAttachments(string chatId, SharedAttachmentFilter filter, int offset, int count)
     {
         if (!Enum.IsDefined(filter) || offset < 0 || count is < 1 or > 51) throw new ArgumentOutOfRangeException();
