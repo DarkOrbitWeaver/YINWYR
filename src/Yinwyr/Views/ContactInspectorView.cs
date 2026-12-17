@@ -39,6 +39,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? ArchiveToggled;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
+    public event Action<string>? EditAliasRequested;
     public event Action<string, MessageEntry>? AttachmentOpenRequested;
 
     public ContactInspectorView()
@@ -185,6 +186,12 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children = { avatar, nameText, handleText }
         });
+        if (friend.LocalAlias is not null && friend.ProfileName is { } profileName)
+            body.Children.Add(new TextBlock
+            {
+                Text = $"Profile name · {profileName}", Foreground = SecondaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
+            });
         if (!docked && (!localWorkspace || chat is not null ||
             serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
             body.Children.Add(messageBtn);
@@ -196,14 +203,10 @@ internal sealed class ContactInspectorView : UserControl
                     new TextBlock { Text = "Not in your contacts", Foreground = WarningText, FontWeight = FontWeight.SemiBold },
                     new TextBlock { Text = "Names, usernames and avatars can change. Check the account identity before trusting a new contact.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
         }
-        if (knownContact && !localWorkspace)
+        if (knownContact && localWorkspace)
         {
-            var nickname = new TextBox { PlaceholderText = "Private nickname (preview)", MaxLength = 64 };
-            AutomationProperties.SetName(nickname, "Private nickname preview");
-            var edit = new StackPanel { Spacing = 6, IsVisible = false, Children = {
-                nickname, new TextBlock { Text = "Local nickname only; does not change the account identity or verification.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } };
-            body.Children.Add(ActionRow("Edit nickname preview", Icons.Edit, () => edit.IsVisible = !edit.IsVisible));
-            body.Children.Add(edit);
+            body.Children.Add(ActionRow(friend.LocalAlias is null ? "Add private nickname" : "Edit private nickname", Icons.Edit,
+                () => EditAliasRequested?.Invoke(friend.Id)));
         }
         if (friend.Trust != FriendTrustState.Verified)
             body.Children.Add(BuildTrustCard(friend));

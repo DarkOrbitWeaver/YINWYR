@@ -87,7 +87,8 @@ public sealed record ConversationEntry(
     IReadOnlyList<MessageEntry> Messages,
     string? PeerAccountId = null,
     string Draft = "",
-    AttachmentDraft? AttachmentDraft = null)
+    AttachmentDraft? AttachmentDraft = null,
+    string? ProfileName = null)
 {
     public string ContactId => PeerAccountId ?? Id;
 }
@@ -100,7 +101,9 @@ public sealed record FriendEntry(
     FriendTrustState Trust,
     string VerificationFingerprint,
     string? AddedNote,
-    bool HasExistingChat);
+    bool HasExistingChat,
+    string? LocalAlias = null,
+    string? ProfileName = null);
 
 public sealed record FriendRequestEntry(
     string Id,

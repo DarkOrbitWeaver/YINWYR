@@ -69,6 +69,14 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$friend", isFriend ? 1 : 0);
             cmd.Parameters.AddWithValue("$ts", contact.UpdatedAtUnixSeconds);
             cmd.ExecuteNonQuery();
+            if (rootChanged || !isFriend)
+            {
+                using var removeAlias = conn.CreateCommand();
+                removeAlias.Transaction = tx;
+                removeAlias.CommandText = "DELETE FROM contact_aliases WHERE account_id=$aid;";
+                removeAlias.Parameters.AddWithValue("$aid", contact.AccountId);
+                removeAlias.ExecuteNonQuery();
+            }
             if (rootChanged || contact.Trust != FriendTrustState.Verified)
                 DeletePreviousReceiveForPeerInternal(conn, tx, contact.AccountId, Math.Max(0, contact.UpdatedAtUnixSeconds));
         });
@@ -1007,6 +1015,7 @@ public sealed partial class EncryptedVault
                 }
             }
 
+            var aliases = ReadContactAliases(conn);
             var contactsById = new Dictionary<string, StoredContact>(StringComparer.Ordinal);
             var friends = new List<FriendEntry>();
             using (var cc = conn.CreateCommand())
@@ -1020,15 +1029,17 @@ public sealed partial class EncryptedVault
                     contactsById[key] = c;
                     if (Convert.ToInt32(r["is_friend"]) != 0)
                     {
+                        string? alias = aliases.GetValueOrDefault(key);
+                        string name = alias ?? c.DisplayName;
                         friends.Add(new FriendEntry(
                             key,
-                            c.DisplayName,
+                            name,
                             c.Handle,
-                            InitialOf(c.DisplayName),
+                            InitialOf(name),
                             c.Trust,
                             c.VerificationFingerprint,
                             c.AddedNote,
-                            HasExistingChat: false));
+                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName));
                     }
                 }
             }
@@ -1051,8 +1062,9 @@ public sealed partial class EncryptedVault
                     string chatId = (string)cr["chat_id"];
                     string peerKey = Convert.ToHexString((byte[])cr["peer_account_id"]);
                     contactsById.TryGetValue(peerKey, out var peer);
+                    string name = aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
 
-                    var messages = LoadMessagesForChat(conn, chatId, acctDisplay, peer?.DisplayName ?? "Contact", ownAccountId);
+                    var messages = LoadMessagesForChat(conn, chatId, acctDisplay, name, ownAccountId);
                     int unread = messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
@@ -1069,9 +1081,9 @@ public sealed partial class EncryptedVault
 
                     conversations.Add(new ConversationEntry(
                         chatId,
-                        peer?.DisplayName ?? peerKey[..8],
+                        name,
                         peer?.Handle ?? "",
-                        InitialOf(peer?.DisplayName ?? "?"),
+                        InitialOf(name),
                         preview,
                         last?.Timestamp ?? "",
                         unread,
@@ -1082,7 +1094,7 @@ public sealed partial class EncryptedVault
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
-                        cr["draft_text"] as string ?? "", attachmentDraft));
+                        cr["draft_text"] as string ?? "", attachmentDraft, peer?.DisplayName));
                 }
             }
 

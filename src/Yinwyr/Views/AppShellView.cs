@@ -664,6 +664,7 @@ public sealed partial class AppShellView : UserControl
         inspectorPane.ArchiveToggled += ToggleArchive;
         inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
         inspectorPane.BlockRequested += ConfirmBlockContact;
+        inspectorPane.EditAliasRequested += ShowContactAlias;
 
         settingsPane.BackRequested += () => Back();
         settingsPane.LockRequested += () => LockRequested?.Invoke();
@@ -1106,6 +1107,7 @@ public sealed partial class AppShellView : UserControl
             .Where(c => searching || (c.IsArchived == viewingArchived && HasVisibleActivity(c)))
             .Where(c => !searching ||
                         c.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        c.ProfileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
                         c.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(c => c.IsPinned)
             .ToList();
@@ -1116,6 +1118,7 @@ public sealed partial class AppShellView : UserControl
                 .Where(f => !chatIds.Contains(f.Id) &&
                             f.Trust != FriendTrustState.Blocked &&
                             (f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                             f.ProfileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
                              f.Handle.Contains(term, StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToList()
@@ -1195,6 +1198,7 @@ public sealed partial class AppShellView : UserControl
         var filtered = friends
             .Where(f => !searching ||
                         f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        f.ProfileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
                         f.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1740,6 +1744,57 @@ public sealed partial class AppShellView : UserControl
         };
         ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
         cancel.Focus();
+    }
+
+    private void ShowContactAlias(string friendId)
+    {
+        var friend = friends.FirstOrDefault(f => f.Id == friendId);
+        if (friend is null || localVault is not { } vault || workspaceBusy) return;
+        byte[] id;
+        try { id = Convert.FromHexString(friendId); }
+        catch (FormatException) { return; }
+        var input = new TextBox { Text = friend.LocalAlias ?? "", MaxLength = 64, PlaceholderText = "Private nickname" };
+        AutomationProperties.SetName(input, "Private nickname");
+        var help = new TextBlock
+        {
+            Text = "Only this device sees this nickname. It does not change the contact’s identity or verification.",
+            Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var body = new StackPanel { Spacing = 8, Children = { input, help } };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+        var save = new Button { Content = "Save" };
+        save.Classes.Add("primary");
+        var reset = new Button { Content = "Remove nickname", IsVisible = friend.LocalAlias is not null };
+        reset.Classes.Add("secondary");
+        async Task SaveAlias(string? value)
+        {
+            if (closed || workspaceBusy || !ReferenceEquals(vault, localVault) || !EncryptedVault.TryNormalizeContactAlias(value, out _)) return;
+            bool saved = false;
+            try
+            {
+                saved = vault.SetContactAlias(id, value);
+                if (!saved) throw new InvalidOperationException();
+                CloseSheet();
+                await RefreshLocalWorkspaceAsync();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (!closed) ShowLocalError(saved ? "Nickname saved. Reopen the workspace to refresh it." : "Couldn’t save the private nickname.");
+            }
+        }
+        input.TextChanged += (_, _) =>
+        {
+            save.IsEnabled = EncryptedVault.TryNormalizeContactAlias(input.Text, out _);
+            help.Text = save.IsEnabled ? "Only this device sees this nickname. It does not change the contact’s identity or verification."
+                : "Use up to 64 characters without control characters.";
+        };
+        save.Click += async (_, _) => await SaveAlias(input.Text);
+        reset.Click += async (_, _) => await SaveAlias(null);
+        ShowSheet("Private nickname", body, cancel, reset, save);
+        input.Focus();
+        input.CaretIndex = input.Text?.Length ?? 0;
     }
 
     private void ConfirmDeleteMessages(ConversationEntry chat, IReadOnlyList<string> ids)

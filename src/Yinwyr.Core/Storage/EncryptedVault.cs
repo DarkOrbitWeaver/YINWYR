@@ -345,6 +345,11 @@ public sealed partial class EncryptedVault : IDisposable
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS contact_aliases (
+                account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
+                alias TEXT NOT NULL CHECK(length(alias) BETWEEN 1 AND 64)
+            );
+
             CREATE TABLE IF NOT EXISTS peer_authority (
                 account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
                 head_digest BLOB NOT NULL,

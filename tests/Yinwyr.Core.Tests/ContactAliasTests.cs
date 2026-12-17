@@ -1,0 +1,48 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Storage;
+using Xunit;
+
+namespace Yinwyr.Core.Tests;
+
+public sealed class ContactAliasTests
+{
+    [Fact]
+    public void NicknameStaysLocalToTheContactAndDoesNotChangeIdentity()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-alias-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        byte[] root = RandomNumberGenerator.GetBytes(32);
+        string path = Path.Combine(directory.FullName, "vault.db");
+        var contact = new StoredContact(peer, root, "handle", "Profile", FriendTrustState.Verified, null, null, "fingerprint", null, 1);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.False(vault.SetContactAlias(peer, "Unknown"));
+                vault.UpsertContact(contact);
+                vault.EnsureConversation(new StoredConversation("chat", peer, RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                Assert.True(vault.SetContactAlias(peer, "  Friend 🌙  "));
+                Assert.False(vault.SetContactAlias(peer, "bad\u202Ename"));
+                Assert.False(vault.SetContactAlias(peer, new string('x', 65)));
+            }
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                var stored = vault.FindContact(peer)!;
+                Assert.Equal("Profile", stored.DisplayName);
+                Assert.Equal(root, stored.RecoveryPublicKey);
+                var snapshot = vault.BuildWorkspaceSnapshot(false, true);
+                Assert.Equal("Friend 🌙", snapshot.Friends.Single().DisplayName);
+                Assert.Equal("Profile", snapshot.Friends.Single().ProfileName);
+                Assert.Equal("Friend 🌙", snapshot.Conversations.Single().DisplayName);
+                vault.UpsertContact(contact with { DisplayName = "Updated" });
+                Assert.Equal("Friend 🌙", vault.BuildWorkspaceSnapshot(false, true).Friends.Single().LocalAlias);
+                Assert.True(vault.SetContactAlias(peer, null));
+                Assert.Equal("Updated", vault.BuildWorkspaceSnapshot(false, true).Friends.Single().DisplayName);
+                Assert.True(vault.SetContactAlias(peer, "Private"));
+                vault.UpsertContact(contact with { RecoveryPublicKey = RandomNumberGenerator.GetBytes(32) });
+                Assert.Null(vault.BuildWorkspaceSnapshot(false, true).Friends.Single().LocalAlias);
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+}
