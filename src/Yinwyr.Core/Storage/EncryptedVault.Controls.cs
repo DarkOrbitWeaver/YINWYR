@@ -9,19 +9,86 @@ public sealed partial class EncryptedVault
     private const int MaxPendingControls = 256;
     private const int MaxPendingControlsPerChat = 64;
 
-    internal long? ReadEditOrder(string chatId, string targetId, byte[] author) => RunRead<long?>(conn =>
+    internal MessageRevision? ReadEditRevision(string chatId, string targetId, byte[] author) =>
+        RunRead(conn => ReadEditRevisionInTx(conn, null, chatId, targetId, author));
+
+    internal static MessageRevision? ReadEditRevisionInTx(SqliteConnection conn, SqliteTransaction? tx,
+        string chatId, string targetId, byte[] author)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT COALESCE(edit_order,logical_seq) FROM events
+            SELECT COALESCE(edit_order,logical_seq),edit_mutation_id FROM events
             WHERE chat_id=$chat AND event_id=$target AND author_account_id=$author AND event_type='text'
               AND is_withdrawn=0 AND is_deleted_local=0;
             """;
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$target", targetId);
         cmd.Parameters.AddWithValue("$author", author);
-        return cmd.ExecuteScalar() is long order ? order : null;
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? new MessageRevision(row.GetInt64(0), row.GetString(1)) : null;
+    }
+
+    public void SaveMessageEditDraft(string chatId, string eventId, string body, MessageRevision revision)
+    {
+        if (string.IsNullOrWhiteSpace(body) || TextEncoding.UTF8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
+            throw new ArgumentException("Enter a message within the text limit.", nameof(body));
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT EXISTS(SELECT 1 FROM message_edit_drafts WHERE event_id=$id),COUNT(*) FROM message_edit_drafts;
+                """;
+            cmd.Parameters.AddWithValue("$id", eventId);
+            using (var row = cmd.ExecuteReader())
+            {
+                if (!row.Read() || row.GetInt32(0) == 0 && row.GetInt32(1) >= 32)
+                    throw new InvalidOperationException("There is no room for another edit draft.");
+            }
+            cmd.CommandText = """
+                INSERT INTO message_edit_drafts(event_id,chat_id,body_text,revision_order,revision_id)
+                SELECT event_id,chat_id,$body,$order,$revision FROM events
+                WHERE event_id=$id AND chat_id=$chat AND event_type='text' AND is_withdrawn=0 AND is_deleted_local=0
+                  AND author_account_id=(SELECT account_id FROM account_meta WHERE id=1 AND is_retired=0 AND is_frozen=0)
+                  AND COALESCE(edit_order,logical_seq)=$order AND edit_mutation_id=$revision
+                ON CONFLICT(event_id) DO UPDATE SET body_text=excluded.body_text,
+                  revision_order=excluded.revision_order,revision_id=excluded.revision_id;
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$body", body);
+            cmd.Parameters.AddWithValue("$order", revision.Order);
+            cmd.Parameters.AddWithValue("$revision", revision.MutationId);
+            if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The message changed or is no longer available.");
+        });
+    }
+
+    public void DiscardMessageEditDraft(string chatId, string eventId) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM message_edit_drafts WHERE chat_id=$chat AND event_id=$id;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$id", eventId);
+        cmd.ExecuteNonQuery();
     });
+
+    internal static void ClearMatchingEditDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
+        string eventId, string body, MessageRevision revision)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            DELETE FROM message_edit_drafts WHERE chat_id=$chat AND event_id=$id AND body_text=$body
+                AND revision_order=$order AND revision_id=$revision;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$id", eventId);
+        cmd.Parameters.AddWithValue("$body", body);
+        cmd.Parameters.AddWithValue("$order", revision.Order);
+        cmd.Parameters.AddWithValue("$revision", revision.MutationId);
+        cmd.ExecuteNonQuery();
+    }
 
     internal static bool ApplyMessageControlInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
         string targetId, byte[] author, ApplicationEventKind kind, string body, long order,

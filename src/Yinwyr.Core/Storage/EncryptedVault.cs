@@ -666,6 +666,19 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY(chat_id,target_id,author_id,kind)
             );
 
+            CREATE TABLE IF NOT EXISTS message_edit_drafts (
+                event_id TEXT PRIMARY KEY REFERENCES events(event_id) ON DELETE CASCADE,
+                chat_id TEXT NOT NULL,
+                body_text TEXT NOT NULL,
+                revision_order INTEGER NOT NULL,
+                revision_id TEXT NOT NULL
+            );
+
+            CREATE TRIGGER IF NOT EXISTS remove_unavailable_edit_draft
+                AFTER UPDATE OF is_withdrawn,is_deleted_local ON events
+                WHEN NEW.is_withdrawn<>0 OR NEW.is_deleted_local<>0
+                BEGIN DELETE FROM message_edit_drafts WHERE event_id=NEW.event_id; END;
+
             CREATE TABLE IF NOT EXISTS deleted_suppression (
                 event_id TEXT PRIMARY KEY,
                 chat_id TEXT NOT NULL,

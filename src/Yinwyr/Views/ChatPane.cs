@@ -112,6 +112,8 @@ internal sealed partial class ChatPane : UserControl
     public event Action<MessageEntry>? CopyMessageRequested;
     public event Action<MessageEntry>? MessageDetailsRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
+    internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
+    internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
@@ -1097,14 +1099,28 @@ internal sealed partial class ChatPane : UserControl
         copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
         var detailsItem = new MenuItem { Header = "Info", Icon = Icons.Stroke(Icons.Info, 17, SecondaryBrush) };
         detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
-        var deleteItem = new MenuItem { Header = "Delete", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
-        deleteItem.Click += (_, _) => { if (!localWorkspace && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
+        var deleteItem = new MenuItem { Header = "Delete for me", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+        deleteItem.Click += (_, _) => { if (!workspaceBusy && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
         if (!msg.IsWithdrawn)
         {
             var reply = new MenuItem { Header = "Reply", Icon = Icons.Stroke(Icons.Reply, 17, SecondaryBrush) };
             reply.Click += (_, _) => SelectReply(msg);
             menu.Items.Add(reply);
-            menu.Items.Add(copyItem);
+            if (msg.Attachment is null) menu.Items.Add(copyItem);
+            if (msg.IsOwn)
+            {
+                var edit = new MenuItem { Header = "Edit message", Icon = Icons.Stroke(Icons.Edit, 17, SecondaryBrush) };
+                edit.Click += (_, _) => { if (current is { } chat && CanChangeOwnMessage(msg) && msg.Revision.HasValue) EditMessageRequested?.Invoke(chat, msg); };
+                var withdraw = new MenuItem { Header = "Delete for everyone", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+                withdraw.Click += (_, _) => { if (current is { } chat && CanChangeOwnMessage(msg)) WithdrawMessageRequested?.Invoke(chat, msg); };
+                menu.Opening += (_, _) =>
+                {
+                    edit.IsVisible = CanChangeOwnMessage(msg) && msg.Revision.HasValue;
+                    withdraw.IsVisible = CanChangeOwnMessage(msg);
+                };
+                if (msg.Revision.HasValue) menu.Items.Add(edit);
+                menu.Items.Add(withdraw);
+            }
             var react = new MenuItem { Header = "React", Icon = Icons.Stroke(Icons.Smile, 17, SecondaryBrush) };
             react.Click += (_, _) => OpenReactionPicker(bubble, msg);
             menu.Opening += (_, _) => react.IsVisible = CanReact(msg);
@@ -1122,11 +1138,8 @@ internal sealed partial class ChatPane : UserControl
             };
         }
         menu.Items.Add(detailsItem);
-        if (!localWorkspace)
-        {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(deleteItem);
-        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(deleteItem);
         bubble.ContextMenu = menu;
 
         return bubble;
@@ -1167,6 +1180,10 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && IsMessagingEnabled() && !message.IsWithdrawn &&
+        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+
+    private bool CanChangeOwnMessage(MessageEntry message) =>
+        !workspaceBusy && IsMessagingEnabled() && message.IsOwn && !message.IsWithdrawn &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message)

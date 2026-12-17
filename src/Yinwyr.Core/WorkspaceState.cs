@@ -66,7 +66,10 @@ public sealed record MessageEntry(
     bool IsWithdrawn = false,
     IReadOnlyList<string>? Reactions = null,
     string? OwnReaction = null,
-    AttachmentInfo? Attachment = null);
+    AttachmentInfo? Attachment = null,
+    MessageRevision? Revision = null,
+    string? EditDraft = null,
+    MessageRevision? EditDraftRevision = null);
 
 public sealed record ConversationEntry(
     string Id,

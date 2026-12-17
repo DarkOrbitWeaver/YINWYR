@@ -77,14 +77,16 @@ public sealed class MessagingEngine
         string newBodyText,
         long nowUnixSeconds,
         CancellationToken ct = default,
-        bool queueOnly = false)
+        bool queueOnly = false,
+        MessageRevision? expectedRevision = null)
     {
         if (string.IsNullOrWhiteSpace(targetEventId) || string.IsNullOrWhiteSpace(newBodyText))
             throw new ArgumentException("Target event and body are required.");
 
         return EnqueueAppEventAsync(
             chatId, groupId, peerAccountId, ownChain, peerChain, ownProof, peerProof,
-            ApplicationEventKind.EditMessage, newBodyText, targetEventId, nowUnixSeconds, ct, queueOnly);
+            ApplicationEventKind.EditMessage, newBodyText, targetEventId, nowUnixSeconds, ct, queueOnly,
+            expectedRevision: expectedRevision);
     }
 
     public Task<SendOutcome> EnqueueAndSendWithdrawAsync(
@@ -236,7 +238,8 @@ public sealed class MessagingEngine
         bool queueOnly,
         byte[]? attachmentManifest = null,
         Guid? stagedId = null,
-        string? matchingDraft = null)
+        string? matchingDraft = null,
+        MessageRevision? expectedRevision = null)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -299,12 +302,14 @@ public sealed class MessagingEngine
 
             eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             long logicalSeq = nowUnixSeconds;
+            MessageRevision? editRevision = null;
             if (kind == ApplicationEventKind.EditMessage && targetEventId is not null)
             {
-                long? priorOrder = vault.ReadEditOrder(chatId, targetEventId, account.AccountId);
-                if (!priorOrder.HasValue || priorOrder.Value >= 253402300799)
+                editRevision = vault.ReadEditRevision(chatId, targetEventId, account.AccountId);
+                if (editRevision is not { } prior || prior.Order >= 253402300799 ||
+                    expectedRevision.HasValue && expectedRevision.Value != prior)
                     return new SendOutcome("", MessageDeliveryState.Failed, "This message can’t be edited.");
-                logicalSeq = Math.Max(nowUnixSeconds, priorOrder.Value + 1);
+                logicalSeq = Math.Max(nowUnixSeconds, prior.Order + 1);
             }
             if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
             {
@@ -403,10 +408,15 @@ public sealed class MessagingEngine
                     "control", "", targetEventId, MessageDeliveryState.Queued, nowUnixSeconds, null, false, false);
                 vault.CommitControlOutbox(conversation, hiddenControl, attempts, session, nowUnixSeconds, authority, loaded.Token, (conn, tx) =>
                 {
+                    if (kind == ApplicationEventKind.EditMessage && targetEventId is not null &&
+                        EncryptedVault.ReadEditRevisionInTx(conn, tx, chatId, targetEventId, account.AccountId) != editRevision)
+                        throw new InvalidOperationException("The message changed before the edit was saved.");
                     if (kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage or ApplicationEventKind.Reaction &&
                         targetEventId is not null && !EncryptedVault.ApplyMessageControlInTx(conn, tx, chatId, targetEventId,
                             account.AccountId, kind, bodyText, logicalSeq, eventId, nowUnixSeconds, deferMissing: false))
                         throw new InvalidOperationException("This message or change is no longer available.");
+                    if (kind == ApplicationEventKind.EditMessage && targetEventId is not null && editRevision is { } revision)
+                        EncryptedVault.ClearMatchingEditDraftInTx(conn, tx, chatId, targetEventId, bodyText, revision);
                 });
             }
 

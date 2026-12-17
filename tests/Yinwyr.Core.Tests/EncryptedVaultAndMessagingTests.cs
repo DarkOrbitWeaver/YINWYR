@@ -851,8 +851,14 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.Equal(MessageDeliveryState.Delivered, aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Delivery);
 
             // Edit, Reaction, and Withdraw flow
-            var editOutcome = await aliceEngine.EnqueueAndSendEditAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "Edited body", t + 1);
+            var revision = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Revision!.Value;
+            aliceVault.SaveMessageEditDraft("chat-bob", send1.EventId, "Edited body", revision);
+            Assert.Equal("Edited body", aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().EditDraft);
+            Assert.Throws<InvalidOperationException>(() => bob1Vault.SaveMessageEditDraft("chat-alice", send1.EventId, "forged", revision));
+            var editOutcome = await aliceEngine.EnqueueAndSendEditAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "Edited body", t + 1, expectedRevision: revision);
             Assert.Equal(MessageDeliveryState.Sent, editOutcome.State);
+            Assert.Null(aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().EditDraft);
+            Assert.Throws<InvalidOperationException>(() => aliceVault.SaveMessageEditDraft("chat-bob", send1.EventId, "stale", revision));
             var reactOutcome = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, send1.EventId, "👍", t + 2);
             Assert.Equal(MessageDeliveryState.Sent, reactOutcome.State);
 

@@ -645,6 +645,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.CopyMessageRequested += msg => ConfirmCopyMessage(msg);
         chatPane.MessageDetailsRequested += msg => ShowMessageDetailsSheet(msg);
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
+        chatPane.EditMessageRequested += ShowMessageEdit;
+        chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
         inspectorPane.CloseRequested += () =>
         {
@@ -1696,15 +1698,10 @@ public sealed partial class AppShellView : UserControl
 
     private void ConfirmDeleteMessage(MessageEntry msg)
     {
-        if (localVault is not null)
-        {
-            ShowLocalError("This action is not available yet.");
-            return;
-        }
         string? targetConversation = selectedConversationId;
         var body = new TextBlock
         {
-            Text = "Removes this message from this device only.",
+            Text = "Removes this message from this device only. A message already queued may still be delivered.",
             FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var cancel = new Button { Content = "Cancel" };
@@ -1713,8 +1710,23 @@ public sealed partial class AppShellView : UserControl
 
         var confirm = new Button { Content = "Delete" };
         confirm.Classes.Add("danger");
-        confirm.Click += (_, _) =>
+        confirm.Click += async (_, _) =>
         {
+            if (!closed && !workspaceBusy && selectedConversationId == targetConversation && targetConversation is not null && localVault is { } vault)
+            {
+                try
+                {
+                    if (!vault.DeleteLocalMessage(targetConversation, msg.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                        throw new InvalidOperationException();
+                    CloseSheet();
+                    await RefreshLocalWorkspaceAsync();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    if (!closed) ShowLocalError("Couldn’t remove this message from the local vault.");
+                }
+                return;
+            }
             if (!closed && localVault is null && selectedConversationId == targetConversation && targetConversation is not null)
             {
                 int idx = conversations.FindIndex(c => c.Id == targetConversation && c.Messages.Contains(msg));

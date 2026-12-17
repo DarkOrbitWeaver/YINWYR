@@ -30,6 +30,32 @@ public sealed partial class AccountLifecycle
         },ct);
     }
 
+    public Task<SendOutcome> EditDirectMessageAsync(byte[] peerAccountId, string chatId, string messageId,
+        string body, MessageRevision revision, CancellationToken ct = default)
+    {
+        byte[] peerId = peerAccountId.ToArray();
+        return RunAsync(async token =>
+        {
+            var (gid, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
+            return await new MessagingEngine(vault, wire).EnqueueAndSendEditAsync(chatId, gid, peerId,
+                own.Chain, peer.Chain, own.Freshness, peer.Freshness, messageId, body,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(), token, expectedRevision: revision).ConfigureAwait(false);
+        }, ct);
+    }
+
+    public Task<SendOutcome> WithdrawDirectMessageAsync(byte[] peerAccountId, string chatId, string messageId,
+        CancellationToken ct = default)
+    {
+        byte[] peerId = peerAccountId.ToArray();
+        return RunAsync(async token =>
+        {
+            var (gid, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
+            return await new MessagingEngine(vault, wire).EnqueueAndSendWithdrawAsync(chatId, gid, peerId,
+                own.Chain, peer.Chain, own.Freshness, peer.Freshness, messageId,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(), token).ConfigureAwait(false);
+        }, ct);
+    }
+
     private async Task<(byte[] GroupId,WitnessedDirectory Own,WitnessedContact Peer)> PrepareDirectSendAsync(
         byte[] peerId,string? expectedChatId,CancellationToken ct)
     {

@@ -16,6 +16,8 @@ public enum ApplicationEventKind : int
     FileAttachment = 9
 }
 
+public readonly record struct MessageRevision(long Order, string MutationId);
+
 // Authenticated payload carried inside MLS PrivateMessage application ciphertext.
 public sealed record AuthenticatedAppEvent(
     string EventId,

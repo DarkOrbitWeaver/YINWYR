@@ -1136,10 +1136,12 @@ public sealed partial class EncryptedVault
                    p.body_text AS reply_body,
                    p.is_withdrawn AS reply_withdrawn,
                    p.is_deleted_local AS reply_deleted,
-                   a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size
+                   a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,
+                   d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision
             FROM events e
             LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
             LEFT JOIN message_attachments a ON a.event_id=e.event_id
+            LEFT JOIN message_edit_drafts d ON d.event_id=e.event_id AND d.chat_id=e.chat_id
             WHERE e.chat_id = $cid AND e.is_deleted_local = 0 AND e.event_type NOT IN ('receipt', 'control')
             ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
             """;
@@ -1172,6 +1174,12 @@ public sealed partial class EncryptedVault
             AttachmentInfo? attachment = r["attachment_name"] is string name
                 ? new AttachmentInfo(name, (AttachmentKind)Convert.ToInt32(r["attachment_kind"]), Convert.ToInt32(r["attachment_size"]))
                 : null;
+            bool canEdit = isOwn && !isWithdrawn && (string)r["event_type"] == "text";
+            MessageRevision? revision = canEdit ? new MessageRevision(
+                r["edit_order"] is long order ? order : Convert.ToInt64(r["logical_seq"]), (string)r["edit_mutation_id"]) : null;
+            string? editDraft = canEdit ? r["edit_draft"] as string : null;
+            MessageRevision? draftRevision = editDraft is not null
+                ? new MessageRevision(Convert.ToInt64(r["draft_order"]), (string)r["draft_revision"]) : null;
 
             listOut.Add(new MessageEntry(
                 eventId,
@@ -1187,7 +1195,7 @@ public sealed partial class EncryptedVault
                 isEdited,
                 isWithdrawn,
                 reactList,
-                ownReactions.GetValueOrDefault(eventId), attachment));
+                ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision));
         }
         return listOut;
     }
