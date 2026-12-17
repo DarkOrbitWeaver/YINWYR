@@ -703,6 +703,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "edit_mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
             if (EnsureColumn(conn, tx, "message_attachments", "file_name", "TEXT NULL"))

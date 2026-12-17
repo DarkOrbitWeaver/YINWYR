@@ -207,6 +207,7 @@ public sealed partial class EncryptedVault
             delReact.CommandText = "DELETE FROM event_reactions WHERE event_id = $eid;";
             delReact.Parameters.AddWithValue("$eid", eventId);
             delReact.ExecuteNonQuery();
+            PurgeDeletedEventIfSettledInTx(conn, tx, eventId);
             return true;
         });
     }
@@ -269,6 +270,7 @@ public sealed partial class EncryptedVault
                 EnsureConversationInternal(conn, tx, conversation);
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
+                RevealConversationInTx(conn, tx, chatEvent.ChatId);
                 localMutation?.Invoke(conn, tx);
 
                 if (clearMatchingDraft)
@@ -407,6 +409,18 @@ public sealed partial class EncryptedVault
                 if (attachmentManifest is not null)
                     InsertMessageAttachmentInTx(conn, tx, chatEvent.EventId, updatedSession.GroupContext.GroupId, attachmentManifest);
                 ResolvePendingControlsInTx(conn, tx, chatEvent.ChatId, chatEvent.EventId);
+                if (chatEvent.EventType is "text" or "attachment")
+                {
+                    using var reveal = conn.CreateCommand();
+                    reveal.Transaction = tx;
+                    reveal.CommandText = """
+                        UPDATE conversations SET is_hidden_local=0 WHERE chat_id=$chat AND EXISTS
+                            (SELECT 1 FROM events WHERE event_id=$event AND is_withdrawn=0 AND is_deleted_local=0);
+                        """;
+                    reveal.Parameters.AddWithValue("$chat", chatEvent.ChatId);
+                    reveal.Parameters.AddWithValue("$event", chatEvent.EventId);
+                    reveal.ExecuteNonQuery();
+                }
 
                 // Seal the receipt only after confirming the event is new so suppressed or
                 // duplicate events do not burn a current-epoch sender generation.
@@ -807,6 +821,7 @@ public sealed partial class EncryptedVault
 
             if (eventType is not null)
                 RecomputeEventDeliveryStateInternal(conn, tx, eventId);
+            PurgeDeletedEventIfSettledInTx(conn, tx, eventId);
         });
     }
 
@@ -927,11 +942,18 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
+            if (expected is null)
+            {
+                cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0;";
+                cmd.Parameters.AddWithValue("$chat", chatId);
+                if (cmd.ExecuteScalar() is null) return false;
+                cmd.Parameters.Clear();
+            }
             if (expected is not null)
             {
                 cmd.CommandText = """
                     SELECT COALESCE(d.draft_text, '') FROM conversations c
-                    LEFT JOIN drafts d ON d.chat_id = c.chat_id WHERE c.chat_id = $chat;
+                    LEFT JOIN drafts d ON d.chat_id = c.chat_id WHERE c.chat_id = $chat AND c.is_hidden_local=0;
                     """;
                 cmd.Parameters.AddWithValue("$chat", chatId);
                 if (cmd.ExecuteScalar() is not string current || current != expected) return false;
@@ -1013,6 +1035,7 @@ public sealed partial class EncryptedVault
                     FROM conversations c LEFT JOIN drafts d ON d.chat_id=c.chat_id
                     LEFT JOIN draft_attachments da ON da.chat_id=c.chat_id
                     LEFT JOIN staged_attachments a ON a.id=da.attachment_id
+                    WHERE c.is_hidden_local=0
                     ORDER BY c.is_pinned DESC,c.last_activity DESC,c.chat_id;
                     """;
                 using var cr = convCmd.ExecuteReader();
@@ -1160,7 +1183,12 @@ public sealed partial class EncryptedVault
 
             string? replyAuthor = null;
             string? replyPreview = null;
-            if (r["reply_to_id"] != DBNull.Value && r["reply_author"] != DBNull.Value)
+            if (r["reply_to_id"] != DBNull.Value && r["reply_author"] == DBNull.Value)
+            {
+                replyAuthor = "Unavailable";
+                replyPreview = "Message deleted";
+            }
+            else if (r["reply_to_id"] != DBNull.Value && r["reply_author"] != DBNull.Value)
             {
                 byte[] rAuth = (byte[])r["reply_author"];
                 replyAuthor = ownAccountId is not null && rAuth.AsSpan().SequenceEqual(ownAccountId) ? ownName : peerName;

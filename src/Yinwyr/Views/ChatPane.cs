@@ -1741,11 +1741,8 @@ internal sealed partial class ChatPane : UserControl
         flyout.Items.Add(mute);
         flyout.Items.Add(archive);
         if (!string.IsNullOrEmpty(composerBox.Text)) flyout.Items.Add(clearDraft);
-        if (!localWorkspace)
-        {
-            flyout.Items.Add(new Separator());
-            flyout.Items.Add(delete);
-        }
+        flyout.Items.Add(new Separator());
+        flyout.Items.Add(delete);
         flyout.ShowAt(moreButton);
     }
 

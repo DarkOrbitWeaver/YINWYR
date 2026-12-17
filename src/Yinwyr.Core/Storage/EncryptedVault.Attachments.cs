@@ -91,7 +91,7 @@ public sealed partial class EncryptedVault
             {
                 using var draft = conn.CreateCommand();
                 draft.Transaction = tx;
-                draft.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND group_id_hex=hex($group);";
+                draft.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND group_id_hex=hex($group) AND is_hidden_local=0;";
                 draft.Parameters.AddWithValue("$chat", chatId);
                 draft.Parameters.AddWithValue("$group", group);
                 if (draft.ExecuteScalar() is null)

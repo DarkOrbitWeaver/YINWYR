@@ -993,12 +993,34 @@ public sealed partial class AppShellView : UserControl
         }
     }
 
-    private void OpenChatForFriend(string friendId, bool focusComposer)
+    private bool reopeningChat;
+
+    private async void OpenChatForFriend(string friendId, bool focusComposer)
     {
+        if (reopeningChat) return;
         var friend = friends.FirstOrDefault(f => f.Id == friendId);
         if (closed || friend is null) return;
         var existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
         if(localVault is null) existing??=conversations.FirstOrDefault(c=>c.ContactId==friend.Id);
+        if (existing is null && localVault is { } vault)
+        {
+            reopeningChat = true;
+            try
+            {
+                if (vault.ReopenLocalConversationForPeer(Convert.FromHexString(friend.Id)))
+                {
+                    await RefreshLocalWorkspaceAsync();
+                    if (closed) return;
+                    existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (!closed) ShowLocalError("Couldn’t reopen the local conversation.");
+                return;
+            }
+            finally { reopeningChat = false; }
+        }
         if (existing is null)
         {
             if(localVault is not null)
@@ -1423,11 +1445,8 @@ public sealed partial class AppShellView : UserControl
         menu.Items.Add(muteItem);
         menu.Items.Add(archiveItem);
         menu.Items.Add(detailsItem);
-        if (localVault is null)
-        {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(deleteItem);
-        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(deleteItem);
         btn.ContextMenu = menu;
 
         visibleRowButtons.Add((c.Id, btn));
@@ -1658,14 +1677,9 @@ public sealed partial class AppShellView : UserControl
 
     private void ConfirmDeleteChat(ConversationEntry c)
     {
-        if (localVault is not null)
-        {
-            ShowLocalError("This action is not available yet.");
-            return;
-        }
         var body = new TextBlock
         {
-            Text = "Removes this chat and its draft from this device only.",
+            Text = "Removes this chat and its drafts from this device. Messages already queued may still be delivered.",
             FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var cancel = new Button { Content = "Cancel" };
@@ -1674,9 +1688,40 @@ public sealed partial class AppShellView : UserControl
 
         var confirm = new Button { Content = "Delete" };
         confirm.Classes.Add("danger");
-        confirm.Click += (_, _) =>
+        confirm.Click += async (_, _) =>
         {
-            if (closed || localVault is not null || !conversations.Any(x => x.Id == c.Id)) return;
+            if (closed || workspaceBusy || !conversations.Any(x => x.Id == c.Id)) return;
+            if (localVault is { } vault)
+            {
+                confirm.IsEnabled = false;
+                cancel.IsEnabled = false;
+                try
+                {
+                    bool flushed = await FlushDraftsAsync();
+                    if (closed || !sheetBody.Children.Contains(body) || !ReferenceEquals(vault, localVault)) return;
+                    if (!flushed ||
+                        !vault.DeleteLocalConversation(c.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                        throw new InvalidOperationException();
+                    if (selectedConversationId == c.Id)
+                    {
+                        selectedConversationId = null;
+                        chatPane.ClearPrivateText();
+                        inspectorPane.ClearPrivateText();
+                        inspectorOpen = false;
+                        compactDetailOpen = false;
+                    }
+                    drafts.Remove(c.Id);
+                    scrolls.Remove(c.Id);
+                    CloseSheet();
+                    await RefreshLocalWorkspaceAsync();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    if (!closed) ShowLocalError("Couldn’t confirm local chat deletion. Check the workspace before retrying.");
+                }
+                finally { confirm.IsEnabled = true; cancel.IsEnabled = true; }
+                return;
+            }
             conversations.RemoveAll(x => x.Id == c.Id);
             drafts.Remove(c.Id);
             scrolls.Remove(c.Id);

@@ -1,0 +1,77 @@
+using Microsoft.Data.Sqlite;
+
+namespace Yinwyr.Core.Storage;
+
+public sealed partial class EncryptedVault
+{
+    internal static void RevealConversationInTx(SqliteConnection conn, SqliteTransaction tx, string chatId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE conversations SET is_hidden_local=0 WHERE chat_id=$chat;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteLocalConversation(string chatId, long now) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0;";
+        if (cmd.ExecuteScalar() is null) return false;
+        cmd.CommandText = """
+            INSERT INTO deleted_suppression(event_id,chat_id,suppressed_at)
+                SELECT event_id,chat_id,$now FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment')
+                ON CONFLICT(event_id) DO NOTHING;
+            UPDATE events SET is_deleted_local=1,is_unread=0,body_text='',reply_to_id=NULL
+                WHERE chat_id=$chat AND event_type IN ('text','attachment');
+            DELETE FROM event_reactions WHERE event_id IN (SELECT event_id FROM events WHERE chat_id=$chat);
+            DELETE FROM outbox_attempts WHERE event_id IN
+                (SELECT event_id FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment'))
+                AND status NOT IN ('Sealed','Queued','WaitingProof','Uncertain');
+            DELETE FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment')
+                AND NOT EXISTS (SELECT 1 FROM outbox_attempts o WHERE o.event_id=events.event_id);
+            DELETE FROM staged_attachments WHERE id IN (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
+            DELETE FROM drafts WHERE chat_id=$chat;
+            DELETE FROM pending_message_controls WHERE chat_id=$chat AND kind<>3;
+            UPDATE conversations SET is_hidden_local=1,is_pinned=0,last_activity=0 WHERE chat_id=$chat;
+            """;
+        cmd.ExecuteNonQuery();
+        // Pending ciphertext remains retryable. Suppression prevents its local plaintext from returning.
+        return true;
+    });
+
+    public bool ReopenLocalConversationForPeer(byte[] peerId)
+    {
+        if (peerId.Length != 32) return false;
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE conversations SET is_hidden_local=0 WHERE peer_account_id=$peer AND is_hidden_local=1
+                    AND is_archived=0 AND (SELECT COUNT(*) FROM conversations WHERE peer_account_id=$peer
+                        AND is_hidden_local=1 AND is_archived=0)=1;
+                """;
+            cmd.Parameters.AddWithValue("$peer", peerId);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
+
+    private static void PurgeDeletedEventIfSettledInTx(SqliteConnection conn, SqliteTransaction tx, string eventId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            DELETE FROM outbox_attempts WHERE event_id=$id
+                AND status NOT IN ('Sealed','Queued','WaitingProof','Uncertain')
+                AND EXISTS (SELECT 1 FROM events WHERE event_id=$id AND is_deleted_local=1);
+            DELETE FROM events WHERE event_id=$id AND is_deleted_local=1
+                AND NOT EXISTS (SELECT 1 FROM outbox_attempts WHERE event_id=$id);
+            """;
+        cmd.Parameters.AddWithValue("$id", eventId);
+        cmd.ExecuteNonQuery();
+    }
+}

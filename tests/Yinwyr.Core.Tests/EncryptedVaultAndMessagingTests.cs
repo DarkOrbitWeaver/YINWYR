@@ -901,9 +901,16 @@ public sealed class EncryptedVaultAndMessagingTests
 
             Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 8));
             Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId));
-            Assert.True(bob1Vault.SetContactTrust(aliceAcct.AccountId, FriendTrustState.Blocked, t + 9));
-            var send3 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Blocked msg", null, t + 9);
-            Assert.Equal(0, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 9));
+            Assert.True(bob1Vault.DeleteLocalConversation("chat-alice", t + 8));
+            Assert.Empty(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations);
+            var afterDelete = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, "New message", null, t + 9);
+            Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 9));
+            Assert.Equal(afterDelete.EventId, Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages).Id);
+            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 9));
+            Assert.True(bob1Vault.SetContactTrust(aliceAcct.AccountId, FriendTrustState.Blocked, t + 10));
+            var send3 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Blocked msg", null, t + 10);
+            Assert.Equal(0, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 10));
             Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId)); // No receipt generated for blocked sender
             Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages);
         }
