@@ -118,6 +118,7 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<IReadOnlyList<Uri>>? ReviewLinksRequested;
     internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
+    internal event Action<ConversationEntry, MessageEntry>? ForwardMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
@@ -1149,6 +1150,16 @@ internal sealed partial class ChatPane : UserControl
             react.Click += (_, _) => OpenReactionPicker(bubble, msg);
             menu.Opening += (_, _) => react.IsVisible = CanReact(msg);
             menu.Items.Add(react);
+            if (msg.CanForward && localWorkspace)
+            {
+                var forward = new MenuItem { Header = "Forward text" };
+                menu.Opening += (_, _) => forward.IsVisible = CanForwardMessage(msg);
+                forward.Click += (_, _) =>
+                {
+                    if (CanForwardMessage(msg) && current is { } chat) ForwardMessageRequested?.Invoke(chat, msg);
+                };
+                menu.Items.Add(forward);
+            }
             if (OperatingSystem.IsAndroid())
             {
                 bubble.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
@@ -1223,6 +1234,10 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
         !workspaceBusy && IsMessagingEnabled() && message.IsOwn && !message.IsWithdrawn &&
+        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+
+    private bool CanForwardMessage(MessageEntry message) =>
+        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message)

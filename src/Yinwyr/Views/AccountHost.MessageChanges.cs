@@ -5,6 +5,19 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
+    private void RequestForwardText(string peerId, string chatId, string sourceChatId, string eventId, string body)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
+        BeginWorkspace(async ct =>
+        {
+            var result = await lifecycle!.ForwardDirectTextAsync(peer, chatId, sourceChatId, eventId, body, ct);
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+            if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the forwarded message. Check the destination chat.");
+        });
+    }
+
     private void RequestMessageEdit(string peerId, string chatId, string eventId, string body, MessageRevision revision)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;

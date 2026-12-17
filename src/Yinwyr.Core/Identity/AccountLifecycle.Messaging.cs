@@ -5,6 +5,19 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    public Task<SendOutcome> ForwardDirectTextAsync(byte[] peerAccountId, string chatId, string sourceChatId,
+        string sourceEventId, string reviewedText, CancellationToken ct = default)
+    {
+        byte[] peerId = peerAccountId.ToArray();
+        return RunAsync(async token =>
+        {
+            var (gid, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
+            return await new MessagingEngine(vault, wire).EnqueueForwardedTextAsync(chatId, gid, peerId,
+                own.Chain, peer.Chain, own.Freshness, peer.Freshness, sourceChatId, sourceEventId, reviewedText,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds(), token).ConfigureAwait(false);
+        }, ct);
+    }
+
     public Task<SendOutcome> SendDirectTextAsync(byte[] peerAccountId,string body,string? replyTo=null,CancellationToken ct=default,string? expectedChatId=null)
     {
         byte[] peerId=peerAccountId.ToArray();

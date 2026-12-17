@@ -69,7 +69,8 @@ public sealed record MessageEntry(
     AttachmentInfo? Attachment = null,
     MessageRevision? Revision = null,
     string? EditDraft = null,
-    MessageRevision? EditDraftRevision = null);
+    MessageRevision? EditDraftRevision = null,
+    bool CanForward = false);
 
 public sealed record ConversationEntry(
     string Id,

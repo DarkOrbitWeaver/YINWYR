@@ -15,6 +15,7 @@ internal sealed record DirectSendAuthority(ControlChainState OwnChain, ControlCh
 
 public sealed class MessagingEngine
 {
+    private sealed record ForwardSource(string ChatId, string EventId);
     public const int HealingEventCadence = 100;
     public const long HealingTimeCadenceSeconds = 24 * 3600;
     public const long DormantLeafLimitSeconds = 7 * 24 * 3600;
@@ -63,6 +64,17 @@ public sealed class MessagingEngine
         return await EnqueueAppEventAsync(
             chatId, groupId, peerAccountId, ownChain, peerChain, ownProof, peerProof,
             ApplicationEventKind.TextMessage, bodyText, replyToEventId, nowUnixSeconds, ct, queueOnly).ConfigureAwait(false);
+    }
+
+    internal Task<SendOutcome> EnqueueForwardedTextAsync(string chatId, byte[] groupId, byte[] peerAccountId,
+        ControlChainState ownChain, ControlChainState peerChain, FreshnessDecision ownProof, FreshnessDecision peerProof,
+        string sourceChatId, string sourceEventId, string body, long nowUnixSeconds, CancellationToken ct = default, bool queueOnly = false)
+    {
+        if (string.IsNullOrWhiteSpace(body) || string.IsNullOrWhiteSpace(sourceChatId) || string.IsNullOrWhiteSpace(sourceEventId))
+            throw new ArgumentException("A source message and its reviewed text are required.");
+        return EnqueueAppEventAsync(chatId, groupId, peerAccountId, ownChain, peerChain, ownProof, peerProof,
+            ApplicationEventKind.TextMessage, body, null, nowUnixSeconds, ct, queueOnly,
+            forwardSource: new ForwardSource(sourceChatId, sourceEventId));
     }
 
     public Task<SendOutcome> EnqueueAndSendEditAsync(
@@ -239,7 +251,8 @@ public sealed class MessagingEngine
         byte[]? attachmentManifest = null,
         Guid? stagedId = null,
         string? matchingDraft = null,
-        MessageRevision? expectedRevision = null)
+        MessageRevision? expectedRevision = null,
+        ForwardSource? forwardSource = null)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -398,7 +411,9 @@ public sealed class MessagingEngine
                 }
                 else
                 {
-                    vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token);
+                    vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token,
+                        clearMatchingDraft: forwardSource is null, localMutation: forwardSource is null ? null : (conn, tx) =>
+                            EncryptedVault.RequireForwardSourceInTx(conn, tx, forwardSource.ChatId, forwardSource.EventId, bodyText));
                 }
             }
             else

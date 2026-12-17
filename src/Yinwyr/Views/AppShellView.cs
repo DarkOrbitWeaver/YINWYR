@@ -110,6 +110,7 @@ public sealed partial class AppShellView : UserControl
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
     public event Action<string,string,string,string?>? SendTextRequested;
+    internal event Action<string, string, string, string, string>? ForwardTextRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
     internal event Action<string, IStorageFile>? AttachmentFileSelected;
     internal event Action<string, string>? TextAttachmentReviewRequested;
@@ -647,6 +648,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
         chatPane.DeleteMessagesRequested += ConfirmDeleteMessages;
         chatPane.ReviewLinksRequested += ShowLinkReview;
+        chatPane.ForwardMessageRequested += ShowForwardText;
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
@@ -1745,6 +1747,37 @@ public sealed partial class AppShellView : UserControl
         };
         ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
         cancel.Focus();
+    }
+
+    private void ShowForwardText(ConversationEntry source, MessageEntry message)
+    {
+        if (workspaceBusy || localVault is null || !message.CanForward) return;
+        var targets = conversations.Where(c => c.Id != source.Id && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
+            .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (targets.Length == 0) { ShowLocalError("No other verified chat is available."); return; }
+        var target = new ComboBox { ItemsSource = targets.Select(c => $"{c.DisplayName} · @{c.Handle}").ToArray(), SelectedIndex = -1 };
+        AutomationProperties.SetName(target, "Forward destination");
+        var body = new StackPanel { Spacing = 10, Children =
+        {
+            new TextBlock { Text = "Choose a verified chat. Only the text below will be sent as a new message.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
+            target,
+            new ScrollViewer { MaxHeight = 160, Content = new TextBlock { Text = message.Body, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap } }
+        } };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+        var send = new Button { Content = "Send", IsEnabled = false };
+        send.Classes.Add("primary");
+        target.SelectionChanged += (_, _) => send.IsEnabled = target.SelectedIndex >= 0 && target.SelectedIndex < targets.Length;
+        send.Click += (_, _) =>
+        {
+            if (closed || workspaceBusy || target.SelectedIndex < 0 || target.SelectedIndex >= targets.Length) return;
+            var destination = targets[target.SelectedIndex];
+            if (destination.PeerAccountId is null) return;
+            CloseSheet();
+            ForwardTextRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, message.Body);
+        };
+        ShowSheet("Forward text", body, cancel, send);
     }
 
     private void ShowLinkReview(IReadOnlyList<Uri> links)

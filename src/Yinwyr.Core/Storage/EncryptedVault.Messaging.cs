@@ -186,6 +186,21 @@ public sealed partial class EncryptedVault
     public bool DeleteLocalMessage(string chatId, string eventId, long nowUnixSeconds) =>
         DeleteLocalMessages(chatId, [eventId], nowUnixSeconds);
 
+    internal static void RequireForwardSourceInTx(SqliteConnection conn, SqliteTransaction tx, string chatId, string eventId, string body)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM events e JOIN conversations c ON c.chat_id=e.chat_id
+            WHERE e.chat_id=$chat AND e.event_id=$event AND e.event_type='text' AND e.is_deleted_local=0
+                AND e.is_withdrawn=0 AND e.expires_at IS NULL AND c.is_hidden_local=0 AND e.body_text=$body COLLATE BINARY;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$body", body);
+        if (cmd.ExecuteScalar() is null) throw new InvalidOperationException("The source message changed or is no longer available.");
+    }
+
     public bool DeleteLocalMessages(string chatId, IReadOnlyList<string> eventIds, long nowUnixSeconds)
     {
         if (eventIds.Count is < 1 or > 100 || eventIds.Any(id => string.IsNullOrEmpty(id) || id.Length > 128) ||
@@ -1242,7 +1257,8 @@ public sealed partial class EncryptedVault
                 isEdited,
                 isWithdrawn,
                 reactList,
-                ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision));
+                ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision,
+                CanForward: !isWithdrawn && (string)r["event_type"] == "text" && r["expires_at"] == DBNull.Value));
         }
         return listOut;
     }

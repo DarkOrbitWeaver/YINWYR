@@ -286,6 +286,7 @@ public sealed partial class AccountHost : UserControl
         shell.ConnectContactRequested += ShowConnectContact;
         shell.SetupContactRequested += ShowContactSetup;
         shell.SendTextRequested += RequestSendText;
+        shell.ForwardTextRequested += RequestForwardText;
         shell.AttachmentFileSelected += RequestAttachmentFile;
         shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
         shell.AttachmentSendRequested += RequestAttachmentSend;
@@ -436,6 +437,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ConnectContactRequested -= ShowConnectContact;
                 closingShell.SetupContactRequested -= ShowContactSetup;
                 closingShell.SendTextRequested -= RequestSendText;
+                closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.AttachmentFileSelected -= RequestAttachmentFile;
                 closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
                 closingShell.AttachmentSendRequested -= RequestAttachmentSend;

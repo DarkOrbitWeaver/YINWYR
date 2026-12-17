@@ -316,6 +316,55 @@ public sealed class EncryptedVaultAndMessagingTests
                     CryptographicOperations.ZeroMemory(downloaded);
                     CryptographicOperations.ZeroMemory(file);
                 }
+
+                av.EnsureConversation(new StoredConversation("source-chat", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, Now()));
+                av.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                            body_text,delivery_state,created_at) VALUES('source-event','source-chat',$peer,$device,1,'text','Forward this',0,$now);
+                        """;
+                    cmd.Parameters.AddWithValue("$peer", bob.AccountId);
+                    cmd.Parameters.AddWithValue("$device", bob.OwnDeviceId);
+                    cmd.Parameters.AddWithValue("$now", Now());
+                    cmd.ExecuteNonQuery();
+                });
+                av.SaveDraft("chat-bob", "Forward this", Now());
+                proofs = await Authority(default);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => sender.EnqueueForwardedTextAsync("chat-bob", group,
+                    bob.AccountId, aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof,
+                    "source-chat", "source-event", "Stale text", Now(), queueOnly: true));
+                av.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE events SET expires_at=1 WHERE event_id='source-event';";
+                    cmd.ExecuteNonQuery();
+                });
+                await Assert.ThrowsAsync<InvalidOperationException>(() => sender.EnqueueForwardedTextAsync("chat-bob", group,
+                    bob.AccountId, aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof,
+                    "source-chat", "source-event", "Forward this", Now(), queueOnly: true));
+                av.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE events SET expires_at=NULL WHERE event_id='source-event';";
+                    cmd.ExecuteNonQuery();
+                });
+                var forwarded = await sender.EnqueueForwardedTextAsync("chat-bob", group, bob.AccountId,
+                    aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof, "source-chat", "source-event", "Forward this", Now(), queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, forwarded.State);
+                Assert.Equal("Forward this", av.BuildWorkspaceSnapshot(true, false).Conversations.Single(c => c.Id == "chat-bob").Draft);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain, proofs.OwnProof, proofs.PeerProof, Now()));
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                var received = bv.BuildWorkspaceSnapshot(true, false).Conversations.Single(c => c.Id == "chat-alice")
+                    .Messages.Single(m => m.Id == forwarded.EventId);
+                Assert.Equal("Forward this", received.Body);
+                Assert.Null(received.ReplyPreview);
             }
             using var reopened = EncryptedVault.OpenExisting(bobPath, bobKey);
             relay.DenyMediaReads = true;
