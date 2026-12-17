@@ -70,7 +70,7 @@ internal sealed partial class ChatPane
         var body = new StackPanel { Spacing = 2 };
         if (CanReact(message))
         {
-            var reactions = new UniformGrid { Columns = 6, Margin = new Thickness(0, 0, 0, 8) };
+            var reactions = new UniformGrid { Columns = 6 };
             (string Glyph, string Name)[] choices =
                 [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
             foreach (var (glyph, name) in choices)
@@ -78,8 +78,8 @@ internal sealed partial class ChatPane
                 bool own = glyph == message.OwnReaction;
                 var choice = new Button
                 {
-                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 23 },
-                    MinHeight = 48, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 26 },
+                    MinHeight = 52, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Center
                 };
                 choice.Classes.Add("picker-category");
@@ -103,7 +103,14 @@ internal sealed partial class ChatPane
                 OpenReactionPicker(bubble, message, fullCatalog: true);
             };
             reactions.Children.Add(more);
-            body.Children.Add(reactions);
+            body.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#262626")),
+                CornerRadius = new CornerRadius(28),
+                Padding = new Thickness(6),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = reactions
+            });
         }
 
         TouchActionList.AddButtons(body, actions.Select(action => action with

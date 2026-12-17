@@ -22,6 +22,7 @@ internal sealed class MediaPicker : UserControl
         Catalog.Value.Where(e => e.Sendable).Select(e => e.Glyph).ToHashSet(StringComparer.Ordinal));
     private readonly Action<string> insert;
     private readonly double cellSize;
+    private readonly double categorySize;
     private readonly bool docked;
     private readonly StackPanel browse = new() { Spacing = 4 };
     private readonly TextBlock notice = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
@@ -54,6 +55,7 @@ internal sealed class MediaPicker : UserControl
         this.insert = insert;
         this.docked = docked;
         cellSize = docked ? 44 : 48;
+        categorySize = docked ? cellSize : Math.Clamp(Math.Floor(availableWidth / Categories.Length), 32, 40);
         columns = ColumnCount(availableWidth);
         Width = Math.Max(cellSize, availableWidth);
         search.Classes.Add("login");
@@ -63,8 +65,8 @@ internal sealed class MediaPicker : UserControl
         {
             var button = new Button
             {
-                Content = new TextBlock { Text = category.Icon, FontFamily = EmojiFont, FontSize = 21 },
-                MinWidth = cellSize, Height = cellSize, Padding = new Thickness(0),
+                Content = new TextBlock { Text = category.Icon, FontFamily = EmojiFont, FontSize = categorySize >= 40 ? 21 : 18 },
+                MinWidth = categorySize, Height = categorySize, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -148,7 +150,7 @@ internal sealed class MediaPicker : UserControl
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double headerHeight = docked ? 48 : 58 + cellSize;
+        double headerHeight = docked ? 48 : 58 + categorySize;
         double gridHeight = height - headerHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 336);

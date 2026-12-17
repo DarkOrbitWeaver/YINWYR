@@ -455,7 +455,7 @@ internal sealed partial class ChatPane : UserControl
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            double width = Math.Min(506, Bounds.Width - 28);
+            double width = Math.Min(640, Bounds.Width - 28);
             mediaPicker ??= CreateMediaPicker(width);
             mediaPicker.SetViewport(width, Math.Min(444, Bounds.Height * 0.74));
             emojiFlyout.Content = mediaPicker;
