@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -114,6 +115,7 @@ internal sealed partial class ChatPane : UserControl
     public event Action<MessageEntry>? MessageDetailsRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
     internal event Action<ConversationEntry, IReadOnlyList<string>>? DeleteMessagesRequested;
+    internal event Action<IReadOnlyList<Uri>>? ReviewLinksRequested;
     internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
@@ -1085,6 +1087,21 @@ internal sealed partial class ChatPane : UserControl
             else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
         else contentStack.Children.Add(body);
+
+        if (!msg.IsWithdrawn && msg.Attachment is null)
+        {
+            var links = MessageLinks.Find(msg.Body);
+            if (links.Count > 0)
+            {
+                var review = new Button { Content = links.Count == 1 ? "Review link" : $"Review links ({links.Count})" };
+                review.Classes.Add("link");
+                review.Click += (_, _) =>
+                {
+                    if (!workspaceBusy && selectedMessages.Count == 0 && IsCurrentMessage(msg)) ReviewLinksRequested?.Invoke(links);
+                };
+                contentStack.Children.Add(review);
+            }
+        }
 
         var bubble = new Border
         {

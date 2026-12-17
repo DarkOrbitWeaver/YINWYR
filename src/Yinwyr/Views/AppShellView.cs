@@ -646,6 +646,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.MessageDetailsRequested += msg => ShowMessageDetailsSheet(msg);
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
         chatPane.DeleteMessagesRequested += ConfirmDeleteMessages;
+        chatPane.ReviewLinksRequested += ShowLinkReview;
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
@@ -1743,6 +1744,49 @@ public sealed partial class AppShellView : UserControl
             ProjectLayout();
         };
         ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
+        cancel.Focus();
+    }
+
+    private void ShowLinkReview(IReadOnlyList<Uri> links)
+    {
+        if (links.Count is < 1 or > 8) return;
+        var destination = new TextBlock { Text = links[0].AbsoluteUri, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap };
+        var body = new StackPanel { Spacing = 10 };
+        if (links.Count > 1)
+        {
+            var choices = new ComboBox { ItemsSource = links.Select(u => u.AbsoluteUri).ToArray(), SelectedIndex = 0 };
+            AutomationProperties.SetName(choices, "Link destination");
+            choices.SelectionChanged += (_, _) =>
+            {
+                if (choices.SelectedIndex >= 0 && choices.SelectedIndex < links.Count)
+                    destination.Text = links[choices.SelectedIndex].AbsoluteUri;
+            };
+            body.Children.Add(choices);
+        }
+        body.Children.Add(new ScrollViewer { MaxHeight = 160, Content = destination });
+        body.Children.Add(new TextBlock
+        {
+            Text = "Your browser and the website can see this visit.", Foreground = SecondaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        });
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+        var open = new Button { Content = "Open in browser" };
+        open.Classes.Add("primary");
+        open.Click += async (_, _) =>
+        {
+            if (closed || !sheetBody.Children.Contains(body) || !MessageLinks.TryCreate(destination.Text ?? "", out var uri)) return;
+            var launcher = TopLevel.GetTopLevel(this)?.Launcher;
+            open.IsEnabled = false;
+            bool launched = false;
+            try { if (launcher is not null) launched = await launcher.LaunchUriAsync(uri); }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception) { }
+            if (closed || !sheetBody.Children.Contains(body)) return;
+            if (launched) CloseSheet();
+            else ShowLocalError("Couldn’t open this link in your browser.");
+        };
+        ShowSheet("Review link", body, cancel, open);
         cancel.Focus();
     }
 

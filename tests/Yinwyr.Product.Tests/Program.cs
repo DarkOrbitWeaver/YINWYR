@@ -374,6 +374,18 @@ internal static class Program
         Require(pane.CloseTransientSearch(), "Back exits message selection.");
         Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me")),
             "Selection controls close after cancel.");
+        var linkChat = states with { Messages =
+        [
+            new MessageEntry("safe-link", "Ren", "Read https://example.com/page", "12:34", false, false, MessageDeliveryState.Delivered),
+            new MessageEntry("unsafe-link", "Ren", "https://localhost/", "12:35", false, false, MessageDeliveryState.Delivered)
+        ] };
+        pane.LoadConversation(linkChat, "", null, false);
+        await SettleAsync(window);
+        IReadOnlyList<Uri>? reviewedLinks = null;
+        pane.ReviewLinksRequested += links => reviewedLinks = links;
+        var reviewLink = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Review link"));
+        reviewLink.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(reviewedLinks?.Single().AbsoluteUri == "https://example.com/page", "Only reviewed HTTPS links reach the confirmation flow.");
         var mixed = MediaPicker.TextRuns("hello 😀 世界 🌙").ToArray();
         Require(mixed.Count(r => r.Emoji) == 2 && string.Concat(mixed.Select(r => r.Text)) == "hello 😀 世界 🌙",
             "OpenMoji shaping preserves ordinary text and full Unicode sequences.");
