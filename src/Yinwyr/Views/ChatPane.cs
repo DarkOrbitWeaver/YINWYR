@@ -67,11 +67,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button emojiButton;
     private string? emojiTarget;
     private MediaPicker? mediaPicker;
-    private bool mediaPickerPreview;
     private readonly Border mobilePickerHost;
     private readonly Button sendButton;
-    private readonly VoiceComposerPreview voicePreview;
-    private bool voicePreviewEnabled;
     private readonly Border composerFrame;
     private readonly Grid timelineColumn;
     private readonly Grid composerColumn;
@@ -94,10 +91,6 @@ internal sealed partial class ChatPane : UserControl
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
     private Flyout? reactionPicker;
-    private readonly Button callPreviewButton;
-    private bool callPreviewEnabled;
-    private bool callPreviewActive;
-    internal event Action<ConversationEntry, bool>? CallPreviewRequested;
     private bool localWorkspace;
     private bool rebuildingTimeline;
 
@@ -262,27 +255,18 @@ internal sealed partial class ChatPane : UserControl
         moreButton = IconActionButton(Icons.More, "More actions", 18);
         moreButton.Click += (_, _) => OpenHeaderMenu();
 
-        callPreviewButton = IconActionButton(Icons.Phone, "Call layout preview", 19);
-        callPreviewButton.IsVisible = false;
-        callPreviewButton.Click += (_, _) =>
-        {
-            if (callPreviewEnabled && current is { } chat) CallPreviewRequested?.Invoke(chat, false);
-        };
-
         var headerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
             ColumnSpacing = 6,
             Margin = new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
         headerGrid.Children.Add(headerIdentityButton);
-        Grid.SetColumn(callPreviewButton, 2);
-        headerGrid.Children.Add(callPreviewButton);
-        Grid.SetColumn(searchToggleButton, 3);
+        Grid.SetColumn(searchToggleButton, 2);
         headerGrid.Children.Add(searchToggleButton);
-        Grid.SetColumn(moreButton, 4);
+        Grid.SetColumn(moreButton, 3);
         headerGrid.Children.Add(moreButton);
 
         var header = new Border
@@ -447,7 +431,7 @@ internal sealed partial class ChatPane : UserControl
         {
             emojiTarget = current?.Id;
             double width = Math.Min(506, Bounds.Width - 28);
-            mediaPicker ??= new MediaPicker(InsertEmoji, width, mediaPickerPreview);
+            mediaPicker ??= new MediaPicker(InsertEmoji, width);
             mediaPicker.SetViewport(width, Math.Min(444, Bounds.Height * 0.74));
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
@@ -483,7 +467,6 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
 
-        voicePreview = new VoiceComposerPreview();
         var composerInnerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"),
@@ -499,8 +482,6 @@ internal sealed partial class ChatPane : UserControl
         composerInnerGrid.Children.Add(byteCounterText);
         Grid.SetColumn(sendButton, 4);
         composerInnerGrid.Children.Add(sendButton);
-        Grid.SetColumn(voicePreview.Trigger, 4);
-        composerInnerGrid.Children.Add(voicePreview.Trigger);
 
         composerFrame = new Border
         {
@@ -549,7 +530,7 @@ internal sealed partial class ChatPane : UserControl
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
         mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(12, 0, 12, 10) };
         attachmentBar = BuildAttachmentBar();
-        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, voicePreview.Panel, composerFrame, composerHintText } };
+        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, composerFrame, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -705,32 +686,6 @@ internal sealed partial class ChatPane : UserControl
         chatSearchBox.Focus();
     }
 
-    internal void EnableCallPreview()
-    {
-        if (localWorkspace) return;
-        callPreviewEnabled = true;
-        callPreviewButton.IsVisible = true;
-    }
-
-    internal void SetCallPreviewActive(bool active)
-    {
-        callPreviewActive = active;
-        if (active) { voicePreview.Cancel(); ClosePicker(); }
-        UpdateSendButtonState();
-    }
-
-    internal void EnableVoicePreview()
-    {
-        if (localWorkspace) return;
-        voicePreviewEnabled = true;
-        UpdateSendButtonState();
-    }
-
-    internal void EnableMediaPickerPreview()
-    {
-        if (!localWorkspace) mediaPickerPreview = true;
-    }
-
     public bool CloseTransientSearch()
     {
         if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
@@ -739,7 +694,6 @@ internal sealed partial class ChatPane : UserControl
             reactions.Hide();
             return true;
         }
-        if (voicePreview.State != VoiceGestureState.Idle) { voicePreview.Cancel(); return true; }
         if (emojiTarget is not null)
         {
             ClosePicker();
@@ -1532,7 +1486,6 @@ internal sealed partial class ChatPane : UserControl
     {
         if (closeComposer)
         {
-            voicePreview.Cancel();
             ClosePicker();
         }
         headerMenu?.Hide();
@@ -1646,10 +1599,6 @@ internal sealed partial class ChatPane : UserControl
                        (byteCount <= MaxUtf8Bytes || CanUseAttachments() && byteCount <= 8 * 1024 * 1024 &&
                            !replies.ContainsKey(current.Id) && current.AttachmentDraft is null or { IsTextDraft: true });
 
-        bool showVoice = voicePreviewEnabled && !callPreviewActive && current is not null && !workspaceBusy && string.IsNullOrWhiteSpace(composerBox.Text);
-        if (!showVoice) voicePreview.Cancel();
-        voicePreview.Trigger.IsVisible = showVoice;
-        sendButton.IsVisible = !showVoice;
         if (sendButton.IsEnabled == canSend) return;
         sendButton.IsEnabled = canSend;
         sendButton.Content = Icons.Stroke(Icons.Send, 16, canSend ? new SolidColorBrush(Color.Parse("#080808")) : MutedBrush);
@@ -1673,7 +1622,7 @@ internal sealed partial class ChatPane : UserControl
         UpdateAttachmentBar();
         composerBox.IsReadOnly = busy;
         emojiButton.IsEnabled = !busy && current is not null;
-        if (busy) { voicePreview.Cancel(); ClosePicker(); reactionPicker?.Hide(); }
+        if (busy) { ClosePicker(); reactionPicker?.Hide(); }
         if (current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
         UpdateSendButtonState();
@@ -1684,7 +1633,7 @@ internal sealed partial class ChatPane : UserControl
         if (mobilePickerHost.IsVisible) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
-        mediaPicker ??= new MediaPicker(InsertEmoji, Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right, mediaPickerPreview);
+        mediaPicker ??= new MediaPicker(InsertEmoji, Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right);
         UpdateMobilePickerViewport();
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
@@ -1760,8 +1709,6 @@ internal sealed partial class ChatPane : UserControl
         pendingTextReview = null;
         attachmentProgress = null;
         UpdateAttachmentBar();
-        voicePreview.Cancel();
-        voicePreview.Trigger.IsVisible = false;
         sendButton.IsVisible = true;
         replies.Clear();
         UpdateReplyBar();
@@ -1841,12 +1788,6 @@ internal sealed partial class ChatPane : UserControl
         delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
 
         flyout.Items.Add(details);
-        if (callPreviewEnabled && !localWorkspace)
-        {
-            var groupCall = new MenuItem { Header = "Group call preview", Icon = Icons.Stroke(Icons.Phone, 17, SecondaryBrush) };
-            groupCall.Click += (_, _) => { if (StillCurrent()) CallPreviewRequested?.Invoke(target, true); };
-            flyout.Items.Add(groupCall);
-        }
         if (IsMessagingEnabled()) flyout.Items.Add(refresh);
         if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
         {

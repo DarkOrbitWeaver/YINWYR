@@ -27,9 +27,6 @@ internal static class PreviewWorkspace
             Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
         });
-        shell.EnableVoicePreview();
-        shell.EnableMediaPickerPreview();
-        shell.EnableCallPreview();
         return shell;
     }
 

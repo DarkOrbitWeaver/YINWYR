@@ -23,7 +23,6 @@ internal sealed class MediaPicker : UserControl
     private readonly Action<string> insert;
     private readonly StackPanel content = new() { Spacing = 8 };
     private readonly TextBlock notice = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-    private readonly Button[] tabs;
     private readonly TextBox search = new() { PlaceholderText = "Search emoji" };
     private readonly UniformGrid categories;
     private readonly List<Emoji> recent = new();
@@ -32,8 +31,6 @@ internal sealed class MediaPicker : UserControl
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
     private int columns;
-    private readonly Border unavailable = new() { Height = 232 };
-    private int selectedTab;
     private static readonly (string Name, string Key, string Icon)[] Categories =
     [
         ("Recent", "#recent", "◷"), ("Smileys", "smileys-emotion", "😀"), ("People", "people-body", "👍"),
@@ -44,21 +41,11 @@ internal sealed class MediaPicker : UserControl
         ("Components", "component", "🎨"), ("All emoji", "", "⋯")
     ];
 
-    internal MediaPicker(Action<string> insert, double availableWidth, bool previewMedia = false)
+    internal MediaPicker(Action<string> insert, double availableWidth)
     {
         this.insert = insert;
         columns = ColumnCount(availableWidth);
         Width = Math.Max(CellSize, availableWidth);
-        var tabBar = new UniformGrid { Columns = 3, IsVisible = previewMedia, ColumnSpacing = 4 };
-        string[] names = previewMedia ? ["Emoji", "GIFs", "Stickers"] : [];
-        tabs = names.Select((name, i) =>
-        {
-            var button = new Button { Content = name, MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Stretch };
-            button.Classes.Add("picker-tab");
-            button.Click += (_, _) => SelectTab(i);
-            tabBar.Children.Add(button);
-            return button;
-        }).ToArray();
         search.Classes.Add("login");
         AutomationProperties.SetName(search, "Search emoji");
         categories = new UniformGrid { Columns = columns };
@@ -92,8 +79,11 @@ internal sealed class MediaPicker : UserControl
         };
         search.TextChanged += (_, _) => Filter();
         notice.Foreground = new SolidColorBrush(Color.Parse("#E6CF9E"));
-        Content = new StackPanel { Spacing = 8, Children = { tabBar, content, notice } };
-        SelectTab(0);
+        content.Children.Add(search);
+        content.Children.Add(categories);
+        content.Children.Add(scroll);
+        Content = new StackPanel { Spacing = 8, Children = { content, notice } };
+        Filter();
     }
 
     internal void ShowNotice(string? message)
@@ -108,43 +98,7 @@ internal sealed class MediaPicker : UserControl
         search.Text = "";
         recent.Clear();
         SelectCategory(1);
-        SelectTab(0);
-    }
-
-    private void SelectTab(int index)
-    {
-        selectedTab = index;
-        content.Children.Clear();
-        ShowNotice(null);
-        for (int i = 0; i < tabs.Length; i++)
-        {
-            if (i == index) tabs[i].Classes.Add("active");
-            else tabs[i].Classes.Remove("active");
-        }
-        if (index == 0)
-        {
-            content.Children.Add(search);
-            content.Children.Add(categories);
-            content.Children.Add(scroll);
-            Filter();
-        }
-        else
-        {
-            // Presentation placeholder only. No search, transfer or storage is simulated.
-            unavailable.Height = scroll.Height + 104;
-            unavailable.Child = new StackPanel
-                {
-                    Spacing = 10, VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children =
-                    {
-                        Icons.Stroke(index == 1 ? Icons.Info : Icons.Smile, 32, new SolidColorBrush(Color.Parse("#888888"))),
-                        new TextBlock { Text = index == 1 ? "GIFs aren’t available yet" : "Stickers aren’t available yet",
-                            Foreground = new SolidColorBrush(Color.Parse("#AAAAAA")), TextAlignment = TextAlignment.Center }
-                    }
-                };
-            content.Children.Add(unavailable);
-        }
+        Filter();
     }
 
     internal void SetViewport(double width, double height)
@@ -158,9 +112,8 @@ internal sealed class MediaPicker : UserControl
             Filter();
         }
         double categoryHeight = Math.Ceiling((double)Categories.Length / columns) * CellSize;
-        double headerHeight = tabs.Length > 0 ? 110 : 58;
+        const double headerHeight = 58;
         scroll.Height = Math.Clamp(height - headerHeight - categoryHeight, CellSize, 336);
-        unavailable.Height = scroll.Height + 104;
     }
 
     private static int ColumnCount(double width) => Math.Clamp((int)(width / CellSize), 1, 20);
@@ -179,7 +132,6 @@ internal sealed class MediaPicker : UserControl
 
     private void Filter()
     {
-        if (selectedTab != 0) return;
         string query = search.Text?.Trim() ?? "";
         string group = Categories[selectedCategory].Key;
         // A search spans every category, including variants and OpenMoji extras.

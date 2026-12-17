@@ -54,19 +54,6 @@ internal static class Program
 
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
-        var voice = new VoiceGesture();
-        Require(voice.Begin() == VoiceGestureAction.Begin && voice.State == VoiceGestureState.Held, "Voice hold begins.");
-        Require(voice.Move(new Vector(1, -70)) == VoiceGestureAction.Lock && voice.State == VoiceGestureState.Locked, "Upward swipe locks hands-free voice.");
-        Require(voice.Release() == VoiceGestureAction.None && voice.State == VoiceGestureState.Locked, "Releasing after lock does not finish.");
-        Require(voice.Cancel() == VoiceGestureAction.Cancel && voice.State == VoiceGestureState.Idle, "Locked voice can cancel.");
-        voice.Begin();
-        Require(voice.Move(new Vector(-70, -2)) == VoiceGestureAction.Cancel, "Left swipe cancels.");
-        Require(voice.Release() == VoiceGestureAction.None, "Release after cancellation cannot finish.");
-        voice.Begin();
-        Require(voice.Move(new Vector(8, -10)) == VoiceGestureAction.None && voice.Release() == VoiceGestureAction.Finish, "Ordinary release finishes a hold.");
-        voice.Begin();
-        Require(voice.Move(new Vector(-70, -70)) == VoiceGestureAction.None, "Diagonal movement does not accidentally lock or cancel.");
-        voice.Cancel();
         await ExerciseEntryAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
@@ -75,84 +62,6 @@ internal static class Program
             "Emoji search is visible without preview features.");
         Require(!defaultPicker.GetVisualDescendants().OfType<Button>().Any(b => b.Content is "GIFs" or "Stickers"),
             "The default picker only exposes available media.");
-        var voiceShell = PreviewWorkspace.Create();
-        window.SetView(voiceShell);
-        voiceShell.SelectConversation("mira");
-        await SettleAsync(window);
-        var mic = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
-            AutomationProperties.GetName(b) == "Voice message gesture preview");
-        Require(mic.IsEffectivelyVisible, "Voice preview available only in synthetic fixture.");
-        var micPoint = mic.TranslatePoint(new Point(mic.Bounds.Width / 2, mic.Bounds.Height / 2), window)!.Value;
-        var voicePointer = new Pointer(101, PointerType.Touch, true);
-        TouchPress(mic, window, voicePointer, micPoint);
-        Require(voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains("Slide up to lock") == true),
-            "Routed touch press begins voice hold.");
-        TouchMove(mic, window, voicePointer, micPoint + new Vector(0, -80));
-        TouchRelease(mic, window, voicePointer, micPoint + new Vector(0, -80));
-        await SettleAsync(window);
-        Require(voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
-            t.Text == "Preview · Hands-free"), "Accessible voice activation enters locked preview.");
-        Capture(window, captures, "voice-hands-free.png");
-        voiceShell.SelectConversation("ren");
-        await SettleAsync(window);
-        Require(!voiceShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
-            t.Text == "Preview · Hands-free"), "Switching chat cancels voice preview.");
-        voiceShell.SelectConversation("mira");
-        await SettleAsync(window);
-        var callButton = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
-            AutomationProperties.GetName(b) == "Call layout preview");
-        callButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        var call = voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Single();
-        Require(call.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Layout preview · No live media"), "Call preview explicitly identified.");
-        Capture(window, captures, "desktop-call-preview.png");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Mute")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(call.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Unmute"), "Preview mute toggles locally.");
-        Require(voiceShell.TryBack() && !call.IsVisible, "Back minimizes call preview without ending.");
-        await SettleAsync(window);
-        Capture(window, captures, "desktop-call-strip-preview.png");
-        var stripAudio = voiceShell.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Deafen");
-        stripAudio.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(AutomationProperties.GetName(stripAudio) == "Undeafen", "Compact call audio toggles.");
-        var returnCall = voiceShell.GetVisualDescendants().OfType<Button>().Single(b =>
-            AutomationProperties.GetName(b) == "Return to call preview");
-        returnCall.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(call.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Undeafen"), "Compact audio state is shared with full call.");
-        Require(call.IsVisible && call.GetVisualDescendants().OfType<Button>().Any(b =>
-            AutomationProperties.GetName(b) == "Unmute"), "Returning to preview preserves its state.");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "End")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "End removes the call preview.");
-        voiceShell.OpenCallPreview("Studio", true);
-        await SettleAsync(window);
-        call = voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Single();
-        Require(call.Title == "Studio · Group call", "Group call belongs to its conversation.");
-        Capture(window, captures, "desktop-room-preview.png");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Share screen")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Capture(window, captures, "desktop-share-picker-preview.png");
-        call.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Preview layout"))
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Capture(window, captures, "desktop-share-viewer-preview.png");
-        window.Width = 410;
-        window.Height = 780;
-        await SettleAsync(window);
-        Capture(window, captures, "compact-share-viewer-preview.png");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close share preview")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Capture(window, captures, "compact-room-preview.png");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Audio settings")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Capture(window, captures, "compact-audio-preview.png");
-        Require(voiceShell.TryBack() && call.IsVisible, "Back closes audio settings before leaving the group call.");
-        call.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Leave")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(!voiceShell.GetVisualDescendants().OfType<CallLayoutPreview>().Any(), "Leave removes group call preview.");
         window.Width = 1120;
         window.Height = 740;
         await SettleAsync(window);
@@ -163,7 +72,6 @@ internal static class Program
         var chat = MakeChat("mira", "Mira", messages);
         var other = MakeChat("ren", "Ren", []);
         var pane = new ChatPane();
-        pane.EnableMediaPickerPreview();
         pane.SetLocalWorkspace();
         window.SetView(pane);
         await SettleAsync(window);
@@ -261,18 +169,6 @@ internal static class Program
         emojiSearch.Text = "grinning face";
         await SettleAsync(window);
         Require(media.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Grinning face"), "Full-catalog search works.");
-        var gifs = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "GIFs"));
-        gifs.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Require(media.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "GIFs aren’t available yet"), "GIF tab has honest unavailable state.");
-        CaptureControl(media, captures, "media-gifs-placeholder.png");
-        var stickers = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Stickers"));
-        stickers.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await SettleAsync(window);
-        Require(media.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Stickers aren’t available yet"), "Sticker tab has honest unavailable state.");
-        CaptureControl(media, captures, "media-stickers-placeholder.png");
-        var emojiTab = media.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Emoji"));
-        emojiTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         emojiSearch.Text = "";
         media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Smileys")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
