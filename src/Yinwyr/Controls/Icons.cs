@@ -20,6 +20,8 @@ internal static class Icons
     public const string ChevronRight = "M9.5 5.5L16 12L9.5 18.5";
     public const string ChevronUp = "M6 14.5L12 8.5L18 14.5";
     public const string ChevronDown = "M6 9.5L12 15.5L18 9.5";
+    public const string Keyboard = "M3 6H21V18H3ZM6.5 10H7M10 10H10.5M13.5 10H14M17 10H17.5M7 14H17";
+    public const string Grid = "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z";
     public const string More = "M6 12H6.01 M12 12H12.01 M18 12H18.01";
     public const string Send = "M4.5 12L20 4.5L15.5 20L12.5 13.5L4.5 12Z M12.5 13.5L20 4.5";
     public const string Play = "M8 5L19 12L8 19Z";

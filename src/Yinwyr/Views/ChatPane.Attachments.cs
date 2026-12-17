@@ -414,6 +414,7 @@ internal sealed partial class ChatPane
         int last = Math.Clamp(Math.Max(composerBox.SelectionStart, composerBox.SelectionEnd), first, original.Length);
         string next = original[..first] + text + original[last..];
         if (System.Text.Encoding.UTF8.GetByteCount(next) > MaxUtf8Bytes) return false;
+        CloseMobileAttachmentReview();
         composerBox.Text = next;
         composerBox.CaretIndex = first + text.Length;
         composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;

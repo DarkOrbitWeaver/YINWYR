@@ -6,6 +6,7 @@ using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Platform;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -74,6 +75,9 @@ internal sealed partial class ChatPane : UserControl
     private string? emojiTarget;
     private MediaPicker? mediaPicker;
     private readonly Border mobilePickerHost;
+    private readonly Grid chatSurface;
+    private IInputPane? pickerInputPane;
+    private double mobilePickerHeight;
     private readonly Button sendButton;
     private int displayedSendCount;
     private readonly Grid composerActions;
@@ -538,6 +542,14 @@ internal sealed partial class ChatPane : UserControl
             if (mobilePickerHost?.IsVisible == true) ClosePicker();
         };
         composerBox.LostFocus += (_, _) => composerFrame.BorderBrush = StrokeBrush;
+        if (OperatingSystem.IsAndroid())
+        {
+            composerBox.AddHandler(InputElement.PointerPressedEvent, (_, _) =>
+            {
+                if (emojiTarget is not null) ClosePicker();
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            DetachedFromVisualTree += (_, _) => ClosePicker();
+        }
 
         composerHintText = new TextBlock
         {
@@ -568,7 +580,7 @@ internal sealed partial class ChatPane : UserControl
         replyGrid.Children.Add(clearReply);
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
-        mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(12, 0, 12, 10) };
+        mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(4, 0, 4, 6), ClipToBounds = true };
         attachmentBar = BuildAttachmentBar();
         voiceComposer = new Border
         {
@@ -593,6 +605,7 @@ internal sealed partial class ChatPane : UserControl
         };
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
+        chatSurface = root;
         root.Children.Add(header);
         var interactionBars = new StackPanel { Children = { searchBar, CreateSelectionBar() } };
         Grid.SetRow(interactionBars, 1);
@@ -603,13 +616,11 @@ internal sealed partial class ChatPane : UserControl
         root.Children.Add(historyScroll);
         Grid.SetRow(composerBar, 4);
         root.Children.Add(composerBar);
-        Grid.SetRowSpan(mobileAttachmentReview, 5);
-        root.Children.Add(mobileAttachmentReview);
         InitializeAttachmentDrop(root);
         if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
         else attachButton.Click += async (_, _) => await PickAttachmentAsync();
 
-        Content = root;
+        Content = OperatingSystem.IsAndroid() ? new Grid { Children = { root, mobileAttachmentReview } } : root;
         SizeChanged += (_, e) =>
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
@@ -753,6 +764,13 @@ internal sealed partial class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this)?.InputPane?.State == InputPaneState.Open &&
+            (composerBox.IsFocused || chatSearchBox.IsFocused))
+        {
+            if (composerBox.IsFocused) emojiButton.Focus();
+            else historyScroll.Focus();
+            return true;
+        }
         if (CloseMobileAttachmentReview()) return true;
         if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
         if (reactionPicker is { IsOpen: true } reactions)
@@ -1177,56 +1195,39 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
-        var copyItem = new MenuItem { Header = "Copy", Icon = Icons.Stroke(Icons.Copy, 17, SecondaryBrush) };
-        copyItem.Click += (_, _) => { if (!msg.IsWithdrawn && IsCurrentMessage(msg)) CopyMessageRequested?.Invoke(msg); };
-        var detailsItem = new MenuItem { Header = "Info", Icon = Icons.Stroke(Icons.Info, 17, SecondaryBrush) };
-        detailsItem.Click += (_, _) => { if (IsCurrentMessage(msg)) MessageDetailsRequested?.Invoke(msg); };
-        var deleteItem = new MenuItem { Header = "Delete for me", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
-        deleteItem.Click += (_, _) => { if (!workspaceBusy && IsCurrentMessage(msg)) DeleteMessageRequested?.Invoke(msg); };
+        var touchActions = new List<TouchAction>();
+        void AddAction(string label, string icon, Action run, Func<bool>? available = null, bool destructive = false)
+        {
+            if (OperatingSystem.IsAndroid())
+            {
+                touchActions.Add(new TouchAction(label, icon, run, available, destructive));
+                return;
+            }
+            var item = new MenuItem { Header = label, Icon = Icons.Stroke(icon, 17, SecondaryBrush) };
+            item.Click += (_, _) => { if (available?.Invoke() != false) run(); };
+            if (available is not null) menu.Opening += (_, _) => item.IsVisible = available();
+            menu.Items.Add(item);
+        }
+
         if (!msg.IsWithdrawn)
         {
-            var reply = new MenuItem { Header = "Reply", Icon = Icons.Stroke(Icons.Reply, 17, SecondaryBrush) };
-            reply.Click += (_, _) => SelectReply(msg);
-            menu.Items.Add(reply);
-            if (msg.Attachment is null) menu.Items.Add(copyItem);
+            AddAction("Reply", Icons.Reply, () => SelectReply(msg));
+            if (msg.Attachment is null)
+                AddAction("Copy", Icons.Copy, () => CopyMessageRequested?.Invoke(msg), () => IsCurrentMessage(msg));
             if (msg.IsOwn)
             {
-                var edit = new MenuItem { Header = "Edit message", Icon = Icons.Stroke(Icons.Edit, 17, SecondaryBrush) };
-                edit.Click += (_, _) => { if (current is { } chat && CanChangeOwnMessage(msg) && msg.Revision.HasValue) EditMessageRequested?.Invoke(chat, msg); };
-                var withdraw = new MenuItem { Header = "Delete for everyone", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
-                withdraw.Click += (_, _) => { if (current is { } chat && CanChangeOwnMessage(msg)) WithdrawMessageRequested?.Invoke(chat, msg); };
-                menu.Opening += (_, _) =>
-                {
-                    edit.IsVisible = CanChangeOwnMessage(msg) && msg.Revision.HasValue;
-                    withdraw.IsVisible = CanChangeOwnMessage(msg);
-                };
-                if (msg.Revision.HasValue) menu.Items.Add(edit);
-                menu.Items.Add(withdraw);
+                if (msg.Revision.HasValue)
+                    AddAction("Edit message", Icons.Edit, () => EditMessageRequested?.Invoke(current!, msg), () => CanChangeOwnMessage(msg));
+                AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
+                    () => CanChangeOwnMessage(msg), destructive: true);
             }
-            var react = new MenuItem { Header = "React", Icon = Icons.Stroke(Icons.Smile, 17, SecondaryBrush) };
-            react.Click += (_, _) => OpenReactionPicker(bubble, msg);
-            menu.Opening += (_, _) => react.IsVisible = CanReact(msg);
-            menu.Items.Add(react);
+            if (!OperatingSystem.IsAndroid())
+                AddAction("React", Icons.Smile, () => OpenReactionPicker(bubble, msg), () => CanReact(msg));
             if (msg.CanForward && localWorkspace)
-            {
-                var forward = new MenuItem { Header = "Forward" };
-                menu.Opening += (_, _) => forward.IsVisible = CanForwardMessage(msg);
-                forward.Click += (_, _) =>
-                {
-                    if (CanForwardMessage(msg) && current is { } chat) ForwardMessageRequested?.Invoke(chat, msg);
-                };
-                menu.Items.Add(forward);
-            }
+                AddAction("Forward", Icons.Reply, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.CanSave && localWorkspace)
-            {
-                var save = new MenuItem { Header = msg.IsSaved ? "Remove from saved" : "Save on this device" };
-                save.Click += (_, _) =>
-                {
-                    if (!workspaceBusy && current is { } chat && IsCurrentMessage(msg))
-                        SaveMessageRequested?.Invoke(chat, msg, !msg.IsSaved);
-                };
-                menu.Items.Add(save);
-            }
+                AddAction(msg.IsSaved ? "Remove from saved" : "Save on this device", Icons.Pin,
+                    () => SaveMessageRequested?.Invoke(current!, msg, !msg.IsSaved), () => !workspaceBusy && IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
             {
                 bubble.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
@@ -1238,28 +1239,15 @@ internal sealed partial class ChatPane : UserControl
                     ReactionRequested?.Invoke(chat, msg.Id, msg.OwnReaction == "❤️" ? "" : "❤️");
                 }, Avalonia.Interactivity.RoutingStrategies.Bubble);
             }
-            bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
-            bubble.Holding += (_, e) =>
-            {
-                if (e.PointerType != PointerType.Touch) return;
-                if (e.HoldingState == HoldingState.Canceled &&
-                    reactionPicker is { } picker && ReferenceEquals(picker.Target, bubble))
-                    picker.Hide();
-                if (e.HoldingState != HoldingState.Started || !CanReact(msg)) return;
-                e.Handled = true;
-                OpenReactionPicker(bubble, msg);
-            };
         }
         if (localWorkspace)
-        {
-            var selectItem = new MenuItem { Header = "Select messages" };
-            selectItem.Click += (_, _) => ToggleMessageSelection(msg);
-            menu.Items.Add(selectItem);
-        }
-        menu.Items.Add(detailsItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(deleteItem);
-        bubble.ContextMenu = menu;
+            AddAction("Select messages", Icons.CheckDouble, () => ToggleMessageSelection(msg));
+        AddAction("Info", Icons.Info, () => MessageDetailsRequested?.Invoke(msg), () => IsCurrentMessage(msg));
+        if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
+        AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
+            () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+        if (OperatingSystem.IsAndroid()) BindTouchMessageActions(bubble, msg, touchActions);
+        else bubble.ContextMenu = menu;
 
         return bubble;
     }
@@ -1322,7 +1310,7 @@ internal sealed partial class ChatPane : UserControl
         (message.Attachment is null || CanUseAttachments()) &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
-    private void OpenReactionPicker(Control anchor, MessageEntry message)
+    private void OpenReactionPicker(Control anchor, MessageEntry message, bool fullCatalog = false)
     {
         if (!CanReact(message)) return;
         reactionPicker?.Hide();
@@ -1333,6 +1321,14 @@ internal sealed partial class ChatPane : UserControl
             picker.Hide();
             if (CanReact(message) && current is { } chat)
                 ReactionRequested?.Invoke(chat, message.Id, glyph == message.OwnReaction ? "" : glyph);
+        }
+
+        picker.Closed += (_, _) => { if (ReferenceEquals(reactionPicker, picker)) reactionPicker = null; };
+        if (fullCatalog)
+        {
+            picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 480));
+            picker.ShowAt(anchor);
+            return;
         }
 
         var choices = new WrapPanel { MaxWidth = 324 };
@@ -1362,18 +1358,7 @@ internal sealed partial class ChatPane : UserControl
             remove.Click += (_, _) => Choose(message.OwnReaction);
             content.Children.Add(remove);
         }
-        if (OperatingSystem.IsAndroid() && anchor.ContextMenu is { } menu)
-        {
-            var actions = new Button { Content = "Message actions", MinHeight = 44 };
-            actions.Click += (_, _) =>
-            {
-                picker.Hide();
-                if (IsCurrentMessage(message)) menu.Open(anchor);
-            };
-            content.Children.Add(actions);
-        }
         picker.Content = content;
-        picker.Closed += (_, _) => { if (ReferenceEquals(reactionPicker, picker)) reactionPicker = null; };
         picker.ShowAt(anchor);
     }
 
@@ -1605,7 +1590,9 @@ internal sealed partial class ChatPane : UserControl
         row.DetachedFromVisualTree += (_, _) => Reset();
     }
 
-    private bool IsCurrentMessage(MessageEntry message) => current?.Messages.Any(m => m == message) == true;
+    private bool IsCurrentMessage(MessageEntry message) =>
+        messageIndices.TryGetValue(message.Id, out int index) && index < timelineRows.Count &&
+        timelineRows[index].Message == message;
 
     internal void RevealMessage(string eventId)
     {
@@ -1758,6 +1745,7 @@ internal sealed partial class ChatPane : UserControl
         };
         AutomationProperties.SetName(sendButton, label);
         ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
+        UpdateMobileReviewSend(canSend, label);
         int countLabel = current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
         if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel)
         {
@@ -1802,20 +1790,58 @@ internal sealed partial class ChatPane : UserControl
 
     private void ToggleMobilePicker()
     {
-        if (mobilePickerHost.IsVisible) { ClosePicker(); return; }
+        if (mobilePickerHost.IsVisible)
+        {
+            ClosePicker();
+            composerBox.Focus();
+            return;
+        }
+        if (emojiTarget is not null) { ClosePicker(); return; }
         if (current is null || workspaceBusy) return;
         emojiTarget = current.Id;
-        mediaPicker ??= CreateMediaPicker(Bounds.Width - mobilePickerHost.Padding.Left - mobilePickerHost.Padding.Right);
+        var input = TopLevel.GetTopLevel(this)?.InputPane;
+        if (input?.State == InputPaneState.Open)
+        {
+            mobilePickerHeight = input.OccludedRect.Height;
+            pickerInputPane = input;
+            input.StateChanged += OnPickerImeStateChanged;
+        }
+        else mobilePickerHeight = 0;
+        emojiButton.Focus();
+        if (pickerInputPane is null && !mobilePickerHost.IsVisible) OpenMobilePicker();
+    }
+
+    private void OnPickerImeStateChanged(object? sender, InputPaneStateEventArgs e)
+    {
+        if (e.NewState != InputPaneState.Closed) return;
+        StopWaitingForPickerIme();
+        Dispatcher.UIThread.Post(OpenMobilePicker, DispatcherPriority.Loaded);
+    }
+
+    private void StopWaitingForPickerIme()
+    {
+        if (pickerInputPane is { } input) input.StateChanged -= OnPickerImeStateChanged;
+        pickerInputPane = null;
+    }
+
+    private void OpenMobilePicker()
+    {
+        if (emojiTarget is null || current?.Id != emojiTarget || !this.IsAttachedToVisualTree()) return;
+        var padding = mobilePickerHost.Padding;
+        mediaPicker ??= CreateMediaPicker(Bounds.Width - padding.Left - padding.Right);
         UpdateMobilePickerViewport();
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
-        emojiButton.Focus();
+        SetMobilePickerButton(true);
+        if (!reducedMotion)
+            _ = ViewMotion.EnterAsync(mediaPicker, MotionPrefs.DialogOut(false), y: 12, initialOpacity: 0.85);
     }
 
     private void UpdateMobilePickerViewport()
     {
         var padding = mobilePickerHost.Padding;
-        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, Bounds.Height * 0.58);
+        double preferred = mobilePickerHeight > 0 ? mobilePickerHeight : 320;
+        mediaPicker?.SetViewport(Bounds.Width - padding.Left - padding.Right, Math.Min(preferred, Bounds.Height * 0.58));
     }
 
     private MediaPicker CreateMediaPicker(double width)
@@ -1834,9 +1860,17 @@ internal sealed partial class ChatPane : UserControl
     private void ClosePicker()
     {
         emojiTarget = null;
+        StopWaitingForPickerIme();
         emojiButton.Flyout?.Hide();
+        if (mobilePickerHost.IsVisible) SetMobilePickerButton(false);
         mobilePickerHost.IsVisible = false;
         mobilePickerHost.Child = null;
+    }
+
+    private void SetMobilePickerButton(bool open)
+    {
+        emojiButton.Content = Icons.Stroke(open ? Icons.Keyboard : Icons.Smile, 19, SecondaryBrush);
+        AutomationProperties.SetName(emojiButton, open ? "Show keyboard" : "Insert emoji");
     }
 
     private void InsertEmoji(string glyph)
@@ -1966,46 +2000,28 @@ internal sealed partial class ChatPane : UserControl
 
     private void OpenHeaderMenu()
     {
-        if (current is null) return;
+        if (current is not { } chat) return;
         headerMenu?.Hide();
-        var target = current;
-        var flyout = new MenuFlyout();
-        headerMenu = flyout;
-        bool StillCurrent() => current?.Id == target.Id;
-
-        var details = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
-        details.Click += (_, _) => { if (StillCurrent()) DetailsRequested?.Invoke(); };
-        var refresh = new MenuItem { Header = "Check for messages", IsEnabled = IsMessagingEnabled() && !workspaceBusy };
-        refresh.Click += (_, _) => { if (StillCurrent()) RefreshRequested?.Invoke(); };
-        var pin = new MenuItem { Header = current.IsPinned ? "Unpin chat" : "Pin chat", Icon = Icons.Stroke(current.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
-        pin.Click += (_, _) => { if (StillCurrent()) PinToggled?.Invoke(target); };
-        var mute = new MenuItem { Header = current.IsMuted ? "Unmute notifications" : "Mute notifications", Icon = Icons.Stroke(current.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
-        mute.Click += (_, _) => { if (StillCurrent()) MuteToggled?.Invoke(target); };
-        var archive = new MenuItem { Header = current.IsArchived ? "Unarchive chat" : "Archive chat", Icon = Icons.Stroke(current.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
-        archive.Click += (_, _) => { if (StillCurrent()) ArchiveToggled?.Invoke(target); };
-        var clearDraft = new MenuItem { Header = "Discard draft", IsEnabled = !string.IsNullOrEmpty(composerBox.Text) };
-        clearDraft.Click += (_, _) =>
+        var actions = BuildConversationActions(chat);
+        if (OperatingSystem.IsAndroid())
         {
-            if (StillCurrent()) composerBox.Text = "";
-        };
-        var delete = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
-        delete.Click += (_, _) => { if (StillCurrent()) DeleteChatRequested?.Invoke(target); };
-
-        flyout.Items.Add(details);
-        if (IsMessagingEnabled()) flyout.Items.Add(refresh);
-        if(AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !workspaceBusy && current.Trust==FriendTrustState.Verified && !current.IsArchived)
-        {
-            var membership=new MenuItem { Header="Conversation devices" };
-            membership.Click+=(_,_)=> { if (StillCurrent()) ManageMembershipRequested?.Invoke(target); };
-            flyout.Items.Add(membership);
+            var body = new StackPanel { Spacing = 2 };
+            TouchActionList.AddButtons(body, actions, () => TouchActionsClosed?.Invoke());
+            TouchActionsRequested?.Invoke(body);
+            return;
         }
-        flyout.Items.Add(new Separator());
-        flyout.Items.Add(pin);
-        flyout.Items.Add(mute);
-        flyout.Items.Add(archive);
-        if (!string.IsNullOrEmpty(composerBox.Text)) flyout.Items.Add(clearDraft);
-        flyout.Items.Add(new Separator());
-        flyout.Items.Add(delete);
+
+        var flyout = new MenuFlyout();
+        foreach (var action in actions)
+        {
+            if (action.Destructive && flyout.Items.LastOrDefault() is MenuItem { Tag: false })
+                flyout.Items.Add(new Separator());
+            var item = new MenuItem { Header = action.Label, Icon = Icons.Stroke(action.Icon, 17, SecondaryBrush),
+                IsEnabled = action.Available?.Invoke() != false, Tag = action.Destructive };
+            item.Click += (_, _) => { if (action.Available?.Invoke() != false) action.Run(); };
+            flyout.Items.Add(item);
+        }
+        headerMenu = flyout;
         flyout.ShowAt(moreButton);
     }
 

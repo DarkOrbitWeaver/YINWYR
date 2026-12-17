@@ -25,7 +25,6 @@ internal sealed class MediaPicker : UserControl
     private readonly StackPanel content = new() { Spacing = 8 };
     private readonly TextBlock notice = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox search = new() { PlaceholderText = "Search emoji" };
-    private readonly UniformGrid categories;
     private readonly List<Emoji> recent = new();
     private readonly Button[] categoryButtons;
     private int selectedCategory;
@@ -50,7 +49,7 @@ internal sealed class MediaPicker : UserControl
         Width = Math.Max(CellSize, availableWidth);
         search.Classes.Add("login");
         AutomationProperties.SetName(search, "Search emoji");
-        categories = new UniformGrid { Columns = columns };
+        var categories = new StackPanel { Orientation = Orientation.Horizontal };
         categoryButtons = Categories.Select((category, i) =>
         {
             var button = new Button
@@ -72,17 +71,23 @@ internal sealed class MediaPicker : UserControl
         rows = new ItemsControl
         {
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
-            ItemTemplate = new FuncDataTemplate<Emoji[]>((items, _) => items is null ? null : CreateRow(items))
+            ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true)
         };
         scroll = new ScrollViewer
         {
             Height = 232, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = rows
+            VerticalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
+            BringIntoViewOnFocusChange = !OperatingSystem.IsAndroid(),
+            IsScrollChainingEnabled = false, Content = rows
         };
         search.TextChanged += (_, _) => Filter();
         notice.Foreground = new SolidColorBrush(Color.Parse("#E6CF9E"));
         content.Children.Add(search);
-        content.Children.Add(categories);
+        content.Children.Add(new ScrollViewer
+        {
+            Content = categories, HorizontalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, IsScrollChainingEnabled = false
+        });
         content.Children.Add(scroll);
         if (AccountAvailability.CanUseStickers)
         {
@@ -104,10 +109,8 @@ internal sealed class MediaPicker : UserControl
     internal void Reset()
     {
         ShowNotice(null);
-        search.Text = "";
         recent.Clear();
         SelectCategory(1);
-        Filter();
     }
 
     internal void SetViewport(double width, double height)
@@ -117,12 +120,11 @@ internal sealed class MediaPicker : UserControl
         if (columns != next)
         {
             columns = next;
-            categories.Columns = columns;
+            rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double categoryHeight = Math.Ceiling((double)Categories.Length / columns) * CellSize;
         const double headerHeight = 58;
-        scroll.Height = Math.Clamp(height - headerHeight - categoryHeight, CellSize, 336);
+        scroll.Height = Math.Clamp(height - headerHeight - CellSize, CellSize, 336);
     }
 
     private static int ColumnCount(double width) => Math.Clamp((int)(width / CellSize), 1, 20);
@@ -135,8 +137,8 @@ internal sealed class MediaPicker : UserControl
             if (i == index) categoryButtons[i].Classes.Add("active");
             else categoryButtons[i].Classes.Remove("active");
         }
-        search.Text = "";
-        Filter();
+        if (string.IsNullOrEmpty(search.Text)) Filter();
+        else search.Text = "";
     }
 
     private void Filter()
@@ -155,28 +157,44 @@ internal sealed class MediaPicker : UserControl
         scroll.Offset = default;
     }
 
-    private Control CreateRow(Emoji[] items)
+    private Control CreateRow()
     {
         var grid = new UniformGrid { Columns = columns, Height = CellSize };
-        foreach (var emoji in items)
+        for (int i = 0; i < columns; i++)
         {
+            int index = i;
+            var glyph = new TextBlock { FontFamily = EmojiFont, FontSize = 28 };
             var button = new Button
             {
-                Content = new TextBlock { Text = emoji.Glyph, FontFamily = EmojiFont, FontSize = 28 },
+                Content = glyph, Focusable = !OperatingSystem.IsAndroid(),
                 MinWidth = CellSize, MinHeight = CellSize, Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
             };
             button.Classes.Add("picker-category");
-            AutomationProperties.SetName(button, emoji.Name);
-            ToolTip.SetTip(button, emoji.Name);
             button.Click += (_, _) =>
             {
+                if (grid.DataContext is not Emoji[] items || index >= items.Length) return;
+                var emoji = items[index];
                 if (emoji.Sendable) insert(emoji.Glyph);
                 else ShowNotice("This icon needs sticker support.");
             };
             grid.Children.Add(button);
         }
+        grid.DataContextChanged += (_, _) =>
+        {
+            var items = grid.DataContext as Emoji[];
+            for (int i = 0; i < grid.Children.Count; i++)
+            {
+                var button = (Button)grid.Children[i];
+                var glyph = (TextBlock)button.Content!;
+                var emoji = items is not null && i < items.Length ? items[i] : null;
+                button.IsVisible = emoji is not null;
+                glyph.Text = emoji?.Glyph;
+                AutomationProperties.SetName(button, emoji?.Name);
+                if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(button, emoji?.Name);
+            }
+        };
         return grid;
     }
 

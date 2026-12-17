@@ -3,9 +3,13 @@ using Android.Content.PM;
 using Android.OS;
 using Android.Runtime;
 using Android.Views;
+using Avalonia;
 using Avalonia.Android;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using Yinwyr.Controls;
 using Yinwyr.Views;
 
 namespace Yinwyr.Product.Tests;
@@ -47,7 +51,28 @@ public sealed class PreviewActivity : AvaloniaMainActivity
     {
         if (root is not null) root.BackRequested -= OnBackRequested;
         root = TopLevel.GetTopLevel(view);
-        if (root is not null) root.BackRequested += OnBackRequested;
+        if (root is null) return;
+        root.BackRequested += OnBackRequested;
+        if (Intent?.GetBooleanExtra("gesture-trace", false) == true)
+        {
+            root.AddHandler(InputElement.ScrollGestureInertiaStartingEvent, OnScrollInertiaStarted,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+            root.AddHandler(InputElement.ScrollGestureEndedEvent, OnScrollEnded,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+    }
+
+    private static bool IsEmojiScroll(RoutedEventArgs e) => e.Source is Visual visual &&
+        visual.GetVisualAncestors().Any(ancestor => ancestor is MediaPicker);
+
+    private void OnScrollInertiaStarted(object? sender, ScrollGestureInertiaStartingEventArgs e)
+    {
+        if (IsEmojiScroll(e)) global::Android.Util.Log.Info("YinwyrGesture", "Emoji fling started");
+    }
+
+    private void OnScrollEnded(object? sender, ScrollGestureEndedEventArgs e)
+    {
+        if (IsEmojiScroll(e)) global::Android.Util.Log.Info("YinwyrGesture", "Emoji scroll ended");
     }
 
     private void OnBackRequested(object? sender, RoutedEventArgs e)

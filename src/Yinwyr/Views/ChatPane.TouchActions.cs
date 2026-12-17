@@ -1,0 +1,103 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.VisualTree;
+using Yinwyr.Controls;
+using Yinwyr.Core;
+
+namespace Yinwyr.Views;
+
+internal sealed partial class ChatPane
+{
+    internal event Action<Control>? TouchActionsRequested;
+    internal event Action? TouchActionsClosed;
+
+    private List<TouchAction> BuildConversationActions(ConversationEntry chat)
+    {
+        bool StillCurrent() => chat.Id == current?.Id && !workspaceBusy;
+        var actions = new List<TouchAction>
+        {
+            new("Contact details", Icons.User, () => DetailsRequested?.Invoke(), StillCurrent),
+            new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
+                () => PinToggled?.Invoke(chat), StillCurrent),
+            new(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff,
+                () => MuteToggled?.Invoke(chat), StillCurrent),
+            new(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive,
+                () => ArchiveToggled?.Invoke(chat), StillCurrent)
+        };
+        if (IsMessagingEnabled())
+            actions.Add(new("Check for messages", Icons.Clock, () => RefreshRequested?.Invoke(), StillCurrent));
+        if (AccountAvailability.CanInviteContacts && IsMessagingEnabled() && chat.Trust == FriendTrustState.Verified && !chat.IsArchived)
+            actions.Add(new("Conversation devices", Icons.Devices, () => ManageMembershipRequested?.Invoke(chat), StillCurrent));
+        if (!string.IsNullOrEmpty(composerBox.Text))
+            actions.Add(new("Clear text", Icons.Close, () => composerBox.Text = "", StillCurrent, Destructive: true));
+        actions.Add(new("Delete chat", Icons.Trash, () => DeleteChatRequested?.Invoke(chat), StillCurrent, Destructive: true));
+        return actions;
+    }
+
+    private void BindTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
+    {
+        bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
+        bubble.Holding += (_, e) =>
+        {
+            if (e.Handled || e.PointerType != PointerType.Touch || e.HoldingState != HoldingState.Started ||
+                workspaceBusy || selectedMessages.Count != 0 || !IsCurrentMessage(message) ||
+                e.Source is Visual source && (source is Button ||
+                    source.GetVisualAncestors().TakeWhile(ancestor => ancestor != bubble).Any(ancestor => ancestor is Button)))
+                return;
+            e.Handled = true;
+            ShowTouchMessageActions(bubble, message, actions);
+        };
+    }
+
+    private void ShowTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
+    {
+        var body = new StackPanel { Spacing = 2 };
+        if (CanReact(message))
+        {
+            var reactions = new UniformGrid { Columns = 6, Margin = new Thickness(0, 0, 0, 8) };
+            (string Glyph, string Name)[] choices =
+                [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
+            foreach (var (glyph, name) in choices)
+            {
+                bool own = glyph == message.OwnReaction;
+                var choice = new Button
+                {
+                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 23 },
+                    MinHeight = 48, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Center
+                };
+                choice.Classes.Add("picker-category");
+                choice.Classes.Set("active", own);
+                AutomationProperties.SetName(choice, own ? $"Remove {name} reaction" : name);
+                choice.Click += (_, _) =>
+                {
+                    TouchActionsClosed?.Invoke();
+                    if (CanReact(message) && current is { } chat)
+                        ReactionRequested?.Invoke(chat, message.Id, own ? "" : glyph);
+                };
+                reactions.Children.Add(choice);
+            }
+            var more = IconActionButton(Icons.Plus, "More reactions", 18);
+            more.Width = double.NaN;
+            more.HorizontalAlignment = HorizontalAlignment.Stretch;
+            more.Click += (_, _) =>
+            {
+                TouchActionsClosed?.Invoke();
+                OpenReactionPicker(bubble, message, fullCatalog: true);
+            };
+            reactions.Children.Add(more);
+            body.Children.Add(reactions);
+        }
+
+        TouchActionList.AddButtons(body, actions.Select(action => action with
+        {
+            Available = () => IsCurrentMessage(message) && action.Available?.Invoke() != false
+        }), () => TouchActionsClosed?.Invoke());
+        TouchActionsRequested?.Invoke(body);
+    }
+}

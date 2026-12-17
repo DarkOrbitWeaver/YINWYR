@@ -17,10 +17,10 @@ internal static class PreviewWorkspace
             new(Guid.NewGuid(), new("Soundtrack.mp3", AttachmentKind.Audio, 80000), false),
             new(Guid.NewGuid(), new("Notes.pdf", AttachmentKind.File, 12000), false)
         };
-        var chat = MakeChat("mira", "Mira", []) with { AttachmentDrafts = files };
+        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64), AttachmentDrafts = files.ToArray() };
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
-        pane.LoadConversation(chat, "A sample caption", null, true);
+        pane.LoadConversation(chat, "Unsent draft", null, true);
         for (int i = 0; i < 2; i++)
         {
             using var image = new SKBitmap(320, 200);
@@ -37,14 +37,14 @@ internal static class PreviewWorkspace
         {
             files.RemoveAll(f => f.Id == draft.Id);
             chat = chat with { AttachmentDrafts = files.ToArray() };
-            pane.LoadConversation(chat, "A sample caption", null, true);
+            pane.LoadConversation(chat, "Unsent draft", null, true);
         };
         pane.FilePickerRequested += _ =>
         {
             if (files.Count >= AttachmentDraft.MaxFiles) return;
             files.Add(new(Guid.NewGuid(), new("Another file.txt", AttachmentKind.Text, 500), false));
             chat = chat with { AttachmentDrafts = files.ToArray() };
-            pane.LoadConversation(chat, "A sample caption", null, true);
+            pane.LoadConversation(chat, "Unsent draft", null, true);
         };
         pane.ShowMobileAttachmentReview(chat.Id);
         return pane;

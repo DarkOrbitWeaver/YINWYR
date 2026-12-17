@@ -17,17 +17,26 @@ internal sealed partial class ChatPane
 
     private void ConfigureAndroidAttachmentMenu()
     {
-        var choose = new MenuItem { Header = "Choose files" };
-        choose.Click += async (_, _) => await PickAttachmentAsync();
-        var paste = new MenuItem { Header = "Paste attachment" };
-        paste.Click += async (_, _) =>
+        attachButton.Click += (_, _) =>
         {
             if (!CanAddFiles() || current is not { } chat) return;
-            if (AndroidClipboardRequested is { } native) native(chat);
-            else if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-                await PasteIntoComposerAsync(clipboard.TryGetDataAsync, attachmentsOnly: true);
+            bool StillCurrent() => current?.Id == chat.Id && CanAddFiles();
+            TouchAction[] actions =
+            [
+                new("Choose files", Controls.Icons.File, () => _ = PickAttachmentAsync(), StillCurrent),
+                new("Paste attachment", Controls.Icons.Copy, () => PasteAndroidAttachment(chat), StillCurrent)
+            ];
+            var body = new StackPanel { Spacing = 2 };
+            TouchActionList.AddButtons(body, actions, () => TouchActionsClosed?.Invoke());
+            TouchActionsRequested?.Invoke(body);
         };
-        attachButton.Flyout = new MenuFlyout { Items = { choose, paste } };
+    }
+
+    private async void PasteAndroidAttachment(ConversationEntry chat)
+    {
+        if (AndroidClipboardRequested is { } native) native(chat);
+        else if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            await PasteIntoComposerAsync(clipboard.TryGetDataAsync, attachmentsOnly: true);
     }
 
     private async void OnComposerPaste(object? sender, RoutedEventArgs e)

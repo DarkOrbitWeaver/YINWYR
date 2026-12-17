@@ -524,6 +524,7 @@ public sealed partial class AppShellView : UserControl
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = listGrid
         };
+        if (OperatingSystem.IsAndroid()) BindRootTabSwipe();
 
         // Empty detail surface
         emptyDetailTitle = new TextBlock
@@ -678,6 +679,8 @@ public sealed partial class AppShellView : UserControl
         KeyDown += OnShellKeyDown;
 
         chatPane.BackRequested += () => Back();
+        chatPane.TouchActionsRequested += ShowTouchActions;
+        chatPane.TouchActionsClosed += CloseSheet;
         chatPane.DetailsRequested += () => OpenContactDetails();
         chatPane.DraftChanged += text =>
         {
@@ -832,10 +835,11 @@ public sealed partial class AppShellView : UserControl
         if (reduceMotion || platformReducedMotion) return;
         using var motion = new CancellationTokenSource();
         routeMotion = motion;
-        double offset = (int)next > (int)previous ? 12 : -12;
+        double distance = OperatingSystem.IsAndroid() ? 32 : 12;
+        double offset = (int)next > (int)previous ? distance : -distance;
         try
         {
-            var duration = MotionPrefs.RootSwap(false);
+            var duration = OperatingSystem.IsAndroid() ? MotionPrefs.Panel(false) : MotionPrefs.RootSwap(false);
             await Task.WhenAll(
                 listContainer.IsVisible ? ViewMotion.EnterAsync(listContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask,
                 detailContainer.IsVisible ? ViewMotion.EnterAsync(detailContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask);
@@ -1579,6 +1583,12 @@ public sealed partial class AppShellView : UserControl
         if (active) btn.Classes.Add("active");
         AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{c.DisplayName}, {c.UnreadCount} unread" : c.DisplayName);
         btn.Click += (_, _) => OpenConversation(c.Id, focusComposer: false);
+        if (OperatingSystem.IsAndroid())
+        {
+            BindChatRowActions(btn, c.Id);
+            visibleRowButtons.Add((c.Id, btn));
+            return btn;
+        }
         AttachListRowKeyboard(btn);
 
         var menu = new ContextMenu();
@@ -1589,7 +1599,7 @@ public sealed partial class AppShellView : UserControl
         var archiveItem = new MenuItem { Header = c.IsArchived ? "Unarchive chat" : "Archive", Icon = Icons.Stroke(c.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
         var detailsItem = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
-        detailsItem.Click += (_, _) => { OpenConversation(c.Id, focusComposer: false); OpenContactDetails(); };
+        detailsItem.Click += (_, _) => OpenConversationProfile(c.Id);
         var deleteItem = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
         deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
 
@@ -2357,12 +2367,34 @@ public sealed partial class AppShellView : UserControl
         cancel.Focus();
     }
 
-    private void ShowSheet(string title, Control body, params Button[] buttons)
+    private void ShowTouchActions(Control body)
+    {
+        var close = new Button { Content = "Close" };
+        close.Classes.Add("secondary");
+        close.Click += (_, _) => CloseSheet();
+        var scroller = new ScrollViewer
+        {
+            Content = body, IsScrollChainingEnabled = false, MaxHeight = Math.Max(80, Bounds.Height - 132)
+        };
+        ShowSheet("", scroller, bottom: true, [close]);
+    }
+
+    private void ShowSheet(string title, Control body, params Button[] buttons) =>
+        ShowSheet(title, body, bottom: false, buttons);
+
+    private void ShowSheet(string title, Control body, bool bottom, Button[] buttons)
     {
         if (!sheetScrim.IsVisible)
             sheetOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         ClearOpenMessageDetails();
         sheetTitle.Text = title;
+        sheetTitle.IsVisible = title.Length > 0;
+        sheetCard.MaxWidth = bottom ? double.PositiveInfinity : 400;
+        sheetCard.HorizontalAlignment = bottom ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        sheetCard.VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        sheetCard.Margin = bottom ? new Thickness(0) : new Thickness(20);
+        sheetCard.Padding = bottom ? new Thickness(12, 12, 12, 8) : new Thickness(22, 20);
+        sheetCard.CornerRadius = bottom ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(14);
         sheetBody.Children.Clear();
         sheetBody.Children.Add(body);
         sheetActions.Children.Clear();
@@ -2378,15 +2410,15 @@ public sealed partial class AppShellView : UserControl
         profileScrim.IsEnabled = false;
         sharedScrim.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
-        if (!reduceMotion && !platformReducedMotion) AnimateSheet();
+        if (!reduceMotion && !platformReducedMotion) AnimateSheet(bottom);
     }
 
-    private async void AnimateSheet()
+    private async void AnimateSheet(bool bottom)
     {
         sheetMotion?.Cancel();
         using var motion = new CancellationTokenSource();
         sheetMotion = motion;
-        try { await ViewMotion.EnterAsync(sheetCard, MotionPrefs.DialogIn(false), y: 4, cancellation: motion.Token); }
+        try { await ViewMotion.EnterAsync(sheetCard, MotionPrefs.DialogIn(false), y: bottom ? 28 : 4, cancellation: motion.Token); }
         finally { if (ReferenceEquals(sheetMotion, motion)) sheetMotion = null; }
     }
 
