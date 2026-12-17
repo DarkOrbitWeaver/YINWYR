@@ -256,7 +256,8 @@ public sealed partial class EncryptedVault
         long nowUnixSeconds,
         DirectAuthorityGuard authority,
         MlsSessionToken token,
-        bool clearMatchingDraft = true)
+        bool clearMatchingDraft = true,
+        Action<SqliteConnection, SqliteTransaction>? localMutation = null)
     {
         byte[] blob = updatedSession.ExportSnapshot();
         try
@@ -267,6 +268,7 @@ public sealed partial class EncryptedVault
                 EnsureConversationInternal(conn, tx, conversation);
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
+                localMutation?.Invoke(conn, tx);
 
                 if (clearMatchingDraft)
                 {
@@ -338,7 +340,8 @@ public sealed partial class EncryptedVault
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
         DirectAuthorityGuard authority,
-        MlsSessionToken token)
+        MlsSessionToken token,
+        byte[]? attachmentManifest = null)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
@@ -400,6 +403,8 @@ public sealed partial class EncryptedVault
                     throw new InvalidOperationException("Delivery deduplication conflicted.");
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidDataException("Conflicting message identity.");
+                if (attachmentManifest is not null)
+                    InsertMessageAttachmentInTx(conn, tx, chatEvent.EventId, updatedSession.GroupContext.GroupId, attachmentManifest);
 
                 // Seal the receipt only after confirming the event is new so suppressed or
                 // duplicate events do not burn a current-epoch sender generation.

@@ -601,6 +601,19 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY (attachment_id, chunk_index)
             );
 
+            CREATE TABLE IF NOT EXISTS message_attachments (
+                event_id TEXT PRIMARY KEY REFERENCES events(event_id) ON DELETE CASCADE,
+                group_id BLOB NOT NULL CHECK(length(group_id) = 32),
+                manifest BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS message_attachment_chunks (
+                event_id TEXT NOT NULL REFERENCES message_attachments(event_id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 0 AND 31),
+                ciphertext BLOB NOT NULL CHECK(length(ciphertext) BETWEEN 17 AND 262160),
+                PRIMARY KEY (event_id, chunk_index)
+            );
+
             CREATE TABLE IF NOT EXISTS inbox_state (
                 device_id BLOB PRIMARY KEY,
                 last_acked_seq INTEGER NOT NULL DEFAULT 0
@@ -631,6 +644,19 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+            using (var trigger = conn.CreateCommand())
+            {
+                trigger.Transaction = tx;
+                trigger.CommandText = """
+                    CREATE TRIGGER IF NOT EXISTS remove_deleted_attachment
+                    AFTER UPDATE OF is_withdrawn, is_deleted_local ON events
+                    WHEN NEW.is_withdrawn <> 0 OR NEW.is_deleted_local <> 0
+                    BEGIN
+                        DELETE FROM message_attachments WHERE event_id = NEW.event_id;
+                    END;
+                    """;
+                trigger.ExecuteNonQuery();
+            }
             if (EnsureColumn(conn, tx, "mls_groups", "saved_key_count",
                     "INTEGER NOT NULL DEFAULT 0 CHECK (saved_key_count >= 0 AND saved_key_count <= 512)"))
             {

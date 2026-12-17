@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
@@ -8,6 +9,9 @@ namespace Yinwyr.Core.Messaging;
 public sealed record SendOutcome(string EventId, MessageDeliveryState State, string? ErrorMessage = null);
 
 public sealed record RevocationProgress(int CompletedGroups, int TotalGroups, IReadOnlyList<string> PendingGroupHexIds);
+
+internal sealed record DirectSendAuthority(ControlChainState OwnChain, ControlChainState PeerChain,
+    FreshnessDecision OwnProof, FreshnessDecision PeerProof);
 
 public sealed class MessagingEngine
 {
@@ -126,6 +130,84 @@ public sealed class MessagingEngine
             ApplicationEventKind.Reaction, reactionText, targetEventId, nowUnixSeconds, ct, queueOnly);
     }
 
+    internal async Task<SendOutcome> SendStagedTextAttachmentAsync(string chatId, byte[] groupId,
+        byte[] peerAccountId, Guid stagedId, string originalDraft,
+        Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
+        CancellationToken ct = default, bool queueOnly = false)
+    {
+        if (transport is not IEncryptedAttachmentTransport media)
+            throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
+
+        using var staged = vault.ReadStagedAttachmentForTransfer(groupId, stagedId, ct);
+        var descriptor = AttachmentManifest.Describe(staged.Manifest, groupId);
+        byte[] plaintext = AttachmentManifest.Open(staged.Manifest, groupId, staged.Ciphertext, ct);
+        byte[]? draftBytes = null;
+        try
+        {
+            if (originalDraft.Length > AttachmentManifest.MaxBytes)
+                throw new ArgumentException("The draft exceeds the attachment limit.", nameof(originalDraft));
+            draftBytes = new UTF8Encoding(false, true).GetBytes(originalDraft);
+            if (!CryptographicOperations.FixedTimeEquals(plaintext, draftBytes))
+                throw new InvalidOperationException("The draft changed before the attachment was sent.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            if (draftBytes is not null) CryptographicOperations.ZeroMemory(draftBytes);
+        }
+
+        var initial = await refreshAuthority(ct).ConfigureAwait(false);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+        try
+        {
+            var contact = vault.FindContact(peerAccountId);
+            if (account.IsRetired || account.IsFrozenEquivocation || contact?.Trust != FriendTrustState.Verified ||
+                !contact.RecoveryPublicKey.AsSpan().SequenceEqual(initial.PeerChain.RecoveryPublicKey) ||
+                !MatchesDirectChat(account, initial.OwnChain, initial.PeerChain, peerAccountId, groupId) ||
+                !initial.OwnProof.IsCurrentFor(initial.OwnChain, now) || !initial.PeerProof.IsCurrentFor(initial.PeerChain, now) ||
+                initial.OwnProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                !MatchesDurablePeerAuthority(vault, initial.PeerChain, initial.PeerProof))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current contact and account proofs required.");
+        }
+        finally { ClearAccountSecrets(account); }
+
+        await AttachmentTransfer.UploadAsync(media, descriptor, staged.Ciphertext, ct).ConfigureAwait(false);
+
+        // Upload can take time. Obtain new proofs after the read-back and let the
+        // same transactional send guard check them again before sealing the event.
+        var authority = await refreshAuthority(ct).ConfigureAwait(false);
+        now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return await EnqueueAppEventAsync(chatId, groupId, peerAccountId,
+            authority.OwnChain, authority.PeerChain, authority.OwnProof, authority.PeerProof,
+            ApplicationEventKind.TextAttachment, "", null, now, ct, queueOnly,
+            staged.Manifest, stagedId, originalDraft).ConfigureAwait(false);
+    }
+
+    internal async Task<byte[]> OpenTextAttachmentAsync(string chatId, string eventId, byte[] groupId,
+        CancellationToken ct = default)
+    {
+        using var stored = vault.ReadMessageAttachment(chatId, eventId, groupId);
+        var descriptor = AttachmentManifest.Describe(stored.Manifest, groupId);
+        if (stored.Ciphertext.Count != 0)
+            return AttachmentManifest.Open(stored.Manifest, groupId, stored.Ciphertext, ct);
+        if (transport is not IEncryptedAttachmentTransport media)
+            throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
+
+        var chunks = await AttachmentTransfer.DownloadAsync(media, descriptor, ct).ConfigureAwait(false);
+        byte[] plaintext = AttachmentManifest.Open(stored.Manifest, groupId, chunks, ct);
+        try
+        {
+            vault.CacheMessageAttachment(chatId, eventId, groupId, stored.Manifest, chunks);
+            return plaintext;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw;
+        }
+    }
+
     private async Task<SendOutcome> EnqueueAppEventAsync(
         string chatId,
         byte[] groupId,
@@ -139,7 +221,10 @@ public sealed class MessagingEngine
         string? targetEventId,
         long nowUnixSeconds,
         CancellationToken ct,
-        bool queueOnly)
+        bool queueOnly,
+        byte[]? attachmentManifest = null,
+        Guid? stagedId = null,
+        string? matchingDraft = null)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -221,7 +306,7 @@ public sealed class MessagingEngine
                 targetEventId,
                 nowUnixSeconds,
                 ExpiresAtUnixSeconds: null,
-                BinaryPayload: null);
+                BinaryPayload: attachmentManifest);
 
             byte[] encodedEvent = appEvent.Encode();
             byte[] sealedBytes;
@@ -257,23 +342,36 @@ public sealed class MessagingEngine
             var authority = new DirectAuthorityGuard(
                 account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
                 peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
-            if (kind == ApplicationEventKind.TextMessage)
+            if (kind is ApplicationEventKind.TextMessage or ApplicationEventKind.TextAttachment)
             {
+                bool isAttachment = kind == ApplicationEventKind.TextAttachment;
+                if (isAttachment && (attachmentManifest is null || stagedId is null || matchingDraft is null))
+                    throw new InvalidOperationException("A verified staged attachment is required.");
                 var storedEvent = new StoredChatEvent(
                     eventId,
                     chatId,
                     account.AccountId,
                     account.OwnDeviceId,
                     logicalSeq,
-                    "text",
-                    bodyText,
+                    isAttachment ? "attachment" : "text",
+                    isAttachment ? "Text file" : bodyText,
                     targetEventId,
                     MessageDeliveryState.Queued,
                     nowUnixSeconds,
                     ExpiresAtUnixSeconds: null,
                     IsUnread: false,
                     IsDeletedLocal: false);
-                vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token);
+                if (isAttachment)
+                {
+                    vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority,
+                        loaded.Token, clearMatchingDraft: false, localMutation: (conn, tx) =>
+                            vault.PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId,
+                                stagedId!.Value, attachmentManifest!, matchingDraft!));
+                }
+                else
+                {
+                    vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token);
+                }
             }
             else
             {
@@ -953,9 +1051,11 @@ public sealed class MessagingEngine
                             continue;
                         }
 
-                        if (appEvent.Kind != ApplicationEventKind.TextMessage ||
+                        bool isAttachment = appEvent.Kind == ApplicationEventKind.TextAttachment &&
+                            appEvent.BinaryPayload is not null && appEvent.BodyText.Length == 0;
+                        if (!isAttachment && (appEvent.Kind != ApplicationEventKind.TextMessage ||
                             string.IsNullOrWhiteSpace(appEvent.BodyText) ||
-                            appEvent.BinaryPayload is not null)
+                            appEvent.BinaryPayload is not null))
                         {
                             string reason = !Enum.IsDefined(appEvent.Kind) ? "unknown_event_kind"
                                 : appEvent.Kind == ApplicationEventKind.TextMessage ? "invalid_text_payload"
@@ -991,8 +1091,8 @@ public sealed class MessagingEngine
                             appEvent.AuthorAccountId,
                             appEvent.AuthorDeviceId,
                             appEvent.LogicalSequence,
-                            "text",
-                            appEvent.BodyText,
+                            isAttachment ? "attachment" : "text",
+                            isAttachment ? "Text file" : appEvent.BodyText,
                             appEvent.TargetEventId,
                             sibling ? MessageDeliveryState.Synced : MessageDeliveryState.Delivered,
                             appEvent.CreatedAtUnixSeconds,
@@ -1031,7 +1131,8 @@ public sealed class MessagingEngine
 
                         var res = vault.CommitReceivedEvent(
                             env.DeliveryId, env.Digest, env.Sequence, conversation, stored,
-                            SealCurrentEpochReceipt, session, meta, nowUnixSeconds, authority, token);
+                            SealCurrentEpochReceipt, session, meta, nowUnixSeconds, authority, token,
+                            isAttachment ? appEvent.BinaryPayload : null);
                         AddAckIfMissing(ackIds, env.DeliveryId);
                         if (res == ReceivedCommitResult.Committed) processed++;
                         else if (res is ReceivedCommitResult.Conflict) quarantined++;

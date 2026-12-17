@@ -12,17 +12,73 @@ namespace Yinwyr.Core.Tests;
 
 public sealed class EncryptedVaultAndMessagingTests
 {
-    private sealed class HostileInProcessRelay : IRelayTransport
+    private sealed class HostileInProcessRelay : IRelayTransport, IEncryptedAttachmentTransport
     {
         private readonly ConcurrentDictionary<string, List<RelayEnvelope>> queues = new();
         private readonly ConcurrentDictionary<string, bool> capabilities = new();
         private long seqCounter;
+        private readonly Dictionary<string, (int Size, byte[][] Digests, Dictionary<int, byte[]> Chunks)> media = [];
 
         public bool LoseNextResponse { get; set; }
         public bool DropNextPut { get; set; }
         public bool LoseAck { get; set; }
         public bool DuplicateNextPull { get; set; }
         public bool ReverseNextPull { get; set; }
+        public bool LoseNextChunkResponse { get; set; }
+        public bool CorruptNextMediaRead { get; set; }
+        public bool DenyMediaReads { get; set; }
+
+        public Task ReserveAttachmentAsync(byte[] id, int size, IReadOnlyList<byte[]> digests, CancellationToken ct)
+        {
+            string key = Convert.ToHexString(id);
+            if (media.TryGetValue(key, out var existing))
+            {
+                if (existing.Size != size || existing.Digests.Length != digests.Count ||
+                    existing.Digests.Where((digest, index) => !digest.AsSpan().SequenceEqual(digests[index])).Any())
+                    throw new InvalidDataException("Reservation changed.");
+            }
+            else media.Add(key, (size, digests.Select(d => d.ToArray()).ToArray(), []));
+            return Task.CompletedTask;
+        }
+
+        public Task PutAttachmentChunkAsync(byte[] id, int index, byte[] ciphertext, CancellationToken ct)
+        {
+            var item = media[Convert.ToHexString(id)];
+            if (!SHA384.HashData(ciphertext).AsSpan().SequenceEqual(item.Digests[index]))
+                throw new InvalidDataException("Chunk changed.");
+            item.Chunks[index] = ciphertext.ToArray();
+            if (LoseNextChunkResponse)
+            {
+                LoseNextChunkResponse = false;
+                throw new HttpRequestException("Chunk response lost after storage.");
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task CompleteAttachmentAsync(byte[] id, CancellationToken ct)
+        {
+            var item = media[Convert.ToHexString(id)];
+            if (item.Chunks.Count != item.Digests.Length) throw new InvalidDataException("Incomplete upload.");
+            return Task.CompletedTask;
+        }
+
+        public Task<byte[]> ReadAttachmentChunkAsync(byte[] id, int index, CancellationToken ct)
+        {
+            if (DenyMediaReads) throw new HttpRequestException("Media unavailable.");
+            byte[] result = media[Convert.ToHexString(id)].Chunks[index].ToArray();
+            if (CorruptNextMediaRead)
+            {
+                CorruptNextMediaRead = false;
+                result[0] ^= 1;
+            }
+            return Task.FromResult(result);
+        }
+
+        public Task CancelAttachmentAsync(byte[] id, CancellationToken ct)
+        {
+            media.Remove(Convert.ToHexString(id));
+            return Task.CompletedTask;
+        }
 
         public void RegisterMailbox(byte[] deviceId, byte[] writeCapability) =>
             capabilities[Convert.ToHexString(deviceId) + ":" + Convert.ToHexString(writeCapability)] = true;
@@ -143,6 +199,115 @@ public sealed class EncryptedVaultAndMessagingTests
             WrappedAdminPrivateSeed: null, chain.HeadDigest, 1, 0, 0, 1_700_000_000, false, false);
         CryptographicOperations.ZeroMemory(recPriv);
         return (stored, chain, adminPriv, genesis);
+    }
+
+    [Fact]
+    public async Task TextAttachmentRetriesVerifiesAndPublishesOnlyWithCurrentAuthority()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-attachment-send-");
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32), bobKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string alicePath = Path.Combine(directory.FullName, "alice.vault");
+            string bobPath = Path.Combine(directory.FullName, "bob.vault");
+            var (alice, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bob, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32), bobCap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(alice.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bob.OwnDeviceId, bobCap);
+            byte[] group = PairingCeremony.DeriveCanonicalDirectGroupId(alice.AccountId, bob.AccountId);
+            long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            Task<DirectSendAuthority> Authority(CancellationToken _) => Task.FromResult(new DirectSendAuthority(
+                aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, Now()),
+                IdentityAndFreshnessTests.SignedProof(bobChain, Now())));
+
+            string draft = new string('a', AttachmentManifest.ChunkBytes) + "🙂";
+            string eventId;
+            using (var av = EncryptedVault.OpenOrCreate(alicePath, aliceKey))
+            using (var bv = EncryptedVault.OpenOrCreate(bobPath, bobKey))
+            {
+                av.SaveInitialAccount(alice, [], aliceChain);
+                bv.SaveInitialAccount(bob, [], bobChain);
+                av.UpsertContact(new StoredContact(bob.AccountId, bobChain.RecoveryPublicKey, bob.Handle,
+                    bob.DisplayName, FriendTrustState.Verified, bobCap, null, "Bob", null, Now()));
+                bv.UpsertContact(new StoredContact(alice.AccountId, aliceChain.RecoveryPublicKey, alice.Handle,
+                    alice.DisplayName, FriendTrustState.Verified, aliceCap, null, "Alice", null, Now()));
+                InstallGrant(av, alice, aliceChain, bob, bobChain, bobCap, Now());
+                InstallGrant(bv, bob, bobChain, alice, aliceChain, aliceCap, Now());
+                PinPeer(av, bobChain, Now(), bobGenesis);
+                PinPeer(bv, aliceChain, Now(), aliceGenesis);
+                using var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
+                    MlsCredential.Basic(bob.OwnDeviceId), bob.MlsSigningPrivateSeed, bob.MlsSigningPublicKey,
+                    (ulong)(Now() - 60), (ulong)(Now() + 3600));
+                using var start = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, group,
+                    MlsCredential.Basic(alice.OwnDeviceId), alice.MlsSigningPrivateSeed, alice.MlsSigningPublicKey);
+                using var commit = start.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: package.KeyPackage)]);
+                using var joined = MlsGroupSession.JoinFromWelcome(commit.WelcomeBytes!, package);
+                av.SaveMlsGroupSession(commit.NextSession, Now());
+                bv.SaveMlsGroupSession(joined, Now());
+                av.EnsureConversation(new StoredConversation("chat-bob", bob.AccountId, group, false, false, false, Now()));
+                av.SaveDraft("chat-bob", draft, Now());
+                Guid id = av.StageTextAttachment(group, draft);
+                var sender = new MessagingEngine(av, relay);
+
+                relay.LoseNextChunkResponse = true;
+                await Assert.ThrowsAsync<HttpRequestException>(() =>
+                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority));
+                Assert.Empty(av.GetPendingOutboxAttempts());
+                relay.CorruptNextMediaRead = true;
+                await Assert.ThrowsAsync<CryptographicException>(() =>
+                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority));
+                Assert.Empty(av.GetPendingOutboxAttempts());
+                Assert.Equal(draft, av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
+
+                int refreshes = 0;
+                async Task<DirectSendAuthority> RevokedAfterUpload(CancellationToken ct)
+                {
+                    var proof = await Authority(ct);
+                    if (++refreshes == 2) av.SetContactTrust(bob.AccountId, FriendTrustState.Blocked, Now());
+                    return proof;
+                }
+                var blocked = await sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId,
+                    id, draft, RevokedAfterUpload);
+                Assert.Equal(MessageDeliveryState.Failed, blocked.State);
+                Assert.Empty(av.GetPendingOutboxAttempts());
+                Assert.Equal(draft, av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
+                av.SetContactTrust(bob.AccountId, FriendTrustState.Verified, Now());
+
+                var sent = await sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId,
+                    id, draft, Authority, queueOnly: true);
+                Assert.Equal(MessageDeliveryState.Queued, sent.State);
+                eventId = sent.EventId;
+                Assert.Empty(av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
+                byte[] local = await sender.OpenTextAttachmentAsync("chat-bob", eventId, group);
+                try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(local)); }
+                finally { CryptographicOperations.ZeroMemory(local); }
+                var proofs = await Authority(default);
+                Assert.Equal(1, await sender.RetryPendingOutboxAsync(aliceChain, bobChain,
+                    proofs.OwnProof, proofs.PeerProof, Now()));
+                var receiver = new MessagingEngine(bv, relay);
+                Assert.Equal(1, await receiver.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                    proofs.PeerProof, proofs.OwnProof, 0, Now()));
+                relay.CorruptNextMediaRead = true;
+                await Assert.ThrowsAsync<CryptographicException>(() =>
+                    receiver.OpenTextAttachmentAsync("chat-alice", eventId, group));
+                byte[] opened = await receiver.OpenTextAttachmentAsync("chat-alice", eventId, group);
+                try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(opened)); }
+                finally { CryptographicOperations.ZeroMemory(opened); }
+            }
+            using var reopened = EncryptedVault.OpenExisting(bobPath, bobKey);
+            relay.DenyMediaReads = true;
+            byte[] cached = await new MessagingEngine(reopened, relay).OpenTextAttachmentAsync("chat-alice", eventId, group);
+            try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(cached)); }
+            finally { CryptographicOperations.ZeroMemory(cached); }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]

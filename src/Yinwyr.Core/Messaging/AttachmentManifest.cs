@@ -41,6 +41,29 @@ internal static class AttachmentManifest
     internal static void Validate(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup) =>
         Read(manifest, expectedGroup, null, default);
 
+    // Only this descriptor crosses the storage boundary. It contains no keys or group ID.
+    internal static AttachmentDescriptor Describe(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup)
+    {
+        Validate(manifest, expectedGroup);
+        var reader = new CborCanonicalReader(manifest);
+        reader.ReadArrayHeader(5);
+        reader.ReadInt64();
+        reader.ReadBytes(32);
+        byte[] id = reader.ReadBytes(16).ToArray();
+        int size = checked((int)reader.ReadInt64());
+        int count = reader.ReadArrayHeader(MaxBytes / ChunkBytes);
+        byte[][] digests = new byte[count][];
+        for (int index = 0; index < count; index++)
+        {
+            reader.ReadArrayHeader(3);
+            reader.ReadBytes(12);
+            digests[index] = reader.ReadBytes(48).ToArray();
+            reader.ReadBytes(32);
+        }
+        reader.EnsureConsumed();
+        return new AttachmentDescriptor(id, size, digests);
+    }
+
     private static byte[]? Read(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> expectedGroup,
         IReadOnlyList<byte[]>? ciphertext, CancellationToken ct)
     {
@@ -111,3 +134,5 @@ internal static class AttachmentManifest
         return aad;
     }
 }
+
+internal sealed record AttachmentDescriptor(byte[] Id, int Size, IReadOnlyList<byte[]> Digests);

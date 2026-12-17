@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using static Yinwyr.Core.Messaging.AttachmentManifest;
@@ -166,6 +167,134 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$id", id.ToByteArray());
             cmd.Parameters.AddWithValue("$group", group);
             return cmd.ExecuteNonQuery() == 1;
+        });
+    }
+
+    private static void InsertMessageAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
+        string eventId, byte[] group, byte[] manifest)
+    {
+        AttachmentManifest.Validate(manifest, group);
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO message_attachments VALUES($event,$group,$manifest);";
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$group", group);
+        cmd.Parameters.AddWithValue("$manifest", manifest);
+        cmd.ExecuteNonQuery();
+    }
+
+    internal void PromoteStagedAttachmentInTx(SqliteConnection conn, SqliteTransaction tx, string eventId,
+        string chatId, byte[] group, Guid id, byte[] manifest, string matchingDraft)
+    {
+        InsertMessageAttachmentInTx(conn, tx, eventId, group, manifest);
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO message_attachment_chunks(event_id,chunk_index,ciphertext)
+            SELECT $event,c.chunk_index,c.ciphertext FROM staged_attachment_chunks c
+            JOIN staged_attachments a ON a.id=c.attachment_id WHERE a.id=$id AND a.group_id=$group;
+            """;
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$id", id.ToByteArray());
+        cmd.Parameters.AddWithValue("$group", group);
+        int count = cmd.ExecuteNonQuery();
+        if (count != AttachmentManifest.Describe(manifest, group).Digests.Count)
+            throw new InvalidOperationException("The staged attachment changed.");
+        cmd.CommandText = "DELETE FROM staged_attachments WHERE id=$id AND group_id=$group;";
+        if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The staged attachment changed.");
+        cmd.CommandText = "DELETE FROM drafts WHERE chat_id=$chat AND draft_text=$draft;";
+        cmd.Parameters.Clear();
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$draft", matchingDraft);
+        cmd.ExecuteNonQuery();
+    }
+
+    internal StagedAttachment ReadMessageAttachment(string chatId, string eventId, byte[] group)
+    {
+        ValidateAttachmentTarget(group);
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT a.manifest FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+                WHERE a.event_id=$event AND e.chat_id=$chat AND a.group_id=$group
+                  AND e.is_withdrawn=0 AND e.is_deleted_local=0;
+                """;
+            cmd.Parameters.AddWithValue("$event", eventId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$group", group);
+            if (cmd.ExecuteScalar() is not byte[] manifest)
+                throw new InvalidOperationException("The attachment is no longer available.");
+            try
+            {
+                var descriptor = AttachmentManifest.Describe(manifest, group);
+                cmd.CommandText = """
+                    SELECT chunk_index,length(ciphertext),ciphertext FROM message_attachment_chunks
+                    WHERE event_id=$event ORDER BY chunk_index;
+                    """;
+                using var rows = cmd.ExecuteReader();
+                var chunks = new List<byte[]>();
+                while (rows.Read())
+                {
+                    int index = chunks.Count;
+                    int expected = Math.Min(ChunkBytes, descriptor.Size - index * ChunkBytes) + TagBytes;
+                    if (index >= descriptor.Digests.Count || rows.GetInt32(0) != index || rows.GetInt32(1) != expected)
+                        throw new InvalidDataException("Invalid cached attachment.");
+                    chunks.Add((byte[])rows[2]);
+                }
+                if (chunks.Count != 0 && chunks.Count != descriptor.Digests.Count)
+                    throw new InvalidDataException("Incomplete cached attachment.");
+                return new StagedAttachment(manifest, chunks);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(manifest);
+                throw;
+            }
+        });
+    }
+
+    internal void CacheMessageAttachment(string chatId, string eventId, byte[] group, byte[] manifest,
+        IReadOnlyList<byte[]> chunks)
+    {
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT a.manifest FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+                WHERE a.event_id=$event AND e.chat_id=$chat AND a.group_id=$group
+                  AND e.is_withdrawn=0 AND e.is_deleted_local=0;
+                """;
+            cmd.Parameters.AddWithValue("$event", eventId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$group", group);
+            if (cmd.ExecuteScalar() is not byte[] current)
+                throw new InvalidOperationException("The attachment changed while downloading.");
+            try
+            {
+                if (!CryptographicOperations.FixedTimeEquals(current, manifest))
+                    throw new InvalidOperationException("The attachment changed while downloading.");
+            }
+            finally { CryptographicOperations.ZeroMemory(current); }
+            var descriptor = AttachmentManifest.Describe(manifest, group);
+            if (chunks.Count != descriptor.Digests.Count) throw new InvalidDataException("Incomplete attachment.");
+            cmd.Parameters.Clear();
+            cmd.CommandText = """
+                INSERT INTO message_attachment_chunks(event_id,chunk_index,ciphertext)
+                VALUES($event,$index,$bytes) ON CONFLICT(event_id,chunk_index) DO NOTHING;
+                """;
+            cmd.Parameters.AddWithValue("$event", eventId);
+            var index = cmd.Parameters.AddWithValue("$index", 0);
+            var bytes = cmd.Parameters.AddWithValue("$bytes", Array.Empty<byte>());
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                if (!CryptographicOperations.FixedTimeEquals(SHA384.HashData(chunks[i]), descriptor.Digests[i]))
+                    throw new CryptographicException("Attachment chunk digest mismatch.");
+                index.Value = i;
+                bytes.Value = chunks[i];
+                cmd.ExecuteNonQuery();
+            }
         });
     }
 
