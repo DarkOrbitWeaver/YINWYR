@@ -6,6 +6,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="SkiaSharp" />
     <ProjectReference Include="../Yinwyr.Core/Yinwyr.Core.csproj" />
     <AvaloniaResource Include="Assets/**" />
     <InternalsVisibleTo Include="Yinwyr.Product.Tests" />

@@ -29,6 +29,7 @@ public sealed partial class AccountHost : UserControl
     private readonly bool platformReady;
     private readonly IVoiceNoteAudio? voiceAudio;
     private VoiceRecordingGesture? activeVoiceGesture;
+    private bool attachmentPreviewActive;
     private readonly LockGenerationFence fence = new();
     private readonly DispatcherTimer idleTimer;
     private long lastInput = Environment.TickCount64;
@@ -318,7 +319,7 @@ public sealed partial class AccountHost : UserControl
         if (clearPrompt is not null) { clearPrompt(); return true; }
         if (operation is not null)
         {
-            if (voiceSessionActive) operationCancellation?.Cancel();
+            if (voiceSessionActive || attachmentPreviewActive) operationCancellation?.Cancel();
             else _ = LockAsync();
             return true;
         }

@@ -11,6 +11,8 @@ public static class AccountAvailability
     public static bool CanSendAttachments => false;
     // Voice capture and playback also require platform permission, interruption and device checks.
     public static bool CanUseVoiceNotes => false;
+    // Untrusted image decoding stays hidden until the platform and resource limits qualify.
+    public static bool CanPreviewImages => false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;
 }

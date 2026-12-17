@@ -63,7 +63,7 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             var info = await lifecycle!.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
-            if (info.Kind != AttachmentKind.Text &&
+            if (info.Kind != AttachmentKind.Text && !(info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages) &&
                 !(info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes && voiceAudio is not null))
                 throw new InvalidOperationException("The attachment preview is unavailable.");
             byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
@@ -75,11 +75,35 @@ public sealed partial class AccountHost
                     await ReviewVoiceNoteAsync(bytes, ct);
                     return;
                 }
+                if (info.Kind == AttachmentKind.Image)
+                {
+                    await ReviewAttachmentImageAsync(info.Name, bytes, ct);
+                    return;
+                }
                 string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
                 shell!.ShowAttachmentText(info.Name, text, truncated);
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         });
+    }
+
+    private async Task ReviewAttachmentImageAsync(string name, byte[] bytes, CancellationToken ct)
+    {
+        attachmentPreviewActive = true;
+        try
+        {
+            using var decoded = await Task.Run(() => AttachmentImageDecoder.Decode(bytes, ct), ct);
+            ct.ThrowIfCancellationRequested();
+            using var view = new AttachmentImageView(name, decoded);
+            decoded.Dispose();
+            Content = view;
+            await view.WaitForCloseAsync(ct);
+        }
+        finally
+        {
+            attachmentPreviewActive = false;
+            if (!stopping && locking is null && shell is not null) Content = shell;
+        }
     }
 
     private void RequestAttachmentExport(string chatId, string eventId, IStorageFile destination)

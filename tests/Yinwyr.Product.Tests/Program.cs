@@ -7,6 +7,8 @@ using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.VisualTree;
+using SkiaSharp;
+using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
@@ -57,6 +59,7 @@ internal static class Program
     {
         await ExerciseEntryAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
+        await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
         await SettleAsync(window);
@@ -553,6 +556,65 @@ internal static class Program
             try { await Task.Delay(Timeout.Infinite, stop); }
             finally { Stopped = true; }
         }
+    }
+
+    private static async Task ExerciseImagePreviewAsync(MainWindow window, string? captures)
+    {
+        using var source = new SKBitmap(120, 80);
+        using (var canvas = new SKCanvas(source))
+        {
+            canvas.Clear(SKColors.DarkSlateGray);
+            using var paint = new SKPaint { Color = SKColors.LightGray, IsAntialias = true };
+            canvas.DrawCircle(60, 40, 24, paint);
+        }
+        using var image = SKImage.FromBitmap(source);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 90) ?? throw new Exception("Fixture encoding failed.");
+        byte[] encoded = data.ToArray();
+        try
+        {
+            using var decoded = AttachmentImageDecoder.Decode(encoded);
+            Require(decoded.Width == 120 && decoded.Height == 80 && decoded.Pixels.Length == 120 * 80 * 4,
+                "A supported image decodes to a bounded bitmap.");
+            try { using var invalid = AttachmentImageDecoder.Decode([1, 2, 3]); throw new Exception("Invalid image accepted."); }
+            catch (InvalidDataException) { }
+            byte[] exif = [0xff, 0xe1, 0, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0,
+                0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+            byte[] rotated = [.. encoded.AsSpan(0, 2), .. exif, .. encoded.AsSpan(2)];
+            try
+            {
+                using var oriented = AttachmentImageDecoder.Decode(rotated);
+                Require(oriented.Width == 80 && oriented.Height == 120, "Image orientation is applied before display.");
+            }
+            finally { CryptographicOperations.ZeroMemory(rotated); }
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            try { using var invalid = AttachmentImageDecoder.Decode(encoded, canceled.Token); throw new Exception("Cancelled decode continued."); }
+            catch (OperationCanceledException) { }
+            using var view = new AttachmentImageView("Photo.jpg", decoded);
+            window.SetView(view);
+            await SettleAsync(window);
+            Capture(window, captures, "image-preview-fixture.png");
+            var buttons = view.GetVisualDescendants().OfType<Button>().ToArray();
+            buttons.Single(b => Equals(b.Content, "Zoom in")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            buttons.Single(b => Equals(b.Content, "Fit")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Task closed = view.WaitForCloseAsync(default);
+            buttons.Single(b => Equals(b.Content, "Close")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await closed;
+        }
+        finally { CryptographicOperations.ZeroMemory(encoded); }
+
+        using var large = new SKBitmap(3000, 2000);
+        large.Erase(SKColors.DarkSlateGray);
+        using var largeImage = SKImage.FromBitmap(large);
+        using var largeData = largeImage.Encode(SKEncodedImageFormat.Jpeg, 80) ?? throw new Exception("Fixture encoding failed.");
+        byte[] largeBytes = largeData.ToArray();
+        try
+        {
+            using var scaled = AttachmentImageDecoder.Decode(largeBytes);
+            Require((long)scaled.Width * scaled.Height <= 4_194_304 && scaled.Width < 3000,
+                "Large photographs are decoded at a bounded size.");
+        }
+        finally { CryptographicOperations.ZeroMemory(largeBytes); }
     }
 
     private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
