@@ -645,6 +645,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.CopyMessageRequested += msg => ConfirmCopyMessage(msg);
         chatPane.MessageDetailsRequested += msg => ShowMessageDetailsSheet(msg);
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
+        chatPane.DeleteMessagesRequested += ConfirmDeleteMessages;
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
 
@@ -1738,6 +1739,39 @@ public sealed partial class AppShellView : UserControl
             ProjectLayout();
         };
         ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
+        cancel.Focus();
+    }
+
+    private void ConfirmDeleteMessages(ConversationEntry chat, IReadOnlyList<string> ids)
+    {
+        if (localVault is not { } vault || selectedConversationId != chat.Id || ids.Count is < 1 or > 100) return;
+        var body = new TextBlock
+        {
+            Text = $"Removes {ids.Count} selected messages from this device only. Messages already queued may still be delivered.",
+            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+        var confirm = new Button { Content = "Delete for me" };
+        confirm.Classes.Add("danger");
+        confirm.Click += async (_, _) =>
+        {
+            if (closed || workspaceBusy || selectedConversationId != chat.Id || !ReferenceEquals(vault, localVault)) return;
+            try
+            {
+                if (!vault.DeleteLocalMessages(chat.Id, ids, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    throw new InvalidOperationException();
+                chatPane.ClearMessageSelection();
+                CloseSheet();
+                await RefreshLocalWorkspaceAsync();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (!closed) ShowLocalError("Couldn’t confirm deletion of the selected messages. Refresh the chat before retrying.");
+            }
+        };
+        ShowSheet("Delete selected messages?", body, cancel, confirm);
         cancel.Focus();
     }
 

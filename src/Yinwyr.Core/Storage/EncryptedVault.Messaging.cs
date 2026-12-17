@@ -175,41 +175,48 @@ public sealed partial class EncryptedVault
         });
     }
 
-    public bool DeleteLocalMessage(string chatId, string eventId, long nowUnixSeconds)
+    public bool DeleteLocalMessage(string chatId, string eventId, long nowUnixSeconds) =>
+        DeleteLocalMessages(chatId, [eventId], nowUnixSeconds);
+
+    public bool DeleteLocalMessages(string chatId, IReadOnlyList<string> eventIds, long nowUnixSeconds)
     {
+        if (eventIds.Count is < 1 or > 100 || eventIds.Any(id => string.IsNullOrEmpty(id) || id.Length > 128) ||
+            eventIds.Distinct(StringComparer.Ordinal).Count() != eventIds.Count) return false;
         return RunWriteTransaction((conn, tx) =>
         {
+            // Validate the whole selection before changing any message.
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = """
-                UPDATE events
-                SET is_deleted_local = 1, is_unread = 0, body_text = ''
-                WHERE chat_id = $cid AND event_id = $eid AND event_type <> 'receipt';
-                """;
+            cmd.CommandText = "SELECT 1 FROM events WHERE chat_id=$cid AND event_id=$eid AND event_type<>'receipt' AND is_deleted_local=0;";
             cmd.Parameters.AddWithValue("$cid", chatId);
-            cmd.Parameters.AddWithValue("$eid", eventId);
-            if (cmd.ExecuteNonQuery() != 1) return false;
-
-            using var sup = conn.CreateCommand();
-            sup.Transaction = tx;
-            sup.CommandText = """
-                INSERT INTO deleted_suppression(event_id, chat_id, suppressed_at)
-                VALUES($eid, $cid, $ts)
-                ON CONFLICT(event_id) DO NOTHING;
-                """;
-            sup.Parameters.AddWithValue("$eid", eventId);
-            sup.Parameters.AddWithValue("$cid", chatId);
-            sup.Parameters.AddWithValue("$ts", nowUnixSeconds);
-            sup.ExecuteNonQuery();
-
-            using var delReact = conn.CreateCommand();
-            delReact.Transaction = tx;
-            delReact.CommandText = "DELETE FROM event_reactions WHERE event_id = $eid;";
-            delReact.Parameters.AddWithValue("$eid", eventId);
-            delReact.ExecuteNonQuery();
-            PurgeDeletedEventIfSettledInTx(conn, tx, eventId);
+            var id = cmd.Parameters.AddWithValue("$eid", "");
+            foreach (string eventId in eventIds)
+            {
+                id.Value = eventId;
+                if (cmd.ExecuteScalar() is null) return false;
+            }
+            foreach (string eventId in eventIds)
+                DeleteLocalMessageInTx(conn, tx, chatId, eventId, nowUnixSeconds);
             return true;
         });
+    }
+
+    private static void DeleteLocalMessageInTx(SqliteConnection conn, SqliteTransaction tx, string chatId, string eventId, long nowUnixSeconds)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE events SET is_deleted_local=1,is_unread=0,body_text=''
+                WHERE chat_id=$cid AND event_id=$eid AND event_type<>'receipt';
+            INSERT INTO deleted_suppression(event_id,chat_id,suppressed_at) VALUES($eid,$cid,$ts)
+                ON CONFLICT(event_id) DO NOTHING;
+            DELETE FROM event_reactions WHERE event_id=$eid;
+            """;
+        cmd.Parameters.AddWithValue("$cid", chatId);
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
+        if (cmd.ExecuteNonQuery() < 1) throw new InvalidOperationException("Selected message disappeared.");
+        PurgeDeletedEventIfSettledInTx(conn, tx, eventId);
     }
 
     internal DeliveryDedupStatus ClassifyDelivery(byte[] deliveryId, byte[]? groupId, byte[] digest)

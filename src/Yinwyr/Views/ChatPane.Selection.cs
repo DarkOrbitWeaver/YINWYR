@@ -1,0 +1,97 @@
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Yinwyr.Core;
+
+namespace Yinwyr.Views;
+
+internal sealed partial class ChatPane
+{
+    private readonly HashSet<string> selectedMessages = new(StringComparer.Ordinal);
+    private Border? selectionBar;
+    private TextBlock? selectionCount;
+    private Button? deleteSelection;
+
+    private Control CreateSelectionBar()
+    {
+        selectionCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Foreground = PrimaryBrush };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => ClearMessageSelection();
+        deleteSelection = new Button { Content = "Delete for me" };
+        deleteSelection.Classes.Add("secondary");
+        deleteSelection.Click += (_, _) =>
+        {
+            if (!workspaceBusy && current is { } chat && selectedMessages.Count > 0)
+                DeleteMessagesRequested?.Invoke(chat, selectedMessages.ToArray());
+        };
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
+        actions.Children.Add(cancel);
+        actions.Children.Add(deleteSelection);
+        var row = new StackPanel { Spacing = 6, Children = { selectionCount, actions } };
+        selectionBar = new Border
+        {
+            IsVisible = false, Background = PanelBrush, Padding = new Avalonia.Thickness(16, 8), Child = row
+        };
+        return selectionBar;
+    }
+
+    private void AttachMessageSelection(Border bubble, MessageEntry message)
+    {
+        bubble.Focusable = selectedMessages.Count > 0;
+        bubble.AddHandler(InputElement.TappedEvent, (_, e) =>
+        {
+            if (selectedMessages.Count == 0 || workspaceBusy) return;
+            e.Handled = true;
+            ToggleMessageSelection(message);
+        }, RoutingStrategies.Bubble, true);
+        bubble.KeyDown += (_, e) =>
+        {
+            if (selectedMessages.Count == 0 || e.Key != Key.Space || workspaceBusy) return;
+            e.Handled = true;
+            ToggleMessageSelection(message);
+        };
+        bubble.GotFocus += (_, _) => { if (selectedMessages.Count > 0) ApplyMatch(bubble, message); };
+        bubble.LostFocus += (_, _) => { if (selectedMessages.Count > 0) ApplyMatch(bubble, message); };
+    }
+
+    private void ToggleMessageSelection(MessageEntry message)
+    {
+        if (workspaceBusy || !IsCurrentMessage(message)) return;
+        if (!selectedMessages.Remove(message.Id))
+        {
+            if (selectedMessages.Count >= 100) return;
+            selectedMessages.Add(message.Id);
+        }
+        UpdateMessageSelection();
+    }
+
+    private void PruneMessageSelection()
+    {
+        if (selectedMessages.Count == 0) return;
+        var existing = current?.Messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        selectedMessages.RemoveWhere(id => existing?.Contains(id) != true);
+        UpdateMessageSelection();
+    }
+
+    internal void ClearMessageSelection()
+    {
+        if (selectedMessages.Count == 0) return;
+        selectedMessages.Clear();
+        UpdateMessageSelection();
+    }
+
+    private void UpdateMessageSelection()
+    {
+        if (selectionBar is not null) selectionBar.IsVisible = selectedMessages.Count > 0;
+        if (selectionCount is not null) selectionCount.Text = $"{selectedMessages.Count} of 100 selected";
+        if (deleteSelection is not null) deleteSelection.IsEnabled = !workspaceBusy && selectedMessages.Count > 0;
+        foreach (var bubble in RealizedBubbles())
+        {
+            if (bubble.Tag is not MessageEntry message) continue;
+            bubble.Focusable = selectedMessages.Count > 0;
+            ApplyMatch(bubble, message);
+        }
+    }
+}

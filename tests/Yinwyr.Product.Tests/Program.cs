@@ -357,6 +357,23 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
             AutomationProperties.GetName(b) == "Cancel reply"), "Reply cancel clears unavailable target.");
+        pane.LoadConversation(states, "", null, false);
+        await SettleAsync(window);
+        foreach (string id in new[] { "edited", "withdrawn" })
+        {
+            var message = pane.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is MessageEntry m && m.Id == id);
+            message.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Select messages"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        IReadOnlyList<string>? selectedIds = null;
+        pane.DeleteMessagesRequested += (_, ids) => selectedIds = ids;
+        pane.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(selectedIds?.Order().SequenceEqual(new[] { "edited", "withdrawn" }) == true, "Selection keeps message IDs in the current chat.");
+        Require(pane.CloseTransientSearch(), "Back exits message selection.");
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me")),
+            "Selection controls close after cancel.");
         var mixed = MediaPicker.TextRuns("hello 😀 世界 🌙").ToArray();
         Require(mixed.Count(r => r.Emoji) == 2 && string.Concat(mixed.Select(r => r.Text)) == "hello 😀 世界 🌙",
             "OpenMoji shaping preserves ordinary text and full Unicode sequences.");

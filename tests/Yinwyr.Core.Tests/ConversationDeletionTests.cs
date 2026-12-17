@@ -7,6 +7,46 @@ namespace Yinwyr.Core.Tests;
 public sealed class ConversationDeletionTests
 {
     [Fact]
+    public void SelectedDeletionIsAtomicAndScopedToOneConversation()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-selection-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation("chat", peer, RandomNumberGenerator.GetBytes(32), true, false, false, 1));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at) VALUES('first','chat',$peer,$device,1,'text','one',0,1),
+                        ('second','chat',$peer,$device,2,'text','two',0,2),('other','elsewhere',$peer,$device,3,'text','three',0,3);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            Assert.False(vault.DeleteLocalMessages("chat", ["first", "other"], 10));
+            Assert.False(vault.DeleteLocalMessages("chat", ["first", "first"], 10));
+            Assert.Equal(2, vault.BuildWorkspaceSnapshot(false, true).Conversations.Single().Messages.Count);
+            Assert.True(vault.DeleteLocalMessages("chat", ["first", "second"], 11));
+            Assert.Empty(vault.BuildWorkspaceSnapshot(false, true).Conversations.Single().Messages);
+            vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM deleted_suppression WHERE chat_id='chat';";
+                Assert.Equal(2L, cmd.ExecuteScalar());
+                cmd.CommandText = "SELECT body_text FROM events WHERE event_id='other';";
+                Assert.Equal("three", cmd.ExecuteScalar());
+                return true;
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+
+    [Fact]
     public void DeletionClearsLocalContentAndDraftsWhilePreservingPendingDeliveryAndSuppression()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-chat-delete-");

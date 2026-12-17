@@ -26,6 +26,7 @@ internal sealed partial class ChatPane : UserControl
     private static readonly IBrush InsetBrush = Brush("#141414");
     private static readonly IBrush IncomingBrush = Brush("#161616");
     private static readonly IBrush OutgoingBrush = Brush("#262626");
+    private static readonly IBrush SelectedMessageBrush = Brush("#353535");
     private static readonly IBrush IncomingBorder = Brush("#252525");
     private static readonly IBrush OutgoingBorder = Brush("#363636");
     private static readonly IBrush MatchBorder = Brush("#D8D8D8");
@@ -112,6 +113,7 @@ internal sealed partial class ChatPane : UserControl
     public event Action<MessageEntry>? CopyMessageRequested;
     public event Action<MessageEntry>? MessageDetailsRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
+    internal event Action<ConversationEntry, IReadOnlyList<string>>? DeleteMessagesRequested;
     internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
@@ -560,8 +562,9 @@ internal sealed partial class ChatPane : UserControl
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
         root.Children.Add(header);
-        Grid.SetRow(searchBar, 1);
-        root.Children.Add(searchBar);
+        var interactionBars = new StackPanel { Children = { searchBar, CreateSelectionBar() } };
+        Grid.SetRow(interactionBars, 1);
+        root.Children.Add(interactionBars);
         Grid.SetRow(statusBanner, 2);
         root.Children.Add(statusBanner);
         Grid.SetRow(historyScroll, 3);
@@ -598,8 +601,10 @@ internal sealed partial class ChatPane : UserControl
     {
         bool sameChat = current?.Id == entry.Id;
         bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages);
+        if (!sameChat) ClearMessageSelection();
         if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
         current = entry;
+        if (messagesChanged) PruneMessageSelection();
         UpdateAttachmentBar();
         UpdateReplyBar();
         emojiButton.IsEnabled = !workspaceBusy;
@@ -720,6 +725,7 @@ internal sealed partial class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
         if (reactionPicker is { IsOpen: true } reactions)
         {
             reactions.Hide();
@@ -899,6 +905,7 @@ internal sealed partial class ChatPane : UserControl
             maxBubbleWidth, IsMatch(msg));
         bubble.Tag = msg;
         ApplyMatch(bubble, msg);
+        AttachMessageSelection(bubble, msg);
         bubble.DetachedFromVisualTree += (_, _) =>
         {
             bubble.ContextMenu?.Close();
@@ -1125,6 +1132,15 @@ internal sealed partial class ChatPane : UserControl
             react.Click += (_, _) => OpenReactionPicker(bubble, msg);
             menu.Opening += (_, _) => react.IsVisible = CanReact(msg);
             menu.Items.Add(react);
+            if (OperatingSystem.IsAndroid())
+            {
+                bubble.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
+                {
+                    if (selectedMessages.Count != 0 || !CanReact(msg) || current is not { } chat) return;
+                    e.Handled = true;
+                    ReactionRequested?.Invoke(chat, msg.Id, msg.OwnReaction == "❤️" ? "" : "❤️");
+                }, Avalonia.Interactivity.RoutingStrategies.Bubble, true);
+            }
             bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
             bubble.Holding += (_, e) =>
             {
@@ -1136,6 +1152,12 @@ internal sealed partial class ChatPane : UserControl
                 e.Handled = true;
                 OpenReactionPicker(bubble, msg);
             };
+        }
+        if (localWorkspace)
+        {
+            var selectItem = new MenuItem { Header = "Select messages" };
+            selectItem.Click += (_, _) => ToggleMessageSelection(msg);
+            menu.Items.Add(selectItem);
         }
         menu.Items.Add(detailsItem);
         menu.Items.Add(new Separator());
@@ -1179,7 +1201,7 @@ internal sealed partial class ChatPane : UserControl
     }
 
     private bool CanReact(MessageEntry message) =>
-        !workspaceBusy && IsMessagingEnabled() && !message.IsWithdrawn &&
+        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
@@ -1387,7 +1409,7 @@ internal sealed partial class ChatPane : UserControl
 
         row.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
-            if (pointer is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy) return;
+            if (pointer is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy || selectedMessages.Count != 0) return;
             pointer = e.Pointer;
             start = e.GetPosition(row);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
@@ -1479,7 +1501,10 @@ internal sealed partial class ChatPane : UserControl
     {
         bool match = IsMatch(msg);
         bool active = match && msg.Id == ActiveMatchId();
-        bubble.BorderBrush = active ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
+        bool selected = selectedMessages.Contains(msg.Id);
+        bubble.Background = selected ? SelectedMessageBrush : msg.IsOwn ? OutgoingBrush : IncomingBrush;
+        bubble.BorderBrush = selected || active || selectedMessages.Count > 0 && bubble.IsFocused
+            ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
         // A search result must not alter row measurement or the current scroll anchor.
         bubble.BorderThickness = new Thickness(1);
     }
@@ -1545,6 +1570,7 @@ internal sealed partial class ChatPane : UserControl
         bool attachmentViewChanged = attachmentAccess != attachmentsAllowed;
         messagingAccess = allowed;
         workspaceBusy = busy;
+        if (deleteSelection is not null) deleteSelection.IsEnabled = !busy && selectedMessages.Count > 0;
         attachmentAccess = attachmentsAllowed;
         if (!busy) attachmentProgress = null;
         if (attachmentViewChanged && current is not null)
@@ -1635,6 +1661,7 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        ClearMessageSelection();
         CloseMenus();
         current = null;
         reviewedId = null;
