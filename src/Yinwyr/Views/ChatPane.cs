@@ -1552,7 +1552,9 @@ internal sealed partial class ChatPane : UserControl
         _ => new Border()
     };
 
-    internal static string DeliveryLabel(MessageEntry msg) => !msg.IsOwn ? "Received" : msg.Delivery switch
+    internal static string DeliveryLabel(MessageEntry msg) => DeliveryLabel(msg.IsOwn, msg.Delivery);
+
+    internal static string DeliveryLabel(bool isOwn, MessageDeliveryState delivery) => !isOwn ? "Received" : delivery switch
     {
         MessageDeliveryState.Delivered => "Delivered to recipient",
         MessageDeliveryState.Sent => "Accepted by service",

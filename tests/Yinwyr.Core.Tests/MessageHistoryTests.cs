@@ -79,6 +79,23 @@ public sealed class MessageHistoryTests
             });
             Assert.Empty(vault.ReadSharedAttachments("chat", SharedAttachmentFilter.All, 0, 51));
             Assert.Null(vault.ReadSharedAttachmentInfo("chat", shared.EventId));
+
+            var details = vault.ReadMessageDetails("chat", "m0002", 199)!;
+            Assert.Equal(100, details.CreatedAt);
+            Assert.True(details.CanSave);
+            Assert.Null(vault.ReadMessageDetails("other-chat", "m0002", 199));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE events SET edited_at=150,expires_at=200 WHERE event_id='m0002';";
+                cmd.ExecuteNonQuery();
+            });
+            details = vault.ReadMessageDetails("chat", "m0002", 199)!;
+            Assert.Equal(150, details.EditedAt);
+            Assert.False(details.CanSave);
+            Assert.Null(vault.ReadMessageDetails("chat", "m0002", 200));
+            Assert.Null(vault.ReadMessageDetails("chat", "m0001", 199));
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }

@@ -57,6 +57,9 @@ public sealed record MessageWindow(IReadOnlyList<MessageEntry> Messages, bool Ha
 
 public sealed record MessageSearchResults(IReadOnlyList<MessageCursor> Matches, bool Truncated);
 
+public sealed record MessageDetails(string Author, bool IsOwn, long CreatedAt, long? EditedAt, long? ExpiresAt,
+    bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave, bool IsSaved);
+
 public enum SharedAttachmentFilter { All, Media, Files, Audio }
 
 public sealed record SharedAttachmentEntry(string EventId, AttachmentInfo Info, long CreatedAt);

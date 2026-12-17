@@ -176,6 +176,7 @@ public sealed partial class AppShellView : UserControl
             else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
         }
         if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
+        RefreshOpenMessageDetails();
         RefreshList();
         ProjectLayout();
     }
@@ -966,6 +967,7 @@ public sealed partial class AppShellView : UserControl
 
     public void CloseSheet()
     {
+        ClearOpenMessageDetails();
         sheetScrim.IsVisible = false;
         workspaceGrid.IsEnabled = true;
         bottomBarContainer.IsEnabled = true;
@@ -2154,25 +2156,6 @@ public sealed partial class AppShellView : UserControl
         ShowSheet("Copy message?", body, cancel, copy);
     }
 
-    private void ShowMessageDetailsSheet(MessageEntry msg)
-    {
-        var body = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                DetailLine("Author", msg.IsOwn ? "You" : msg.Author),
-                DetailLine("Sent time", $"{msg.DateGroup}, {msg.Timestamp}"),
-                DetailLine("Status", ChatPane.DeliveryLabel(msg))
-            }
-        };
-        if (msg.IsWithdrawn || msg.IsEdited) body.Children.Add(DetailLine("Message", msg.IsWithdrawn ? "Withdrawn" : "Edited"));
-        var close = new Button { Content = "Close" };
-        close.Classes.Add("primary");
-        close.Click += (_, _) => CloseSheet();
-        ShowSheet("Message info", body, close);
-    }
-
     private void ShowRequestReviewSheet(FriendRequestEntry req)
     {
         var body = new TextBlock
@@ -2262,6 +2245,7 @@ public sealed partial class AppShellView : UserControl
 
     private void ShowSheet(string title, Control body, params Button[] buttons)
     {
+        ClearOpenMessageDetails();
         sheetTitle.Text = title;
         sheetBody.Children.Clear();
         sheetBody.Children.Add(body);
