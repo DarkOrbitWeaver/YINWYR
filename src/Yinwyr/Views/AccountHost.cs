@@ -27,6 +27,8 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<string, IVaultKeyProtector?> hardware;
     private readonly Uri? origin;
     private readonly bool platformReady;
+    private readonly IVoiceNoteAudio? voiceAudio;
+    private VoiceRecordingGesture? activeVoiceGesture;
     private readonly LockGenerationFence fence = new();
     private readonly DispatcherTimer idleTimer;
     private long lastInput = Environment.TickCount64;
@@ -42,7 +44,8 @@ public sealed partial class AccountHost : UserControl
     private bool stopping;
 
     public AccountHost(LoginView login, string directory, Uri? origin,
-        Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady)
+        Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
+        IVoiceNoteAudio? voiceAudio = null)
     {
         this.login = login;
         this.directory = directory;
@@ -50,6 +53,7 @@ public sealed partial class AccountHost : UserControl
         this.passkeys = passkeys;
         this.hardware = hardware;
         this.platformReady = platformReady;
+        this.voiceAudio = voiceAudio;
 
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -289,6 +293,8 @@ public sealed partial class AccountHost : UserControl
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
         shell.AttachmentFileSelected += RequestAttachmentFile;
+        shell.VoiceNoteRequested += RequestVoiceNote;
+        shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
         shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
         shell.AttachmentSendRequested += RequestAttachmentSend;
         shell.AttachmentRemoveRequested += RequestAttachmentRemove;
@@ -310,7 +316,12 @@ public sealed partial class AccountHost : UserControl
     {
         if (stopped || stopping || locking is not null) return true;
         if (clearPrompt is not null) { clearPrompt(); return true; }
-        if (operation is not null) { _ = LockAsync(); return true; }
+        if (operation is not null)
+        {
+            if (voiceSessionActive) operationCancellation?.Cancel();
+            else _ = LockAsync();
+            return true;
+        }
         if (shell is not null)
         {
             if (!ReferenceEquals(Content, shell)) { ReturnToWorkspace(); return true; }
@@ -441,6 +452,8 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;
                 closingShell.AttachmentFileSelected -= RequestAttachmentFile;
+                closingShell.VoiceNoteRequested -= RequestVoiceNote;
+                closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
                 closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
                 closingShell.AttachmentSendRequested -= RequestAttachmentSend;
                 closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;

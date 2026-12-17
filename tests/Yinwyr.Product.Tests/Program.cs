@@ -9,6 +9,7 @@ using Avalonia.Input.Raw;
 using Avalonia.VisualTree;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Platform;
 using Yinwyr.Controls;
 using Yinwyr.Views;
 
@@ -55,6 +56,7 @@ internal static class Program
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
         await ExerciseEntryAsync(window, captures);
+        await ExerciseVoiceNoteAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
         await SettleAsync(window);
@@ -505,6 +507,52 @@ internal static class Program
         confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(!shell.SheetVisible && !shell.ChatVisible && !shell.VisibleNames.Contains("Mira"), "Sample deletion clears selected conversation.");
 
+    }
+
+    private static async Task ExerciseVoiceNoteAsync(MainWindow window, string? captures)
+    {
+        using var buffer = new VoiceNoteCaptureBuffer();
+        short[] samples = Enumerable.Range(0, VoiceNotePcm.SampleRate)
+            .Select(i => (short)(Math.Sin(i * 0.12) * Math.Sin(i * Math.PI / VoiceNotePcm.SampleRate) * 24000)).ToArray();
+        buffer.Append(samples);
+        using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: true))
+        {
+            window.SetView(recording);
+            await SettleAsync(window);
+            Require(recording.GetVisualDescendants().OfType<VoiceWaveform>().Single().Bounds.Height > 0,
+                "The recording waveform is visible.");
+            Capture(window, captures, "voice-recording-fixture.png");
+            recording.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Stop recording"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(await recording.Result, "Stop keeps the recording for review.");
+        }
+        using var note = buffer.Finish();
+        using var review = new VoiceNoteReviewView(note, draft: true);
+        var audio = new FixtureVoiceAudio();
+        window.SetView(review);
+        await SettleAsync(window);
+        Capture(window, captures, "voice-review-fixture.png");
+        Task<bool> result = review.RunAsync(audio, note, default);
+        review.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Play"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(audio.Started, "Review starts playback only on request.");
+        review.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Use recording"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(await result && audio.Stopped, "Leaving review stops playback before releasing the note.");
+    }
+
+    private sealed class FixtureVoiceAudio : IVoiceNoteAudio
+    {
+        public bool Started { get; private set; }
+        public bool Stopped { get; private set; }
+        public Task<bool> RequestMicrophoneAccessAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task CaptureAsync(VoiceNoteCaptureBuffer buffer, CancellationToken stop) => throw new NotSupportedException();
+        public async Task PlayAsync(VoiceNotePcm note, CancellationToken stop)
+        {
+            Started = true;
+            try { await Task.Delay(Timeout.Infinite, stop); }
+            finally { Stopped = true; }
+        }
     }
 
     private static async Task ExerciseEntryAsync(MainWindow window, string? captures)

@@ -12,10 +12,12 @@ namespace Yinwyr.Views;
 internal sealed partial class ChatPane
 {
     private readonly Border attachmentBar;
+    private readonly Button voiceButton;
     private readonly TextBlock attachmentTitle = new();
     private readonly TextBlock attachmentStatus = new();
     private readonly Button attachmentSend = new();
     private readonly Button attachmentRemove = new();
+    private readonly Button attachmentReview = new();
     private Border? dropOverlay;
     private bool attachmentAccess;
     private Guid? reviewedId;
@@ -24,9 +26,11 @@ internal sealed partial class ChatPane
     private AttachmentProgress? attachmentProgress;
 
     internal event Action<ConversationEntry, IStorageFile>? FileSelected;
+    internal event Action<ConversationEntry, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action<ConversationEntry, string>? TextAttachmentReviewRequested;
     internal event Action<ConversationEntry, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
+    internal event Action<ConversationEntry, AttachmentDraft>? VoiceDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
     internal event Action<string>? AttachmentError;
@@ -73,6 +77,13 @@ internal sealed partial class ChatPane
             AttachmentSendRequested?.Invoke(current, draft, draft.IsTextDraft ? text : null);
         };
         attachmentRemove.Content = "Remove";
+        attachmentReview.Content = "Review recording";
+        attachmentReview.HorizontalAlignment = HorizontalAlignment.Left;
+        attachmentReview.Click += (_, _) =>
+        {
+            if (CanUseAttachments() && current?.AttachmentDraft is { Info.Kind: AttachmentKind.Voice } draft)
+                VoiceDraftReviewRequested?.Invoke(current, draft);
+        };
         attachmentRemove.Click += (_, _) =>
         {
             if (attachmentProgress is not null && workspaceBusy)
@@ -84,12 +95,15 @@ internal sealed partial class ChatPane
                 AttachmentRemoveRequested?.Invoke(current, draft);
         };
         var details = new StackPanel { Spacing = 2, Children = { attachmentTitle, attachmentStatus } };
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), ColumnSpacing = 8 };
         grid.Children.Add(details);
         Grid.SetColumn(attachmentSend, 1);
         Grid.SetColumn(attachmentRemove, 2);
         grid.Children.Add(attachmentSend);
         grid.Children.Add(attachmentRemove);
+        Grid.SetRow(attachmentReview, 1);
+        Grid.SetColumnSpan(attachmentReview, 3);
+        grid.Children.Add(attachmentReview);
         return new Border
         {
             IsVisible = false, Background = InsetBrush, CornerRadius = new CornerRadius(8),
@@ -108,6 +122,10 @@ internal sealed partial class ChatPane
         attachButton.IsVisible = attachmentAccess && messagingAccess && current is not null;
         attachButton.IsEnabled = CanUseAttachments() && current?.AttachmentDraft is null;
         var draft = current?.AttachmentDraft;
+        voiceButton.IsVisible = attachmentAccess && messagingAccess && AccountAvailability.CanUseVoiceNotes &&
+            current is not null && draft is null && string.IsNullOrWhiteSpace(composerBox.Text);
+        voiceButton.IsEnabled = CanUseAttachments();
+        sendButton.IsVisible = !voiceButton.IsVisible;
         if (draft?.Id != reviewedId)
         {
             reviewedId = draft?.Id;
@@ -128,6 +146,9 @@ internal sealed partial class ChatPane
             : draft.IsTextDraft ? $"Text file for review · {draft.Info.Size:N0} bytes"
             : $"File for review · {draft.Info.Size:N0} bytes";
         attachmentSend.Content = changed ? "Review again" : "Send file";
+        attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes;
+        attachmentReview.IsEnabled = CanUseAttachments();
+        if (attachmentReview.IsVisible) attachmentSend.Content = "Send voice note";
         attachmentSend.IsEnabled = CanUseAttachments();
         attachmentRemove.Content = attachmentProgress is not null && workspaceBusy ? "Cancel upload" : "Remove";
         attachmentRemove.IsEnabled = CanUseAttachments() || attachmentProgress is not null && workspaceBusy;

@@ -111,6 +111,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
     internal event Action<string, IStorageFile>? AttachmentFileSelected;
+    internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
+    internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string, string>? TextAttachmentReviewRequested;
     internal event Action<string, string, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
@@ -622,6 +624,12 @@ public sealed partial class AppShellView : UserControl
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
         chatPane.FileSelected += (c, file) => AttachmentFileSelected?.Invoke(c.Id, file);
+        chatPane.VoiceNoteRequested += (c, gesture) =>
+        {
+            if (VoiceNoteRequested is { } requested) requested(c.Id, gesture);
+            else gesture?.Dispose();
+        };
+        chatPane.VoiceDraftReviewRequested += (c, draft) => VoiceDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
         chatPane.AttachmentSendRequested += (c, draft, text) =>
         {

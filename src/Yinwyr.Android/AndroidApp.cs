@@ -4,6 +4,7 @@ using Avalonia.Android;
 
 [assembly: UsesPermission(global::Android.Manifest.Permission.Internet)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.UseBiometric)]
+[assembly: UsesPermission(global::Android.Manifest.Permission.RecordAudio)]
 
 namespace Yinwyr.Android;
 

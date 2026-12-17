@@ -56,9 +56,9 @@ public sealed partial class AppShellView
             Text = "Saving creates an unencrypted copy outside the vault. You’ll need to verify your unlock key.",
             TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
         });
-        if (info.Kind == AttachmentKind.Text)
+        if (info.Kind == AttachmentKind.Text || info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes)
         {
-            var preview = new Button { Content = "Preview text" };
+            var preview = new Button { Content = info.Kind == AttachmentKind.Text ? "Preview text" : "Play voice note" };
             preview.Click += (_, _) => { CloseSheet(); AttachmentPreviewRequested?.Invoke(chatId, eventId); };
             ShowSheet("Attachment", body, close, preview, export);
         }

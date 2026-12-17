@@ -56,6 +56,12 @@ public sealed partial class AccountHost
         }
         finally
         {
+            if (voiceSessionActive)
+            {
+                voiceSessionActive = false;
+                activeVoiceGesture?.Dispose();
+                activeVoiceGesture = null;
+            }
             if(ReferenceEquals(operationCancellation,cancellation))
             {
                 operationCancellation=null;

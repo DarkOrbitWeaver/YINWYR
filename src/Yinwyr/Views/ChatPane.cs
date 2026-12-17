@@ -466,6 +466,22 @@ internal sealed partial class ChatPane : UserControl
         AutomationProperties.SetName(sendButton, "Send");
         ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
+        voiceButton = IconActionButton(Icons.Mic, "Record voice note", 19);
+        voiceButton.IsVisible = false;
+        voiceButton.Click += (_, _) =>
+        {
+            if (CanUseAttachments() && AccountAvailability.CanUseVoiceNotes && current?.AttachmentDraft is null && current is not null)
+                VoiceNoteRequested?.Invoke(current, null);
+        };
+        if (OperatingSystem.IsAndroid())
+            voiceButton.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+            {
+                if (!CanUseAttachments() || !AccountAvailability.CanUseVoiceNotes || current is null || current.AttachmentDraft is not null ||
+                    TopLevel.GetTopLevel(this) is not { } top || e.Pointer.Type != PointerType.Touch) return;
+                e.Handled = true;
+                VoiceNoteRequested?.Invoke(current, new VoiceRecordingGesture(top, e));
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        var composerAction = new Grid { Children = { sendButton, voiceButton } };
 
         var composerInnerGrid = new Grid
         {
@@ -480,8 +496,8 @@ internal sealed partial class ChatPane : UserControl
         composerInnerGrid.Children.Add(composerBox);
         Grid.SetColumn(byteCounterText, 3);
         composerInnerGrid.Children.Add(byteCounterText);
-        Grid.SetColumn(sendButton, 4);
-        composerInnerGrid.Children.Add(sendButton);
+        Grid.SetColumn(composerAction, 4);
+        composerInnerGrid.Children.Add(composerAction);
 
         composerFrame = new Border
         {

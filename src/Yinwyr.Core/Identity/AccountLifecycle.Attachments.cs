@@ -4,6 +4,27 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    public Task<AttachmentDraft> StageDirectVoiceNoteAsync(string chatId, VoiceNotePcm note, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            await Task.Run(() => vault.StageVoiceAttachment(group, chatId, note, token), token).ConfigureAwait(false);
+            return vault.ReadAttachmentDraft(chatId, group)
+                ?? throw new InvalidOperationException("The voice note draft was not saved.");
+        }, ct);
+
+    // The caller owns and clears the returned plaintext after local review.
+    public Task<byte[]> OpenDirectVoiceDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        RunAsync(token => Task.Run(() =>
+        {
+            byte[] group = DirectAttachmentGroup(chatId);
+            var draft = vault.ReadAttachmentDraft(chatId, group);
+            if (draft?.Id != id || draft.Info.Kind != AttachmentKind.Voice)
+                throw new InvalidOperationException("The voice note draft changed.");
+            using var staged = vault.ReadStagedAttachmentForTransfer(group, id, token);
+            return AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext, token);
+        }, token), ct);
+
     public Task<SendOutcome> ForwardDirectAttachmentAsync(byte[] peerAccountId, string chatId, string sourceChatId,
         string sourceEventId, AttachmentInfo reviewedInfo, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default)
     {

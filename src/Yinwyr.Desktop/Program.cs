@@ -18,6 +18,7 @@ internal static class Program
 #endif
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
+            window.Deactivated += (_, _) => host?.CancelVoiceOnInterruption();
             window.Opened += (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;
@@ -31,7 +32,7 @@ internal static class Program
                 host = new AccountHost(login, directory, AccountServiceConfiguration.Origin,
                     () => OperatingSystem.IsWindows() && WindowsPasskeys.PlatformAvailable && window.TryGetPlatformHandle() is { } handle
                         ? new WindowsPasskeys(handle.Handle) : null,
-                    _ => null, captureProtected && lockNotifications);
+                    _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio());
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

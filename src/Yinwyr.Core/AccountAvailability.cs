@@ -9,6 +9,8 @@ public static class AccountAvailability
     public static bool CanRecoverAccount => false;
     public const bool CanSendMessages = false;
     public static bool CanSendAttachments => false;
+    // Voice capture and playback also require platform permission, interruption and device checks.
+    public static bool CanUseVoiceNotes => false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;
 }

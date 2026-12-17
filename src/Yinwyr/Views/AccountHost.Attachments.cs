@@ -63,12 +63,18 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             var info = await lifecycle!.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
-            if (info.Kind != AttachmentKind.Text)
-                throw new InvalidOperationException("The text attachment is unavailable.");
+            if (info.Kind != AttachmentKind.Text &&
+                !(info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes && voiceAudio is not null))
+                throw new InvalidOperationException("The attachment preview is unavailable.");
             byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
             try
             {
                 ct.ThrowIfCancellationRequested();
+                if (info.Kind == AttachmentKind.Voice)
+                {
+                    await ReviewVoiceNoteAsync(bytes, ct);
+                    return;
+                }
                 string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
                 shell!.ShowAttachmentText(info.Name, text, truncated);
             }

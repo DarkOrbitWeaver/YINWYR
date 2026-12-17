@@ -84,8 +84,20 @@ public sealed partial class EncryptedVault
         return StageAttachment(group, plaintext, plaintext.Length, info, ct, null, isForward: true);
     }
 
+    internal Guid StageVoiceAttachment(byte[] group, string chatId, VoiceNotePcm note, CancellationToken ct)
+    {
+        byte[] wave = note.EncodeWave();
+        try
+        {
+            var info = new AttachmentInfo("Voice.wav", AttachmentKind.Voice, wave.Length);
+            AttachmentManifest.ValidateInfo(info);
+            return StageAttachment(group, wave, wave.Length, info, ct, chatId, requireEmptyDraft: true);
+        }
+        finally { CryptographicOperations.ZeroMemory(wave); }
+    }
+
     private Guid StageAttachment(byte[] group, byte[] plaintext, int totalBytes, AttachmentInfo? info,
-        CancellationToken ct, string? chatId, bool isForward = false)
+        CancellationToken ct, string? chatId, bool isForward = false, bool requireEmptyDraft = false)
     {
         ValidateAttachmentTarget(group);
         ct.ThrowIfCancellationRequested();
@@ -103,6 +115,12 @@ public sealed partial class EncryptedVault
                 draft.Parameters.AddWithValue("$group", group);
                 if (draft.ExecuteScalar() is null)
                     throw new InvalidOperationException("This conversation is no longer available.");
+                if (requireEmptyDraft)
+                {
+                    draft.CommandText = "SELECT 1 FROM draft_attachments WHERE chat_id=$chat;";
+                    if (draft.ExecuteScalar() is not null)
+                        throw new InvalidOperationException("This conversation already has an attachment draft.");
+                }
                 draft.CommandText = """
                     DELETE FROM staged_attachments WHERE id IN
                         (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);

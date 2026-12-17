@@ -15,9 +15,41 @@ namespace Yinwyr.Android;
         ConfigChanges.UiMode | ConfigChanges.KeyboardHidden)]
 public class MainActivity : AvaloniaMainActivity
 {
+    private const int MicrophoneRequest = 7421;
+    private TaskCompletionSource<bool>? microphonePermission;
     private AccountHost? host;
     private Func<LoginView, Control>? configureMobile;
     private TopLevel? backRoot;
+
+    internal async Task<bool> RequestMicrophoneAccessAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string permission = global::Android.Manifest.Permission.RecordAudio;
+        if (CheckSelfPermission(permission) == Permission.Granted) return true;
+        if (microphonePermission is not null) return false;
+        var request = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        microphonePermission = request;
+        using var registration = ct.Register(() => request.TrySetCanceled(ct));
+        try
+        {
+            RequestPermissions([permission], MicrophoneRequest);
+            return await request.Task;
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            if (ReferenceEquals(microphonePermission, request)) microphonePermission = null;
+            throw new IOException("Couldn’t request microphone access.", ex);
+        }
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != MicrophoneRequest) return;
+        var request = microphonePermission;
+        microphonePermission = null;
+        request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
+    }
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -30,7 +62,7 @@ public class MainActivity : AvaloniaMainActivity
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
                 AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
-                captureProtected);
+                captureProtected, new AndroidVoiceNoteAudio(this));
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
             {
@@ -64,8 +96,16 @@ public class MainActivity : AvaloniaMainActivity
         base.OnStop();
     }
 
+    protected override void OnPause()
+    {
+        host?.CancelVoiceOnInterruption();
+        base.OnPause();
+    }
+
     protected override void OnDestroy()
     {
+        microphonePermission?.TrySetCanceled();
+        microphonePermission = null;
         if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
         backRoot = null;
         if (ReferenceEquals(App.ConfigureMobile, configureMobile)) App.ConfigureMobile = null;
