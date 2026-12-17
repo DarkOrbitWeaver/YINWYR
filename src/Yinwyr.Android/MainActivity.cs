@@ -67,14 +67,7 @@ public class MainActivity : AvaloniaMainActivity
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
             {
-                bool reducedMotion = true;
-                try
-                {
-                    reducedMotion = global::Android.Provider.Settings.Global.GetFloat(ContentResolver,
-                        global::Android.Provider.Settings.Global.AnimatorDurationScale, 0) <= 0;
-                }
-                catch (Java.Lang.Exception) { }
-                current.ShowWelcomeOnce(FilesDir!.AbsolutePath, reducedMotion);
+                current.ShowWelcomeOnce(FilesDir!.AbsolutePath, !global::Android.Animation.ValueAnimator.AreAnimatorsEnabled());
                 if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
                 backRoot = TopLevel.GetTopLevel(current);
                 if (backRoot is not null) backRoot.BackRequested += OnBackRequested;

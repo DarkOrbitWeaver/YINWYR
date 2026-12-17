@@ -515,7 +515,7 @@ internal sealed partial class ChatPane : UserControl
         var composerInnerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
-            ColumnSpacing = 6,
+            ColumnSpacing = OperatingSystem.IsAndroid() ? 3 : 6,
             VerticalAlignment = VerticalAlignment.Center
         };
         composerInnerGrid.Children.Add(attachButton);
@@ -532,7 +532,7 @@ internal sealed partial class ChatPane : UserControl
             BorderBrush = StrokeBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(8, 6),
+            Padding = OperatingSystem.IsAndroid() ? new Thickness(5, 3) : new Thickness(8, 6),
             Child = composerInnerGrid
         };
         SetReducedMotion(false);
@@ -806,7 +806,8 @@ internal sealed partial class ChatPane : UserControl
         {
             isNarrow = narrow;
             timelineHost.Margin = narrow ? new Thickness(14) : new Thickness(24, 18);
-            composerColumn.Margin = narrow ? new Thickness(14, 10, 14, 12) : new Thickness(24, 12, 24, 14);
+            composerColumn.Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 6) :
+                narrow ? new Thickness(14, 10, 14, 12) : new Thickness(24, 12, 24, 14);
         }
 
         maxBubbleWidth = narrow

@@ -829,20 +829,26 @@ public sealed partial class AppShellView : UserControl
         chatPane.SetReducedMotion(reduceMotion || platformReducedMotion);
     }
 
-    private async void AnimateRoute(AppRoute previous, AppRoute next)
+    private void AnimateRoute(AppRoute previous, AppRoute next)
+    {
+        bool android = OperatingSystem.IsAndroid();
+        double distance = android ? 32 : 12;
+        double offset = (int)next > (int)previous ? distance : -distance;
+        var duration = android ? MotionPrefs.Panel(false) : MotionPrefs.RootSwap(false);
+        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, 0.65);
+    }
+
+    private async void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
     {
         routeMotion?.Cancel();
         if (reduceMotion || platformReducedMotion) return;
         using var motion = new CancellationTokenSource();
         routeMotion = motion;
-        double distance = OperatingSystem.IsAndroid() ? 32 : 12;
-        double offset = (int)next > (int)previous ? distance : -distance;
         try
         {
-            var duration = OperatingSystem.IsAndroid() ? MotionPrefs.Panel(false) : MotionPrefs.RootSwap(false);
             await Task.WhenAll(
-                listContainer.IsVisible ? ViewMotion.EnterAsync(listContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask,
-                detailContainer.IsVisible ? ViewMotion.EnterAsync(detailContainer, duration, offset, initialOpacity: 0.65, cancellation: motion.Token) : Task.CompletedTask);
+                list ? ViewMotion.EnterAsync(listContainer, duration, offset, initialOpacity: initialOpacity, cancellation: motion.Token) : Task.CompletedTask,
+                detail ? ViewMotion.EnterAsync(detailContainer, duration, offset, initialOpacity: initialOpacity, cancellation: motion.Token) : Task.CompletedTask);
         }
         finally { if (ReferenceEquals(routeMotion, motion)) routeMotion = null; }
     }
@@ -999,6 +1005,8 @@ public sealed partial class AppShellView : UserControl
             compactDetailOpen = false;
             if (route == AppRoute.Friends) inspectorOpen = false;
             ProjectLayout();
+            if (OperatingSystem.IsAndroid())
+                AnimateWorkspace(list: true, detail: false, -24, MotionPrefs.DialogIn(false), 0.85);
             return true;
         }
 
@@ -1052,6 +1060,7 @@ public sealed partial class AppShellView : UserControl
     private void OpenConversation(string id, bool focusComposer)
     {
         if (selectedConversationId != id && ConfirmVoiceNavigation(() => OpenConversation(id, focusComposer))) return;
+        bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
         SaveCurrentChatState();
         if (selectedConversationId is { } previousId && previousId != id)
         {
@@ -1095,6 +1104,11 @@ public sealed partial class AppShellView : UserControl
 
         RefreshList();
         ProjectLayout();
+        if (entering)
+        {
+            double offset = OperatingSystem.IsAndroid() ? 30 : 10;
+            AnimateWorkspace(list: false, detail: true, offset, MotionPrefs.DialogIn(false), 0.85);
+        }
 
         if (focusComposer)
         {
