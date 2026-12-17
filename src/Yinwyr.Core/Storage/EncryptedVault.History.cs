@@ -20,10 +20,10 @@ public sealed partial class EncryptedVault
             """ + " ";
     }
 
-    private static void BindMessageWindow(SqliteCommand cmd, string chatId, MessageCursor? cursor)
+    private static void BindMessageWindow(SqliteCommand cmd, string chatId, MessageCursor? cursor, int limit)
     {
         cmd.Parameters.AddWithValue("$cid", chatId);
-        cmd.Parameters.AddWithValue("$limit", MessageWindowSize);
+        cmd.Parameters.AddWithValue("$limit", limit);
         if (cursor is null) return;
         cmd.Parameters.AddWithValue("$time", cursor.CreatedAt);
         cmd.Parameters.AddWithValue("$sequence", cursor.LogicalSequence);
@@ -31,9 +31,9 @@ public sealed partial class EncryptedVault
     }
 
     private static MessageWindow LoadMessageWindow(SqliteConnection conn, string chatId, string ownName, string peerName,
-        byte[]? ownAccountId, MessageCursor? cursor = null, bool before = true, bool inclusive = false)
+        byte[]? ownAccountId, MessageCursor? cursor = null, bool before = true, bool inclusive = false, int limit = MessageWindowSize)
     {
-        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, cursor, before, inclusive);
+        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, cursor, before, inclusive, limit);
         if (messages.Count == 0) return new MessageWindow(messages, false, false);
         var first = messages[0].Cursor!;
         var last = messages[^1].Cursor!;

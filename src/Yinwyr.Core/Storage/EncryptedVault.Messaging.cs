@@ -1008,7 +1008,7 @@ public sealed partial class EncryptedVault
             return true;
         });
     }
-    public WorkspaceSnapshot BuildWorkspaceSnapshot(bool isOnline, bool hasMissingProof)
+    public WorkspaceSnapshot BuildWorkspaceSnapshot(bool isOnline, bool hasMissingProof, bool summariesOnly = false, string? activeChatId = null)
     {
         return RunRead(conn =>
         {
@@ -1079,7 +1079,8 @@ public sealed partial class EncryptedVault
                     contactsById.TryGetValue(peerKey, out var peer);
                     string name = aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
 
-                    var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId);
+                    int limit = summariesOnly && chatId != activeChatId ? 1 : MessageWindowSize;
+                    var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId, limit: limit);
                     var messages = window.Messages;
                     int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
@@ -1156,7 +1157,7 @@ public sealed partial class EncryptedVault
         string chatId,
         string ownName,
         string peerName,
-        byte[]? ownAccountId, MessageCursor? cursor, bool before, bool inclusive)
+        byte[]? ownAccountId, MessageCursor? cursor, bool before, bool inclusive, int limit)
     {
         string selection = MessageWindowSelection(cursor, before, inclusive);
         var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -1171,7 +1172,7 @@ public sealed partial class EncryptedVault
                 WHERE e.is_withdrawn = 0 AND er.reaction_text <> ''
                 ORDER BY er.updated_at ASC;
                 """;
-            BindMessageWindow(reactCmd, chatId, cursor);
+            BindMessageWindow(reactCmd, chatId, cursor, limit);
             using var rr = reactCmd.ExecuteReader();
             while (rr.Read())
             {
@@ -1205,7 +1206,7 @@ public sealed partial class EncryptedVault
             LEFT JOIN message_edit_drafts d ON d.event_id=e.event_id AND d.chat_id=e.chat_id
             ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
             """;
-        BindMessageWindow(cmd, chatId, cursor);
+        BindMessageWindow(cmd, chatId, cursor, limit);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {

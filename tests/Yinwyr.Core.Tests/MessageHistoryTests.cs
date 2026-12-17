@@ -37,6 +37,11 @@ public sealed class MessageHistoryTests
             Assert.True(chat.HasOlderMessages);
             Assert.False(chat.HasNewerMessages);
             Assert.Equal(2, chat.UnreadCount);
+            var summary = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.Single();
+            Assert.Equal("m1050", Assert.Single(summary.Messages).Id);
+            Assert.Equal(2, summary.UnreadCount);
+            var active = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true, activeChatId: "chat").Conversations.Single();
+            Assert.Equal(150, active.Messages.Count);
             var older = vault.ReadConversationWindow("chat", chat.Messages[0].Cursor, before: true)!;
             Assert.Equal("m0751", older.Messages[0].Id);
             Assert.Equal("m0900", older.Messages[^1].Id);

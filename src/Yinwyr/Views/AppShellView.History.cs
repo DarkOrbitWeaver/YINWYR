@@ -63,7 +63,13 @@ public sealed partial class AppShellView
 
     private void RestoreHistoryWindow(string chatId)
     {
-        if (localVault is not { } vault || !historyAnchors.TryGetValue(chatId, out var anchor)) return;
+        if (localVault is not { } vault) return;
+        if (!historyAnchors.TryGetValue(chatId, out var anchor))
+        {
+            var latest = vault.ReadConversationWindow(chatId, null);
+            if (latest is not null) ApplyHistoryWindow(chatId, latest);
+            return;
+        }
         var window = vault.ReadConversationWindow(chatId, anchor, before: false, inclusive: true);
         if (window is null || !ApplyHistoryWindow(chatId, window)) historyAnchors.Remove(chatId);
     }

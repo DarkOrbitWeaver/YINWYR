@@ -155,11 +155,11 @@ public sealed partial class AppShellView : UserControl
         if(closed || !ReferenceEquals(session,draftSession)) return;
         if(selectedConversationId is not null)
             scrolls[selectedConversationId]=chatPane.CaptureHistoryPosition();
-        var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true);
+        var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true,summariesOnly:true,activeChatId:selectedConversationId);
         if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
         snapshot=next;
         conversations.Clear();conversations.AddRange(next.Conversations);
-        if (selectedConversationId is { } selectedId) RestoreHistoryWindow(selectedId);
+        if (selectedConversationId is { } selectedId && historyAnchors.ContainsKey(selectedId)) RestoreHistoryWindow(selectedId);
         friends.Clear();friends.AddRange(next.Friends);
         requests.Clear();requests.AddRange(next.FriendRequests);
         drafts.Clear();
@@ -184,7 +184,7 @@ public sealed partial class AppShellView : UserControl
     internal void RefreshAccountSummary()
     {
         if (closed || localVault is null) return;
-        var next=localVault.BuildWorkspaceSnapshot(snapshot.IsOnline,snapshot.HasMissingProof);
+        var next=localVault.BuildWorkspaceSnapshot(snapshot.IsOnline,snapshot.HasMissingProof,summariesOnly:true);
         snapshot=snapshot with { AccountHandle=next.AccountHandle,AccountDisplayName=next.AccountDisplayName,Devices=next.Devices };
         if(route==AppRoute.Settings && selectedSetting is { } section)
             settingsPane.ShowSection(section,snapshot,Compact,textScale,enterSends,reduceMotion);
@@ -977,6 +977,15 @@ public sealed partial class AppShellView : UserControl
     private void OpenConversation(string id, bool focusComposer)
     {
         SaveCurrentChatState();
+        if (selectedConversationId is { } previousId && previousId != id)
+        {
+            int previousIndex = conversations.FindIndex(c => c.Id == previousId);
+            if (previousIndex >= 0 && conversations[previousIndex].Messages.Count > 1)
+            {
+                var previous = conversations[previousIndex];
+                conversations[previousIndex] = previous with { Messages = [previous.Messages[^1]] };
+            }
+        }
         RestoreHistoryWindow(id);
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (closed || conv is null) return;

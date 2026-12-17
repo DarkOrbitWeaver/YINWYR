@@ -20,7 +20,7 @@ public sealed class DraftSession : IAsyncDisposable
 
     public static (DraftSession Session, WorkspaceSnapshot Snapshot) Open(EncryptedVault vault)
     {
-        var snapshot = vault.BuildWorkspaceSnapshot(isOnline: false, hasMissingProof: true);
+        var snapshot = vault.BuildWorkspaceSnapshot(isOnline: false, hasMissingProof: true, summariesOnly: true);
         return (new DraftSession(vault, snapshot), snapshot);
     }
 

@@ -130,7 +130,7 @@ public sealed partial class AccountHost
         var setup=Primary(creator?"Accept conversation request":"Create conversation request");
         var complete=Primary("Finish connecting");
         complete.IsVisible=!creator;
-        bool established=vault.BuildWorkspaceSnapshot(false,true).Conversations.Any(c=>!c.IsArchived&&c.PeerAccountId is not null&&string.Equals(c.PeerAccountId,Convert.ToHexString(peerId),StringComparison.OrdinalIgnoreCase));
+        bool established=vault.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations.Any(c=>!c.IsArchived&&c.PeerAccountId is not null&&string.Equals(c.PeerAccountId,Convert.ToHexString(peerId),StringComparison.OrdinalIgnoreCase));
         setup.IsVisible=!established;
         complete.IsVisible=!established&&!creator;
         var repair=Primary("Reconnect chat");
@@ -221,7 +221,7 @@ public sealed partial class AccountHost
         if(vault is null||lifecycle is null||shell is null)return;
         ClearLinkPage();
         var chain=ControlChainState.ReplayLog(vault.LoadControlLog());
-        var current=vault.BuildWorkspaceSnapshot(false,true).Devices.SingleOrDefault(d=>d.IsCurrentDevice);
+        var current=vault.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Devices.SingleOrDefault(d=>d.IsCurrentDevice);
         if(current is null || !TryHex(current.Id,16,out var ownDevice)){ReturnToWorkspace();return;}
         var devices=chain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(ownDevice)).ToArray();
         var choices=new ComboBox { ItemsSource=devices.Select(d=>d.Label+" · "+Convert.ToHexString(d.DeviceId)).ToArray() };
@@ -315,7 +315,7 @@ public sealed partial class AccountHost
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages)return;
         BeginWorkspace(async ct=>
         {
-            var peers=vault!.BuildWorkspaceSnapshot(false,true).Conversations
+            var peers=vault!.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations
                 .Where(c=>!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
                 .Select(c=>Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray();
             bool synchronized=await SynchronizeOwnDevicesAsync(ct);
