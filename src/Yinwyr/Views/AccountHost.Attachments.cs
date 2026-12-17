@@ -191,10 +191,15 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
-            var progress = new Progress<AttachmentProgress>(value => shell?.ShowAttachmentProgress(value));
-            foreach (var draft in drafts)
+            for (int i = 0; i < drafts.Count; i++)
             {
+                int number = i + 1;
+                var draft = drafts[i];
                 ct.ThrowIfCancellationRequested();
+                var progress = new Progress<AttachmentProgress>(value =>
+                {
+                    if (!ct.IsCancellationRequested) shell?.ShowAttachmentProgress(chatId, value, draft.Info.Name, number, drafts.Count);
+                });
                 var result = await lifecycle!.SendDirectAttachmentAsync(peer, chatId, draft.Id,
                     draft.IsTextDraft ? originalText : null, progress, ct);
                 ct.ThrowIfCancellationRequested();

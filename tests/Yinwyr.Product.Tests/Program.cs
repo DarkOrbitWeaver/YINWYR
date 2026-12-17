@@ -211,7 +211,7 @@ internal static class Program
         pane.LoadConversation(states, "", null, false);
         await SettleAsync(window);
         var stateText = pane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
-        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍") && stateText.Contains("🤍") && stateText.Contains("2"),
+        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍") && stateText.Contains("🤍") && stateText.Contains("3"),
             "Authoritative edited and reaction states render.");
         Require(stateText.Contains("Message withdrawn") && !stateText.Contains("Must never be displayed"),
             "Withdrawn body must not render.");
@@ -221,10 +221,10 @@ internal static class Program
         Require(!withdrawn.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "Copy")), "Withdrawn content cannot be copied.");
         var editedBubble = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "edited");
-        var reactionText = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "👍");
+        var reactionBadge = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, "edited"));
         var timestamp = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Edited · 12:32");
-        Require(Math.Abs(reactionText.TranslatePoint(default, editedBubble)!.Value.Y -
-            timestamp.TranslatePoint(default, editedBubble)!.Value.Y) < 8, "Reactions and time share one line.");
+        Require(reactionBadge.TranslatePoint(default, pane)!.Value.Y > timestamp.TranslatePoint(default, pane)!.Value.Y,
+            "The badge sits below the timestamp.");
         Capture(window, captures, "message-states.png");
         var touchTarget = editedBubble.TranslatePoint(new Point(20, editedBubble.Bounds.Height / 2), window)!.Value;
         var verticalPointer = new Pointer(102, PointerType.Touch, true);
@@ -346,12 +346,13 @@ internal static class Program
         await SettleAsync(window);
         var crowdedBubble = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "crowded");
-        var countText = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "+3");
-        Require(countText.Bounds.Width > 0 && countText.TranslatePoint(default, crowdedBubble)!.Value.X + countText.Bounds.Width <= crowdedBubble.Bounds.Width,
+        var crowdedBadge = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, "crowded"));
+        var countText = crowdedBadge.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "30");
+        Require(countText.Bounds.Width > 0 && crowdedBadge.Bounds.Width < crowdedBubble.Bounds.Width,
             "Reaction count fits at compact width with large text.");
-        var marks = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
-        Require(marks.Contains("👍") && marks.Contains("25") && marks.Contains("🤍") && marks.Contains("😂") && !marks.Contains("🔥"),
-            "Many reaction types show a few glyphs, duplicate counts and remaining reactions.");
+        var marks = crowdedBadge.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+        Require(marks.Contains("👍") && marks.Contains("🤍") && !marks.Contains("😂") && !marks.Contains("🔥"),
+            "A crowded badge shows two glyphs and the total.");
         Capture(window, captures, "compact-reactions-large-text.png");
         var attachmentChat = other with { PeerAccountId = new string('a', 64) };
         pane.SetMessagingAccess(true, false, true);
@@ -412,14 +413,14 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         Require(composer.IsEffectivelyVisible && composer.Text == oversized, "The full local draft can be reopened.");
-        var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send as file"));
+        var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Send as text file");
         string? sentDraft = null;
-        pane.AttachmentSendRequested += (_, _, text) => sentDraft = text;
+        pane.AttachmentSendRequested += (_, _, text, _) => sentDraft = text;
         sendFile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(sentDraft == oversized, "The reviewed draft is passed to the authenticated send path.");
         pane.LoadConversation(attachmentChat with { AttachmentDrafts = [attachment] }, oversized + "y", null, false);
         await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review again")),
+        Require(pane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Review changed text"),
             "Changed text must be reviewed again.");
         AttachmentDraft[] selectedFiles =
         [
@@ -427,7 +428,7 @@ internal static class Program
             new(Guid.NewGuid(), new("song.wav", AttachmentKind.Audio, 85000), false),
             .. Enumerable.Range(1, 4).Select(i => new AttachmentDraft(Guid.NewGuid(), new($"photo-{i}.png", AttachmentKind.Image, 2048), false))
         ];
-        pane.LoadConversation(attachmentChat with { AttachmentDrafts = selectedFiles }, "", null, true);
+        pane.LoadConversation(attachmentChat with { AttachmentDrafts = selectedFiles }, "Keep this draft", null, true);
         var thumbnailColors = new[] { SKColors.DarkSlateGray, SKColors.DarkSlateBlue, SKColors.Sienna, SKColors.DarkOliveGreen };
         for (int i = 0; i < thumbnailColors.Length; i++)
         {
@@ -446,9 +447,10 @@ internal static class Program
             Require(displayed, "Each preview belongs to its staged file in the active conversation.");
         }
         await SettleAsync(window);
-        var tiles = pane.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.UniformGrid>()
-            .Single(g => g.Children.Count == 4);
-        Require(tiles.Rows == 1, "Compact file tiles scroll in one row.");
+        Button RemoveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == $"Remove {name}");
+        Require(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.X <
+            RemoveTile("song.wav").TranslatePoint(default, pane)!.Value.X, "The compact strip preserves send order.");
         Capture(window, captures, "compact-attachment-tray.png");
         AttachmentDraft? removed = null;
         pane.AttachmentRemoveRequested += (_, file) => removed = file;
@@ -456,14 +458,17 @@ internal static class Program
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(removed == selectedFiles[3], "Each file tray tile removes its exact draft.");
         IReadOnlyList<AttachmentDraft>? sentFiles = null;
-        pane.AttachmentSendRequested += (_, files, _) => sentFiles = files;
-        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send 6 files"))
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(sentFiles?.SequenceEqual(selectedFiles) == true, "The composer sends the ordered set of reviewed drafts.");
+        bool separateText = false;
+        pane.AttachmentSendRequested += (_, files, _, confirm) => { sentFiles = files; separateText = confirm; };
+        Require(pane.GetVisualDescendants().OfType<Button>().Count(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) is "Send 6 attachments" or "Send message") == 1, "Only one send action is visible.");
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        Require(sentFiles?.SequenceEqual(selectedFiles) == true && separateText && composer.Text == "Keep this draft",
+            "Enter requests a files-only confirmation and preserves the typed draft.");
         window.Width = 1000;
         await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.UniformGrid>()
-            .Single(g => g.Children.Count == 4).Rows == 2, "The wide media group uses two rows.");
+        Require(Math.Abs(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.Y -
+            RemoveTile("photo-4.png").TranslatePoint(default, pane)!.Value.Y) < 1, "The wide tray stays one row.");
         Capture(window, captures, "wide-attachment-tray.png");
         window.Width = 410;
         var fileMessage = new MessageEntry("file", "Ren", "notes.txt", "12:35", false, false,
@@ -617,7 +622,7 @@ internal static class Program
                 MessageDeliveryState.Delivered)]);
         pane.LoadConversation(chat, "", null, false);
         window.SetView(pane);
-        using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: true))
+        using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: false))
         {
             pane.SetVoiceComposer(recording);
             await SettleAsync(window);
@@ -638,7 +643,7 @@ internal static class Program
         review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Play voice note")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(audio.Started, "Review starts playback only on request.");
-        review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Keep voice note")
+        review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Keep voice note draft")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(await result && audio.Stopped, "Leaving review stops playback before releasing the note.");
         pane.SetVoiceComposer(null);

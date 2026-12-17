@@ -12,6 +12,34 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private void ReviewAttachmentSend(ConversationEntry chat, IReadOnlyList<AttachmentDraft> files, string? originalText,
+        bool separateTextDraft)
+    {
+        if (chat.PeerAccountId is not { } peer || workspaceBusy || sheetScrim.IsVisible || selectedConversationId != chat.Id) return;
+        if (!separateTextDraft)
+        {
+            AttachmentSendRequested?.Invoke(peer, chat.Id, files, originalText);
+            return;
+        }
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Click += (_, _) => CloseSheet();
+        var send = new Button { Content = "Send attachments" };
+        send.Classes.Add("primary");
+        send.Click += (_, _) =>
+        {
+            if (workspaceBusy || selectedConversationId != chat.Id ||
+                conversations.SingleOrDefault(c => c.Id == chat.Id) is not { Trust: FriendTrustState.Verified } live ||
+                !live.StagedFiles.SequenceEqual(files)) { CloseSheet(); return; }
+            CloseSheet();
+            AttachmentSendRequested?.Invoke(peer, chat.Id, files, null);
+        };
+        string title = files.Count == 1 ? "Send attachment?" : $"Send {files.Count} attachments?";
+        ShowSheet(title, new TextBlock
+        {
+            Text = "Your text stays in drafts.", TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
+        }, cancel, send);
+    }
+
     internal string GetDocumentTargetName(string chatId, int filesToAdd)
     {
         var chat = conversations.SingleOrDefault(c => c.Id == chatId);

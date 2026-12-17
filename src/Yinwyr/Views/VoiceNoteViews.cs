@@ -96,7 +96,7 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
     public VoiceNoteReviewView(VoiceNotePcm note, bool draft)
     {
         waveform.SetPeaks(note.Waveform());
-        var finish = VoiceNoteControls.Button(draft ? Icons.Check : Icons.Close, draft ? "Keep voice note" : "Close");
+        var finish = VoiceNoteControls.Button(draft ? Icons.Check : Icons.Close, draft ? "Keep voice note draft" : "Close");
         finish.Click += (_, _) => result.TrySetResult(true);
         var duration = new TextBlock { Text = FormatDuration(note.Duration), VerticalAlignment = VerticalAlignment.Center };
         var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { finish } };

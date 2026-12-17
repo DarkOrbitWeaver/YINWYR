@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
 using Yinwyr.Controls;
 using Yinwyr.Core;
@@ -21,22 +22,24 @@ internal sealed partial class ChatPane
     private readonly TextBlock attachmentStatus = new();
     private readonly TextBlock attachmentExcerpt = new();
     private readonly ContentControl attachmentIcon = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button attachmentSend = new();
     private readonly Button attachmentRemove = new();
     private readonly Button attachmentReview = new();
     private readonly Button attachmentEditor = new() { Content = "Show in text field" };
+    private readonly ContentControl longDraftActionHost = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid specialAttachmentTile = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
-    private readonly StackPanel fileTileGroups = new() { Orientation = Orientation.Horizontal, Spacing = 10 };
+    private const double FileTileStride = 126;
+    private readonly StackPanel fileTileGroups = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
     private readonly ScrollViewer fileTray = new()
     {
         IsVisible = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
     };
     private readonly TextBlock fileTransferStatus = new() { Foreground = SecondaryBrush, FontSize = 12 };
+    private readonly TextBlock fileDraftNotice = new() { Foreground = SecondaryBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private IReadOnlyList<AttachmentDraft> renderedFiles = [];
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
-    private bool renderedTrayWide;
-    private bool renderedTrayEnabled;
+    private string? renderedTrayChat;
+    private (Guid Removed, Guid? Next)? fileFocusAfterRemoval;
     private Border? dropOverlay;
     private bool attachmentAccess;
     private Guid? reviewedId;
@@ -44,13 +47,15 @@ internal sealed partial class ChatPane
     private string? reviewedText;
     private (string ChatId, string Text)? pendingTextReview;
     private AttachmentProgress? attachmentProgress;
+    private string? transferFileName;
+    private int transferNumber, transferCount;
 
     internal event Action<ConversationEntry, IReadOnlyList<IStorageFile>, IDisposable?>? FilesSelected;
     internal event Action<ConversationEntry, Bitmap>? ClipboardImageSelected;
     internal event Action<ConversationEntry>? FilePickerRequested;
     internal event Action<ConversationEntry, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action<ConversationEntry, string>? TextAttachmentReviewRequested;
-    internal event Action<ConversationEntry, IReadOnlyList<AttachmentDraft>, string?>? AttachmentSendRequested;
+    internal event Action<ConversationEntry, IReadOnlyList<AttachmentDraft>, string?, bool>? AttachmentSendRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? VoiceDraftReviewRequested;
     internal event Action<ConversationEntry>? StickerLibraryRequested;
@@ -98,20 +103,6 @@ internal sealed partial class ChatPane
         attachmentExcerpt.Foreground = SecondaryBrush;
         attachmentExcerpt.TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis;
         attachmentExcerpt.IsVisible = false;
-        attachmentSend.Content = "Send file";
-        attachmentSend.Classes.Add("primary");
-        attachmentSend.Click += (_, _) =>
-        {
-            if (!CanUseAttachments() || current is not { StagedFiles.Count: > 0 } chat) return;
-            var draft = SpecialAttachment;
-            string text = composerBox.Text ?? "";
-            if (draft?.IsTextDraft == true && !string.Equals(reviewedText, text, StringComparison.Ordinal))
-            {
-                RequestTextReview(chat, text);
-                return;
-            }
-            AttachmentSendRequested?.Invoke(chat, chat.StagedFiles, draft?.IsTextDraft == true ? text : null);
-        };
         attachmentRemove.Content = "Remove";
         attachmentReview.Content = "Review recording";
         attachmentEditor.Classes.Add("link");
@@ -150,11 +141,12 @@ internal sealed partial class ChatPane
         actions.Children.Add(attachmentEditor);
         actions.Children.Add(attachmentReview);
         actions.Children.Add(attachmentRemove);
-        actions.Children.Add(attachmentSend);
+        actions.Children.Add(longDraftActionHost);
         var grid = new StackPanel { Spacing = 3 };
         grid.Children.Add(specialAttachmentTile);
         grid.Children.Add(fileTray);
         grid.Children.Add(fileTransferStatus);
+        grid.Children.Add(fileDraftNotice);
         grid.Children.Add(actions);
         return new Border
         {
@@ -200,20 +192,28 @@ internal sealed partial class ChatPane
             AttachmentBitmap.ClearAndDispose(fileThumbnails[id]);
             fileThumbnails.Remove(id);
         }
-        string? progressText = attachmentProgress is { } progress
-            ? $"{(progress.Phase == AttachmentPhase.Uploading ? "Uploading" : "Verifying")} · {progress.CompletedBytes:N0} / {progress.TotalBytes:N0} bytes"
-            : null;
+        string? progressText = null;
+        if (attachmentProgress is { } progress)
+        {
+            string phase = progress.Phase == AttachmentPhase.Uploading ? "Uploading" : "Verifying";
+            string position = transferCount > 1 ? $" {transferNumber} of {transferCount}" : "";
+            string file = transferFileName is { } name ? $" · {name}" : "";
+            progressText = $"{phase}{position}{file} · {progress.CompletedBytes:N0} / {progress.TotalBytes:N0} bytes";
+        }
         fileTransferStatus.IsVisible = draft is null && progressText is not null;
         fileTransferStatus.Text = fileTransferStatus.IsVisible ? progressText : "";
         attachmentRemove.Content = progressText is not null && workspaceBusy ? "Cancel upload" : "Remove";
         attachmentRemove.IsEnabled = CanUseAttachments() || progressText is not null && workspaceBusy;
         attachmentRemove.IsVisible = draft is not null || progressText is not null && workspaceBusy;
-        attachmentSend.IsEnabled = CanUseAttachments() && files.Count > 0;
+        fileDraftNotice.Text = files.Count == 0 ? "" : current is { } chat && replies.ContainsKey(chat.Id)
+            ? "Clear the reply to send these attachments."
+            : draft?.IsTextDraft != true && !string.IsNullOrWhiteSpace(composerBox.Text)
+                ? "Attachments only. Your text stays in drafts." : "";
+        fileDraftNotice.IsVisible = !string.IsNullOrEmpty(fileDraftNotice.Text);
         if (draft is null)
         {
             attachmentTitle.Text = attachmentStatus.Text = attachmentExcerpt.Text = "";
             attachmentEditor.IsVisible = attachmentReview.IsVisible = false;
-            attachmentSend.Content = files.Count > 1 ? $"Send {files.Count} files" : "Send file";
             UpdateComposerSurface();
             return;
         }
@@ -227,12 +227,10 @@ internal sealed partial class ChatPane
         attachmentEditor.IsVisible = draft.IsTextDraft && !changed;
         attachmentEditor.IsEnabled = !workspaceBusy;
         attachmentEditor.Content = expandedTextDraftId == draft.Id ? "Hide text field" : "Show in text field";
-        attachmentSend.Content = changed ? "Review again" : draft.IsTextDraft ? "Send as file" : "Send file";
         attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
             draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
         attachmentReview.IsEnabled = CanUseAttachments();
-        if (attachmentReview.IsVisible) attachmentSend.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Send sticker" : "Send voice note";
         UpdateComposerSurface();
     }
 
@@ -240,7 +238,20 @@ internal sealed partial class ChatPane
     {
         bool showLongDraftCard = attachmentBar.IsVisible && SpecialAttachment is { IsTextDraft: true } draft &&
             draft.Id != expandedTextDraftId && string.Equals(reviewedText, composerBox.Text, StringComparison.Ordinal);
+        if (showLongDraftCard && !ReferenceEquals(longDraftActionHost.Content, composerActions))
+        {
+            composerActionHost.Content = null;
+            longDraftActionHost.Content = composerActions;
+        }
+        else if (!showLongDraftCard && !ReferenceEquals(composerActionHost.Content, composerActions))
+        {
+            longDraftActionHost.Content = null;
+            composerActionHost.Content = composerActions;
+        }
+        longDraftActionHost.IsVisible = showLongDraftCard;
         composerFrame.IsVisible = voiceComposer.Child is null && !showLongDraftCard;
+        composerBox.IsVisible = !showLongDraftCard;
+        emojiButton.IsVisible = !showLongDraftCard;
     }
 
     internal static string TextExcerpt(string text)
@@ -253,9 +264,12 @@ internal sealed partial class ChatPane
         return end < text.Length ? string.Concat(text.AsSpan(0, end), "…") : text;
     }
 
-    internal void ShowAttachmentProgress(AttachmentProgress progress)
+    internal void ShowAttachmentProgress(AttachmentProgress progress, string? file = null, int number = 0, int count = 0)
     {
         attachmentProgress = progress;
+        transferFileName = file;
+        transferNumber = number;
+        transferCount = count;
         UpdateAttachmentBar();
     }
 
@@ -263,38 +277,55 @@ internal sealed partial class ChatPane
     {
         var chat = current;
         IReadOnlyList<AttachmentDraft> files = fileTray.IsVisible && chat is not null ? chat.StagedFiles : [];
-        bool wide = !OperatingSystem.IsAndroid() && Bounds.Width >= 620 && Bounds.Height >= 560;
-        bool enabled = CanUseAttachments();
-        if (!thumbnailChanged && wide == renderedTrayWide && enabled == renderedTrayEnabled && files.SequenceEqual(renderedFiles)) return;
-        if (!files.SequenceEqual(renderedFiles)) fileTray.Offset = default;
-        renderedFiles = files;
-        renderedTrayWide = wide;
-        renderedTrayEnabled = enabled;
-        fileTileGroups.Children.Clear();
-        var groups = files.GroupBy(d => d.Info.Kind switch
+        fileTileGroups.IsEnabled = CanUseAttachments();
+        if (chat?.Id != renderedTrayChat) fileFocusAfterRemoval = null;
+        RestoreAttachmentFocus(files);
+        if (!thumbnailChanged && files.SequenceEqual(renderedFiles)) return;
+        double offset = fileTray.Offset.X;
+        if (chat?.Id != renderedTrayChat) offset = 0;
+        else if (renderedFiles.Count > 0 && files.Count > 0)
         {
-            AttachmentKind.Image or AttachmentKind.Video => "Media",
-            AttachmentKind.Audio => "Audio",
-            _ => "Files"
-        }).OrderBy(g => g.Key switch { "Media" => 0, "Audio" => 1, _ => 2 }).ToArray();
-        foreach (var group in groups)
-        {
-            var tiles = new UniformGrid { Rows = wide && group.Count() >= 3 ? 2 : 1 };
-            foreach (var draft in group) tiles.Children.Add(CreateFileTile(chat!, draft, enabled));
-            var column = new StackPanel { Spacing = 3 };
-            if (groups.Length > 1)
-                column.Children.Add(new TextBlock { Text = group.Key, FontSize = 11, Foreground = SecondaryBrush });
-            column.Children.Add(tiles);
-            fileTileGroups.Children.Add(column);
+            int before = Math.Min((int)(offset / FileTileStride), renderedFiles.Count - 1);
+            var orderedIds = files.Select(item => item.Id).ToArray();
+            for (int i = before; i < renderedFiles.Count; i++)
+            {
+                int after = Array.IndexOf(orderedIds, renderedFiles[i].Id);
+                if (after < 0) continue;
+                offset = Math.Max(0, offset + (after - i) * FileTileStride);
+                break;
+            }
         }
+        renderedFiles = files;
+        renderedTrayChat = chat?.Id;
+        fileTileGroups.Children.Clear();
+        foreach (var draft in files) fileTileGroups.Children.Add(CreateFileTile(chat!, draft));
+        if (offset == 0) fileTray.Offset = default;
+        else Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(renderedFiles, files)) fileTray.Offset = new Vector(offset, 0);
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
-    private Control CreateFileTile(ConversationEntry chat, AttachmentDraft draft, bool enabled)
+    private void RestoreAttachmentFocus(IReadOnlyList<AttachmentDraft> files)
+    {
+        if (!CanUseAttachments() || fileFocusAfterRemoval is not { } focus || files.Any(row => row.Id == focus.Removed)) return;
+        fileFocusAfterRemoval = null;
+        string? targetChat = current?.Id;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (current?.Id != targetChat || !CanUseAttachments()) return;
+            var button = fileTileGroups.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focus.Next));
+            if (button is null || !button.Focus()) composerBox.Focus();
+        }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private Control CreateFileTile(ConversationEntry chat, AttachmentDraft draft)
     {
         var icon = Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 20, PrimaryBrush);
         Control preview = fileThumbnails.TryGetValue(draft.Id, out var thumbnail) ? new Image
         {
-            Source = thumbnail, MaxWidth = 84, Height = 44, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left
+            Source = thumbnail, MaxWidth = OperatingSystem.IsAndroid() ? 61 : 77, Height = 34,
+            Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left
         } : icon;
         if (AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(draft.Info))
         {
@@ -302,10 +333,9 @@ internal sealed partial class ChatPane
             open.Content = preview;
             if (thumbnail is not null)
             {
-                open.Width = 86;
-                open.Height = 46;
+                open.Width = OperatingSystem.IsAndroid() ? 61 : 77;
+                open.Height = OperatingSystem.IsAndroid() ? 48 : 36;
             }
-            open.IsEnabled = enabled;
             open.Click += (_, _) =>
             {
                 if (CanUseAttachments() && current?.Id == chat.Id && current.StagedFiles.Contains(draft))
@@ -314,26 +344,49 @@ internal sealed partial class ChatPane
             preview = open;
         }
         var remove = IconActionButton(Icons.Close, $"Remove {draft.Info.Name}", 14);
-        remove.MinHeight = remove.MinWidth = OperatingSystem.IsAndroid() ? 44 : 28;
+        remove.Tag = draft.Id;
+        remove.Width = remove.Height = OperatingSystem.IsAndroid() ? 48 : 26;
+        remove.Background = InsetBrush;
         remove.VerticalAlignment = VerticalAlignment.Top;
-        remove.IsEnabled = enabled;
         remove.Click += (_, _) =>
         {
             if (CanUseAttachments() && current?.Id == chat.Id && current.StagedFiles.Contains(draft))
+            {
+                if (!OperatingSystem.IsAndroid() && remove.IsFocused)
+                {
+                    var order = current.StagedFiles.Select(item => item.Id).ToArray();
+                    int index = Array.IndexOf(order, draft.Id);
+                    Guid? next = order.Length <= 1 ? null : order[index < order.Length - 1 ? index + 1 : index - 1];
+                    fileFocusAfterRemoval = (draft.Id, next);
+                }
                 AttachmentRemoveRequested?.Invoke(current, draft);
+            }
         };
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { preview, remove } };
         preview.HorizontalAlignment = HorizontalAlignment.Left;
         Grid.SetColumn(remove, 1);
-        var name = new TextBlock { Text = draft.Info.Name, FontSize = 12, Foreground = PrimaryBrush,
+        string extension = Path.GetExtension(draft.Info.Name);
+        string stem = extension.Length is > 0 and <= 10 ? draft.Info.Name[..^extension.Length] : draft.Info.Name;
+        var name = new TextBlock { Text = stem, FontSize = 12, Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis };
-        ToolTip.SetTip(name, draft.Info.Name);
+        var filename = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { name }
+        };
+        if (stem.Length != draft.Info.Name.Length)
+        {
+            var suffix = new TextBlock { Text = extension, FontSize = 12, Foreground = PrimaryBrush };
+            Grid.SetColumn(suffix, 1);
+            filename.Children.Add(suffix);
+        }
+        ToolTip.SetTip(filename, draft.Info.Name);
         var size = new TextBlock { Text = AttachmentPresentation.Size(draft.Info.Size), FontSize = 11, Foreground = SecondaryBrush };
         return new Border
         {
-            Width = 132, Margin = new Thickness(0, 0, 5, 5), Padding = new Thickness(8, 2, 5, 5),
+            Width = FileTileStride - fileTileGroups.Spacing, Padding = new Thickness(5, 3, 3, 5),
             CornerRadius = new CornerRadius(8), Background = OutgoingBrush,
-            Child = new StackPanel { Children = { header, name, size } }
+            Child = new StackPanel { Children = { header, filename, size } }
         };
     }
 

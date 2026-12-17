@@ -10,7 +10,7 @@ public sealed partial class AccountHost
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !TryHex(peerId, 32, out var peer)) return;
         BeginWorkspace(async ct =>
         {
-            var progress = new Progress<AttachmentProgress>(value => shell?.ShowAttachmentProgress(value));
+            var progress = new Progress<AttachmentProgress>(value => shell?.ShowAttachmentProgress(chatId, value));
             var result = await lifecycle!.ForwardDirectAttachmentAsync(peer, chatId, sourceChatId, eventId, info, progress, ct);
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();

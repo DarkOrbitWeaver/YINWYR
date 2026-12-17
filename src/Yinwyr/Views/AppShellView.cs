@@ -149,7 +149,11 @@ public sealed partial class AppShellView : UserControl
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
-    internal void ShowAttachmentProgress(AttachmentProgress progress) => chatPane.ShowAttachmentProgress(progress);
+    internal void ShowAttachmentProgress(string chatId, AttachmentProgress progress, string? file = null, int number = 0, int count = 0)
+    {
+        if (workspaceBusy && selectedConversationId == chatId)
+            chatPane.ShowAttachmentProgress(progress, file, number, count);
+    }
 
     internal bool ShowVoiceComposer(string chatId, Control controls)
     {
@@ -670,10 +674,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.ImageDraftReviewRequested += (c, draft) => ImageDraftReviewRequested?.Invoke(c.Id, draft);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
-        chatPane.AttachmentSendRequested += (c, draft, text) =>
-        {
-            if (c.PeerAccountId is not null) AttachmentSendRequested?.Invoke(c.PeerAccountId, c.Id, draft, text);
-        };
+        chatPane.AttachmentSendRequested += ReviewAttachmentSend;
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += ShowAttachmentActions;
@@ -794,6 +795,7 @@ public sealed partial class AppShellView : UserControl
             _ => "Messages"
         };
         searchBox.PlaceholderText = next == AppRoute.Friends ? "Search friends" : "Search chats and friends";
+        AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
 
         RefreshList();
         ProjectLayout();
@@ -972,6 +974,7 @@ public sealed partial class AppShellView : UserControl
             route = AppRoute.Messages;
             listHeading.Text = viewingArchived ? "Archived" : "Messages";
             searchBox.PlaceholderText = "Search chats and friends";
+            AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
         }
 
         int idx = conversations.FindIndex(c => c.Id == conv.Id);
