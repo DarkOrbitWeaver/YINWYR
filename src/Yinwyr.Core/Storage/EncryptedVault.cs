@@ -650,6 +650,17 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY (event_id, chunk_index)
             );
 
+            CREATE TABLE IF NOT EXISTS download_cache_state (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                epoch INTEGER NOT NULL CHECK(epoch>=0),
+                revision INTEGER NOT NULL CHECK(revision>=0)
+            );
+            INSERT OR IGNORE INTO download_cache_state(id,epoch,revision) VALUES(1,0,0);
+            CREATE TRIGGER IF NOT EXISTS track_download_cache_removal AFTER DELETE ON message_attachment_chunks
+            BEGIN
+                UPDATE download_cache_state SET revision=revision+1 WHERE id=1;
+            END;
+
             CREATE TABLE IF NOT EXISTS inbox_state (
                 device_id BLOB PRIMARY KEY,
                 last_acked_seq INTEGER NOT NULL DEFAULT 0

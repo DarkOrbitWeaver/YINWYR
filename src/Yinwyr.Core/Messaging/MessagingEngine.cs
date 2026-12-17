@@ -213,6 +213,7 @@ public sealed class MessagingEngine
     internal async Task<byte[]> OpenAttachmentAsync(string chatId, string eventId, byte[] groupId,
         CancellationToken ct = default)
     {
+        long cacheEpoch = vault.ReadDownloadCacheEpoch();
         using var stored = vault.ReadMessageAttachment(chatId, eventId, groupId);
         var descriptor = AttachmentManifest.Describe(stored.Manifest, groupId);
         if (stored.Ciphertext.Count != 0)
@@ -224,7 +225,7 @@ public sealed class MessagingEngine
         byte[] plaintext = AttachmentManifest.Open(stored.Manifest, groupId, chunks, ct);
         try
         {
-            vault.CacheMessageAttachment(chatId, eventId, groupId, stored.Manifest, chunks);
+            vault.CacheMessageAttachment(chatId, eventId, groupId, stored.Manifest, chunks, cacheEpoch);
             return plaintext;
         }
         catch

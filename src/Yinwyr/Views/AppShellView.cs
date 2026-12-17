@@ -685,6 +685,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.RepairOwnerGroupRequested += () => RepairOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.PreferencesChanged += (scale, enter, motion) => SetPreferences(scale, enter, motion);
+        settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
 
     public void LoadSnapshot(WorkspaceSnapshot next)
@@ -874,6 +875,7 @@ public sealed partial class AppShellView : UserControl
     {
         selectedSetting = section;
         compactDetailOpen = true;
+        if (section == SettingsSection.Storage) RefreshStorageUsage();
         settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion);
         RefreshList();
         ProjectLayout();
@@ -1754,6 +1756,51 @@ public sealed partial class AppShellView : UserControl
         };
         ShowSheet($"Delete chat with {c.DisplayName}?", body, cancel, confirm);
         cancel.Focus();
+    }
+
+    private void RefreshStorageUsage()
+    {
+        try { settingsPane.SetStorageUsage(localVault?.ReadLocalStorageUsage()); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        { settingsPane.SetStorageUsage(null); }
+    }
+
+    private void ConfirmClearDownloads()
+    {
+        if (closed || workspaceBusy || localVault is not { } vault) return;
+        LocalStorageUsage usage;
+        try { usage = vault.ReadLocalStorageUsage(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        { ShowLocalError("Couldn’t read download usage."); return; }
+        if (usage.DownloadCount == 0) { RefreshStorageUsage(); return; }
+        var body = new TextBlock
+        {
+            Text = $"Clear {usage.DownloadCount} downloaded files ({SettingsPane.FormatBytes(usage.DownloadBytes)}) from this device? " +
+                "Messages and outgoing files stay. Some downloads may be unavailable again after they expire on the service.",
+            Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+        };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Classes.Add("secondary");
+        cancel.Click += (_, _) => CloseSheet();
+        var clear = new Button { Content = "Clear downloads" };
+        clear.Classes.Add("danger");
+        clear.Click += (_, _) =>
+        {
+            if (closed || workspaceBusy || !ReferenceEquals(vault, localVault)) return;
+            try
+            {
+                if (!vault.ClearDownloadedAttachments(usage.CacheRevision))
+                    throw new InvalidOperationException("Download list changed.");
+                CloseSheet();
+                RefreshStorageUsage();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                RefreshStorageUsage();
+                if (!closed) ShowLocalError("Couldn’t clear downloads. Review the current list and try again.");
+            }
+        };
+        ShowSheet("Clear downloads?", body, cancel, clear);
     }
 
     private async void SetMessageSaved(ConversationEntry chat, MessageEntry message, bool saved)

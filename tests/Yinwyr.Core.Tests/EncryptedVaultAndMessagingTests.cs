@@ -317,6 +317,23 @@ public sealed class EncryptedVaultAndMessagingTests
                     CryptographicOperations.ZeroMemory(file);
                 }
 
+                var usage = bv.ReadLocalStorageUsage();
+                Assert.Equal(2, usage.DownloadCount);
+                Assert.True(usage.DownloadBytes > 0);
+                Assert.Equal(0, av.ReadLocalStorageUsage().DownloadCount);
+                using (var cachedText = bv.ReadMessageAttachment("chat-alice", eventId, group))
+                {
+                    long epoch = bv.ReadDownloadCacheEpoch();
+                    Assert.False(bv.ClearDownloadedAttachments(usage.CacheRevision - 1));
+                    Assert.True(bv.ClearDownloadedAttachments(usage.CacheRevision));
+                    Assert.Equal(0, bv.ReadLocalStorageUsage().DownloadCount);
+                    Assert.Throws<InvalidOperationException>(() => bv.CacheMessageAttachment("chat-alice", eventId, group,
+                        cachedText.Manifest, cachedText.Ciphertext, epoch));
+                }
+                byte[] restored = await receiver.OpenAttachmentAsync("chat-alice", eventId, group);
+                try { Assert.Equal(draft, System.Text.Encoding.UTF8.GetString(restored)); }
+                finally { CryptographicOperations.ZeroMemory(restored); }
+
                 av.EnsureConversation(new StoredConversation("source-chat", RandomNumberGenerator.GetBytes(32),
                     RandomNumberGenerator.GetBytes(32), false, false, false, Now()));
                 av.RunWriteTransaction((conn, tx) =>

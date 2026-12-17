@@ -435,7 +435,7 @@ public sealed partial class EncryptedVault
     }
 
     internal void CacheMessageAttachment(string chatId, string eventId, byte[] group, byte[] manifest,
-        IReadOnlyList<byte[]> chunks)
+        IReadOnlyList<byte[]> chunks, long cacheEpoch)
     {
         RunWriteTransaction((conn, tx) =>
         {
@@ -459,6 +459,7 @@ public sealed partial class EncryptedVault
             finally { CryptographicOperations.ZeroMemory(current); }
             var descriptor = AttachmentManifest.Describe(manifest, group);
             if (chunks.Count != descriptor.Digests.Count) throw new InvalidDataException("Incomplete attachment.");
+            RecordDownloadCacheChangeInTx(conn, tx, cacheEpoch);
             cmd.Parameters.Clear();
             cmd.CommandText = """
                 INSERT INTO message_attachment_chunks(event_id,chunk_index,ciphertext)

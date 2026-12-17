@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
@@ -35,6 +36,7 @@ internal sealed class SettingsPane : UserControl
 
     internal void SetLocalWorkspace() => localWorkspace = true;
     private bool serviceAuthenticated;
+    private LocalStorageUsage? storageUsage;
 
     public void SetServiceAccess(bool available, bool authenticated)
     {
@@ -55,6 +57,13 @@ internal sealed class SettingsPane : UserControl
     public event Action? BackRequested;
     public event Action? LockRequested;
     public event Action<double, bool, bool>? PreferencesChanged;
+    public event Action? ClearDownloadsRequested;
+
+    internal void SetStorageUsage(LocalStorageUsage? usage)
+    {
+        storageUsage = usage;
+        if (currentSection == SettingsSection.Storage) Rebuild();
+    }
 
     public SettingsPane()
     {
@@ -144,6 +153,7 @@ internal sealed class SettingsPane : UserControl
     internal void ClearPrivateText()
     {
         snapshot = WorkspaceSnapshot.Empty;
+        storageUsage = null;
         localWorkspace = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
@@ -433,7 +443,21 @@ internal sealed class SettingsPane : UserControl
     private void BuildStorage()
     {
         body.Children.Add(KeyValueRow("Local storage", localWorkspace ? "Encrypted" : "Not initialized"));
+        if (storageUsage is not { } usage)
+        {
+            if (localWorkspace) body.Children.Add(Note("Storage usage is unavailable."));
+            return;
+        }
+        body.Children.Add(KeyValueRow("Vault file", FormatBytes(usage.VaultBytes)));
+        body.Children.Add(KeyValueRow("Downloaded files", $"{usage.DownloadCount} · {FormatBytes(usage.DownloadBytes)}"));
+        var clear = ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke());
+        clear.IsEnabled = usage.DownloadCount > 0;
+        body.Children.Add(clear);
+        body.Children.Add(Note("Clearing downloads keeps messages and outgoing files. Vault file space may be reused without shrinking the file."));
     }
+
+    internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MiB"
+        : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KiB" : $"{bytes} B";
 
     private void BuildAbout()
     {
