@@ -39,6 +39,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? ArchiveToggled;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
+    public event Action<string, MessageEntry>? AttachmentOpenRequested;
 
     public ContactInspectorView()
     {
@@ -215,6 +216,14 @@ internal sealed class ContactInspectorView : UserControl
             chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
             chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
             body.Children.Add(chatControls);
+            if (serviceAuthenticated && AccountAvailability.CanSendAttachments &&
+                chat.Messages.Any(m => !m.IsWithdrawn && m.Attachment is not null))
+            {
+                var shared = new SharedAttachmentsView(chat.Messages);
+                shared.OpenRequested += message => AttachmentOpenRequested?.Invoke(chat.Id, message);
+                body.Children.Add(new Border { Height = 1, Background = DividerBrush });
+                body.Children.Add(shared);
+            }
         }
 
         if (!localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust != FriendTrustState.Blocked)

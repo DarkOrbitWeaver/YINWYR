@@ -15,7 +15,7 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
-public sealed class AppShellView : UserControl
+public sealed partial class AppShellView : UserControl
 {
     private static readonly IBrush CanvasBrush = Brush("#080808");
     private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
@@ -116,6 +116,8 @@ public sealed class AppShellView : UserControl
     internal event Action<string, string, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action? AttachmentTransferCancelRequested;
+    internal event Action<string, string>? AttachmentPreviewRequested;
+    internal event Action<string, string, IStorageFile>? AttachmentExportRequested;
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAuthenticated;
@@ -623,6 +625,8 @@ public sealed class AppShellView : UserControl
         };
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
+        chatPane.AttachmentOpenRequested += ShowAttachmentActions;
+        inspectorPane.AttachmentOpenRequested += ShowAttachmentActions;
         chatPane.AttachmentError += ShowOperationError;
         chatPane.ReactionRequested += (chat, id, glyph) =>
         {

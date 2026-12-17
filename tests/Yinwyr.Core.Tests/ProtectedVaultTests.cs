@@ -56,6 +56,17 @@ public sealed class ProtectedVaultTests
             using (var vault = await store.CreateAsync())
             {
                 Assert.Equal("ok", vault.VerifyIntegrity());
+                await store.VerifyUnlockAsync(vault);
+                using var otherProtector = new Protector();
+                await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, otherProtector).VerifyUnlockAsync(vault));
+                string otherRoot = root + "-other";
+                try
+                {
+                    var otherStore = new ProtectedVault(otherRoot, protector);
+                    using var otherVault = await otherStore.CreateAsync();
+                    await Assert.ThrowsAnyAsync<CryptographicException>(() => otherStore.VerifyUnlockAsync(vault));
+                }
+                finally { if (Directory.Exists(otherRoot)) Directory.Delete(otherRoot, true); }
                 Assert.Equal(VaultPresence.Present, store.Presence);
                 await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
                 await Assert.ThrowsAsync<InvalidOperationException>(() => store.OpenAsync());

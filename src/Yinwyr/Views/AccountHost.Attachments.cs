@@ -1,6 +1,9 @@
 using Avalonia.Platform.Storage;
+using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
@@ -53,4 +56,61 @@ public sealed partial class AccountHost
     }
 
     private void CancelAttachmentTransfer() => operationCancellation?.Cancel();
+
+    private void RequestAttachmentPreview(string chatId, string eventId)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            var info = await lifecycle!.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
+            if (info.Kind != AttachmentKind.Text)
+                throw new InvalidOperationException("The text attachment is unavailable.");
+            byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
+                shell!.ShowAttachmentText(info.Name, text, truncated);
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        });
+    }
+
+    private void RequestAttachmentExport(string chatId, string eventId, IStorageFile destination)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            // Export requires the independently held vault secret again, even while unlocked.
+            var protector = new ExternalSecretVaultKeyProtector(
+                token => PromptAsync("Verify export", "Enter your saved unlock key to export an unencrypted copy.", null, ParseSecret, token),
+                hardware("vault"));
+            await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
+            byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                await using (var output = await destination.OpenWriteAsync())
+                {
+                    if (output.CanSeek) { output.SetLength(0); output.Position = 0; }
+                    await output.WriteAsync(bytes, ct);
+                    await output.FlushAsync(ct);
+                }
+                if (!stopping && locking is null && shell is not null)
+                {
+                    Content = shell;
+                    shell.ShowAttachmentSaved();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                if (!stopping && locking is null && shell is not null)
+                {
+                    Content = shell;
+                    shell.ShowOperationError("Couldn’t finish saving. The chosen location may contain a partial copy.");
+                }
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        });
+    }
 }

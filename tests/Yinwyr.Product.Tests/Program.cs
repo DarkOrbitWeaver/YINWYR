@@ -404,6 +404,26 @@ internal static class Program
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review again")),
             "Changed text must be reviewed again.");
+        var fileMessage = new MessageEntry("file", "Ren", "notes.txt", "12:35", false, false,
+            MessageDeliveryState.Delivered, Attachment: new AttachmentInfo("notes.txt", AttachmentKind.Text, 42));
+        var imageMessage = fileMessage with { Id = "image", Attachment = new AttachmentInfo("photo.png", AttachmentKind.Image, 2048) };
+        pane.LoadConversation(attachmentChat with { Messages = [fileMessage, imageMessage] }, "", null, false);
+        await SettleAsync(window);
+        MessageEntry? openedAttachment = null;
+        pane.AttachmentOpenRequested += (_, message) => openedAttachment = message;
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Open notes.txt")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(openedAttachment == fileMessage, "Attachment cards open the selected message.");
+        var shared = new SharedAttachmentsView([fileMessage, imageMessage]);
+        window.SetView(shared);
+        await SettleAsync(window);
+        shared.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Media shared items")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shared.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Open photo.png") &&
+            !shared.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Open notes.txt"),
+            "Shared media filters exclude other files.");
+        window.SetView(pane);
         pane.SetMessagingAccess(false, false);
         pane.ClearPrivateText();
         window.Width = 1120;

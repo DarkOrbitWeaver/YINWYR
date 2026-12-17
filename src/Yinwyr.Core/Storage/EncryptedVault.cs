@@ -16,15 +16,17 @@ public sealed partial class EncryptedVault : IDisposable
 
     private readonly string dbPath;
     private readonly FileStream writerLock;
+    private readonly byte[] keyFingerprint;
     private readonly SemaphoreSlim mutex = new(1, 1);
     private SqliteConnection? connection;
     private bool disposed;
 
-    private EncryptedVault(string dbPath, FileStream writerLock, SqliteConnection connection)
+    private EncryptedVault(string dbPath, FileStream writerLock, SqliteConnection connection, ReadOnlySpan<byte> key)
     {
         this.dbPath = dbPath;
         this.writerLock = writerLock;
         this.connection = connection;
+        keyFingerprint = SHA256.HashData(key);
     }
 
     public static string GenerateRandomVaultFileName() =>
@@ -108,7 +110,7 @@ public sealed partial class EncryptedVault : IDisposable
             }
 
             EnsureSchema(conn);
-            return new EncryptedVault(fullPath, lockStream, conn);
+            return new EncryptedVault(fullPath, lockStream, conn, raw256BitKey);
         }
         catch
         {
@@ -116,6 +118,20 @@ public sealed partial class EncryptedVault : IDisposable
             lockStream.Dispose();
             throw;
         }
+    }
+
+    internal bool MatchesKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != 32) return false;
+        Span<byte> fingerprint = stackalloc byte[32];
+        try
+        {
+            SHA256.HashData(key, fingerprint);
+            mutex.Wait();
+            try { return !disposed && CryptographicOperations.FixedTimeEquals(keyFingerprint, fingerprint); }
+            finally { mutex.Release(); }
+        }
+        finally { CryptographicOperations.ZeroMemory(fingerprint); }
     }
 
     public T RunWriteTransaction<T>(Func<SqliteConnection, SqliteTransaction, T> action)
@@ -771,6 +787,7 @@ public sealed partial class EncryptedVault : IDisposable
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(keyFingerprint);
             mutex.Release();
             mutex.Dispose();
         }

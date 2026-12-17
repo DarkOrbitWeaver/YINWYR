@@ -11,6 +11,19 @@ namespace Yinwyr.Core.Tests;
 public sealed class AttachmentStagingTests
 {
     [Fact]
+    public void TextPreviewIsBoundedAndRejectsInvalidUtf8()
+    {
+        byte[] prefix = Enumerable.Repeat((byte)'a', AttachmentTextPreview.MaxPreviewBytes - 1).ToArray();
+        byte[] bytes = [.. prefix, .. System.Text.Encoding.UTF8.GetBytes("🙂end")];
+        string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
+        Assert.True(truncated);
+        Assert.Equal(prefix.Length, text.Length);
+        Assert.Equal("hello", AttachmentTextPreview.Decode("hello"u8, out truncated));
+        Assert.False(truncated);
+        Assert.Throws<System.Text.DecoderFallbackException>(() => AttachmentTextPreview.Decode([0xff], out _));
+    }
+
+    [Fact]
     public async Task ConversationAttachmentDraftIsAtomicScopedAndRestored()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-draft-");

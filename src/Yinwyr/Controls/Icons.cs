@@ -37,6 +37,11 @@ internal static class Icons
     public const string UserMinus = "M14.5 19.5V18C14.5 15.79 12.71 14 10.5 14H6.5C4.29 14 2.5 15.79 2.5 18V19.5 M8.5 11A3.5 3.5 0 1 0 8.5 4A3.5 3.5 0 1 0 8.5 11Z M15.5 11H21.5";
     public const string Smile = "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21Z M8 14C10 17 14 17 16 14 M9 9H9.01 M15 9H15.01";
     public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
+    public const string File = "M6 3.5H14L19 8.5V20.5H6Z M14 3.5V8.5H19";
+    public const string FileText = "M6 3.5H14L19 8.5V20.5H6Z M14 3.5V8.5H19 M9 12H16 M9 15.5H16";
+    public const string Image = "M4 5H20V19H4Z M4 16L9 11L13 15L16 12L20 16 M15 9H15.01";
+    public const string Video = "M3.5 6H15.5V18H3.5Z M15.5 10L20.5 7V17L15.5 14Z";
+    public const string Music = "M9 18A2.5 2.5 0 1 1 6.5 15.5H9V6L19 4V15A2.5 2.5 0 1 1 16.5 12.5H19 M9 9L19 7";
     public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";
     public const string Mute = "M11 5L6.5 9H3.5V15H6.5L11 19V5Z M16 9.5L20.5 14.5 M20.5 9.5L16 14.5";
     public const string Archive = "M3.5 5.5H20.5V8.5H3.5Z M5 8.5V18.5C5 19.33 5.67 20 6.5 20H17.5C18.33 20 19 19.33 19 18.5V8.5 M10 12.5H14";

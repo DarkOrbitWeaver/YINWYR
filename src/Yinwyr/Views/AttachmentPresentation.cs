@@ -1,0 +1,40 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Yinwyr.Controls;
+using Yinwyr.Core.Messaging;
+
+namespace Yinwyr.Views;
+
+internal static class AttachmentPresentation
+{
+    internal static string Icon(AttachmentKind kind) => kind switch
+    {
+        AttachmentKind.Text => Icons.FileText,
+        AttachmentKind.Image => Icons.Image,
+        AttachmentKind.Video => Icons.Video,
+        AttachmentKind.Audio => Icons.Music,
+        AttachmentKind.Voice => Icons.Mic,
+        _ => Icons.File
+    };
+
+    internal static string Size(int bytes) => bytes < 1024 ? $"{bytes:N0} B" :
+        bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KiB" : $"{bytes / (1024d * 1024):0.#} MiB";
+
+    internal static Control Row(AttachmentInfo info, IBrush foreground, IBrush secondary, string? subtitle = null)
+    {
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        details.Children.Add(new TextBlock
+        {
+            Text = info.Name, Foreground = foreground, FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        details.Children.Add(new TextBlock { Text = subtitle ?? Size(info.Size), Foreground = secondary, FontSize = 12 });
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, MinHeight = 42 };
+        grid.Children.Add(Icons.Stroke(Icon(info.Kind), 22, secondary));
+        Grid.SetColumn(details, 1);
+        grid.Children.Add(details);
+        return grid;
+    }
+}

@@ -1038,7 +1038,9 @@ internal sealed partial class ChatPane : UserControl
                 FontSize = 14 * textScale, Foreground = SecondaryBrush,
                 TextWrapping = TextWrapping.Wrap
             }
-            : CreateMessageText(msg.Body);
+            : attachmentAccess && msg.Attachment is { } info
+                ? AttachmentMessageBody(msg, info)
+                : CreateMessageText(msg.Body);
 
         bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (showFooter)
@@ -1065,6 +1067,11 @@ internal sealed partial class ChatPane : UserControl
                 footer.Children.Add(meta);
                 contentStack.Children.Add(body);
                 contentStack.Children.Add(footer);
+            }
+            else if (msg.Attachment is not null && attachmentAccess)
+            {
+                contentStack.Children.Add(body);
+                contentStack.Children.Add(meta);
             }
             else contentStack.Children.Add(new MessageBodyLayout(body, meta, 21 * textScale));
         }
@@ -1518,10 +1525,17 @@ internal sealed partial class ChatPane : UserControl
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
     {
         if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed) return;
+        bool attachmentViewChanged = attachmentAccess != attachmentsAllowed;
         messagingAccess = allowed;
         workspaceBusy = busy;
         attachmentAccess = attachmentsAllowed;
         if (!busy) attachmentProgress = null;
+        if (attachmentViewChanged && current is not null)
+        {
+            var position = CaptureHistoryPosition();
+            RebuildTimeline(preserveMatch: true, replaceAll: true);
+            RestoreHistoryPosition(position);
+        }
         UpdateAttachmentBar();
         composerBox.IsReadOnly = busy;
         emojiButton.IsEnabled = !busy && current is not null;

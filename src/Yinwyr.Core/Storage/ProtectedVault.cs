@@ -110,15 +110,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         RequireQualifiedProtector();
         if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
         using var guard = AcquireLifecycleLock();
-        byte[] descriptor;
-        using (var stream = new FileStream(DescriptorPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
-            if (stream.Length is <= HeaderLength or > HeaderLength + MaxWrappedKeyLength)
-                throw new InvalidDataException("Invalid vault descriptor.");
-            descriptor = new byte[(int)stream.Length];
-            stream.ReadExactly(descriptor);
-        }
-        if (descriptor[0] != FormatVersion) throw new InvalidDataException("Unsupported vault descriptor.");
+        byte[] descriptor = ReadDescriptor();
         byte[] id = descriptor.AsSpan(1, 16).ToArray();
         string database = DatabasePath(id);
         if (!File.Exists(database) || new FileInfo(database).Length == 0)
@@ -138,6 +130,37 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             return opened;
         }
         finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    // Re-entering the external secret must unlock the same vault that is currently open.
+    public async Task VerifyUnlockAsync(EncryptedVault active, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        RequireQualifiedProtector();
+        using var guard = AcquireLifecycleLock();
+        byte[] descriptor = ReadDescriptor();
+        byte[] id = descriptor.AsSpan(1, 16).ToArray();
+        byte[] key = await protector.UnwrapAsync(descriptor[HeaderLength..], Context(id), ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!active.MatchesKey(key)) throw new CryptographicException("The unlock key does not match the open vault.");
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private byte[] ReadDescriptor()
+    {
+        byte[] descriptor;
+        using (var stream = new FileStream(DescriptorPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (stream.Length is <= HeaderLength or > HeaderLength + MaxWrappedKeyLength)
+                throw new InvalidDataException("Invalid vault descriptor.");
+            descriptor = new byte[(int)stream.Length];
+            stream.ReadExactly(descriptor);
+        }
+        if (descriptor[0] != FormatVersion) throw new InvalidDataException("Unsupported vault descriptor.");
+        return descriptor;
     }
 
     private FileStream AcquireLifecycleLock() =>

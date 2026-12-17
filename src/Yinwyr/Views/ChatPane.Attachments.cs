@@ -28,10 +28,28 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft, string?>? AttachmentSendRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action? AttachmentTransferCancelRequested;
+    internal event Action<string, MessageEntry>? AttachmentOpenRequested;
     internal event Action<string>? AttachmentError;
 
     private bool CanUseAttachments() => attachmentAccess && messagingAccess && !workspaceBusy &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+
+    private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info)
+    {
+        var button = new Button
+        {
+            Content = AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush),
+            HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8),
+            MinWidth = 130
+        };
+        button.Click += (_, _) =>
+        {
+            if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
+                AttachmentOpenRequested?.Invoke(current.Id, message);
+        };
+        AutomationProperties.SetName(button, $"Open {info.Name}");
+        return button;
+    }
 
     private Border BuildAttachmentBar()
     {

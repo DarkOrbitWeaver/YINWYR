@@ -60,6 +60,13 @@ public sealed partial class AccountLifecycle
         }, ct);
     }
 
+    public Task<AttachmentInfo> GetDirectAttachmentInfoAsync(string chatId, string eventId, CancellationToken ct = default) =>
+        RunAsync(token =>
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(vault.ReadMessageAttachmentInfo(chatId, eventId, DirectAttachmentGroup(chatId)));
+        }, ct);
+
     // The caller owns the returned plaintext and must clear it after viewing or exporting.
     public Task<byte[]> OpenDirectAttachmentAsync(string chatId, string eventId, CancellationToken ct = default) =>
         RunAsync(token => new MessagingEngine(vault, wire).OpenAttachmentAsync(
