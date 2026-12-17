@@ -1896,6 +1896,8 @@ internal sealed partial class ChatPane : UserControl
         UpdateByteCounter(text, Encoding.UTF8.GetByteCount(text));
     }
 
+    internal bool HasVoiceComposer => voiceComposer.IsVisible;
+
     private void UpdateComposerHint()
     {
         composerHintText.IsVisible = persistentDrafts == false || !IsMessagingEnabled();

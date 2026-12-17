@@ -631,9 +631,16 @@ internal static class Program
             Require(recording.GetVisualDescendants().OfType<VoiceWaveform>().Single().Bounds.Height > 0,
                 "The recording waveform is visible.");
             Capture(window, captures, "voice-recording-fixture.png");
+            recording.RequestPause();
+            Require(await recording.NextAction == VoiceRecordingAction.Pause, "Interruption requests a pause.");
+            recording.SetPaused(true);
+            recording.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Resume recording")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(await recording.NextAction == VoiceRecordingAction.Resume, "Resuming requires an explicit action.");
+            recording.SetPaused(false);
             recording.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Stop recording")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            Require(await recording.Result, "Stop keeps the recording for review.");
+            Require(await recording.NextAction == VoiceRecordingAction.Stop, "Stop keeps the recording for review.");
         }
         using var note = buffer.Finish();
         using var review = new VoiceNoteReviewView(note, draft: true);

@@ -118,7 +118,7 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnPause()
     {
-        host?.CancelVoiceOnInterruption();
+        host?.PauseVoiceOnInterruption();
         base.OnPause();
     }
 

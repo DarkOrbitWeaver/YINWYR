@@ -303,7 +303,7 @@ public sealed partial class AccountHost : UserControl
         shell.AndroidClipboardRequested += RequestAndroidClipboardFiles;
         shell.AttachmentExportPickerRequested += RequestAndroidExportPicker;
         shell.VoiceNoteRequested += RequestVoiceNote;
-        shell.VoiceComposerLeft += CancelVoiceOnInterruption;
+        shell.VoiceComposerStopRequested += StopVoiceForNavigation;
         shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
         shell.StickerLibraryRequested += RequestStickerLibrary;
         shell.StickerDraftReviewRequested += RequestStickerDraftReview;
@@ -331,6 +331,11 @@ public sealed partial class AccountHost : UserControl
         if (clearPrompt is not null) { clearPrompt(); return true; }
         if (operation is not null)
         {
+            if (activeVoiceRecording is not null || activeVoiceReview is not null)
+            {
+                StopVoiceForNavigation();
+                return true;
+            }
             if (voiceSessionActive || attachmentPreviewActive) operationCancellation?.Cancel();
             else _ = LockAsync();
             return true;
@@ -418,7 +423,10 @@ public sealed partial class AccountHost : UserControl
             if (sessionExpiry is not null) await sessionExpiry;
             sessionExpiry = null;
             bool saved = await DisposeWorkspaceAsync();
-            ShowEntry(saved ? null : "Locked. A pending local change could not be saved.");
+            string? message = voiceDraftSaveFailed ? "Locked. The voice draft could not be saved."
+                : saved ? null : "Locked. A pending local change could not be saved.";
+            voiceDraftSaveFailed = false;
+            ShowEntry(message);
         }
         catch (Exception)
         {
@@ -471,7 +479,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AndroidClipboardRequested -= RequestAndroidClipboardFiles;
                 closingShell.AttachmentExportPickerRequested -= RequestAndroidExportPicker;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
-                closingShell.VoiceComposerLeft -= CancelVoiceOnInterruption;
+                closingShell.VoiceComposerStopRequested -= StopVoiceForNavigation;
                 closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
                 closingShell.StickerLibraryRequested -= RequestStickerLibrary;
                 closingShell.StickerDraftReviewRequested -= RequestStickerDraftReview;

@@ -121,7 +121,9 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, string>? AttachmentExportPickerRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
-    internal event Action? VoiceComposerLeft;
+    internal event Action? VoiceComposerStopRequested;
+    private Action? voiceNavigation;
+    internal bool HasPendingVoiceNavigation => voiceNavigation is not null;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string>? StickerLibraryRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
@@ -801,6 +803,7 @@ public sealed partial class AppShellView : UserControl
     public void Navigate(AppRoute next)
     {
         if (sheetScrim.IsVisible || route == next) return;
+        if (ConfirmVoiceNavigation(() => Navigate(next))) return;
 
         SaveCurrentChatState();
         route = next;
@@ -896,6 +899,7 @@ public sealed partial class AppShellView : UserControl
 
     public void OpenContactDetails()
     {
+        if (ConfirmVoiceNavigation(OpenContactDetails)) return;
         if (selectedConversationId is null) return;
         var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
         if (conv is null) return;
@@ -941,6 +945,7 @@ public sealed partial class AppShellView : UserControl
 
         if (Compact && compactDetailOpen)
         {
+            if (ConfirmVoiceNavigation(Back)) return true;
             SaveCurrentChatState();
             compactDetailOpen = false;
             if (route == AppRoute.Friends) inspectorOpen = false;
@@ -996,6 +1001,7 @@ public sealed partial class AppShellView : UserControl
 
     private void OpenConversation(string id, bool focusComposer)
     {
+        if (selectedConversationId != id && ConfirmVoiceNavigation(() => OpenConversation(id, focusComposer))) return;
         SaveCurrentChatState();
         if (selectedConversationId is { } previousId && previousId != id)
         {
@@ -1094,12 +1100,45 @@ public sealed partial class AppShellView : UserControl
 
     private void SaveCurrentChatState()
     {
-        VoiceComposerLeft?.Invoke();
         chatPane.ClearFileThumbnails();
         if (selectedConversationId is null) return;
         SaveDraft(selectedConversationId, chatPane.CurrentDraft);
         scrolls[selectedConversationId] = chatPane.CaptureHistoryPosition();
     }
+
+    private bool ConfirmVoiceNavigation(Action navigate)
+    {
+        if (!chatPane.HasVoiceComposer) return false;
+        if (sheetScrim.IsVisible || voiceNavigation is not null) return true;
+
+        var stay = new Button { Content = "Stay" };
+        stay.Click += (_, _) => CloseSheet();
+        var stop = new Button { Content = "Save draft and switch" };
+        stop.Classes.Add("primary");
+        stop.Click += (_, _) =>
+        {
+            CloseSheet();
+            voiceNavigation = navigate;
+            VoiceComposerStopRequested?.Invoke();
+        };
+        ShowSheet("Leave this recording?", new TextBlock
+        {
+            Text = "Stop recording and keep the voice note as a draft in this chat.",
+            TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
+        }, stay, stop);
+        return true;
+    }
+
+    internal void CompleteVoiceNavigation()
+    {
+        var navigate = voiceNavigation;
+        voiceNavigation = null;
+        if (navigate is null) return;
+        ClearVoiceComposer();
+        navigate();
+    }
+
+    internal void CancelVoiceNavigation() => voiceNavigation = null;
 
     private void RefreshList()
     {

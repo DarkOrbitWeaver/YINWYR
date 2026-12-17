@@ -18,7 +18,7 @@ internal static class Program
 #endif
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
-            window.Deactivated += (_, _) => host?.CancelVoiceOnInterruption();
+            window.Deactivated += (_, _) => host?.PauseVoiceOnInterruption();
             window.Opened += (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;

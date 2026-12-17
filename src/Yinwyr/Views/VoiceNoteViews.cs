@@ -39,34 +39,43 @@ internal sealed class VoiceWaveform : Control, IDisposable
     public void Dispose() => SetPeaks([]);
 }
 
+internal enum VoiceRecordingAction { Pause, Resume, Stop, Discard }
+
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
+    private readonly VoiceNoteCaptureBuffer buffer;
     private readonly VoiceWaveform waveform = new() { Height = 24 };
     private readonly TextBlock elapsed = new() { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock hint = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
-    private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Button pause = VoiceNoteControls.Button(Icons.Pause, "Pause recording");
+    private readonly Border indicator = new()
+    {
+        Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
+        Background = new SolidColorBrush(Color.Parse("#FF8383")), VerticalAlignment = VerticalAlignment.Center
+    };
+    private TaskCompletionSource<VoiceRecordingAction> action = NewAction();
+    private bool paused;
 
-    public Task<bool> Result => result.Task;
+    public Task<VoiceRecordingAction> NextAction => action.Task;
+    private static TaskCompletionSource<VoiceRecordingAction> NewAction() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public VoiceNoteRecordingView(VoiceNoteCaptureBuffer buffer, bool touchGesture)
     {
+        this.buffer = buffer;
         var stop = VoiceNoteControls.Button(Icons.Stop, "Stop recording");
-        stop.Click += (_, _) => result.TrySetResult(true);
+        stop.Click += (_, _) => RequestStop();
         var cancel = VoiceNoteControls.Button(Icons.Trash, "Discard recording");
-        cancel.Click += (_, _) => result.TrySetResult(false);
-        var indicator = new Border
-        {
-            Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
-            Background = new SolidColorBrush(Color.Parse("#FF8383")), VerticalAlignment = VerticalAlignment.Center
-        };
+        cancel.Click += (_, _) => action.TrySetResult(VoiceRecordingAction.Discard);
+        pause.Click += (_, _) => action.TrySetResult(paused ? VoiceRecordingAction.Resume : VoiceRecordingAction.Pause);
         AutomationProperties.SetName(indicator, "Recording");
         var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { indicator, elapsed } };
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { pause, stop } };
         hint.Text = "Slide left to discard · Slide up to lock";
         hint.IsVisible = touchGesture;
         Content = new StackPanel
         {
-            Children = { VoiceNoteControls.Row(cancel, waveform, status, stop), hint }
+            Children = { VoiceNoteControls.Row(cancel, waveform, status, trailing), hint }
         };
         void Update()
         {
@@ -80,6 +89,26 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 
     public void ShowHandsFree() => hint.IsVisible = false;
 
+    public void RequestPause()
+    {
+        if (!paused) action.TrySetResult(VoiceRecordingAction.Pause);
+    }
+
+    public void RequestStop() => action.TrySetResult(VoiceRecordingAction.Stop);
+
+    public void SetPaused(bool value)
+    {
+        paused = value;
+        action = NewAction();
+        VoiceNoteControls.SetAction(pause, value ? Icons.Mic : Icons.Pause, value ? "Resume recording" : "Pause recording");
+        indicator.Background = value ? Brushes.Gray : new SolidColorBrush(Color.Parse("#FF8383"));
+        AutomationProperties.SetName(indicator, value ? "Recording paused" : "Recording");
+        waveform.SetPeaks(buffer.Waveform());
+        elapsed.Text = value ? $"Paused · {VoiceNoteReviewView.FormatDuration(buffer.Duration)}" : VoiceNoteReviewView.FormatDuration(buffer.Duration);
+        if (value) timer.Stop();
+        else timer.Start();
+    }
+
     public void Dispose() { timer.Stop(); waveform.Dispose(); }
 }
 
@@ -92,6 +121,8 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
     private CancellationTokenSource? playbackStop;
     private Task? playback;
     private bool closing;
+
+    internal void KeepDraft() => result.TrySetResult(true);
 
     public VoiceNoteReviewView(VoiceNotePcm note, bool draft)
     {

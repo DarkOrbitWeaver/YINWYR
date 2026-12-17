@@ -5,7 +5,7 @@ using Avalonia.Interactivity;
 
 namespace Yinwyr.Views;
 
-internal enum VoiceGestureResult { Stop, Cancel, Lock }
+internal enum VoiceGestureResult { Stop, Cancel, Lock, Interrupted }
 
 // Capture belongs to the top level so it survives the recording view replacing the chat.
 internal sealed class VoiceRecordingGesture : IDisposable
@@ -46,7 +46,7 @@ internal sealed class VoiceRecordingGesture : IDisposable
 
     private void OnLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        if (e.Pointer.Id == pointer.Id && ReferenceEquals(e.Source, top)) result.TrySetResult(VoiceGestureResult.Cancel);
+        if (e.Pointer.Id == pointer.Id && ReferenceEquals(e.Source, top)) result.TrySetResult(VoiceGestureResult.Interrupted);
     }
 
     public void Dispose()
