@@ -406,6 +406,7 @@ public sealed partial class EncryptedVault
                     throw new InvalidDataException("Conflicting message identity.");
                 if (attachmentManifest is not null)
                     InsertMessageAttachmentInTx(conn, tx, chatEvent.EventId, updatedSession.GroupContext.GroupId, attachmentManifest);
+                ResolvePendingControlsInTx(conn, tx, chatEvent.ChatId, chatEvent.EventId);
 
                 // Seal the receipt only after confirming the event is new so suppressed or
                 // duplicate events do not burn a current-epoch sender generation.
@@ -447,7 +448,8 @@ public sealed partial class EncryptedVault
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
         DirectAuthorityGuard authority,
-        MlsSessionToken token)
+        MlsSessionToken token,
+        long order = -1, string? mutationId = null)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
@@ -461,25 +463,9 @@ public sealed partial class EncryptedVault
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
-                using var upd = conn.CreateCommand();
-                upd.Transaction = tx;
-                upd.CommandText = """
-                    UPDATE events
-                    SET body_text = $body, edited_at = $ts
-                    WHERE event_id = $target
-                      AND chat_id = $cid
-                      AND author_account_id = $author
-                      AND event_type = 'text'
-                      AND is_withdrawn = 0
-                      AND is_deleted_local = 0
-                      AND $ts >= COALESCE(edited_at, created_at);
-                    """;
-                upd.Parameters.AddWithValue("$body", newBodyText);
-                upd.Parameters.AddWithValue("$ts", editedAtUnixSeconds);
-                upd.Parameters.AddWithValue("$target", targetEventId);
-                upd.Parameters.AddWithValue("$cid", chatId);
-                upd.Parameters.AddWithValue("$author", authorAccountId);
-                bool applied = upd.ExecuteNonQuery() == 1;
+                bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
+                    ApplicationEventKind.EditMessage, newBodyText, order < 0 ? editedAtUnixSeconds : order,
+                    mutationId ?? delivHex, editedAtUnixSeconds, deferMissing: true);
 
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "edit" : "ignored_edit", nowUnixSeconds);
                 PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
@@ -508,7 +494,8 @@ public sealed partial class EncryptedVault
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
         DirectAuthorityGuard authority,
-        MlsSessionToken token)
+        MlsSessionToken token,
+        long order = -1, string? mutationId = null)
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
@@ -522,30 +509,9 @@ public sealed partial class EncryptedVault
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
-                using var upd = conn.CreateCommand();
-                upd.Transaction = tx;
-                upd.CommandText = """
-                    UPDATE events
-                    SET is_withdrawn = 1, body_text = '', edited_at = $ts, is_unread = 0
-                    WHERE event_id = $target
-                      AND chat_id = $cid
-                      AND author_account_id = $author
-                      AND event_type = 'text';
-                    """;
-                upd.Parameters.AddWithValue("$ts", withdrawnAtUnixSeconds);
-                upd.Parameters.AddWithValue("$target", targetEventId);
-                upd.Parameters.AddWithValue("$cid", chatId);
-                upd.Parameters.AddWithValue("$author", authorAccountId);
-                bool applied = upd.ExecuteNonQuery() == 1;
-
-                if (applied)
-                {
-                    using var delReact = conn.CreateCommand();
-                    delReact.Transaction = tx;
-                    delReact.CommandText = "DELETE FROM event_reactions WHERE event_id = $target;";
-                    delReact.Parameters.AddWithValue("$target", targetEventId);
-                    delReact.ExecuteNonQuery();
-                }
+                bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
+                    ApplicationEventKind.WithdrawMessage, "", order < 0 ? withdrawnAtUnixSeconds : order,
+                    mutationId ?? delivHex, withdrawnAtUnixSeconds, deferMissing: true);
 
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "withdraw" : "ignored_withdraw", nowUnixSeconds);
                 PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
@@ -590,7 +556,8 @@ public sealed partial class EncryptedVault
                 if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
                     return false;
 
-                bool applied = ApplyReactionInTx(conn, tx, chatId, targetEventId, authorAccountId, reactionText, order, mutationId);
+                bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
+                    ApplicationEventKind.Reaction, reactionText, order, mutationId, nowUnixSeconds, deferMissing: true);
                 TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "reaction" : "ignored_reaction", nowUnixSeconds);
                 PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
                     nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
@@ -613,7 +580,7 @@ public sealed partial class EncryptedVault
             cmd.CommandText = """
                 SELECT COALESCE(er.updated_at, -1) FROM events e
                 LEFT JOIN event_reactions er ON er.event_id = e.event_id AND er.author_account_id = $author
-                WHERE e.event_id = $target AND e.chat_id = $chat AND e.event_type = 'text'
+                WHERE e.event_id = $target AND e.chat_id = $chat AND e.event_type IN ('text','attachment')
                     AND e.is_withdrawn = 0 AND e.is_deleted_local = 0;
                 """;
             cmd.Parameters.AddWithValue("$target", targetEventId);
@@ -631,7 +598,7 @@ public sealed partial class EncryptedVault
         cmd.CommandText = """
             INSERT INTO event_reactions(event_id, author_account_id, reaction_text, updated_at, mutation_id)
             SELECT event_id, $author, $reaction, $order, $mutation FROM events
-            WHERE event_id = $target AND chat_id = $chat AND event_type = 'text'
+            WHERE event_id = $target AND chat_id = $chat AND event_type IN ('text','attachment')
                 AND is_withdrawn = 0 AND is_deleted_local = 0
             ON CONFLICT(event_id, author_account_id) DO UPDATE SET
                 reaction_text = excluded.reaction_text,

@@ -151,6 +151,7 @@ public sealed partial class EncryptedVault
                         AND status IN ('Sealed','Queued','WaitingProof','Uncertain');
                     DELETE FROM received_mailbox_capabilities WHERE peer_account_id=$id;
                     DELETE FROM direct_setup WHERE peer_account_id=$id;
+                    DELETE FROM pending_message_controls WHERE chat_id IN (SELECT chat_id FROM conversations WHERE peer_account_id=$id);
                     DELETE FROM ordered_group_welcomes WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;
                     DELETE FROM pending_group_advances WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;
                     DELETE FROM mls_groups WHERE group_id_hex IN (SELECT group_id_hex FROM conversations WHERE peer_account_id=$id) OR group_id_hex=$oldGid;

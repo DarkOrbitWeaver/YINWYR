@@ -49,13 +49,15 @@ public sealed record AuthenticatedAppEvent(
             (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid delivery receipt.");
         if (Kind == ApplicationEventKind.EditMessage &&
-            (string.IsNullOrWhiteSpace(TargetEventId) || string.IsNullOrWhiteSpace(BodyText) || BinaryPayload is not null))
+            (string.IsNullOrWhiteSpace(TargetEventId) || TargetEventId == EventId || LogicalSequence > 253402300799 ||
+             string.IsNullOrWhiteSpace(BodyText) || BinaryPayload is not null))
             throw new InvalidDataException("Invalid message edit.");
         if (Kind == ApplicationEventKind.WithdrawMessage &&
-            (string.IsNullOrWhiteSpace(TargetEventId) || BodyText.Length != 0 || BinaryPayload is not null))
+            (string.IsNullOrWhiteSpace(TargetEventId) || TargetEventId == EventId || LogicalSequence > 253402300799 ||
+             BodyText.Length != 0 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid message withdrawal.");
         if (Kind == ApplicationEventKind.Reaction &&
-            (string.IsNullOrWhiteSpace(TargetEventId) || LogicalSequence > 253402300799 ||
+            (string.IsNullOrWhiteSpace(TargetEventId) || TargetEventId == EventId || LogicalSequence > 253402300799 ||
              System.Text.Encoding.UTF8.GetByteCount(BodyText) > 64 || BinaryPayload is not null))
             throw new InvalidDataException("Invalid reaction.");
         if (Kind is ApplicationEventKind.TextAttachment or ApplicationEventKind.FileAttachment)

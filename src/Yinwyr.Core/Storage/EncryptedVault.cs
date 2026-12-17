@@ -654,6 +654,18 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY (event_id, author_account_id)
             );
 
+            CREATE TABLE IF NOT EXISTS pending_message_controls (
+                chat_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                author_id BLOB NOT NULL CHECK(length(author_id)=32),
+                kind INTEGER NOT NULL CHECK(kind IN (2,3,4)),
+                body_text TEXT NOT NULL,
+                control_order INTEGER NOT NULL,
+                mutation_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY(chat_id,target_id,author_id,kind)
+            );
+
             CREATE TABLE IF NOT EXISTS deleted_suppression (
                 event_id TEXT PRIMARY KEY,
                 chat_id TEXT NOT NULL,
@@ -668,6 +680,14 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
             EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
+            if (EnsureColumn(conn, tx, "events", "edit_order", "INTEGER NULL"))
+            {
+                using var migrate = conn.CreateCommand();
+                migrate.Transaction = tx;
+                migrate.CommandText = "UPDATE events SET edit_order=edited_at WHERE edited_at IS NOT NULL;";
+                migrate.ExecuteNonQuery();
+            }
+            EnsureColumn(conn, tx, "events", "edit_mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))

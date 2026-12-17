@@ -299,10 +299,17 @@ public sealed class MessagingEngine
 
             eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             long logicalSeq = nowUnixSeconds;
+            if (kind == ApplicationEventKind.EditMessage && targetEventId is not null)
+            {
+                long? priorOrder = vault.ReadEditOrder(chatId, targetEventId, account.AccountId);
+                if (!priorOrder.HasValue || priorOrder.Value >= 253402300799)
+                    return new SendOutcome("", MessageDeliveryState.Failed, "This message can’t be edited.");
+                logicalSeq = Math.Max(nowUnixSeconds, priorOrder.Value + 1);
+            }
             if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
             {
                 long? priorOrder = vault.ReadReactionOrder(chatId, targetEventId, account.AccountId);
-                if (!priorOrder.HasValue)
+                if (!priorOrder.HasValue || priorOrder.Value >= 253402300799)
                     return new SendOutcome("", MessageDeliveryState.Failed, "This message is no longer available.");
                 logicalSeq = Math.Max(nowUnixSeconds, checked(priorOrder.Value + 1));
             }
@@ -396,36 +403,10 @@ public sealed class MessagingEngine
                     "control", "", targetEventId, MessageDeliveryState.Queued, nowUnixSeconds, null, false, false);
                 vault.CommitControlOutbox(conversation, hiddenControl, attempts, session, nowUnixSeconds, authority, loaded.Token, (conn, tx) =>
                 {
-                    if (kind == ApplicationEventKind.EditMessage && targetEventId is not null)
-                    {
-                        using var cmd = conn.CreateCommand();
-                        cmd.Transaction = tx;
-                        cmd.CommandText = "UPDATE events SET body_text = $b, edited_at = $ts WHERE event_id = $tid AND chat_id = $cid AND author_account_id = $aid AND is_withdrawn = 0;";
-                        cmd.Parameters.AddWithValue("$b", bodyText);
-                        cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
-                        cmd.Parameters.AddWithValue("$tid", targetEventId);
-                        cmd.Parameters.AddWithValue("$cid", chatId);
-                        cmd.Parameters.AddWithValue("$aid", account.AccountId);
-                        if (cmd.ExecuteNonQuery() != 1)
-                            throw new InvalidOperationException("Cannot edit missing or unauthorized message.");
-                    }
-                    else if (kind == ApplicationEventKind.WithdrawMessage && targetEventId is not null)
-                    {
-                        using var cmd = conn.CreateCommand();
-                        cmd.Transaction = tx;
-                        cmd.CommandText = "UPDATE events SET is_withdrawn = 1, body_text = '', edited_at = $ts WHERE event_id = $tid AND chat_id = $cid AND author_account_id = $aid;";
-                        cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
-                        cmd.Parameters.AddWithValue("$tid", targetEventId);
-                        cmd.Parameters.AddWithValue("$cid", chatId);
-                        cmd.Parameters.AddWithValue("$aid", account.AccountId);
-                        if (cmd.ExecuteNonQuery() != 1)
-                            throw new InvalidOperationException("Cannot withdraw missing or unauthorized message.");
-                    }
-                    else if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
-                    {
-                        if (!EncryptedVault.ApplyReactionInTx(conn, tx, chatId, targetEventId, account.AccountId, bodyText, logicalSeq, eventId))
-                            throw new InvalidOperationException("This message or reaction changed. Try again.");
-                    }
+                    if (kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage or ApplicationEventKind.Reaction &&
+                        targetEventId is not null && !EncryptedVault.ApplyMessageControlInTx(conn, tx, chatId, targetEventId,
+                            account.AccountId, kind, bodyText, logicalSeq, eventId, nowUnixSeconds, deferMissing: false))
+                        throw new InvalidOperationException("This message or change is no longer available.");
                 });
             }
 
@@ -1034,7 +1015,8 @@ public sealed class MessagingEngine
                         {
                             if (vault.CommitEditMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
                                     appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token,
+                                    appEvent.LogicalSequence, appEvent.EventId))
                                 processed++;
                             if (meta.SkippedCount > 0) gaps++;
                             AddAckIfMissing(ackIds, env.DeliveryId);
@@ -1046,7 +1028,8 @@ public sealed class MessagingEngine
                         {
                             if (vault.CommitWithdrawMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
                                     appEvent.AuthorAccountId, appEvent.TargetEventId,
-                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token))
+                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token,
+                                    appEvent.LogicalSequence, appEvent.EventId))
                                 processed++;
                             if (meta.SkippedCount > 0) gaps++;
                             AddAckIfMissing(ackIds, env.DeliveryId);
