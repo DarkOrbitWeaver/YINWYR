@@ -16,7 +16,7 @@ public enum AttachmentKind
     Sticker = 6
 }
 
-public sealed record AttachmentInfo(string Name, AttachmentKind Kind, int Size);
+public sealed record AttachmentInfo(string Name, AttachmentKind Kind, int Size, string? Caption = null);
 public readonly record struct AttachmentAlbumItem(Guid Id, int Index, int Count)
 {
     internal void Validate()
@@ -33,6 +33,7 @@ internal static class AttachmentManifest
     internal const int TagBytes = 16;
     internal const int MaxEncodedBytes = 4096;
     private const int Version = 1;
+    internal const int MaxCaptionBytes = 512;
 
     internal static int ChunkCount(int size) => (size + ChunkBytes - 1) / ChunkBytes;
 
@@ -40,8 +41,9 @@ internal static class AttachmentManifest
         int size, AttachmentInfo? info = null, AttachmentAlbumItem? album = null)
     {
         if (album is { } member) ValidateAlbum(info?.Kind, member);
-        writer.WriteArrayHeader(album.HasValue ? 8 : info is null ? 5 : 7);
-        writer.WriteUInt(album.HasValue ? 4UL : info is null ? (ulong)Version : info.Kind == AttachmentKind.Sticker ? 3UL : 2UL);
+        bool caption = info?.Caption is not null;
+        writer.WriteArrayHeader((album.HasValue ? 8 : info is null ? 5 : 7) + (caption ? 1 : 0));
+        writer.WriteUInt(album.HasValue ? caption ? 6UL : 4UL : caption ? 5UL : info is null ? (ulong)Version : info.Kind == AttachmentKind.Sticker ? 3UL : 2UL);
         writer.WriteBytes(group);
         writer.WriteBytes(id);
         writer.WriteInt(size);
@@ -51,6 +53,7 @@ internal static class AttachmentManifest
             ValidateInfo(info);
             writer.WriteInt((int)info.Kind);
             writer.WriteText(info.Name);
+            if (info.Caption is not null) writer.WriteText(info.Caption);
         }
         if (album is { } item)
         {
@@ -150,10 +153,10 @@ internal static class AttachmentManifest
     private static (byte[] Id, int Size, AttachmentInfo Info, AttachmentAlbumItem? Album) ReadHeader(ref CborCanonicalReader reader,
         ReadOnlySpan<byte> expectedGroup)
     {
-        int fields = reader.ReadArrayHeader(8);
+        int fields = reader.ReadArrayHeader(9);
         long version = reader.ReadInt64();
-        if ((fields != 5 || version != Version) && (fields != 7 || version is not (2 or 3)) &&
-            (fields != 8 || version != 4) ||
+        if (!((fields == 5 && version == Version) || (fields == 7 && version is 2 or 3) ||
+              (fields == 8 && version is 4 or 5) || (fields == 9 && version == 6)) ||
             !reader.ReadBytes(32).SequenceEqual(expectedGroup))
             throw new InvalidDataException("Invalid attachment conversation or version.");
         byte[] id = reader.ReadBytes(16).ToArray();
@@ -168,11 +171,13 @@ internal static class AttachmentManifest
             var kind = (AttachmentKind)reader.ReadInt32();
             if (version == 2 && kind > AttachmentKind.Text || version == 3 && kind != AttachmentKind.Sticker)
                 throw new InvalidDataException("Invalid attachment kind for this version.");
-            info = new AttachmentInfo(reader.ReadText(255), kind, (int)size);
+            var name = reader.ReadText(255);
+            string? caption = version >= 5 ? reader.ReadText(MaxCaptionBytes) : null;
+            info = new AttachmentInfo(name, kind, (int)size, caption);
         }
         ValidateInfo(info);
         AttachmentAlbumItem? album = null;
-        if (version == 4)
+        if (version is 4 or 6)
         {
             if (reader.ReadArrayHeader(3) != 3) throw new InvalidDataException("Invalid attachment album.");
             var albumId = reader.ReadBytes(16);
@@ -197,6 +202,9 @@ internal static class AttachmentManifest
             info.Kind == AttachmentKind.Sticker && info.Size > LocalSticker.MaxBytes || string.IsNullOrWhiteSpace(info.Name) ||
             info.Name.Length > 255 || System.Text.Encoding.UTF8.GetByteCount(info.Name) > 255 ||
             info.Name is "." or ".." || info.Name.EndsWith(' ') || info.Name.EndsWith('.') ||
+            info.Caption is not null && (info.Kind is AttachmentKind.Voice or AttachmentKind.Text or AttachmentKind.Sticker ||
+                string.IsNullOrWhiteSpace(info.Caption) || System.Text.Encoding.UTF8.GetByteCount(info.Caption) > MaxCaptionBytes ||
+                info.Caption.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)) ||
             info.Name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format ||
                 "<>:\"/\\|?*".Contains(c)))
             throw new InvalidDataException("Invalid attachment name or type.");
