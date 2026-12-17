@@ -20,19 +20,19 @@ public sealed partial class AccountHost
     private bool CanUseContacts()=>CanUseWorkspace() && AccountAvailability.CanInviteContacts &&
         lifecycle!.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    private void BeginWorkspace(Func<CancellationToken,Task> action)
+    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
     {
-        if(!CanUseWorkspace()) return;
+        if(!CanUseWorkspace()) { cleanup?.Invoke(); return; }
         Touch();
         ClearLinkPage();
         var cancellation=new CancellationTokenSource();
         operationCancellation=cancellation;
         long generation=fence.CurrentGeneration;
         shell!.SetWorkspaceBusy(true);
-        operation=RunWorkspaceAsync(action,cancellation,generation);
+        operation=RunWorkspaceAsync(action,cancellation,generation,cleanup);
     }
 
-    private async Task RunWorkspaceAsync(Func<CancellationToken,Task> action,CancellationTokenSource cancellation,long generation)
+    private async Task RunWorkspaceAsync(Func<CancellationToken,Task> action,CancellationTokenSource cancellation,long generation, Action? cleanup)
     {
         await Task.Yield();
         try
@@ -56,6 +56,7 @@ public sealed partial class AccountHost
         }
         finally
         {
+            cleanup?.Invoke();
             attachmentPreviewActive = false;
             if (voiceSessionActive)
             {

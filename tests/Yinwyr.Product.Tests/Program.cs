@@ -211,7 +211,8 @@ internal static class Program
         pane.LoadConversation(states, "", null, false);
         await SettleAsync(window);
         var stateText = pane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
-        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍 🤍") && stateText.Contains("3"), "Authoritative edited and reaction states render.");
+        Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍") && stateText.Contains("🤍") && stateText.Contains("2"),
+            "Authoritative edited and reaction states render.");
         Require(stateText.Contains("Message withdrawn") && !stateText.Contains("Must never be displayed"),
             "Withdrawn body must not render.");
         var withdrawn = pane.GetVisualDescendants().OfType<Border>()
@@ -220,7 +221,7 @@ internal static class Program
         Require(!withdrawn.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "Copy")), "Withdrawn content cannot be copied.");
         var editedBubble = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "edited");
-        var reactionText = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "👍 🤍");
+        var reactionText = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "👍");
         var timestamp = editedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Edited · 12:32");
         Require(Math.Abs(reactionText.TranslatePoint(default, editedBubble)!.Value.Y -
             timestamp.TranslatePoint(default, editedBubble)!.Value.Y) < 8, "Reactions and time share one line.");
@@ -345,11 +346,12 @@ internal static class Program
         await SettleAsync(window);
         var crowdedBubble = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "crowded");
-        var countText = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "30");
+        var countText = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "+3");
         Require(countText.Bounds.Width > 0 && countText.TranslatePoint(default, crowdedBubble)!.Value.X + countText.Bounds.Width <= crowdedBubble.Bounds.Width,
             "Reaction count fits at compact width with large text.");
-        Require(crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "👍 🤍 😂"),
-            "Many reaction types collapse to three glyphs with total count.");
+        var marks = crowdedBubble.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+        Require(marks.Contains("👍") && marks.Contains("25") && marks.Contains("🤍") && marks.Contains("😂") && !marks.Contains("🔥"),
+            "Many reaction types show a few glyphs, duplicate counts and remaining reactions.");
         Capture(window, captures, "compact-reactions-large-text.png");
         var attachmentChat = other with { PeerAccountId = new string('a', 64) };
         pane.SetMessagingAccess(true, false, true);
@@ -359,16 +361,28 @@ internal static class Program
         pane.LoadConversation(attachmentChat, oversized, null, false);
         await SettleAsync(window);
         composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
-        Require(reviewed == oversized && composer.Text == oversized, "Oversized text is reviewed without clearing the draft.");
+        Require(reviewed is null && composer.Text == oversized, "Enter does not convert an oversized draft.");
+        var limit = pane.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "808 bytes over");
+        Require(limit.TranslatePoint(default, pane)!.Value.Y >=
+            composer.TranslatePoint(default, pane)!.Value.Y + composer.Bounds.Height, "The limit sits below the text field.");
+        Capture(window, captures, "over-limit-composer.png");
+        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Review as text file"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(reviewed == oversized && composer.Text == oversized, "Explicit review preserves the oversized draft.");
         var attachment = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
         pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized, null, false);
         await SettleAsync(window);
-        var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send file"));
+        Require(!composer.IsEffectivelyVisible, "The reviewed long draft uses a compact card.");
+        Capture(window, captures, "attachment-draft.png");
+        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Show in text field"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(composer.IsEffectivelyVisible && composer.Text == oversized, "The full local draft can be reopened.");
+        var sendFile = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send as file"));
         string? sentDraft = null;
         pane.AttachmentSendRequested += (_, _, text) => sentDraft = text;
         sendFile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(sentDraft == oversized, "The reviewed draft is passed to the authenticated send path.");
-        Capture(window, captures, "attachment-draft.png");
         pane.LoadConversation(attachmentChat with { AttachmentDraft = attachment }, oversized + "y", null, false);
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Review again")),
@@ -518,30 +532,37 @@ internal static class Program
         short[] samples = Enumerable.Range(0, VoiceNotePcm.SampleRate)
             .Select(i => (short)(Math.Sin(i * 0.12) * Math.Sin(i * Math.PI / VoiceNotePcm.SampleRate) * 24000)).ToArray();
         buffer.Append(samples);
+        var pane = new ChatPane();
+        var chat = MakeChat("mira", "Mira",
+            [new MessageEntry("voice-fixture", "Mira", "Can you send me a voice note?", "12:30", false, false,
+                MessageDeliveryState.Delivered)]);
+        pane.LoadConversation(chat, "", null, false);
+        window.SetView(pane);
         using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: true))
         {
-            window.SetView(recording);
+            pane.SetVoiceComposer(recording);
             await SettleAsync(window);
             Require(recording.GetVisualDescendants().OfType<VoiceWaveform>().Single().Bounds.Height > 0,
                 "The recording waveform is visible.");
             Capture(window, captures, "voice-recording-fixture.png");
-            recording.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Stop recording"))
+            recording.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Stop recording")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Require(await recording.Result, "Stop keeps the recording for review.");
         }
         using var note = buffer.Finish();
         using var review = new VoiceNoteReviewView(note, draft: true);
         var audio = new FixtureVoiceAudio();
-        window.SetView(review);
+        pane.SetVoiceComposer(review);
         await SettleAsync(window);
         Capture(window, captures, "voice-review-fixture.png");
         Task<bool> result = review.RunAsync(audio, note, default);
-        review.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Play"))
+        review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Play voice note")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(audio.Started, "Review starts playback only on request.");
-        review.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Use recording"))
+        review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Keep voice note")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(await result && audio.Stopped, "Leaving review stops playback before releasing the note.");
+        pane.SetVoiceComposer(null);
     }
 
     private sealed class FixtureVoiceAudio : IVoiceNoteAudio

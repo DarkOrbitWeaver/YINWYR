@@ -11,6 +11,15 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    internal string GetDocumentTargetName(string chatId, bool needsEmptyDraft)
+    {
+        var chat = conversations.SingleOrDefault(c => c.Id == chatId);
+        if (!serviceAuthenticated || chat is not { Trust: FriendTrustState.Verified, PeerAccountId: not null } ||
+            needsEmptyDraft && chat.AttachmentDraft is not null)
+            throw new InvalidOperationException("The conversation changed.");
+        return chat.DisplayName;
+    }
+
     private void ShowAttachmentActions(string chatId, MessageEntry message)
     {
         if (!message.IsWithdrawn && message.Attachment is { } info) ShowAttachmentActions(chatId, message.Id, info);
@@ -31,6 +40,12 @@ public sealed partial class AppShellView
         {
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
             if (storage is null || !storage.CanSave) return;
+            if (OperatingSystem.IsAndroid())
+            {
+                CloseSheet();
+                AttachmentExportPickerRequested?.Invoke(chatId, eventId);
+                return;
+            }
             export.IsEnabled = false;
             try
             {
@@ -74,21 +89,57 @@ public sealed partial class AppShellView
         else ShowSheet("Attachment", body, close, export);
     }
 
-    internal void ShowAttachmentText(string name, string text, bool truncated)
+    internal async Task ReviewAttachmentTextAsync(string name, byte[] verifiedBytes, CancellationToken ct)
     {
-        var content = new StackPanel { Spacing = 8 };
-        if (truncated) content.Children.Add(new TextBlock
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var text = new TextBlock { Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap };
+        var content = new ScrollViewer
         {
-            Text = "Showing the first 64 KiB.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
-        });
-        content.Children.Add(new ScrollViewer
-        {
-            MaxHeight = 360, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = new TextBlock { Text = text, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap }
-        });
+            MaxHeight = 360, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = text
+        };
+        var offsets = new Stack<int>();
+        int offset = 0, nextOffset = 0;
+        var previous = new Button { Content = "Previous" };
+        var more = new Button { Content = "More" };
         var close = new Button { Content = "Close" };
+        void LoadPage(int start)
+        {
+            text.Text = AttachmentTextPreview.DecodePage(verifiedBytes, start, out nextOffset);
+            offset = start;
+            content.Offset = default;
+            previous.IsEnabled = offsets.Count > 0;
+            more.IsVisible = nextOffset < verifiedBytes.Length;
+        }
+        void ShowPage(int start)
+        {
+            try { LoadPage(start); }
+            catch (InvalidDataException)
+            {
+                text.Text = "This part of the file could not be read as UTF-8.";
+                previous.IsEnabled = offsets.Count > 0;
+                more.IsVisible = false;
+            }
+        }
+        previous.Click += (_, _) => { if (!ct.IsCancellationRequested && offsets.TryPop(out int start)) ShowPage(start); };
+        more.Click += (_, _) =>
+        {
+            if (ct.IsCancellationRequested || nextOffset >= verifiedBytes.Length) return;
+            offsets.Push(offset);
+            ShowPage(nextOffset);
+        };
         close.Click += (_, _) => CloseSheet();
-        ShowSheet(name, content, close);
+        content.DetachedFromVisualTree += (_, _) => finished.TrySetResult();
+        try
+        {
+            ShowPage(0);
+            ShowSheet(name, content, close, previous, more);
+            await finished.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            text.Text = "";
+            if (sheetBody.Children.Contains(content)) CloseSheet();
+        }
     }
 
     internal void ShowAttachmentSaved()

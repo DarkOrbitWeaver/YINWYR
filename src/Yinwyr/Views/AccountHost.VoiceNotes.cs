@@ -50,7 +50,7 @@ public sealed partial class AccountHost
                 using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 using (var recording = new VoiceNoteRecordingView(buffer, gesture is not null))
                 {
-                    Content = recording;
+                    if (!shell!.ShowVoiceComposer(chatId, recording)) return;
                     Task capture = voiceAudio.CaptureAsync(buffer, stop.Token);
                     bool keep;
                     try
@@ -64,6 +64,7 @@ public sealed partial class AccountHost
                             gesture.Dispose();
                             if (action == VoiceGestureResult.Lock)
                             {
+                                recording.ShowHandsFree();
                                 completed = await Task.WhenAny(capture, recording.Result);
                                 keep = completed == capture || await recording.Result;
                             }
@@ -82,7 +83,7 @@ public sealed partial class AccountHost
                 }
                 using var note = buffer.Finish();
                 using var review = new VoiceNoteReviewView(note, draft: true);
-                Content = review;
+                if (!shell!.ShowVoiceComposer(chatId, review)) return;
                 if (!await review.RunAsync(voiceAudio, note, ct)) return;
                 ct.ThrowIfCancellationRequested();
                 // The vault rejects an existing attachment draft in the same transaction.
@@ -91,7 +92,7 @@ public sealed partial class AccountHost
             }
             finally
             {
-                if (!stopping && locking is null && shell is not null) Content = shell;
+                shell?.ClearVoiceComposer();
             }
         });
     }

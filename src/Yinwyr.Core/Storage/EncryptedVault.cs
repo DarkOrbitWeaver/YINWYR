@@ -644,6 +644,15 @@ public sealed partial class EncryptedVault : IDisposable
                 last_used INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS pending_document_task (
+                slot INTEGER PRIMARY KEY CHECK(slot = 1),
+                id BLOB NOT NULL CHECK(length(id) = 16),
+                kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 2),
+                chat_id TEXT NULL,
+                event_id TEXT NULL,
+                expires_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS message_attachments (
                 event_id TEXT PRIMARY KEY REFERENCES events(event_id) ON DELETE CASCADE,
                 group_id BLOB NOT NULL CHECK(length(group_id) = 32),

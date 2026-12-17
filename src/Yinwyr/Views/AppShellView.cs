@@ -111,7 +111,10 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
     internal event Action<string, IStorageFile>? AttachmentFileSelected;
+    internal event Action<string>? AttachmentPickerRequested;
+    internal event Action<string, string>? AttachmentExportPickerRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
+    internal event Action? VoiceComposerLeft;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string>? StickerLibraryRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
@@ -144,6 +147,16 @@ public sealed partial class AppShellView : UserControl
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
     internal void ShowAttachmentProgress(AttachmentProgress progress) => chatPane.ShowAttachmentProgress(progress);
+
+    internal bool ShowVoiceComposer(string chatId, Control controls)
+    {
+        if (closed || selectedConversationId != chatId || route != AppRoute.Messages ||
+            Compact && !compactDetailOpen) return false;
+        chatPane.SetVoiceComposer(controls);
+        return true;
+    }
+
+    internal void ClearVoiceComposer() => chatPane.SetVoiceComposer(null);
 
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
@@ -626,6 +639,7 @@ public sealed partial class AppShellView : UserControl
         };
         chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
         chatPane.FileSelected += (c, file) => AttachmentFileSelected?.Invoke(c.Id, file);
+        chatPane.FilePickerRequested += c => AttachmentPickerRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {
             if (VoiceNoteRequested is { } requested) requested(c.Id, gesture);
@@ -1014,6 +1028,7 @@ public sealed partial class AppShellView : UserControl
 
     private void SaveCurrentChatState()
     {
+        VoiceComposerLeft?.Invoke();
         if (selectedConversationId is null) return;
         SaveDraft(selectedConversationId, chatPane.CurrentDraft);
         scrolls[selectedConversationId] = chatPane.CaptureHistoryPosition();

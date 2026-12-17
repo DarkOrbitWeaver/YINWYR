@@ -11,14 +11,14 @@ public sealed partial class AccountHost
 {
     private void RequestAttachmentFile(string chatId, IStorageFile file)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) { file.Dispose(); return; }
         BeginWorkspace(async ct =>
         {
             await using var source = await file.OpenReadAsync();
             ct.ThrowIfCancellationRequested();
             await lifecycle!.StageDirectFileAsync(chatId, file.Name, source, ct);
             await shell!.RefreshLocalWorkspaceAsync();
-        });
+        }, file.Dispose);
     }
 
     private void RequestTextAttachmentReview(string chatId, string text)
@@ -82,8 +82,8 @@ public sealed partial class AccountHost
                     await ReviewAttachmentImageAsync(info.Name, bytes, ct);
                     return;
                 }
-                string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
-                shell!.ShowAttachmentText(info.Name, text, truncated);
+                attachmentPreviewActive = true;
+                await shell!.ReviewAttachmentTextAsync(info.Name, bytes, ct);
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         });
@@ -110,39 +110,44 @@ public sealed partial class AccountHost
 
     private void RequestAttachmentExport(string chatId, string eventId, IStorageFile destination)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) { destination.Dispose(); return; }
         BeginWorkspace(async ct =>
         {
-            // Export requires the independently held vault secret again, even while unlocked.
-            var protector = new ExternalSecretVaultKeyProtector(
-                token => PromptAsync("Verify export", "Enter your saved unlock key to export an unencrypted copy.", null, ParseSecret, token),
-                hardware("vault"));
-            await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
-            byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
-            try
+            await ExportAttachmentAsync(chatId, eventId, destination, ct);
+        }, destination.Dispose);
+    }
+
+    private async Task ExportAttachmentAsync(string chatId, string eventId, IStorageFile destination, CancellationToken ct)
+    {
+        // Export requires the independently held vault secret again, even while unlocked.
+        var protector = new ExternalSecretVaultKeyProtector(
+            token => PromptAsync("Verify export", "Enter your saved unlock key to export an unencrypted copy.", null, ParseSecret, token),
+            hardware("vault"));
+        await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
+        byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            await using (var output = await destination.OpenWriteAsync())
             {
-                ct.ThrowIfCancellationRequested();
-                await using (var output = await destination.OpenWriteAsync())
-                {
-                    if (output.CanSeek) { output.SetLength(0); output.Position = 0; }
-                    await output.WriteAsync(bytes, ct);
-                    await output.FlushAsync(ct);
-                }
-                if (!stopping && locking is null && shell is not null)
-                {
-                    Content = shell;
-                    shell.ShowAttachmentSaved();
-                }
+                if (output.CanSeek) { output.SetLength(0); output.Position = 0; }
+                await output.WriteAsync(bytes, ct);
+                await output.FlushAsync(ct);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            if (!stopping && locking is null && shell is not null)
             {
-                if (!stopping && locking is null && shell is not null)
-                {
-                    Content = shell;
-                    shell.ShowOperationError("Couldn’t finish saving. The chosen location may contain a partial copy.");
-                }
+                Content = shell;
+                shell.ShowAttachmentSaved();
             }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
-        });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            if (!stopping && locking is null && shell is not null)
+            {
+                Content = shell;
+                shell.ShowOperationError("Couldn’t finish saving. The chosen location may contain a partial copy.");
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 }

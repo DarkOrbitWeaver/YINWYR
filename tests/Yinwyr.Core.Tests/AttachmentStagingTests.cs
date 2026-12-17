@@ -36,14 +36,14 @@ public sealed class AttachmentStagingTests
     [Fact]
     public void TextPreviewIsBoundedAndRejectsInvalidUtf8()
     {
-        byte[] prefix = Enumerable.Repeat((byte)'a', AttachmentTextPreview.MaxPreviewBytes - 1).ToArray();
+        byte[] prefix = Enumerable.Repeat((byte)'a', 4095).ToArray();
         byte[] bytes = [.. prefix, .. System.Text.Encoding.UTF8.GetBytes("🙂end")];
-        string text = AttachmentTextPreview.Decode(bytes, out bool truncated);
-        Assert.True(truncated);
+        string text = AttachmentTextPreview.DecodePage(bytes, 0, out int nextOffset);
         Assert.Equal(prefix.Length, text.Length);
-        Assert.Equal("hello", AttachmentTextPreview.Decode("hello"u8, out truncated));
-        Assert.False(truncated);
-        Assert.Throws<System.Text.DecoderFallbackException>(() => AttachmentTextPreview.Decode([0xff], out _));
+        Assert.Equal(prefix.Length, nextOffset);
+        Assert.Equal("🙂end", AttachmentTextPreview.DecodePage(bytes, nextOffset, out nextOffset));
+        Assert.Equal(bytes.Length, nextOffset);
+        Assert.Throws<InvalidDataException>(() => AttachmentTextPreview.DecodePage([0xff], 0, out _));
     }
 
     [Fact]

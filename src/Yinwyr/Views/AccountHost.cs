@@ -207,6 +207,8 @@ public sealed partial class AccountHost : UserControl
                 operation = null;
             }
             cancellation.Dispose();
+            if (shell is not null && pendingDocumentSelection is not null)
+                Dispatcher.UIThread.Post(ResumePendingDocument);
         }
     }
 
@@ -294,7 +296,10 @@ public sealed partial class AccountHost : UserControl
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
         shell.AttachmentFileSelected += RequestAttachmentFile;
+        shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
+        shell.AttachmentExportPickerRequested += RequestAndroidExportPicker;
         shell.VoiceNoteRequested += RequestVoiceNote;
+        shell.VoiceComposerLeft += CancelVoiceOnInterruption;
         shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
         shell.StickerLibraryRequested += RequestStickerLibrary;
         shell.StickerDraftReviewRequested += RequestStickerDraftReview;
@@ -386,6 +391,7 @@ public sealed partial class AccountHost : UserControl
 
     public Task LockAsync()
     {
+        ClearPendingDocumentSelection();
         if (locking is not null) return locking;
         if (stopped) return Task.CompletedTask;
         idleTimer.Stop();
@@ -455,7 +461,10 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;
                 closingShell.AttachmentFileSelected -= RequestAttachmentFile;
+                closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
+                closingShell.AttachmentExportPickerRequested -= RequestAndroidExportPicker;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
+                closingShell.VoiceComposerLeft -= CancelVoiceOnInterruption;
                 closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
                 closingShell.StickerLibraryRequested -= RequestStickerLibrary;
                 closingShell.StickerDraftReviewRequested -= RequestStickerDraftReview;

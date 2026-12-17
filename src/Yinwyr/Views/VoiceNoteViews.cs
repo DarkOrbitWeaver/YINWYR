@@ -1,9 +1,11 @@
 using System.Security.Cryptography;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Yinwyr.Controls;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 
@@ -39,8 +41,9 @@ internal sealed class VoiceWaveform : Control, IDisposable
 
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
-    private readonly VoiceWaveform waveform = new() { Height = 56 };
-    private readonly TextBlock elapsed = new();
+    private readonly VoiceWaveform waveform = new() { Height = 24 };
+    private readonly TextBlock elapsed = new() { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock hint = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -48,15 +51,23 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 
     public VoiceNoteRecordingView(VoiceNoteCaptureBuffer buffer, bool touchGesture)
     {
-        var stop = new Button { Content = "Stop recording", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
-        stop.Classes.Add("primary");
+        var stop = VoiceNoteControls.Button(Icons.Stop, "Stop recording");
         stop.Click += (_, _) => result.TrySetResult(true);
-        var cancel = new Button { Content = "Discard recording", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
-        cancel.Classes.Add("secondary");
+        var cancel = VoiceNoteControls.Button(Icons.Trash, "Discard recording");
         cancel.Click += (_, _) => result.TrySetResult(false);
-        Content = AccountHost.Page("Recording voice note", touchGesture
-            ? "Release to stop. Slide left to cancel or up to lock. Recording stops after two minutes."
-            : "Recording stops after two minutes.", waveform, elapsed, stop, cancel);
+        var indicator = new Border
+        {
+            Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Color.Parse("#FF8383")), VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(indicator, "Recording");
+        var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { indicator, elapsed } };
+        hint.Text = "Slide left to discard · Slide up to lock";
+        hint.IsVisible = touchGesture;
+        Content = new StackPanel
+        {
+            Children = { VoiceNoteControls.Row(cancel, waveform, status, stop), hint }
+        };
         void Update()
         {
             waveform.SetPeaks(buffer.Waveform());
@@ -67,13 +78,15 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         timer.Start();
     }
 
+    public void ShowHandsFree() => hint.IsVisible = false;
+
     public void Dispose() { timer.Stop(); waveform.Dispose(); }
 }
 
 internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 {
-    private readonly VoiceWaveform waveform = new() { Height = 56 };
-    private readonly Button play = new() { Content = "Play", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+    private readonly VoiceWaveform waveform = new() { Height = 24 };
+    private readonly Button play = VoiceNoteControls.Button(Icons.Play, "Play voice note");
     private readonly TextBlock error = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? playbackStop;
@@ -83,15 +96,18 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
     public VoiceNoteReviewView(VoiceNotePcm note, bool draft)
     {
         waveform.SetPeaks(note.Waveform());
-        play.Classes.Add("secondary");
-        var finish = new Button { Content = draft ? "Use recording" : "Close", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
-        finish.Classes.Add("primary");
+        var finish = VoiceNoteControls.Button(draft ? Icons.Check : Icons.Close, draft ? "Keep voice note" : "Close");
         finish.Click += (_, _) => result.TrySetResult(true);
-        var cancel = new Button { Content = "Discard recording", IsVisible = draft, HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
-        cancel.Classes.Add("secondary");
-        cancel.Click += (_, _) => result.TrySetResult(false);
-        Content = AccountHost.Page(draft ? "Review voice note" : "Voice note",
-            FormatDuration(note.Duration), waveform, play, error, finish, cancel);
+        var duration = new TextBlock { Text = FormatDuration(note.Duration), VerticalAlignment = VerticalAlignment.Center };
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { finish } };
+        if (draft)
+        {
+            var cancel = VoiceNoteControls.Button(Icons.Trash, "Discard recording");
+            cancel.Click += (_, _) => result.TrySetResult(false);
+            trailing.Children.Insert(0, cancel);
+        }
+        var player = VoiceNoteControls.Row(play, waveform, duration, trailing);
+        Content = draft ? new StackPanel { Children = { player, error } } : AccountHost.Page("Voice note", "", player, error);
     }
 
     public async Task<bool> RunAsync(IVoiceNoteAudio audio, VoiceNotePcm note, CancellationToken ct)
@@ -102,7 +118,7 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
             if (playbackStop is not null) { playbackStop.Cancel(); return; }
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             playbackStop = stop;
-            play.Content = "Stop playback";
+            VoiceNoteControls.SetAction(play, Icons.Stop, "Stop playback");
             error.Text = "";
             error.IsVisible = false;
             try
@@ -115,7 +131,7 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
             {
                 if (!closing) { error.Text = "Audio playback is unavailable."; error.IsVisible = true; }
             }
-            finally { playback = null; playbackStop = null; play.Content = "Play"; }
+            finally { playback = null; playbackStop = null; VoiceNoteControls.SetAction(play, Icons.Play, "Play voice note"); }
         };
         try { return await result.Task.WaitAsync(ct); }
         finally
@@ -132,4 +148,36 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 
     internal static string FormatDuration(TimeSpan duration) => $"{(int)duration.TotalMinutes}:{duration.Seconds:00}";
     public void Dispose() => waveform.Dispose();
+}
+
+internal static class VoiceNoteControls
+{
+    public static Button Button(string icon, string name)
+    {
+        var button = new Button { MinWidth = 44, MinHeight = 44, Padding = new Thickness(6) };
+        button.Classes.Add("icon-btn");
+        SetAction(button, icon, name);
+        return button;
+    }
+
+    public static void SetAction(Button button, string icon, string name)
+    {
+        button.Content = Icons.Stroke(icon, 18, Brushes.White);
+        AutomationProperties.SetName(button, name);
+        ToolTip.SetTip(button, name);
+    }
+
+    public static Grid Row(Control first, Control waveform, Control duration, Control last)
+    {
+        waveform.VerticalAlignment = VerticalAlignment.Center;
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 6,
+            Children = { first, waveform, duration, last }
+        };
+        Grid.SetColumn(waveform, 1);
+        Grid.SetColumn(duration, 2);
+        Grid.SetColumn(last, 3);
+        return row;
+    }
 }

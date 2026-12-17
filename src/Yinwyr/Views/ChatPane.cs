@@ -19,7 +19,7 @@ namespace Yinwyr.Views;
 
 internal sealed partial class ChatPane : UserControl
 {
-    private const int MaxUtf8Bytes = 8192;
+    private const int MaxUtf8Bytes = AuthenticatedAppEvent.MaxBodyUtf8Bytes;
 
     private static readonly IBrush ChromeBrush = Brush("#0B0B0B");
     private static readonly IBrush CanvasBrush = Brush("#080808");
@@ -39,6 +39,7 @@ internal sealed partial class ChatPane : UserControl
     private static readonly IBrush WarningFill = Brush("#1A1610");
     private static readonly IBrush WarningBorder = Brush("#594A2E");
     private static readonly IBrush WarningText = Brush("#E6CF9E");
+    private static readonly IBrush ComposerLimitBrush = Brush("#FF9A9A");
 
     private readonly Button backButton;
     private readonly Button headerIdentityButton;
@@ -63,6 +64,8 @@ internal sealed partial class ChatPane : UserControl
     private bool restorePending;
     private readonly TextBox composerBox;
     private readonly TextBlock byteCounterText;
+    private readonly Button reviewLongText;
+    private readonly Grid composerLimit;
     private readonly Button attachButton;
     private readonly Button emojiButton;
     private string? emojiTarget;
@@ -70,6 +73,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Border mobilePickerHost;
     private readonly Button sendButton;
     private readonly Border composerFrame;
+    private readonly Border voiceComposer;
     private readonly Grid timelineColumn;
     private readonly Grid composerColumn;
     private readonly TextBlock composerHintText;
@@ -415,7 +419,6 @@ internal sealed partial class ChatPane : UserControl
         composerBox.TextChanged += (_, _) =>
         {
             if (updatingComposer) return;
-            UpdateByteCounter();
             UpdateAttachmentBar();
             UpdateSendButtonState();
             DraftChanged?.Invoke(composerBox.Text ?? "");
@@ -448,8 +451,22 @@ internal sealed partial class ChatPane : UserControl
             FontSize = 11.5,
             Foreground = SecondaryBrush,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0)
+            HorizontalAlignment = HorizontalAlignment.Right
         };
+        AutomationProperties.SetLiveSetting(byteCounterText, AutomationLiveSetting.Polite);
+        reviewLongText = new Button { Content = "Review as text file", IsVisible = false };
+        reviewLongText.Classes.Add("link");
+        reviewLongText.Click += (_, _) =>
+        {
+            if (CanReviewLongText() && current is { } chat) RequestTextReview(chat, composerBox.Text ?? "");
+        };
+        composerLimit = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8, Margin = new Thickness(4, 3, 4, 0),
+            Children = { reviewLongText, byteCounterText }
+        };
+        Grid.SetColumn(byteCounterText, 1);
 
         sendButton = new Button
         {
@@ -485,7 +502,7 @@ internal sealed partial class ChatPane : UserControl
 
         var composerInnerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
             ColumnSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -494,9 +511,7 @@ internal sealed partial class ChatPane : UserControl
         composerInnerGrid.Children.Add(emojiButton);
         Grid.SetColumn(composerBox, 2);
         composerInnerGrid.Children.Add(composerBox);
-        Grid.SetColumn(byteCounterText, 3);
-        composerInnerGrid.Children.Add(byteCounterText);
-        Grid.SetColumn(composerAction, 4);
+        Grid.SetColumn(composerAction, 3);
         composerInnerGrid.Children.Add(composerAction);
 
         composerFrame = new Border
@@ -546,7 +561,12 @@ internal sealed partial class ChatPane : UserControl
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
         mobilePickerHost = new Border { IsVisible = false, Padding = new Thickness(12, 0, 12, 10) };
         attachmentBar = BuildAttachmentBar();
-        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, composerFrame, composerHintText } };
+        voiceComposer = new Border
+        {
+            IsVisible = false, Background = InsetBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(8, 2)
+        };
+        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, composerFrame, voiceComposer, composerLimit, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -642,7 +662,6 @@ internal sealed partial class ChatPane : UserControl
             composerBox.IsUndoEnabled = true;
             updatingComposer = false;
         }
-        UpdateByteCounter();
         UpdateAttachmentBar();
         UpdateSendButtonState();
 
@@ -1070,7 +1089,7 @@ internal sealed partial class ChatPane : UserControl
             {
                 // Keep the reaction summary and delivery/time on the same line.
                 var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-                footer.Children.Add(CreateReactionSummary(msg.Reactions!));
+                footer.Children.Add(CreateReactionSummary(msg.Reactions!, msg.OwnReaction));
                 Grid.SetColumn(meta, 1);
                 footer.Children.Add(meta);
                 contentStack.Children.Add(body);
@@ -1323,36 +1342,39 @@ internal sealed partial class ChatPane : UserControl
         return body;
     }
 
-    private static Border CreateReactionSummary(IReadOnlyList<string> reactions)
+    private static Control CreateReactionSummary(IReadOnlyList<string> reactions, string? ownReaction)
     {
         var counts = reactions.GroupBy(r => r, StringComparer.Ordinal)
-            .Select(g => (Glyph: g.Key, Count: g.Count())).OrderByDescending(g => g.Count).ToArray();
-        string glyphs = string.Join(" ", counts.Take(3).Select(g => g.Glyph));
-        var summary = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
-        summary.Children.Add(new TextBlock
+            .Select(g => (Glyph: g.Key, Count: g.Count(), Own: g.Key == ownReaction))
+            .OrderByDescending(g => g.Own).ThenByDescending(g => g.Count).ToArray();
+        var summary = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        int shown = 0;
+        foreach (var reaction in counts.Take(3))
         {
-            Text = glyphs, FontFamily = MediaPicker.EmojiFont, FontSize = 14, Foreground = PrimaryBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
-        });
-        if (reactions.Count > 1)
-        {
-            var total = new TextBlock { Text = reactions.Count.ToString(), FontSize = 12, Foreground = PrimaryBrush,
-                VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(total, 1);
-            summary.Children.Add(total);
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, Margin = new Thickness(0, 1, 5, 1) };
+            item.Children.Add(new TextBlock
+            {
+                Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 15, Foreground = PrimaryBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            if (reaction.Count > 1)
+                item.Children.Add(new TextBlock { Text = reaction.Count.ToString(), FontSize = 11, Foreground = PrimaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center });
+            summary.Children.Add(new Border
+            {
+                Child = item, BorderBrush = reaction.Own ? SecondaryBrush : null,
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            });
+            shown += reaction.Count;
         }
-        var chip = new Border
-        {
-            CornerRadius = new CornerRadius(11), Background = CanvasBrush,
-            BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 1), HorizontalAlignment = HorizontalAlignment.Left,
-            Child = summary
-        };
-        string detail = string.Join(", ", counts.Take(12).Select(g => $"{g.Glyph}: {g.Count}"));
+        if (shown < reactions.Count)
+            summary.Children.Add(new TextBlock { Text = $"+{reactions.Count - shown}", FontSize = 11, Foreground = SecondaryBrush,
+                VerticalAlignment = VerticalAlignment.Center });
+        string detail = string.Join(", ", counts.Take(12).Select(g => $"{g.Glyph}: {g.Count}{(g.Own ? " (you)" : "")}"));
         if (counts.Length > 12) detail += $", {counts.Length - 12} more types";
-        AutomationProperties.SetName(chip, $"{reactions.Count} reactions: {detail}");
-        ToolTip.SetTip(chip, detail);
-        return chip;
+        AutomationProperties.SetName(summary, $"{reactions.Count} reactions: {detail}");
+        ToolTip.SetTip(summary, detail);
+        return summary;
     }
 
     // Short text and time share a line. Wrapped text retains the full bubble width.
@@ -1589,31 +1611,33 @@ internal sealed partial class ChatPane : UserControl
         else searchCountText.Text = $"{activeMatchIndex + 1} of {searchMatchTargets.Count}";
     }
 
-    private void UpdateByteCounter()
+    private void UpdateByteCounter(int bytes)
     {
-        int bytes = Encoding.UTF8.GetByteCount(composerBox.Text ?? "");
-        if (bytes < MaxUtf8Bytes - 1024)
-        {
-            byteCounterText.IsVisible = false;
-            return;
-        }
+        composerLimit.IsVisible = composerFrame.IsVisible && composerBox.IsVisible && bytes >= MaxUtf8Bytes - 1024;
+        if (!composerLimit.IsVisible) return;
         byteCounterText.IsVisible = true;
         int remaining = MaxUtf8Bytes - bytes;
-        byteCounterText.Text = remaining >= 0 ? $"{remaining} B left" : $"{-remaining} B over limit";
-        byteCounterText.Foreground = remaining >= 0 ? SecondaryBrush : WarningText;
+        byteCounterText.Text = remaining >= 0 ? $"{remaining:N0} bytes left" : $"{-remaining:N0} bytes over";
+        byteCounterText.Foreground = remaining >= 0 ? SecondaryBrush : ComposerLimitBrush;
     }
+
+    private bool CanReviewLongText(int? bytes = null) =>
+        CanUseAttachments() && persistentDrafts != false && current is { AttachmentDraft: null } chat &&
+        !replies.ContainsKey(chat.Id) &&
+        (bytes ?? Encoding.UTF8.GetByteCount(composerBox.Text ?? "")) is > MaxUtf8Bytes and <= 8 * 1024 * 1024;
 
     private void UpdateSendButtonState()
     {
         int byteCount = Encoding.UTF8.GetByteCount(composerBox.Text ?? "");
-        bool canSend = (IsMessagingEnabled() || CanUseAttachments() && byteCount > MaxUtf8Bytes) &&
+        UpdateByteCounter(byteCount);
+        reviewLongText.IsVisible = CanReviewLongText(byteCount);
+        bool canSend = IsMessagingEnabled() &&
                        current is not null &&
                        current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
                        !workspaceBusy && persistentDrafts != false &&
                        (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
                        !string.IsNullOrWhiteSpace(composerBox.Text) &&
-                       (byteCount <= MaxUtf8Bytes || CanUseAttachments() && byteCount <= 8 * 1024 * 1024 &&
-                           !replies.ContainsKey(current.Id) && current.AttachmentDraft is null or { IsTextDraft: true });
+                       byteCount <= MaxUtf8Bytes;
 
         if (sendButton.IsEnabled == canSend) return;
         sendButton.IsEnabled = canSend;
@@ -1705,11 +1729,7 @@ internal sealed partial class ChatPane : UserControl
     private void RequestSend()
     {
         if (!sendButton.IsEnabled || current is null) return;
-        if (Encoding.UTF8.GetByteCount(composerBox.Text ?? "") > MaxUtf8Bytes)
-        {
-            if (CanUseAttachments()) RequestTextReview(current, composerBox.Text ?? "");
-            return;
-        }
+        if (Encoding.UTF8.GetByteCount(composerBox.Text ?? "") > MaxUtf8Bytes) return;
         string? replyId = replies.GetValueOrDefault(current.Id);
         if (replyId is not null && !current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn))
         {
@@ -1730,6 +1750,7 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        SetVoiceComposer(null);
         ClearMessageSelection();
         CloseMenus();
         current = null;
@@ -1762,6 +1783,14 @@ internal sealed partial class ChatPane : UserControl
         timelineRows.Clear();
         messageIndices.Clear();
         searchMatchTargets.Clear();
+    }
+
+    internal void SetVoiceComposer(Control? controls)
+    {
+        voiceComposer.Child = controls;
+        voiceComposer.IsVisible = controls is not null;
+        UpdateComposerSurface();
+        UpdateByteCounter(Encoding.UTF8.GetByteCount(composerBox.Text ?? ""));
     }
 
     private void UpdateComposerHint()

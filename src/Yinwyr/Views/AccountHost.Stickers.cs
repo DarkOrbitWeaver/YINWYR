@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Security.Cryptography;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
@@ -48,6 +49,11 @@ public sealed partial class AccountHost
                             if (!vault!.DeleteLocalSticker(choice.Id)) throw new InvalidOperationException("The sticker changed.");
                             break;
                         case StickerAction.Create:
+                            if (OperatingSystem.IsAndroid())
+                            {
+                                Dispatcher.UIThread.Post(() => RequestAndroidDocumentPicker(DocumentTaskKind.Sticker));
+                                return;
+                            }
                             await CreateLocalStickerAsync(ct);
                             break;
                         default: throw new InvalidOperationException("Unknown sticker action.");
@@ -91,15 +97,23 @@ public sealed partial class AccountHost
             Title = "Choose a sticker image", AllowMultiple = false,
             FileTypeFilter = [new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }]
         }).WaitAsync(ct);
-        if (files.Count != 1) return;
-        await using var source = await files[0].OpenReadAsync();
+        try
+        {
+            if (files.Count == 1) await CreateLocalStickerFromFileAsync(files[0], ct);
+        }
+        finally { foreach (var file in files) file.Dispose(); }
+    }
+
+    private async Task CreateLocalStickerFromFileAsync(IStorageFile file, CancellationToken ct)
+    {
+        await using var source = await file.OpenReadAsync();
         byte[] input = await ReadStickerSourceAsync(source, ct);
         byte[]? png = null;
         try
         {
             png = await Task.Run(() => StickerImageEncoder.Create(input, ct), ct);
             ct.ThrowIfCancellationRequested();
-            using var review = new StickerCreationView(png, SuggestedStickerName(files[0].Name));
+            using var review = new StickerCreationView(png, SuggestedStickerName(file.Name));
             Content = review;
             string? name = await review.WaitForNameAsync(ct);
             if (name is null) return;
