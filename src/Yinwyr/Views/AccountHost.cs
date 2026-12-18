@@ -211,7 +211,6 @@ public sealed partial class AccountHost : UserControl
             bool canUnlock = presence == VaultPresence.Present && CanUnlock();
             if (allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present && CanAutoUnlock())
             {
-                Content = Page("Opening YINWYR", "", Progress());
                 if (!autoOpenPending)
                 {
                     autoOpenPending = true;
@@ -224,7 +223,7 @@ public sealed partial class AccountHost : UserControl
                             ShowEntry(null, allowAutoOpen: false);
                             return;
                         }
-                        Begin(TryAutoOpenAsync);
+                        Begin(TryAutoOpenAsync, showWaitPage: false);
                     });
                 }
 #if DEBUG
@@ -342,7 +341,7 @@ public sealed partial class AccountHost : UserControl
         Touch();
         handle.Focus();
     }
-    private void Begin(Func<CancellationToken, Task> action)
+    private void Begin(Func<CancellationToken, Task> action, bool showWaitPage = true)
     {
         if (stopped || stopping || operation is not null || locking is not null) return;
         Touch();
@@ -350,17 +349,17 @@ public sealed partial class AccountHost : UserControl
         var cancellation = new CancellationTokenSource();
         operationCancellation = cancellation;
         long generation = fence.CurrentGeneration;
-        operation = RunAsync(action, cancellation, generation);
+        operation = RunAsync(action, cancellation, generation, showWaitPage);
         idleTimer.Start();
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task> action, CancellationTokenSource cancellation, long generation)
+    private async Task RunAsync(Func<CancellationToken, Task> action, CancellationTokenSource cancellation, long generation, bool showWaitPage = true)
     {
         await Task.Yield();
         try
         {
             cancellation.Token.ThrowIfCancellationRequested();
-            Content = Page("Please wait", "", Progress(), LinkCancel());
+            if (showWaitPage) Content = Page("Please wait", "", Progress(), LinkCancel());
             await action(cancellation.Token);
         }
         catch (OperationCanceledException)
@@ -655,11 +654,6 @@ public sealed partial class AccountHost : UserControl
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
-        if (lifecycle is not null)
-        {
-            try { await lifecycle.RenewSessionAsync(ct); }
-            catch (HttpRequestException) { }
-        }
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
         shell = AppShellView.OpenLocalWorkspace(vault);
@@ -725,6 +719,7 @@ public sealed partial class AccountHost : UserControl
         }
         Touch();
         idleTimer.Start();
+        StartSessionRenewal();
         StartInboxSync();
         UpdateBackgroundDeliveryState();
         ConsumePendingChat();
@@ -892,6 +887,42 @@ public sealed partial class AccountHost : UserControl
 
     private void UpdateServiceAccess() => shell?.SetServiceAccess(lifecycle is not null,
         lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+    // Opening local chats shouldn't wait on the network. Renew the short service
+    // session after the shell is visible; offline leaves local history readable.
+    private void StartSessionRenewal()
+    {
+        if (lifecycle is not { } owner || stopped || stopping) return;
+        if (owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return;
+        _ = RenewSessionAsync(owner);
+    }
+
+    private async Task RenewSessionAsync(AccountLifecycle owner)
+    {
+        bool renewed = false;
+        try
+        {
+            renewed = await owner.RenewSessionAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or
+            CryptographicException or InvalidDataException or InvalidOperationException)
+        {
+            Trace.TraceWarning($"Session renewal failed ({ex.GetType().Name}).");
+        }
+        if (!Dispatcher.UIThread.CheckAccess())
+            Dispatcher.UIThread.Post(() => FinishSessionRenewal(owner, renewed));
+        else
+            FinishSessionRenewal(owner, renewed);
+    }
+
+    private void FinishSessionRenewal(AccountLifecycle owner, bool renewed)
+    {
+        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
+        UpdateServiceAccess();
+        if (!renewed) return;
+        StartInboxSync();
+        UpdateBackgroundDeliveryState();
+    }
 
     private void RequestSignIn()
     {

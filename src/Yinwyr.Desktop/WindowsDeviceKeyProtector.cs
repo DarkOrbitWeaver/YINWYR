@@ -8,6 +8,8 @@ namespace Yinwyr.Desktop;
 
 // Normal and PIN modes wrap the vault key for the current Windows user.
 // Secure lock generates a saved unlock key on demand and removes this envelope.
+// DPAPI separates Windows users and protects copies, but any process in the
+// signed-in user session can unwrap it.
 [SupportedOSPlatform("windows")]
 internal sealed partial class WindowsDeviceKeyProtector : IVaultKeyProtector
 {

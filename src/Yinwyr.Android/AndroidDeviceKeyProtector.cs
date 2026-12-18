@@ -11,7 +11,8 @@ namespace Yinwyr.Android;
 
 // Non-user-auth Keystore key for normal and PIN modes. It is hardware-backed,
 // non-exportable and requires an unlocked device. Secure lock generates a saved
-// unlock key on demand and removes this device envelope.
+// unlock key on demand and removes this device envelope. A compromised unlocked
+// OS session can still use this key.
 internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
 {
     private const string AndroidKeyStore = "AndroidKeyStore";
