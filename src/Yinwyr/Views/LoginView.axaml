@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:Yinwyr.Controls"
              x:Class="Yinwyr.Views.LoginView"
@@ -16,7 +16,7 @@
                  Stretch="UniformToFill"
                  RenderOptions.BitmapInterpolationMode="HighQuality"
                  IsVisible="False"/>
-                    <Border x:Name="WideFade" IsHitTestVisible="False" HorizontalAlignment="Right" Width="36">
+          <Border x:Name="WideFade" IsHitTestVisible="False" HorizontalAlignment="Right" Width="36">
             <Border.Background>
               <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
                 <GradientStop Offset="0" Color="#00080808"/>
@@ -37,41 +37,92 @@
       <StackPanel x:Name="Form"
                   Grid.Column="1"
                   Margin="36,44"
-                  MaxWidth="340"
+                  MaxWidth="350"
                   VerticalAlignment="Center"
                   HorizontalAlignment="Stretch"
-                  Spacing="22">
+                  Spacing="18">
         <StackPanel Spacing="10" HorizontalAlignment="Center">
-          <controls:WolfMark x:Name="Mark" Width="76" Height="76"/>
+          <controls:WolfMark x:Name="Mark" Width="72" Height="72"/>
           <Image x:Name="Wordmark" Source="avares://Yinwyr/Assets/wordmark.png"
-                 Width="176"
+                 Width="170"
                  Stretch="Uniform"
                  RenderOptions.BitmapInterpolationMode="HighQuality"
                  AutomationProperties.Name="YINWYR"/>
         </StackPanel>
 
-        <TextBlock FontSize="20"
-                   FontWeight="Light"
+        <TextBlock x:Name="Heading"
+                   FontSize="22"
+                   FontWeight="SemiBold"
                    Foreground="{StaticResource PrimaryBrush}"
-                   TextWrapping="Wrap"
-                   HorizontalAlignment="Center">
-          <Run Text="Do you be"/><Run Text="lie" FontWeight="SemiBold"/><Run Text="ve in security?"/>
-        </TextBlock>
+                   TextAlignment="Center"
+                   Text="Get started"/>
 
-        <StackPanel Spacing="12">
-          <TextBlock x:Name="AccessNotice"
-                     Text="Account access is unavailable."
-                     TextWrapping="Wrap" TextAlignment="Center" FontSize="13" Foreground="{StaticResource SecondaryBrush}"/>
-          <Button x:Name="UnlockButton" Classes="primary" Content="Unlock"
-                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
-          <Button x:Name="CreateButton" Classes="primary" Content="Create an account"
-                  HorizontalAlignment="Stretch" IsEnabled="False"/>
-          <Button x:Name="LinkButton" Classes="secondary" Content="Link a device"
-                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
-          <Button x:Name="RecoveryButton" Classes="link" Content="Recover account"
-                  HorizontalAlignment="Stretch" IsVisible="False" IsEnabled="False"/>
+        <TextBlock x:Name="AccessNotice"
+                   IsVisible="False"
+                   TextWrapping="Wrap"
+                   TextAlignment="Center"
+                   FontSize="13"
+                   LineHeight="19"
+                   Foreground="{StaticResource SecondaryBrush}"/>
+
+        <StackPanel x:Name="SignInPanel" Spacing="12" IsVisible="False">
+          <TextBox x:Name="UsernameBox"
+                   PlaceholderText="Username"
+                   MaxLength="32"
+                   IsUndoEnabled="False"
+                   Classes="login"
+                   AutomationProperties.Name="Username"/>
+          <Grid>
+            <TextBox x:Name="PasswordBox"
+                     PlaceholderText="Password"
+                     PasswordChar="●"
+                     MaxLength="128"
+                     IsUndoEnabled="False"
+                     Classes="login"
+                     Padding="14,12,46,12"
+                     AutomationProperties.Name="Password"/>
+            <Button x:Name="RevealButton"
+                    Classes="icon-btn"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="Show password"/>
+          </Grid>
+          <TextBlock x:Name="SignInError"
+                     IsVisible="False"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     FontSize="13"
+                     LineHeight="19"
+                     Foreground="{StaticResource WarningText}"/>
+          <Button x:Name="SignInButton"
+                  Content="Sign in"
+                  Classes="primary"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="44"/>
+          <Button x:Name="ResetPasswordButton"
+                  Content="Forgot password?"
+                  Classes="link"
+                  HorizontalAlignment="Center"
+                  IsVisible="False"/>
         </StackPanel>
 
+        <StackPanel x:Name="GuestPanel" Spacing="10" IsVisible="True">
+          <Button x:Name="CreateButton"
+                  Content="Create account"
+                  Classes="primary"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="44"/>
+          <Button x:Name="LinkButton"
+                  Content="Sign in on another device"
+                  Classes="secondary"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="42"/>
+          <Button x:Name="RecoveryButton"
+                  Content="Recover account"
+                  Classes="link"
+                  HorizontalAlignment="Center"/>
+        </StackPanel>
       </StackPanel>
     </Grid>
   </ScrollViewer>

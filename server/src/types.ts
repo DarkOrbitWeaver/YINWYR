@@ -5,8 +5,6 @@ export interface Env {
   YINWYR_MEDIA?: DurableObjectNamespace;
   YINWYR_MAX_DAILY_REQUESTS: string;
   YINWYR_ENABLE_HISTORY: string;
-  YINWYR_RP_ID: string;
-  YINWYR_ANDROID_ORIGIN?: string;
   YINWYR_REQUIRE_PQ_TLS?: string;
   YINWYR_ENABLE_ENROLLMENT?: string;
   YINWYR_ENABLE_CONTROL?: string;

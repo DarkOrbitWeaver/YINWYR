@@ -19,8 +19,6 @@ internal sealed record PendingDeviceLink(string ServiceOrigin, byte[] Request, b
     }
 }
 
-internal sealed record PendingLinkedCredential(byte[] AdmissionDigest, StoredEnrollmentCreation Creation);
-
 public sealed partial class EncryptedVault
 {
     internal void SavePendingApproval(byte[] requestHash, byte[] signedRecord, byte[] approvalReturn)
@@ -113,88 +111,36 @@ public sealed partial class EncryptedVault
         if(cmd.ExecuteNonQuery()!=1) throw new InvalidDataException("Pending link changed.");
     });
 
-    internal void SavePendingLinkCreation(byte[] request, StoredEnrollmentCreation creation)
-    {
-        var credential=creation.Credential;
-        if (!Guid.TryParseExact(creation.ChallengeId,"D",out _) || credential.CredentialId.Length is <1 or >1023 ||
-            credential.PublicKey.Length!=65 || credential.PublicKey[0]!=4 ||
-            credential.AttestationObject.Length is <1 or >8192 || credential.ClientData.Length is <1 or >4096)
-            throw new InvalidDataException("Invalid linked credential creation.");
-        RunWriteTransaction((conn,tx)=>
-        {
-            using var cmd=conn.CreateCommand();
-            cmd.Transaction=tx;
-            cmd.CommandText="""
-                INSERT INTO pending_link_creation
-                SELECT 1,$challenge,$id,$pub,$att,$data FROM pending_link WHERE id=1 AND request_bytes=$request
-                AND approval_return IS NOT NULL;
-                """;
-            cmd.Parameters.AddWithValue("$challenge",creation.ChallengeId);
-            cmd.Parameters.AddWithValue("$id",credential.CredentialId);
-            cmd.Parameters.AddWithValue("$pub",credential.PublicKey);
-            cmd.Parameters.AddWithValue("$att",credential.AttestationObject);
-            cmd.Parameters.AddWithValue("$data",credential.ClientData);
-            cmd.Parameters.AddWithValue("$request",request);
-            if(cmd.ExecuteNonQuery()!=1) throw new InvalidDataException("Pending device link changed.");
-        });
-    }
-
-    internal StoredEnrollmentCreation? LoadPendingLinkCreation()=>RunRead(conn=>
-    {
-        using var cmd=conn.CreateCommand();
-        cmd.CommandText="SELECT challenge_id,credential_id,credential_public,attestation,client_data FROM pending_link_creation WHERE id=1;";
-        using var r=cmd.ExecuteReader();
-        return r.Read()?new StoredEnrollmentCreation(r.GetString(0),
-            new PasskeyCreation((byte[])r[1],(byte[])r[2],(byte[])r[3],(byte[])r[4])):null;
-    });
-
     internal void SavePendingLinkedAccount(PendingDeviceLink pending, byte[] approvalReturn,
-        IReadOnlyList<byte[]> log, FreshnessDecision proof, StoredEnrollmentCreation creation, long now)
+        IReadOnlyList<byte[]> log, FreshnessDecision proof, byte[] passwordSalt, int passwordIterations, long now)
     {
         if (pending.ApprovalReturn is null || !pending.ApprovalReturn.AsSpan().SequenceEqual(approvalReturn) ||
-            log.Count is <2 or >MaxControlRecords || log.Sum(r=>(long)r.Length)>MaxControlLogBytes ||
-            log.Any(r=>r.Length is <1 or >MaxControlRecordBytes))
+            log.Count is < 2 or > MaxControlRecords || log.Sum(r => (long)r.Length) > MaxControlLogBytes ||
+            log.Any(r => r.Length is < 1 or > MaxControlRecordBytes) ||
+            passwordSalt.Length != AccountPassword.SaltLength || passwordIterations != AccountPassword.KdfIterations)
             throw new InvalidDataException("Invalid linked account proof.");
-        var verified=PairingCeremony.VerifyAdmission(pending.Request,approvalReturn,log);
-        var chain=verified.Chain;
-        if (!proof.IsCurrentFor(chain,now)) throw new CryptographicException("Fresh directory proof required.");
-        var request=PairingCeremony.DecodeLinkRequest(pending.Request,verified.Admission.IssuedAtUnixSeconds);
-        using var service=ECDsa.Create();
-        service.ImportPkcs8PrivateKey(pending.ServicePrivate,out int read);
-        var package=MlsKeyPackage.DecodeMlsMessage(request.OneUseKeyPackageMlsMessage);
-        var hpke=MlsCipherSuite.PqHybrid0x0020.Hpke;
-        if (read!=pending.ServicePrivate.Length ||
+        var verified = PairingCeremony.VerifyAdmission(pending.Request, approvalReturn, log);
+        var chain = verified.Chain;
+        if (!proof.IsCurrentFor(chain, now)) throw new CryptographicException("Fresh directory proof required.");
+        var request = PairingCeremony.DecodeLinkRequest(pending.Request, verified.Admission.IssuedAtUnixSeconds);
+        using var service = ECDsa.Create();
+        service.ImportPkcs8PrivateKey(pending.ServicePrivate, out int read);
+        var package = MlsKeyPackage.DecodeMlsMessage(request.OneUseKeyPackageMlsMessage);
+        var hpke = MlsCipherSuite.PqHybrid0x0020.Hpke;
+        if (read != pending.ServicePrivate.Length ||
             !service.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(request.ServiceP256PublicKey) ||
-            !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44,pending.MlsPrivate).AsSpan().SequenceEqual(request.MlsSigningMlDsa44PublicKey) ||
-            !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44,pending.ArchivePrivate).AsSpan().SequenceEqual(request.ArchiveWriterMlDsa44PublicKey) ||
+            !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, pending.MlsPrivate).AsSpan().SequenceEqual(request.MlsSigningMlDsa44PublicKey) ||
+            !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, pending.ArchivePrivate).AsSpan().SequenceEqual(request.ArchiveWriterMlDsa44PublicKey) ||
             !SHA256.HashData(pending.Capability).AsSpan().SequenceEqual(request.MailboxCapabilityHash) ||
             !hpke.DerivePublicKey(pending.PackageInitPrivate).AsSpan().SequenceEqual(package.InitKey) ||
             !hpke.DerivePublicKey(pending.PackageLeafPrivate).AsSpan().SequenceEqual(package.LeafNode.EncryptionKey))
             throw new CryptographicException("Pending link private keys do not match admission.");
-        var account=new StoredAccountState(chain.AccountId,chain.Handle,chain.Handle,request.DeviceId,false,
-            pending.ServicePrivate,request.ServiceP256PublicKey,pending.MlsPrivate,request.MlsSigningMlDsa44PublicKey,
-            pending.ArchivePrivate,request.ArchiveWriterMlDsa44PublicKey,null,chain.HeadDigest,chain.RecoveryGeneration,
-            chain.Sequence,chain.DeletionFloor,proof.WitnessTimestamp,false,false);
-        var credential=creation.Credential;
-        if (!Guid.TryParseExact(creation.ChallengeId,"D",out _) || credential.CredentialId.Length is <1 or >1023 ||
-            credential.PublicKey.Length!=65 || credential.PublicKey[0]!=4 ||
-            credential.AttestationObject.Length is <1 or >8192 || credential.ClientData.Length is <1 or >4096)
-            throw new InvalidDataException("Invalid linked credential.");
-        var enrollment=new StoredEnrollment(pending.ServiceOrigin,credential.CredentialId,pending.Capability,false,true);
-        SaveInitialAccountCore(account,log,chain,enrollment,creation,pending,verified.AdmissionDigest,request.OneUseKeyPackageMlsMessage);
+        var account = new StoredAccountState(chain.AccountId, chain.Handle, chain.Handle, request.DeviceId, false,
+            pending.ServicePrivate, request.ServiceP256PublicKey, pending.MlsPrivate, request.MlsSigningMlDsa44PublicKey,
+            pending.ArchivePrivate, request.ArchiveWriterMlDsa44PublicKey, null, chain.HeadDigest, chain.RecoveryGeneration,
+            chain.Sequence, chain.DeletionFloor, proof.WitnessTimestamp, false, false);
+        var enrollment = new StoredEnrollment(pending.ServiceOrigin, passwordSalt, passwordIterations,
+            pending.Capability, false, true);
+        SaveInitialAccountCore(account, log, chain, enrollment, pending, verified.AdmissionDigest, request.OneUseKeyPackageMlsMessage);
     }
-
-    internal PendingLinkedCredential? LoadPendingLinkedCredential() => RunRead(conn =>
-    {
-        using var cmd=conn.CreateCommand();
-        cmd.CommandText="""
-            SELECT l.admission_digest,p.challenge_id,e.credential_id,p.credential_public_key,p.attestation,p.client_data
-              FROM linked_enrollment l JOIN enrollment_creation p ON p.id=l.id
-              JOIN account_enrollment e ON e.id=l.id JOIN account_meta a ON a.id=l.id
-              WHERE l.id=1 AND e.is_confirmed=0 AND a.is_retired=0 AND a.is_frozen=0;
-            """;
-        using var r=cmd.ExecuteReader();
-        return r.Read()?new PendingLinkedCredential((byte[])r[0],new StoredEnrollmentCreation(r.GetString(1),
-            new PasskeyCreation((byte[])r[2],(byte[])r[3],(byte[])r[4],(byte[])r[5]))):null;
-    });
 }

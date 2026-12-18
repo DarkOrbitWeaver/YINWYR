@@ -184,7 +184,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             host = CreateLocalWorkerHost(login, captureProtected);
 #else
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
-                AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
+                AccountServiceConfiguration.Origin,
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
                 captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
                 notifications: notificationPresenter, backgroundDelivery: this,
@@ -220,7 +220,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
         AccountAvailability.SetDebugOverride(profile is not null);
         return new AccountHost(login, Path.Combine(directory, "account"),
-            profile is null ? null : LocalWorkerProfile.ServiceOrigin, () => profile?.CreatePasskeys(),
+            profile is null ? null : LocalWorkerProfile.ServiceOrigin,
             _ => null, captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),

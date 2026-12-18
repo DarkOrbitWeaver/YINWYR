@@ -1,4 +1,4 @@
-﻿import { decodeCbor } from "./cbor.js";
+import { decodeCbor } from "./cbor.js";
 import { ApiError, type Env } from "./types.js";
 
 export function toHex(bytes: Uint8Array): string {
@@ -66,59 +66,7 @@ export async function verifyP256Signature(
   }
 }
 
-export function allowedWebAuthnOrigins(env: Env): string[] {
-  const origins = ["https://" + env.YINWYR_RP_ID];
-  const android = env.YINWYR_ANDROID_ORIGIN;
-  if (android !== undefined) {
-    if (!/^android:apk-key-hash:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(android))
-      throw new ApiError(503, "rp_unavailable", "Invalid native passkey origin configuration.");
-    origins.push(android);
-  }
-  return origins;
-}
-
-export async function verifyWebAuthnAssertion(params: {
-  rpId: string;
-  allowedOrigins: readonly string[];
-  expectedChallenge: Uint8Array;
-  publicKey: Uint8Array;
-  authenticatorData: Uint8Array;
-  clientDataJson: Uint8Array;
-  signature: Uint8Array;
-}): Promise<boolean> {
-  const { rpId, allowedOrigins, expectedChallenge, publicKey, authenticatorData, clientDataJson, signature } = params;
-  if (authenticatorData.length !== 37 || clientDataJson.length < 1 || clientDataJson.length > 4096 ||
-      signature.length < 8 || signature.length > 80) return false;
-
-  const rpIdHash = await sha256(new TextEncoder().encode(rpId));
-  if (!constantTimeEqual(authenticatorData.subarray(0, 32), rpIdHash)) return false;
-
-  const flags = authenticatorData[32]!;
-  const userPresent = (flags & 0x01) !== 0;
-  const userVerified = (flags & 0x04) !== 0;
-  if (!userPresent || !userVerified || (flags & 0xe2) !== 0 || (flags & 0x18) === 0x10) return false;
-
-  let clientData: { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean; topOrigin?: string };
-  try {
-    clientData = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(clientDataJson));
-  } catch {
-    return false;
-  }
-
-  if (!clientData || (clientData.crossOrigin !== undefined && clientData.crossOrigin !== false) || clientData.topOrigin !== undefined) return false;
-  if (clientData.type !== "webauthn.get") return false;
-  if (clientData.challenge !== base64UrlEncode(expectedChallenge)) return false;
-  if (!clientData.origin || !allowedOrigins.includes(clientData.origin)) return false;
-
-  const clientDataHash = await sha256(clientDataJson);
-  const signedData = new Uint8Array(authenticatorData.length + clientDataHash.length);
-  signedData.set(authenticatorData, 0);
-  signedData.set(clientDataHash, authenticatorData.length);
-
-  return verifyP256Signature(publicKey, signedData, signature);
-}
-
-// Converts ASN.1 DER ECDSA signature (from WebAuthn authenticators) to raw 64-byte r||s for Web Crypto.
+// Converts an ASN.1 DER ECDSA signature to raw 64-byte r||s for Web Crypto.
 function derEcdsaToRaw64(der: Uint8Array): Uint8Array {
   if (der.length < 8 || der[0] !== 0x30) throw new Error("Not DER SEQUENCE");
   let idx = 2;

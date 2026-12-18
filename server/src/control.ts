@@ -61,7 +61,7 @@ export async function verifyControlSuccessor(
   const f = decodeCborIntMap(payload);
   const op = f.get(1);
   // Recovery requires a distinct ceremony that proves possession of the new
-  // device and registers a replacement passkey. A linked session cannot substitute.
+  // device and registers a replacement device key. A linked session cannot substitute.
   if (op === 9) throw new ApiError(503, "recovery_unavailable", "Recovery ceremony unavailable.");
   if (!natural(op) || op < 2 || op > 8) invalid();
 

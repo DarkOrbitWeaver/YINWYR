@@ -1,4 +1,4 @@
-﻿import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
+import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
 import { constantTimeEqual, sha384, toHex } from "./crypto.js";
 import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
 import { completeEnrollment } from "./enrollment.js";
@@ -67,7 +67,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM key_packages WHERE device_id=?").bind(id),
       db.prepare("UPDATE mailbox_capabilities SET is_active=0 WHERE device_id=? OR source_device_id=?").bind(id,id),
       db.prepare("DELETE FROM sessions WHERE device_id=? AND account_id=?").bind(id,accountHex),
-      db.prepare("UPDATE passkeys SET revoked=1 WHERE credential_hash IN (SELECT credential_hash FROM linked_credentials WHERE device_id=? AND account_id=?)").bind(id,accountHex)
+      db.prepare("DELETE FROM linked_devices WHERE device_id=? AND account_id=?").bind(id,accountHex)
     );
   } else if (p.operation === 8) {
     statements.push(
@@ -75,7 +75,9 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM key_packages WHERE account_id=?").bind(accountHex),
       db.prepare("UPDATE mailbox_capabilities SET is_active=0 WHERE device_id IN (SELECT device_id FROM devices WHERE account_id=?)").bind(accountHex),
       db.prepare("DELETE FROM sessions WHERE account_id=?").bind(accountHex),
-      db.prepare("UPDATE passkeys SET revoked=1 WHERE account_id=?").bind(accountHex)
+      db.prepare("DELETE FROM linked_devices WHERE account_id=?").bind(accountHex),
+      db.prepare("DELETE FROM password_credentials WHERE account_id=?").bind(accountHex),
+      db.prepare("DELETE FROM password_limits WHERE account_id=?").bind(accountHex)
     );
   }
   try { await db.batch(statements); }

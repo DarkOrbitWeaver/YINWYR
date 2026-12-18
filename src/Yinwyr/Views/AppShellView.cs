@@ -1611,15 +1611,15 @@ public sealed partial class AppShellView : UserControl
         var sections = new List<(SettingsSection Section, string Icon, string Subtitle)>
         {
             (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
-            (SettingsSection.Privacy, Icons.ShieldCheck, privacyConfigurable ? privacyMode switch { AppLockMode.Pin => "PIN", AppLockMode.RequireUnlockKey => "Saved key", _ => "Normal" } : ""),
-            (SettingsSection.Devices, Icons.Devices, snapshot.Devices.Count == 0 ? "No linked devices" : $"{snapshot.Devices.Count} registered"),
+            (SettingsSection.Privacy, Icons.ShieldCheck, ""),
+            (SettingsSection.Devices, Icons.Devices, ""),
             (SettingsSection.Appearance, Icons.Sliders, ""),
             (SettingsSection.Storage, Icons.Storage, ""),
             (SettingsSection.About, Icons.Info, "")
         };
         if (settingsPane.NotificationsAvailable)
-            sections.Insert(3, (SettingsSection.Notifications, Icons.Bell,
-                !NotificationsEnabled ? "Off" : NotificationSoundEnabled ? "On \u00B7 sound on" : "On"));
+            sections.Insert(2, (SettingsSection.Notifications, Icons.Bell,
+                !NotificationsEnabled ? "Off" : NotificationSoundEnabled ? "On · sound" : "On"));
 
         foreach (var (section, icon, subtitle) in sections)
         {
@@ -1628,7 +1628,7 @@ public sealed partial class AppShellView : UserControl
             {
                 ColumnDefinitions = new ColumnDefinitions("3,Auto,*"),
                 ColumnSpacing = 12,
-                Margin = new Thickness(8, 10, 12, 10)
+                Margin = new Thickness(8, 8, 12, 8)
             };
 
             grid.Children.Add(new Border
@@ -1657,7 +1657,7 @@ public sealed partial class AppShellView : UserControl
             Grid.SetColumn(textStack, 2);
             grid.Children.Add(textStack);
 
-            var btn = new Button { Content = grid, MinHeight = 56, Margin = new Thickness(8, 2) };
+            var btn = new Button { Content = grid, MinHeight = 52, Margin = new Thickness(8, 1) };
             btn.Classes.Add("list-row");
             if (active) btn.Classes.Add("active");
             AutomationProperties.SetName(btn, subtitle.Length == 0 ? SettingsPane.SectionTitle(section) : $"{SettingsPane.SectionTitle(section)}, {subtitle}");

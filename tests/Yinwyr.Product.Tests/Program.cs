@@ -13,6 +13,7 @@ using Avalonia.VisualTree;
 using SkiaSharp;
 using System.Security.Cryptography;
 using Yinwyr.Core;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
@@ -70,6 +71,7 @@ internal static class Program
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
         await ExerciseEntryAsync(window, captures);
+        await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
@@ -712,6 +714,81 @@ internal static class Program
     }
 
 
+    private static async Task ExerciseSignInAsync(MainWindow window, string? captures)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+        var login = new LoginView();
+        login.SetAvailability(false, false, true, "", canLink: true, canRecover: true);
+        window.SetView(login);
+        await SettleAsync(window);
+        var heading = login.FindControl<TextBlock>("Heading")!;
+        var available = login.GetVisualDescendants().OfType<Button>().ToArray();
+        Require(heading.Text == "Get started", "Signed-out guest is offered account choices.");
+        Require(available.Any(b => Equals(b.Content, "Create account")) &&
+            available.Any(b => Equals(b.Content, "Sign in on another device")) &&
+            available.Any(b => Equals(b.Content, "Recover account")),
+            "Guest screen offers create, link and recovery with current copy.");
+        Require(!login.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("believe", StringComparison.OrdinalIgnoreCase) == true),
+            "Generic login slogan is gone.");
+
+        login.SetAvailability(true, true, false, "");
+        await SettleAsync(window);
+        var username = login.FindControl<TextBox>("UsernameBox")!;
+        var password = login.FindControl<TextBox>("PasswordBox")!;
+        var signIn = login.FindControl<Button>("SignInButton")!;
+        var reveal = login.FindControl<Button>("RevealButton")!;
+        Require(heading.Text == "Sign in" && username.IsEffectivelyVisible && password.IsEffectivelyVisible && signIn.IsEnabled,
+            "Signed-out local account shows a usable username and password form.");
+        Require(!password.RevealPassword && AutomationProperties.GetName(reveal) == "Show password" &&
+            reveal.Content is not string, "Password reveal is an icon button, not a text toggle.");
+        var forgot = login.FindControl<Button>("ResetPasswordButton")!;
+        bool forgotRequested = false;
+        login.ResetPasswordRequested += () => forgotRequested = true;
+        Require(forgot.IsEffectivelyVisible && forgot.IsEnabled, "Signed-out local account offers recovery-key password reset.");
+        forgot.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(forgotRequested, "Forgot password opens the recovery-key reset flow.");
+        string? submittedUser = null, submittedPassword = null;
+        login.SignInRequested += (user, secret) => { submittedUser = user; submittedPassword = secret; };
+        username.Text = "alice_w";
+        password.Text = "correct horse battery staple";
+        Capture(window, captures, "signin-form.png");
+        signIn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(submittedUser == "alice_w" && submittedPassword == "correct horse battery staple",
+            "Sign in submits the entered username and password once.");
+        window.Width = 410;
+        window.Height = 780;
+        login.SetAvailability(true, true, false, "");
+        await SettleAsync(window);
+        Capture(window, captures, "signin-compact.png");
+        window.Width = 1120;
+        window.Height = 740;
+
+        string record = "YINWYR-RK1-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
+        var host = new AccountHost(new LoginView(), Path.Combine(Path.GetTempPath(), "yinwyr-recovery-ui-" + Guid.NewGuid().ToString("N")), null, _ => null, false);
+        window.SetView(host);
+        await SettleAsync(window);
+        Task<bool> savedTask = host.DebugConfirmRecoveryAsync(record);
+        await SettleAsync(window);
+        var keyBox = host.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Recovery key");
+        Require(keyBox.IsReadOnly && keyBox.Text == record, "Recovery key is shown once in a selectable read-only field.");
+        Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Copy recovery key")),
+            "Recovery key page offers a copy action.");
+        var continueButton = host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Continue"));
+        Require(!continueButton.IsEnabled, "Continuing requires confirming the recovery key was saved.");
+        Capture(window, captures, "recovery-key-save.png");
+        var savedCheck = host.GetVisualDescendants().OfType<CheckBox>().Single(c =>
+            AutomationProperties.GetName(c) == "I saved my recovery key somewhere safe.");
+        savedCheck.IsChecked = true;
+        await SettleAsync(window);
+        Require(continueButton.IsEnabled, "Checking the saved confirmation enables Continue.");
+        continueButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(await savedTask, "Saving the recovery key completes enrollment confirmation.");
+        await host.StopAsync();
+        window.Width = 1120;
+        window.Height = 740;
+    }
+
     private static async Task ExerciseReportFixesAsync(MainWindow window, string? captures)
     {
         var chat = MakeChat("mira", "Mira",
@@ -1251,11 +1328,11 @@ internal static class Program
         var buttons = shell.GetVisualDescendants().OfType<Button>().ToArray();
         var names = buttons.Select(b => AutomationProperties.GetName(b) ?? "").ToArray();
         Require(names.Any(n => n.StartsWith("Normal. ", StringComparison.Ordinal)), "Normal privacy mode row is present.");
-        Require(names.Any(n => n.StartsWith("PIN app lock, selected. ", StringComparison.Ordinal)), "PIN mode is visibly selected.");
+        Require(names.Any(n => n.StartsWith("PIN, selected. ", StringComparison.Ordinal)), "PIN mode is visibly selected.");
         Require(names.Any(n => n.StartsWith("Require unlock key. ", StringComparison.Ordinal)), "Require unlock key row is present.");
         Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-            (t.Text ?? "").Contains("Five wrong attempts", StringComparison.Ordinal)), "Privacy copy explains the PIN attempt limit.");
+            (t.Text ?? "").Contains("Asks for a PIN when YINWYR opens.", StringComparison.Ordinal)), "Privacy copy describes PIN lock.");
         AppLockMode? requested = null;
         shell.LockModeRequested += mode => requested = mode;
         var normal = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Normal. ", StringComparison.Ordinal) == true);
@@ -1268,11 +1345,13 @@ internal static class Program
             b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),
             "Turning app lock off removes the lock action.");
 
-        var pin = new PinLockView("Enter your PIN to continue.");
+        var pin = new PinLockView();
         window.SetView(pin);
         await SettleAsync(window);
         var input = pin.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "PIN");
         Require(!input.RevealPassword, "PIN is masked by default.");
+        Require(input.FontSize >= 20 && input.MinHeight >= 52, "PIN input is large and touch-friendly.");
+        Require(!pin.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "YINWYR is locked"), "PIN gate avoids stale lock copy.");
         var show = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Show PIN");
         show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(input.RevealPassword && AutomationProperties.GetName(show) == "Hide PIN", "Show PIN reveals without replacing the control.");
@@ -1512,7 +1591,7 @@ internal static class Program
         try
         {
             var login = new LoginView();
-            var host = new AccountHost(login, account, null, () => null, _ => null, false);
+            var host = new AccountHost(login, account, null, _ => null, false);
             window.SetView(host);
             await SettleAsync(window);
             host.ShowWelcomeOnce(root, true);
@@ -1537,12 +1616,12 @@ internal static class Program
 
             Directory.CreateDirectory(account);
             File.WriteAllBytes(Path.Combine(account, "orphan.vault"), [1, 2, 3]);
-            var orphan = new AccountHost(new LoginView(), account, null, () => null, _ => null, false);
+            var orphan = new AccountHost(new LoginView(), account, null, _ => null, false);
             window.SetView(orphan);
             await SettleAsync(window);
             Require(orphan.Content is LockView, "Interrupted vault must use the lock screen.");
             Require(!orphan.TryNavigateBack(), "Back at the lock root remains available to the OS.");
-            Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Create an account")), "Interrupted vault cannot create over local data.");
+            Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Create account")), "Interrupted vault cannot create over local data.");
             Require(orphan.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock")).IsEnabled == false,
                 "Unqualified unlock must stay disabled.");
             Capture(window, captures, "compact-lock.png");
@@ -1551,13 +1630,16 @@ internal static class Program
             mockInput.Classes.Add("login");
             var mockName = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64 };
             mockName.Classes.Add("login");
-            var next = new Button { Content = "Continue", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
+            var mockPassword = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
+            var mockConfirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+            var next = new Button { Content = "Create account", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
             next.Classes.Add("primary");
             var back = new Button { Content = "Back" };
             back.Classes.Add("link");
-            window.SetView(AccountHost.Page("Create an account", "", mockInput, mockName, next, back));
+            window.SetView(AccountHost.Page("Create account", "", mockInput, mockName, mockPassword, mockConfirm, next, back));
             await SettleAsync(window);
-            Require(mockInput.Bounds.Width > 0 && next.Bounds.Height >= 44, "Compact account form has usable input and action sizes.");
+            Require(mockInput.Bounds.Width > 0 && mockPassword.Bounds.Width > 0 && next.Bounds.Height >= 44,
+                "Compact account form has usable input and action sizes.");
             Capture(window, captures, "compact-account-form-fixture.png");
             Require(File.Exists(Path.Combine(account, "orphan.vault")), "Lock must preserve interrupted data.");
         }

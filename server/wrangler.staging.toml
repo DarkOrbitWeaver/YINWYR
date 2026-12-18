@@ -18,7 +18,6 @@ YINWYR_ENABLE_GROUP_ORDERING = "false"
 YINWYR_ENABLE_OWNER_RELAY = "false"
 YINWYR_ENABLE_HISTORY = "false"
 YINWYR_ENABLE_ATTACHMENTS = "false"
-YINWYR_RP_ID = "yinwyr.example"
 YINWYR_REQUIRE_PQ_TLS = "false"
 
 [[d1_databases]]

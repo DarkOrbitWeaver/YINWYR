@@ -1,7 +1,10 @@
 import { decodeCborIntMap, encodeCbor } from "./cbor.js";
-import { allowedWebAuthnOrigins, sha256, toHex, fromHex, verifyP256Signature, verifyWebAuthnAssertion } from "./crypto.js";
+import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyP256Signature } from "./crypto.js";
 import { enforceNetworkStartRateLimit } from "./quota.js";
+import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
+
+const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset"]);
 
 export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const ipBucket = request.headers.get("CF-Connecting-IP") ?? "local";
@@ -9,7 +12,7 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
 
   const fields = decodeCborIntMap(body);
   const ceremony = fields.get(1);
-  if (ceremony !== "register" && ceremony !== "login" && ceremony !== "link" && ceremony !== "recover") {
+  if (typeof ceremony !== "string" || !AUTH_CEREMONIES.has(ceremony)) {
     throw new ApiError(400, "invalid_ceremony", "Unsupported auth ceremony.");
   }
 
@@ -18,14 +21,18 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
 
   if ((ceremony === "register" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
       (ceremony === "link" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
-      (ceremony === "recover" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true"))) {
+      (ceremony === "recover" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+      (ceremony === "reset" && env.YINWYR_ENABLE_RECOVERY !== "true")) {
     throw new ApiError(503, "enrollment_unavailable", "Enrollment has not been qualified.");
   }
   if (!accountIdHex) throw new ApiError(400, "missing_account", "Account required.");
 
+  const needsBinding = ceremony === "register" || ceremony === "link" || ceremony === "recover" || ceremony === "reset";
   const binding = fields.get(3);
-  if (ceremony !== "login" && (!(binding instanceof Uint8Array) || binding.length !== 48 || fields.size !== 3))
+  if (needsBinding && (!(binding instanceof Uint8Array) || binding.length !== 48 || fields.size !== 3))
     throw new ApiError(400, "invalid_binding", "Enrollment binding is required.");
+  if (!needsBinding && fields.size !== 2)
+    throw new ApiError(400, "invalid_auth_start", "Unexpected auth start fields.");
 
   const challengeId = crypto.randomUUID();
   const nonce = crypto.getRandomValues(new Uint8Array(32));
@@ -33,7 +40,7 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
 
   await env.YINWYR_ACCOUNTS.prepare(
     "INSERT INTO challenges(challenge_id, ceremony, account_id, nonce, expires_at, used, registration_binding) VALUES(?, ?, ?, ?, ?, 0, ?)"
-  ).bind(challengeId, ceremony, accountIdHex, nonce, expiresAt, ceremony !== "login" ? binding : null).run();
+  ).bind(challengeId, ceremony, accountIdHex, nonce, expiresAt, needsBinding ? binding : null).run();
 
   return encodeCbor(
     new Map<number, Uint8Array | string | number>([
@@ -44,125 +51,236 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
   );
 }
 
-export async function handleAuthFinish(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
-  const credentialId = fields.get(2);
-  // Field 3 formerly carried a claimant-supplied key. Only the enrolled key is authoritative.
-  const authData = fields.get(4);
-  const clientData = fields.get(5);
-  const webauthnSig = fields.get(6);
-  const accountIdBytes = fields.get(7);
-  const deviceIdBytes = fields.get(8);
-  const devicePopSig = fields.get(9);
+  const accountId = fields.get(2);
+  const deviceId = fields.get(3);
+  const passwordKey = fields.get(4);
+  const deviceSig = fields.get(5);
 
-  if (
-    typeof challengeId !== "string" ||
-    !(credentialId instanceof Uint8Array) ||
-    credentialId.length === 0 || credentialId.length > 1023 ||
-    !(accountIdBytes instanceof Uint8Array) || accountIdBytes.length !== 32 ||
-    !(deviceIdBytes instanceof Uint8Array) || deviceIdBytes.length !== 16 ||
-    !(devicePopSig instanceof Uint8Array) ||
-    !(authData instanceof Uint8Array) ||
-    !(clientData instanceof Uint8Array) ||
-    !(webauthnSig instanceof Uint8Array)
-  ) {
-    throw new ApiError(400, "invalid_auth_finish", "Missing WebAuthn assertion fields.");
+  if (typeof challengeId !== "string" || fields.size !== 5 ||
+      !(accountId instanceof Uint8Array) || accountId.length !== 32 ||
+      !(deviceId instanceof Uint8Array) || deviceId.length !== 16 ||
+      !isPasswordKey(passwordKey) || !(deviceSig instanceof Uint8Array) || deviceSig.length !== 64) {
+    throw new ApiError(400, "invalid_password_login", "Malformed password sign-in request.");
   }
 
-  const acctHex = toHex(accountIdBytes);
-  const devHex = toHex(deviceIdBytes);
-  const credHex = toHex(await sha256(credentialId));
-  const failRow = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT failure_count, window_start, locked_until FROM auth_failures WHERE credential_id = ?"
-  ).bind(credHex).first<{ failure_count: number; window_start: number; locked_until: number }>();
-
-  if (failRow && failRow.locked_until > nowSec) {
-    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", failRow.locked_until - nowSec);
+  const accountHex = toHex(accountId);
+  const deviceHex = toHex(deviceId);
+  const lock = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT locked_until FROM password_limits WHERE account_id = ?"
+  ).bind(accountHex).first<{ locked_until: number }>();
+  if (lock && lock.locked_until > nowSec) {
+    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", lock.locked_until - nowSec);
   }
 
-  // Consume single-use challenge atomically.
-  const chRow = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT challenge_id, ceremony, account_id, nonce, expires_at, used FROM challenges WHERE challenge_id = ?"
+  const nonce = await consumeChallenge(env, challengeId, "login", accountHex, nowSec);
+  const credential = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT p.salt, p.iterations, p.verifier, d.service_p256_pub
+     FROM accounts a
+     JOIN devices d ON d.account_id = a.account_id
+     JOIN password_credentials p ON p.account_id = a.account_id
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
+  ).bind(accountHex, deviceHex).first<{
+    salt: ArrayBuffer;
+    iterations: number;
+    verifier: ArrayBuffer;
+    service_p256_pub: ArrayBuffer;
+  }>();
+
+  if (!credential) {
+    await recordPasswordFailure(env, accountHex, nowSec);
+    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+  }
+
+  const supplied = await passwordVerifier(new Uint8Array(credential.salt), credential.iterations, passwordKey);
+  const passwordOk = constantTimeEqual(supplied, new Uint8Array(credential.verifier));
+  const transcript = encodeCbor(["yinwyr-password-login-v1", nonce, accountId, deviceId, challengeId]);
+  const deviceOk = await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig);
+
+  if (!passwordOk || !deviceOk) {
+    await recordPasswordFailure(env, accountHex, nowSec);
+    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+  }
+
+  await env.YINWYR_ACCOUNTS.prepare("DELETE FROM password_limits WHERE account_id = ?").bind(accountHex).run();
+  return issueSession(env, accountHex, deviceHex, nowSec);
+}
+
+// The recovery seed authorizes a new service password, while the registered
+// device key proves this is an active installation of the same account.
+export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const fields = decodeCborIntMap(body);
+  const challengeId = fields.get(1);
+  const accountId = fields.get(2);
+  const deviceId = fields.get(3);
+  const passwordKey = fields.get(4);
+  const passwordSalt = fields.get(5);
+  const passwordIterations = fields.get(6);
+  const recoverySig = fields.get(7);
+  const deviceSig = fields.get(8);
+
+  if (typeof challengeId !== "string" || fields.size !== 8 ||
+      !(accountId instanceof Uint8Array) || accountId.length !== 32 ||
+      !(deviceId instanceof Uint8Array) || deviceId.length !== 16 ||
+      !isPasswordKey(passwordKey) || !isPasswordSalt(passwordSalt) || !isPasswordIterations(passwordIterations) ||
+      !(recoverySig instanceof Uint8Array) || recoverySig.length !== 2420 ||
+      !(deviceSig instanceof Uint8Array) || deviceSig.length !== 64) {
+    throw new ApiError(400, "invalid_password_reset", "Malformed password reset request.");
+  }
+
+  const accountHex = toHex(accountId);
+  const deviceHex = toHex(deviceId);
+  const lock = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT locked_until FROM password_limits WHERE account_id = ?"
+  ).bind(accountHex).first<{ locked_until: number }>();
+  if (lock && lock.locked_until > nowSec) {
+    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", lock.locked_until - nowSec);
+  }
+
+  const binding = await sha384(encodeCbor([
+    "yinwyr-password-reset-v1", accountId, deviceId, passwordSalt, passwordIterations, passwordKey,
+  ]));
+  const challenge = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT nonce, registration_binding FROM challenges WHERE challenge_id = ? AND ceremony = 'reset' AND account_id = ? AND used = 0 AND expires_at > ?"
+  ).bind(challengeId, accountHex, nowSec).first<{ nonce: ArrayBuffer; registration_binding: ArrayBuffer | null }>();
+  if (!challenge?.registration_binding || !constantTimeEqual(new Uint8Array(challenge.registration_binding), binding))
+    throw new ApiError(401, "invalid_challenge", "Reset challenge expired or already consumed.");
+
+  const consumed = await env.YINWYR_ACCOUNTS.prepare(
+    "UPDATE challenges SET used = 1 WHERE challenge_id = ? AND ceremony = 'reset' AND account_id = ? AND used = 0 AND expires_at > ?"
+  ).bind(challengeId, accountHex, nowSec).run();
+  if ((consumed.meta?.changes ?? 0) !== 1)
+    throw new ApiError(401, "challenge_race", "Reset challenge already consumed.");
+
+  const credential = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT a.recovery_pub, d.service_p256_pub
+     FROM accounts a
+     JOIN devices d ON d.account_id = a.account_id
+     JOIN password_credentials p ON p.account_id = a.account_id
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
+  ).bind(accountHex, deviceHex).first<{ recovery_pub: ArrayBuffer; service_p256_pub: ArrayBuffer }>();
+  if (!credential) {
+    await recordPasswordFailure(env, accountHex, nowSec);
+    throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
+  }
+
+  const nonce = new Uint8Array(challenge.nonce);
+  const recoveryOk = await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
+    encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]));
+  const deviceOk = await verifyP256Signature(new Uint8Array(credential.service_p256_pub),
+    encodeCbor(["yinwyr-password-reset-device-v1", nonce, binding]), deviceSig);
+  if (!recoveryOk || !deviceOk) {
+    await recordPasswordFailure(env, accountHex, nowSec);
+    throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
+  }
+
+  const verifier = await passwordVerifier(passwordSalt, passwordIterations, passwordKey);
+  await env.YINWYR_ACCOUNTS.batch([
+    env.YINWYR_ACCOUNTS.prepare(
+      "UPDATE password_credentials SET salt = ?, iterations = ?, verifier = ?, updated_at = ? WHERE account_id = ?"
+    ).bind(passwordSalt, passwordIterations, verifier, nowSec, accountHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM password_limits WHERE account_id = ?").bind(accountHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountHex),
+  ]);
+  return issueSession(env, accountHex, deviceHex, nowSec);
+}
+
+async function verifyMlDsa44(publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("raw-public", publicKey, "ML-DSA-44", false, ["verify"]);
+    return await crypto.subtle.verify("ML-DSA-44", key, signature, message);
+  } catch {
+    throw new ApiError(503, "recovery_verifier_unavailable", "Recovery verification is unavailable.");
+  }
+}
+
+// A device that already signed in keeps its session by proving possession of
+// its registered P-256 key. Removing the session or revoking the device stops it.
+export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const fields = decodeCborIntMap(body);
+  const challengeId = fields.get(1);
+  const accountId = fields.get(2);
+  const deviceId = fields.get(3);
+  const deviceSig = fields.get(4);
+
+  if (typeof challengeId !== "string" || fields.size !== 4 ||
+      !(accountId instanceof Uint8Array) || accountId.length !== 32 ||
+      !(deviceId instanceof Uint8Array) || deviceId.length !== 16 ||
+      !(deviceSig instanceof Uint8Array) || deviceSig.length !== 64) {
+    throw new ApiError(400, "invalid_device_session", "Malformed device session request.");
+  }
+
+  const accountHex = toHex(accountId);
+  const deviceHex = toHex(deviceId);
+  const nonce = await consumeChallenge(env, challengeId, "device", accountHex, nowSec);
+  const device = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT d.service_p256_pub
+     FROM devices d
+     JOIN accounts a ON a.account_id = d.account_id
+     JOIN password_credentials p ON p.account_id = a.account_id
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
+  ).bind(accountHex, deviceHex).first<{ service_p256_pub: ArrayBuffer }>();
+  if (!device) throw new ApiError(401, "invalid_device_session", "Device session unavailable.");
+
+  const transcript = encodeCbor(["yinwyr-device-session-v1", nonce, accountId, deviceId, challengeId]);
+  if (!await verifyP256Signature(new Uint8Array(device.service_p256_pub), transcript, deviceSig))
+    throw new ApiError(401, "invalid_device_session", "Device session unavailable.");
+
+  return issueSession(env, accountHex, deviceHex, nowSec);
+}
+
+async function consumeChallenge(env: Env, challengeId: string, ceremony: string, accountHex: string, nowSec: number): Promise<Uint8Array> {
+  const row = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT nonce, expires_at, used, ceremony, account_id FROM challenges WHERE challenge_id = ?"
   ).bind(challengeId).first<{
-    challenge_id: string;
-    ceremony: string;
-    account_id: string | null;
     nonce: ArrayBuffer;
     expires_at: number;
     used: number;
+    ceremony: string;
+    account_id: string | null;
   }>();
 
-  if (!chRow || chRow.used !== 0 || chRow.expires_at <= nowSec || chRow.ceremony !== "login" || chRow.account_id !== acctHex) {
+  if (!row || row.used !== 0 || row.expires_at <= nowSec || row.ceremony !== ceremony || row.account_id !== accountHex) {
     throw new ApiError(401, "invalid_challenge", "Challenge expired or already consumed.");
   }
 
-  const credential = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT p.public_key, d.service_p256_pub FROM passkeys p
-     JOIN accounts a ON a.account_id = p.account_id
-     JOIN devices d ON d.account_id = a.account_id
-     WHERE p.credential_hash = ? AND p.account_id = ? AND d.device_id = ?
-       AND p.revoked = 0 AND a.is_retired = 0 AND d.is_revoked = 0`
-  ).bind(credHex, acctHex, devHex).first<{ public_key: ArrayBuffer; service_p256_pub: ArrayBuffer }>();
-  if (!credential) throw new ApiError(401, "invalid_assertion", "Authentication failed.");
-
-  const consumeRes = await env.YINWYR_ACCOUNTS.prepare(
-    "UPDATE challenges SET used = 1 WHERE challenge_id = ? AND used = 0 AND expires_at > ? AND account_id = ? AND ceremony = 'login'"
-  ).bind(challengeId, nowSec, acctHex).run();
-
-  if ((consumeRes.meta?.changes ?? 0) !== 1) {
+  const consumed = await env.YINWYR_ACCOUNTS.prepare(
+    "UPDATE challenges SET used = 1 WHERE challenge_id = ? AND used = 0 AND expires_at > ? AND account_id = ? AND ceremony = ?"
+  ).bind(challengeId, nowSec, accountHex, ceremony).run();
+  if ((consumed.meta?.changes ?? 0) !== 1) {
     throw new ApiError(401, "challenge_race", "Challenge already consumed.");
   }
+  return new Uint8Array(row.nonce);
+}
 
-  const rpId = env.YINWYR_RP_ID;
-  if (!rpId || rpId.endsWith(".example")) throw new ApiError(503, "rp_unavailable", "Passkey service is not configured.");
-  const allowedOrigins = allowedWebAuthnOrigins(env);
-  const webAuthnOk = await verifyWebAuthnAssertion({
-    rpId,
-    allowedOrigins,
-    expectedChallenge: new Uint8Array(chRow.nonce),
-    publicKey: new Uint8Array(credential.public_key),
-    authenticatorData: authData,
-    clientDataJson: clientData,
-    signature: webauthnSig,
-  });
-
-  if (!webAuthnOk) {
-    await recordAuthFailure(env, credHex, nowSec);
-    throw new ApiError(401, "invalid_webauthn", "Passkey assertion failed verification.");
-  }
-
-  const popOk = await verifyP256Signature(
-    new Uint8Array(credential.service_p256_pub), new Uint8Array(chRow.nonce), devicePopSig
-  );
-  if (!popOk) {
-    await recordAuthFailure(env, credHex, nowSec);
-    throw new ApiError(401, "invalid_device_pop", "Device proof failed.");
-  }
+export async function createSession(env: Env, accountHex: string, deviceHex: string, nowSec: number): Promise<{ token: string; expiresAt: number }> {
   await purgeExpiredSessions(env, nowSec);
-  const scope = "linked";
-
   const rawToken = crypto.getRandomValues(new Uint8Array(32));
-  const tokenStr = toHex(rawToken);
   const tokenHash = toHex(await sha256(rawToken));
   const expiresAt = nowSec + LIMITS.sessionTtlSeconds;
 
   const inserted = await env.YINWYR_ACCOUNTS.prepare(
     `INSERT INTO sessions(token_hash, account_id, device_id, scope, expires_at)
-     SELECT ?,a.account_id,d.device_id,?,? FROM accounts a JOIN devices d ON d.account_id=a.account_id
-     JOIN passkeys p ON p.account_id=a.account_id WHERE a.account_id=? AND d.device_id=? AND p.credential_hash=?
-     AND a.is_retired=0 AND d.is_revoked=0 AND p.revoked=0`
-  ).bind(tokenHash,scope,expiresAt,acctHex,devHex,credHex).run();
-  if ((inserted.meta?.changes ?? 0) !== 1)
-    throw new ApiError(401,"invalid_assertion","Authentication failed.");
+     SELECT ?, a.account_id, d.device_id, 'linked', ?
+     FROM accounts a JOIN devices d ON d.account_id = a.account_id
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
+  ).bind(tokenHash, expiresAt, accountHex, deviceHex).run();
+  if ((inserted.meta?.changes ?? 0) !== 1) {
+    throw new ApiError(401, "invalid_device_session", "Authentication failed.");
+  }
 
-  return encodeCbor(
-    new Map<number, string | number>([
-      [1, tokenStr],
-      [2, scope],
-      [3, expiresAt],
-    ])
-  );
+  return { token: toHex(rawToken), expiresAt };
+}
+
+async function issueSession(env: Env, accountHex: string, deviceHex: string, nowSec: number): Promise<Uint8Array> {
+  const session = await createSession(env, accountHex, deviceHex, nowSec);
+  return encodeCbor(new Map<number, string | number>([
+    [1, session.token],
+    [2, "linked"],
+    [3, session.expiresAt],
+  ]));
 }
 
 export async function requireSession(
@@ -261,10 +379,10 @@ function decodeBase64Url(input: string): Uint8Array {
   return out;
 }
 
-async function recordAuthFailure(env: Env, credHex: string, nowSec: number): Promise<void> {
+async function recordPasswordFailure(env: Env, accountHex: string, nowSec: number): Promise<void> {
   const existing = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT failure_count, window_start FROM auth_failures WHERE credential_id = ?"
-  ).bind(credHex).first<{ failure_count: number; window_start: number }>();
+    "SELECT failure_count, window_start FROM password_limits WHERE account_id = ?"
+  ).bind(accountHex).first<{ failure_count: number; window_start: number }>();
 
   const windowSec = 15 * 60;
   let count = 1;
@@ -278,10 +396,11 @@ async function recordAuthFailure(env: Env, credHex: string, nowSec: number): Pro
   const lockedUntil = lockDelay > 0 ? nowSec + lockDelay : 0;
 
   await env.YINWYR_ACCOUNTS.prepare(
-    `INSERT INTO auth_failures(credential_id, failure_count, window_start, locked_until) VALUES(?, ?, ?, ?)
-     ON CONFLICT(credential_id) DO UPDATE SET failure_count = ?, window_start = ?, locked_until = ?`
-  ).bind(credHex, count, windowStart, lockedUntil, count, windowStart, lockedUntil).run();
+    `INSERT INTO password_limits(account_id, failure_count, window_start, locked_until) VALUES(?, ?, ?, ?)
+     ON CONFLICT(account_id) DO UPDATE SET failure_count = ?, window_start = ?, locked_until = ?`
+  ).bind(accountHex, count, windowStart, lockedUntil, count, windowStart, lockedUntil).run();
 }
+
 export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   if (decodeCborIntMap(body).size !== 0) throw new ApiError(400, "invalid_logout", "Expected empty logout request.");
   const session = await requireSession(request, env, nowSec, true, body);

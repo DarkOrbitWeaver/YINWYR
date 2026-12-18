@@ -7,7 +7,7 @@ import {
 } from "./accounts.js";
 import { completeLinkEnrollment } from "./link.js";
 import { completeEnrollment } from "./enrollment.js";
-import { handleAuthFinish, handleAuthStart, handleAuthLogout, requireSession } from "./auth.js";
+import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, requireSession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { updateMailboxCapability } from "./capabilities.js";
@@ -83,10 +83,6 @@ export default {
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "Signed state transitions are unavailable.");
       }
-      if (url.pathname.startsWith("/v1/auth/") && (!env.YINWYR_RP_ID || env.YINWYR_RP_ID.endsWith(".example"))) {
-        throw new ApiError(503, "rp_unavailable", "Passkey service is not configured.");
-      }
-
       const body = await readBoundedBody(request, LIMITS.maxBodyBytes);
       const priority = classifyPriority(url.pathname);
       await checkAndIncrementDailyBudget(env, priority, nowSec);
@@ -98,7 +94,13 @@ export default {
           responseBytes = await handleAuthStart(request, env, body, nowSec);
           break;
         case "/v1/auth/finish":
-          responseBytes = await handleAuthFinish(env, body, nowSec);
+          responseBytes = await handlePasswordSignIn(env, body, nowSec);
+          break;
+        case "/v1/auth/device":
+          responseBytes = await handleDeviceSession(env, body, nowSec);
+          break;
+        case "/v1/auth/password/reset":
+          responseBytes = await handlePasswordReset(env, body, nowSec);
           break;
         case "/v1/auth/logout":
           responseBytes = await handleAuthLogout(request, env, body, nowSec);

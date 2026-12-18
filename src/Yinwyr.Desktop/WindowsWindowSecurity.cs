@@ -78,28 +78,8 @@ public static partial class WindowsWindowSecurity
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool WTSUnRegisterSessionNotification(nint hwnd);
 
-    internal static string CheckProtection()
-    {
-        bool available;
-        try
-        {
-            available = WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(out int present) == 0 && present != 0;
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            available = false;
-        }
-
-        return available
-            ? "Windows Hello is available for service sign-in. Independent vault protection is not yet qualified."
-            : "Windows did not report a platform authenticator. Independent vault protection is not yet qualified.";
-    }
-
     internal static bool AnimationsEnabled() =>
         SystemParametersInfoW(0x1042, 0, out int enabled, 0) && enabled != 0;
-
-    [LibraryImport("webauthn.dll")]
-    private static partial int WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(out int available);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault
         SaveInitialAccountCore(account, initialControlLog, chain, null);
 
     private void SaveInitialAccountCore(StoredAccountState account, IReadOnlyList<byte[]> initialControlLog,
-        ControlChainState chain, StoredEnrollment? enrollment, StoredEnrollmentCreation? creation = null,
+        ControlChainState chain, StoredEnrollment? enrollment,
         PendingDeviceLink? pendingLink = null, byte[]? admissionDigest = null, byte[]? packageBytes = null)
     {
         RunWriteTransaction((conn, tx) =>
@@ -88,32 +88,25 @@ public sealed partial class EncryptedVault
             {
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
-                ins.CommandText = "INSERT INTO account_enrollment VALUES(1, $origin, $credential, $cap, 0, 1);";
+                ins.CommandText = """
+                    INSERT INTO account_enrollment
+                        (id, service_origin, credential_id, password_salt, password_iterations, inbox_write_capability, is_confirmed, stay_signed_in)
+                    VALUES(1, $origin, X'', $salt, $iterations, $cap, 0, 1);
+                    """;
                 ins.Parameters.AddWithValue("$origin", enrollment.ServiceOrigin);
-                ins.Parameters.AddWithValue("$credential", enrollment.CredentialId);
+                ins.Parameters.AddWithValue("$salt", enrollment.PasswordSalt);
+                ins.Parameters.AddWithValue("$iterations", enrollment.PasswordIterations);
                 ins.Parameters.AddWithValue("$cap", enrollment.InboxWriteCapability);
                 ins.ExecuteNonQuery();
-                if (creation is not null)
-                {
-                    using var proof = conn.CreateCommand();
-                    proof.Transaction = tx;
-                    proof.CommandText = "INSERT INTO enrollment_creation VALUES(1, $challenge, $key, $attestation, $data);";
-                    proof.Parameters.AddWithValue("$challenge", creation.ChallengeId);
-                    proof.Parameters.AddWithValue("$key", creation.Credential.PublicKey);
-                    proof.Parameters.AddWithValue("$attestation", creation.Credential.AttestationObject);
-                    proof.Parameters.AddWithValue("$data", creation.Credential.ClientData);
-                    proof.ExecuteNonQuery();
-                }
             }
             if (pendingLink is not null)
             {
-                if (enrollment is null || creation is null || admissionDigest is not { Length:48 } || packageBytes is null)
+                if (enrollment is null || admissionDigest is not { Length:48 } || packageBytes is null)
                     throw new InvalidDataException("Missing linked enrollment proof.");
                 using var link = conn.CreateCommand();
                 link.Transaction = tx;
                 link.CommandText = """
                     INSERT INTO linked_enrollment VALUES(1,$digest,$package,$init,$leaf);
-                    DELETE FROM pending_link_creation WHERE id=1;
                     DELETE FROM pending_link WHERE id=1;
                     """;
                 link.Parameters.AddWithValue("$digest",admissionDigest);
@@ -124,6 +117,13 @@ public sealed partial class EncryptedVault
             }
         });
     }
+
+    public string? ReadAccountHandle() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT handle FROM account_meta WHERE id=1;";
+        return cmd.ExecuteScalar() as string;
+    });
 
     public bool HasAccount() => RunRead(conn =>
     {

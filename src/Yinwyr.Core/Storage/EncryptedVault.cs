@@ -259,19 +259,13 @@ public sealed partial class EncryptedVault : IDisposable
             CREATE TABLE IF NOT EXISTS account_enrollment (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 service_origin TEXT NOT NULL,
-                credential_id BLOB NOT NULL,
+                -- Kept for vault upgrades from older builds. New rows use an empty value.
+                credential_id BLOB NOT NULL DEFAULT X'',
+                password_salt BLOB NULL,
+                password_iterations INTEGER NOT NULL DEFAULT 0,
                 inbox_write_capability BLOB NOT NULL,
                 is_confirmed INTEGER NOT NULL CHECK (is_confirmed IN (0, 1)),
                 stay_signed_in INTEGER NOT NULL CHECK (stay_signed_in IN (0, 1))
-            );
-
-            CREATE TABLE IF NOT EXISTS enrollment_creation (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                challenge_id TEXT NOT NULL,
-                credential_public_key BLOB NOT NULL,
-                attestation BLOB NOT NULL,
-                client_data BLOB NOT NULL,
-                FOREIGN KEY (id) REFERENCES account_enrollment(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS pending_approvals (
@@ -298,15 +292,6 @@ public sealed partial class EncryptedVault : IDisposable
                 approval_return BLOB NULL
             );
 
-            CREATE TABLE IF NOT EXISTS pending_link_creation (
-                id INTEGER PRIMARY KEY CHECK (id=1),
-                challenge_id TEXT NOT NULL,
-                credential_id BLOB NOT NULL,
-                credential_public BLOB NOT NULL,
-                attestation BLOB NOT NULL,
-                client_data BLOB NOT NULL,
-                FOREIGN KEY(id) REFERENCES pending_link(id) ON DELETE CASCADE
-            );
 
             CREATE TABLE IF NOT EXISTS linked_enrollment (
                 id INTEGER PRIMARY KEY CHECK (id=1),
@@ -766,6 +751,14 @@ public sealed partial class EncryptedVault : IDisposable
         using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
         try
         {
+            EnsureColumn(conn, tx, "account_enrollment", "password_salt", "BLOB NULL");
+            EnsureColumn(conn, tx, "account_enrollment", "password_iterations", "INTEGER NOT NULL DEFAULT 0");
+            using (var dropLegacyAuth = conn.CreateCommand())
+            {
+                dropLegacyAuth.Transaction = tx;
+                dropLegacyAuth.CommandText = "DROP TABLE IF EXISTS enrollment_creation; DROP TABLE IF EXISTS pending_link_creation;";
+                dropLegacyAuth.ExecuteNonQuery();
+            }
             EnsureColumn(conn, tx, "delivery_dedup", "digest", "BLOB NULL");
             EnsureColumn(conn, tx, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
             EnsureColumn(conn, tx, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");

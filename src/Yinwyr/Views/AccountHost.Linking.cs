@@ -16,48 +16,85 @@ public sealed partial class AccountHost
     private const string ReturnPrefix="YW-LINK-RETURN-2:";
     private const string OwnerWelcomePrefix="YW-OWNER-WELCOME-2:";
 
-    private bool CanLink()=>AccountAvailability.CanLinkDevices && CanUnlock() &&
-        origin is not null && passkeys() is not null && AccountServiceConfiguration.HasWitnessConfiguration;
+    private bool CanLink() => platformReady && AccountAvailability.CanLinkDevices && origin is not null &&
+#if DEBUG
+        (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
+#else
+        AccountServiceConfiguration.HasWitnessConfiguration &&
+#endif
+        Store().IsProtectionQualified;
 
     private bool CanRecover()=>AccountAvailability.CanRecoverAccount && CanEnroll();
 
     private void ShowRecovery()
     {
-        if(!CanRecover() || stopped || stopping || operation is not null || locking is not null || vault?.HasAccount()==true || vault?.HasPendingDeviceLink()==true) return;
+        if (!CanRecover() || stopped || stopping || operation is not null || locking is not null ||
+            vault?.HasAccount() == true || vault?.HasPendingDeviceLink() == true) return;
         ClearLinkPage();
-        var record=new TextBox { PlaceholderText="Recovery key",PasswordChar='●',MaxLength=4096,IsUndoEnabled=false };
-        record.Classes.Add("login");
-        TextInputOptions.SetIsSensitive(record,true);
-        TextInputOptions.SetShowSuggestions(record,false);
-        TextInputOptions.SetAutoCapitalization(record,false);
-        AutomationProperties.SetName(record,"Recovery key");
-        var check=ConfirmCheck("I understand that recovery signs out every old device and does not restore messages.");
-        var error=ErrorNote();
-        var recover=Primary("Recover account");
-        var back=Link("Back");
-        clearLinkPage=()=>{record.Text="";check.IsChecked=false;};
-        recover.Click+=(_,_)=>
+        var record = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");
+        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "password");
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+        var check = ConfirmCheck("Old devices are signed out. Messages are not restored.");
+        var error = ErrorNote();
+        var recover = Primary("Recover account");
+        var back = Link("Back");
+        clearLinkPage = () =>
         {
-            if(check.IsChecked!=true){error.Text="Confirm before recovering your account.";return;}
-            string entered=record.Text?.Trim()??"";
-            if(origin is null || !RecoveryKeyCodec.TryDecode(entered,origin.GetLeftPart(UriPartial.Authority),out var decoded) || decoded is null)
-            {error.Text="That recovery key isn’t valid for this account service.";return;}
-            decoded.Dispose();
-            Begin(async ct=>
+            record.Clear();
+            password.Clear();
+            confirm.Clear();
+            check.IsChecked = false;
+        };
+        recover.Click += (_, _) =>
+        {
+            if (check.IsChecked != true) { error.Text = "Confirm before recovering your account."; return; }
+            string entered = record.Text.Trim();
+            if (origin is null || !RecoveryKeyCodec.TryDecode(entered, origin.GetLeftPart(UriPartial.Authority), out var decoded) || decoded is null)
             {
-                if(!CanRecover())throw new CryptographicException("Account recovery unavailable.");
-                vault??=await Store().CreateAsync(ct);
-                lifecycle??=CreateLifecycle(vault)??throw new CryptographicException("Account service unavailable.");
-                await lifecycle.RecoverAccountAsync(entered,OperatingSystem.IsAndroid()?"Android":"Windows",Protector("administrator"),ct);
+                error.Text = "That recovery key isn't valid for this account service.";
+                record.FocusInput();
+                return;
+            }
+            decoded.Dispose();
+            AccountPasswordCheck checkPassword = AccountPassword.Validate(password.Text);
+            if (!checkPassword.IsValid)
+            {
+                error.Text = checkPassword.ErrorMessage ?? "Choose a password.";
+                password.FocusInput();
+                return;
+            }
+            string first = password.Text.Normalize(System.Text.NormalizationForm.FormC);
+            string second = confirm.Text.Normalize(System.Text.NormalizationForm.FormC);
+            if (!string.Equals(first, second, StringComparison.Ordinal))
+            {
+                error.Text = "Passwords don't match.";
+                confirm.Clear();
+                confirm.FocusInput();
+                return;
+            }
+            string newPassword = password.Text;
+            ClearLinkPage();
+            Begin(async ct =>
+            {
+                if (!CanRecover()) throw new CryptographicException("Account recovery unavailable.");
+                vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+                lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                await lifecycle.RecoverAccountAsync(entered, newPassword, OperatingSystem.IsAndroid() ? "Android" : "Windows",
+                    Protector("administrator"), ct);
                 ct.ThrowIfCancellationRequested();
+                Store().SetSignedOut(false);
                 await OpenWorkspaceAsync(ct);
             });
         };
-        back.Click+=(_,_)=>{ClearLinkPage();_=LockAsync();};
-        Content=Page("Recover account","Use this only if you’ve lost access to your trusted device. Recovery also retires previous cloud history. Keep your recovery key private.",record,check,error,recover,back);
-        record.Focus();Touch();
+        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        record.OnKeyDown(Avalonia.Input.Key.Enter, () => password.FocusInput());
+        password.OnKeyDown(Avalonia.Input.Key.Enter, () => confirm.FocusInput());
+        confirm.OnKeyDown(Avalonia.Input.Key.Enter, () => recover.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
+        Content = Page("Recover account", "Old devices are signed out and previous messages are not restored.",
+            record, password, confirm, check, error, recover, back);
+        record.FocusInput();
+        Touch();
     }
-
     private void ClearLinkPage()
     {
         var clear=clearLinkPage;
@@ -67,39 +104,55 @@ public sealed partial class AccountHost
 
     private void ShowNewDeviceLink()
     {
-        if(!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
+        if (!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
-        var account=new TextBox { PlaceholderText="Account ID",MaxLength=64,IsUndoEnabled=false };
-        account.Classes.Add("login");
-        AutomationProperties.SetName(account,"Account ID");
-        var error=ErrorNote();
-        var next=Primary("Continue");
-        var back=Link("Back");
-        clearLinkPage=()=>account.Text="";
-        next.Click+=(_,_) =>
+        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false };
+        TextInputOptions.SetShowSuggestions(handle, false);
+        TextInputOptions.SetAutoCapitalization(handle, false);
+        handle.Classes.Add("login");
+        AutomationProperties.SetName(handle, "Username");
+        var error = ErrorNote();
+        var next = Primary("Continue");
+        var back = Link("Back");
+        clearLinkPage = () => handle.Text = "";
+        next.Click += (_, _) =>
         {
-            string entered=account.Text?.Trim()??"";
-            byte[] id;
-            try { id=Convert.FromHexString(entered); }
-            catch(FormatException){ error.Text="Enter the full account ID from the approving device.";return; }
-            if(id.Length!=32){ error.Text="Enter the full account ID.";return; }
-            Begin(async ct=>
+            string normalized;
+            try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+            catch (ArgumentException) { error.Text = "Use 3-32 letters, numbers or underscores."; handle.Focus(); return; }
+            handle.Text = "";
+            Begin(async ct =>
             {
-                if(!CanLink()) throw new CryptographicException("Device linking is unavailable.");
-                vault??=await Store().CreateAsync(ct);
-                lifecycle??=CreateLifecycle(vault)??throw new CryptographicException("Account service unavailable.");
-                string label=OperatingSystem.IsAndroid()?"Android":"Windows";
-                byte[] request=await lifecycle.BeginDeviceLinkAsync(id,label,ct);
+                if (!CanLink()) throw new CryptographicException("Device linking is unavailable.");
+                byte[] id = await LookupAccountIdAsync(normalized, ct);
+                ct.ThrowIfCancellationRequested();
+                vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+                lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
+                byte[] request = await lifecycle.BeginDeviceLinkAsync(id, label, ct);
                 ct.ThrowIfCancellationRequested();
                 ShowPendingDeviceLink(request);
             });
         };
-        back.Click+=(_,_)=>{ClearLinkPage();_=LockAsync();};
-        Content=Page("Link this device","On your trusted device, open Settings → Devices → Link a device. Enter the account ID shown there.",account,error,next,back);
-        account.Focus();
+        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        handle.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) { next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
+        };
+        Content = Page("Sign in on another device",
+            "Approve this device from YINWYR on a device you already use.", handle, error, next, back);
+        handle.Focus();
         Touch();
     }
 
+    private async Task<byte[]> LookupAccountIdAsync(string normalizedHandle, CancellationToken ct)
+    {
+        if (origin is null) throw new CryptographicException("Account service unavailable.");
+        using var wire = CreateWire();
+        var log = await wire.LookupControlLogAsync(null, normalizedHandle, ct).ConfigureAwait(false);
+        if (log.Count == 0) throw new InvalidDataException("Account not found.");
+        return ControlChainState.ReplayLog(log).AccountId.ToArray();
+    }
     private void ShowPendingDeviceLink(byte[] request)
     {
         ClearLinkPage();
@@ -126,11 +179,12 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private async Task FinishDeviceLinkAsync(byte[]? approval,CancellationToken ct)
+    private async Task FinishDeviceLinkAsync(byte[]? approval, CancellationToken ct)
     {
-        if(!CanLink() || lifecycle is null) throw new CryptographicException("Device linking is unavailable.");
-        await lifecycle.CompleteDeviceLinkAsync(approval,ct);
+        if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking is unavailable.");
+        await lifecycle.CompleteDeviceLinkAsync(approval, ct);
         ct.ThrowIfCancellationRequested();
+        Store().SetSignedOut(false);
         await OpenWorkspaceAsync(ct);
     }
 

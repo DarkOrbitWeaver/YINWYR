@@ -29,7 +29,6 @@
   </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" />
-    <PackageReference Include="Xamarin.AndroidX.Credentials" />
     <ProjectReference Include="../Yinwyr/Yinwyr.csproj" />
   </ItemGroup>
 </Project>

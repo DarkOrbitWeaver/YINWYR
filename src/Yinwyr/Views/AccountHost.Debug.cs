@@ -13,7 +13,9 @@ public sealed partial class AccountHost
 
     internal void DebugStartOpen() => Begin(OpenAsync);
 
-    internal void DebugStartEnroll(string handle, string displayName) =>
-        Begin(ct => EnrollAsync(handle, displayName, ct));
+    internal Task<bool> DebugConfirmRecoveryAsync(string record, CancellationToken ct = default) => ConfirmRecoveryAsync(record, ct);
+
+    internal void DebugStartEnroll(string handle, string displayName, string password) =>
+        Begin(ct => EnrollAsync(handle, displayName, password, ct));
 }
 #endif

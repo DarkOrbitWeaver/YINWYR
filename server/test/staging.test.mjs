@@ -44,7 +44,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     host: "127.0.0.1", port: 0, workers: [{
       name: "yw-stage", modules: true, script: bundle.outputFiles[0].text,
       compatibilityDate: "2026-12-01",
-      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_RP_ID: rp, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
+      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
       d1Databases: { YINWYR_ACCOUNTS: "yw-stage-db" },
       durableObjects: {
         YINWYR_INBOX: { className: "InboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
@@ -61,7 +61,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
   const decode = async response => decodeCbor(new Uint8Array(await response.arrayBuffer()));
   try {
     const db = await worker.getD1Database("YINWYR_ACCOUNTS", "yw-stage");
-    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql","0009_session_expiry_index.sql"]) {
+    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql","0009_session_expiry_index.sql","0010_password_auth.sql"]) {
       const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
       for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
     }
@@ -80,27 +80,25 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await post("groups/read",fields(orderSlot,orderCap,parent))).status).toBe(410);
     expect((await post("groups/advance",proposal(left))).status).toBe(410);
     const now = Math.floor(Date.now() / 1000);
-    const seed = async handle => {
-      const account = bytes(32), device = bytes(16), credential = bytes(32), cap = bytes(32);
-      const passkey = await pair(), service = await pair();
+    const seed = async (handle, salt = bytes(16)) => {
+      const account = bytes(32), device = bytes(16), cap = bytes(32), secret = bytes(32);
+      const service = await pair();
+      const verifier = hash("sha256", encodeCbor(["yinwyr-password-v1", salt, 600000, secret]));
       await db.batch([
         db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").bind(hex(account), handle, bytes(32), bytes(32), now),
         db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, 0, ?)").bind(hex(device), hex(account), await pub(service), bytes(32), bytes(32), hex(hash("sha256", cap)), now),
-        db.prepare("INSERT INTO passkeys VALUES (?, ?, ?, 0)").bind(hex(hash("sha256", credential)), hex(account), await pub(passkey))
+        db.prepare("INSERT INTO password_credentials VALUES (?, ?, 600000, ?, ?)").bind(hex(account), salt, verifier, now)
       ]);
-      return { account, device, credential, cap, passkey, service };
+      return { account, device, cap, service, secret, salt };
     };
     const a = await seed("fixture_alice"), b = await seed("fixture_bob");
     const login = async person => {
       const start = await post("auth/start", fields("login", person.account));
       expect(start.status).toBe(200);
-      const challenge = await decode(start), nonce = challenge.get(2);
-      const clientData = encoder.encode(JSON.stringify({ type: "webauthn.get", origin: "https://" + rp, challenge: Buffer.from(nonce).toString("base64url") }));
-      const auth = new Uint8Array(37);
-      auth.set(hash("sha256", encoder.encode(rp)));
-      auth[32] = 5;
-      const signature = await sign(person.passkey, new Uint8Array([...auth, ...hash("sha256", clientData)]));
-      const body = encodeCbor(new Map([[1, challenge.get(1)], [2, person.credential], [4, auth], [5, clientData], [6, signature], [7, person.account], [8, person.device], [9, await sign(person.service, nonce)]]));
+      const challenge = await decode(start);
+      const transcript = encodeCbor(["yinwyr-password-login-v1", challenge.get(2), person.account, person.device, challenge.get(1)]);
+      const body = encodeCbor(new Map([[1, challenge.get(1)], [2, person.account], [3, person.device],
+        [4, person.secret], [5, await sign(person.service, transcript)]]));
       const finish = await post("auth/finish", body);
       expect(finish.status).toBe(200);
       const session = await decode(finish);

@@ -72,7 +72,6 @@ internal static class Program
                         login,
                         directory,
                         LocalWorkerProfile.ServiceOrigin,
-                        profile.CreatePasskeys,
                         _ => null,
                         true,
                         new WindowsVoiceNoteAudio(),
@@ -86,8 +85,6 @@ internal static class Program
 #endif
                 string productionDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
-                    () => OperatingSystem.IsWindows() && WindowsPasskeys.PlatformAvailable && window.TryGetPlatformHandle() is { } handle
-                        ? new WindowsPasskeys(handle.Handle) : null,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector);
                 window.SetView(host);

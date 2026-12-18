@@ -1,13 +1,12 @@
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Transport;
 
 public sealed record AccountChallenge(string Id, byte[] Nonce, long ExpiresAtUnixSeconds);
-public sealed record PasskeyCreation(byte[] CredentialId, byte[] PublicKey, byte[] AttestationObject, byte[] ClientData);
-public sealed record PasskeyAssertion(byte[] CredentialId, byte[] AuthenticatorData, byte[] ClientData, byte[] Signature);
+public sealed record LinkEnrollmentSession(AccountSession Session, byte[] PasswordSalt, int PasswordIterations);
 
 public sealed class AccountSession(string token, long expiresAtUnixSeconds)
 {
@@ -29,27 +28,54 @@ public static class EnrollmentBinding
         return SHA384.HashData(w.ToArray());
     }
 
-    public static byte[] AssertionChallenge(AccountChallenge challenge, byte[] binding, byte[] credentialId, bool recovery = false)
+    public static byte[] DeviceProof(AccountChallenge challenge, byte[] binding, ECDsa deviceKey, bool recovery = false)
     {
         using var w = new CborCanonicalWriter();
-        w.WriteArrayHeader(4);
-        w.WriteText(recovery ? "yinwyr-recovery-assertion-v1" : "yinwyr-enroll-assertion-v1");
-        w.WriteBytes(challenge.Nonce);
-        w.WriteBytes(binding);
-        w.WriteBytes(credentialId);
-        return SHA256.HashData(w.ToArray());
-    }
-
-    public static byte[] DeviceProof(AccountChallenge challenge, byte[] binding, PasskeyCreation credential, ECDsa deviceKey, bool recovery = false)
-    {
-        using var w = new CborCanonicalWriter();
-        w.WriteArrayHeader(5);
+        w.WriteArrayHeader(3);
         w.WriteText(recovery ? "yinwyr-recovery-device-v1" : "yinwyr-enroll-device-v1");
         w.WriteBytes(challenge.Nonce);
         w.WriteBytes(binding);
-        w.WriteBytes(credential.CredentialId);
-        w.WriteBytes(credential.PublicKey);
         return deviceKey.SignData(w.ToArray(), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    }
+}
+
+public static class PasswordResetBinding
+{
+    public static byte[] Compute(byte[] accountId, byte[] deviceId, byte[] passwordSalt, int passwordIterations, byte[] passwordKey)
+    {
+        if (accountId.Length != 32 || deviceId.Length != 16 ||
+            passwordSalt.Length != AccountPassword.SaltLength || passwordIterations != AccountPassword.KdfIterations ||
+            passwordKey.Length != AccountPassword.KeyLength)
+            throw new ArgumentException("Invalid password reset binding.");
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(6);
+        w.WriteText("yinwyr-password-reset-v1");
+        w.WriteBytes(accountId);
+        w.WriteBytes(deviceId);
+        w.WriteBytes(passwordSalt);
+        w.WriteInt(passwordIterations);
+        w.WriteBytes(passwordKey);
+        return SHA384.HashData(w.ToArray());
+    }
+
+    public static byte[] RecoveryProofMessage(AccountChallenge challenge, byte[] binding)
+    {
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(3);
+        w.WriteText("yinwyr-password-reset-proof-v1");
+        w.WriteBytes(challenge.Nonce);
+        w.WriteBytes(binding);
+        return w.ToArray();
+    }
+
+    public static byte[] DeviceProofMessage(AccountChallenge challenge, byte[] binding)
+    {
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(3);
+        w.WriteText("yinwyr-password-reset-device-v1");
+        w.WriteBytes(challenge.Nonce);
+        w.WriteBytes(binding);
+        return w.ToArray();
     }
 }
 
@@ -70,18 +96,13 @@ public sealed partial class YinwyrWireClient
             payload.Operation != ControlRecordType.RecoveryReset ||
             !payload.AccountId.AsSpan().SequenceEqual(accountId))
             throw new InvalidDataException("Invalid recovery reset.");
-        return BeginAccountChallengeAsync("recover", accountId, EnrollmentBinding.Compute(reset, capabilityHash, recovery:true), ct);
+        return BeginAccountChallengeAsync("recover", accountId, EnrollmentBinding.Compute(reset, capabilityHash, recovery: true), ct);
     }
 
     public Task<AccountSession> CompleteRecoveryAsync(AccountChallenge challenge, byte[] reset, byte[] capabilityHash,
-        PasskeyCreation credential, PasskeyAssertion assertion, ECDsa deviceKey, string? originalChallengeId = null,
-        CancellationToken ct = default)
-    {
-        if (originalChallengeId is not null && (!Guid.TryParseExact(originalChallengeId, "D", out _) || originalChallengeId == challenge.Id))
-            throw new ArgumentException("Invalid original recovery challenge.");
-        return CompleteEnrollmentCoreAsync(challenge, reset, capabilityHash, credential, assertion, deviceKey,
-            originalChallengeId, ct, recovery:true);
-    }
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, ECDsa deviceKey, CancellationToken ct = default) =>
+        CompleteEnrollmentCoreAsync(challenge, reset, capabilityHash, passwordKey, passwordSalt, passwordIterations,
+            deviceKey, ct, recovery: true);
 
     public Task<AccountChallenge> BeginSignInAsync(byte[] accountId, CancellationToken ct = default) =>
         BeginAccountChallengeAsync("login", accountId, null, ct);
@@ -108,40 +129,26 @@ public sealed partial class YinwyrWireClient
     }
 
     public Task<AccountSession> CompleteEnrollmentAsync(AccountChallenge challenge, byte[] genesis, byte[] capabilityHash,
-        PasskeyCreation credential, PasskeyAssertion assertion, ECDsa deviceKey, CancellationToken ct = default) =>
-        CompleteEnrollmentCoreAsync(challenge, genesis, capabilityHash, credential, assertion, deviceKey, null, ct);
-
-    public Task<AccountSession> ResumeEnrollmentAsync(AccountChallenge challenge, string originalChallengeId,
-        byte[] genesis, byte[] capabilityHash, PasskeyCreation credential, PasskeyAssertion assertion,
-        ECDsa deviceKey, CancellationToken ct = default)
-    {
-        if (!Guid.TryParseExact(originalChallengeId, "D", out _) || originalChallengeId == challenge.Id)
-            throw new ArgumentException("Invalid original enrollment challenge.", nameof(originalChallengeId));
-        return CompleteEnrollmentCoreAsync(challenge, genesis, capabilityHash, credential, assertion, deviceKey, originalChallengeId, ct);
-    }
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, ECDsa deviceKey, CancellationToken ct = default) =>
+        CompleteEnrollmentCoreAsync(challenge, genesis, capabilityHash, passwordKey, passwordSalt, passwordIterations,
+            deviceKey, ct, recovery: false);
 
     private async Task<AccountSession> CompleteEnrollmentCoreAsync(AccountChallenge challenge, byte[] genesis, byte[] capabilityHash,
-        PasskeyCreation credential, PasskeyAssertion assertion, ECDsa deviceKey, string? originalChallengeId, CancellationToken ct, bool recovery = false)
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, ECDsa deviceKey, CancellationToken ct, bool recovery = false)
     {
         ValidateChallenge(challenge);
-        ValidateAssertion(assertion, credential.CredentialId);
-        if (credential.PublicKey.Length != 65 || credential.PublicKey[0] != 4 ||
-            credential.AttestationObject.Length is < 1 or > 8192 || credential.ClientData.Length is < 1 or > 4096)
-            throw new InvalidDataException("Invalid platform registration result.");
+        ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
         byte[] binding = EnrollmentBinding.Compute(genesis, capabilityHash, recovery);
-        byte[] deviceProof = EnrollmentBinding.DeviceProof(challenge, binding, credential, deviceKey, recovery);
+        byte[] deviceProof = EnrollmentBinding.DeviceProof(challenge, binding, deviceKey, recovery);
         using var w = new CborCanonicalWriter();
-        w.WriteMapHeader(originalChallengeId is null ? 9 : 10);
+        w.WriteMapHeader(7);
         w.WriteInt(1); w.WriteText(challenge.Id);
         w.WriteInt(2); w.WriteBytes(genesis);
         w.WriteInt(3); w.WriteBytes(capabilityHash);
-        w.WriteInt(4); w.WriteBytes(credential.AttestationObject);
-        w.WriteInt(5); w.WriteBytes(credential.ClientData);
-        w.WriteInt(6); w.WriteBytes(assertion.AuthenticatorData);
-        w.WriteInt(7); w.WriteBytes(assertion.ClientData);
-        w.WriteInt(8); w.WriteBytes(assertion.Signature);
-        w.WriteInt(9); w.WriteBytes(deviceProof);
-        if (originalChallengeId is not null) { w.WriteInt(10); w.WriteText(originalChallengeId); }
+        w.WriteInt(4); w.WriteBytes(passwordKey);
+        w.WriteInt(5); w.WriteBytes(passwordSalt);
+        w.WriteInt(6); w.WriteInt(passwordIterations);
+        w.WriteInt(7); w.WriteBytes(deviceProof);
         byte[] body = await SendAccountRequestAsync(recovery ? "/v1/recovery/reset" : "/v1/accounts", w.ToArray(), ct).ConfigureAwait(false);
         var r = new CborCanonicalReader(body);
         if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1 ||
@@ -155,30 +162,80 @@ public sealed partial class YinwyrWireClient
     }
 
     public async Task<AccountSession> CompleteSignInAsync(AccountChallenge challenge, byte[] accountId, byte[] deviceId,
-        byte[] expectedCredentialId, PasskeyAssertion assertion, ECDsa deviceKey, CancellationToken ct = default)
+        byte[] passwordKey, ECDsa deviceKey, CancellationToken ct = default)
     {
         ValidateChallenge(challenge);
-        ValidateAssertion(assertion, expectedCredentialId);
-        if (accountId.Length != 32 || deviceId.Length != 16) throw new ArgumentException("Invalid local account or device.");
-        byte[] pop = deviceKey.SignData(challenge.Nonce, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        if (accountId.Length != 32 || deviceId.Length != 16 || passwordKey.Length != AccountPassword.KeyLength)
+            throw new ArgumentException("Invalid local account, device or password key.");
+        using var transcript = new CborCanonicalWriter();
+        transcript.WriteArrayHeader(5);
+        transcript.WriteText("yinwyr-password-login-v1");
+        transcript.WriteBytes(challenge.Nonce);
+        transcript.WriteBytes(accountId);
+        transcript.WriteBytes(deviceId);
+        transcript.WriteText(challenge.Id);
+        byte[] signature = deviceKey.SignData(transcript.ToArray(), HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+
+        using var w = new CborCanonicalWriter();
+        w.WriteMapHeader(5);
+        w.WriteInt(1); w.WriteText(challenge.Id);
+        w.WriteInt(2); w.WriteBytes(accountId);
+        w.WriteInt(3); w.WriteBytes(deviceId);
+        w.WriteInt(4); w.WriteBytes(passwordKey);
+        w.WriteInt(5); w.WriteBytes(signature);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/finish", w.ToArray(), ct).ConfigureAwait(false);
+        return ParseSession(body);
+    }
+
+    public Task<AccountChallenge> BeginPasswordResetAsync(byte[] accountId, byte[] binding, CancellationToken ct = default) =>
+        BeginAccountChallengeAsync("reset", accountId, binding, ct);
+
+    public async Task<AccountSession> CompletePasswordResetAsync(AccountChallenge challenge, byte[] accountId, byte[] deviceId,
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, byte[] recoverySignature, byte[] deviceSignature,
+        CancellationToken ct = default)
+    {
+        ValidateChallenge(challenge);
+        ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
+        if (accountId.Length != 32 || deviceId.Length != 16 ||
+            recoverySignature.Length != SignaturePrimitives.MlDsa44SignatureSize || deviceSignature.Length != 64)
+            throw new ArgumentException("Invalid password reset proof.");
         using var w = new CborCanonicalWriter();
         w.WriteMapHeader(8);
         w.WriteInt(1); w.WriteText(challenge.Id);
-        w.WriteInt(2); w.WriteBytes(assertion.CredentialId);
-        w.WriteInt(4); w.WriteBytes(assertion.AuthenticatorData);
-        w.WriteInt(5); w.WriteBytes(assertion.ClientData);
-        w.WriteInt(6); w.WriteBytes(assertion.Signature);
-        w.WriteInt(7); w.WriteBytes(accountId);
-        w.WriteInt(8); w.WriteBytes(deviceId);
-        w.WriteInt(9); w.WriteBytes(pop);
-        byte[] body = await SendAccountRequestAsync("/v1/auth/finish", w.ToArray(), ct).ConfigureAwait(false);
-        var r = new CborCanonicalReader(body);
-        if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1) throw InvalidAccountResponse();
-        string token = r.ReadText(64);
-        if (r.ReadInt32() != 2 || r.ReadText(32) != "linked" || r.ReadInt32() != 3) throw InvalidAccountResponse();
-        long expires = r.ReadInt64();
-        r.EnsureConsumed();
-        return ValidateSession(token, expires);
+        w.WriteInt(2); w.WriteBytes(accountId);
+        w.WriteInt(3); w.WriteBytes(deviceId);
+        w.WriteInt(4); w.WriteBytes(passwordKey);
+        w.WriteInt(5); w.WriteBytes(passwordSalt);
+        w.WriteInt(6); w.WriteInt(passwordIterations);
+        w.WriteInt(7); w.WriteBytes(recoverySignature);
+        w.WriteInt(8); w.WriteBytes(deviceSignature);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/password/reset", w.ToArray(), ct).ConfigureAwait(false);
+        return ParseSession(body);
+    }
+    public async Task<AccountSession> RenewSessionAsync(byte[] accountId, byte[] deviceId, ECDsa deviceKey, CancellationToken ct = default)
+    {
+        if (accountId.Length != 32 || deviceId.Length != 16)
+            throw new ArgumentException("Invalid account or device identity.");
+        var challenge = await BeginAccountChallengeAsync("device", accountId, null, ct).ConfigureAwait(false);
+        using var transcript = new CborCanonicalWriter();
+        transcript.WriteArrayHeader(5);
+        transcript.WriteText("yinwyr-device-session-v1");
+        transcript.WriteBytes(challenge.Nonce);
+        transcript.WriteBytes(accountId);
+        transcript.WriteBytes(deviceId);
+        transcript.WriteText(challenge.Id);
+        byte[] signature = deviceKey.SignData(transcript.ToArray(), HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+
+        using var w = new CborCanonicalWriter();
+        w.WriteMapHeader(4);
+        w.WriteInt(1); w.WriteText(challenge.Id);
+        w.WriteInt(2); w.WriteBytes(accountId);
+        w.WriteInt(3); w.WriteBytes(deviceId);
+        w.WriteInt(4); w.WriteBytes(signature);
+        byte[] body = await SendAccountRequestAsync("/v1/auth/device", w.ToArray(), ct).ConfigureAwait(false);
+        return ParseSession(body);
     }
 
     public async Task<bool> SignOutAsync(CancellationToken ct = default)
@@ -218,6 +275,17 @@ public sealed partial class YinwyrWireClient
         return await ReadBoundedBytesAsync(response.Content, 2048, ct).ConfigureAwait(false);
     }
 
+    private static AccountSession ParseSession(byte[] body)
+    {
+        var r = new CborCanonicalReader(body);
+        if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1) throw InvalidAccountResponse();
+        string token = r.ReadText(64);
+        if (r.ReadInt32() != 2 || r.ReadText(32) != "linked" || r.ReadInt32() != 3) throw InvalidAccountResponse();
+        long expires = r.ReadInt64();
+        r.EnsureConsumed();
+        return ValidateSession(token, expires);
+    }
+
     private static void ValidateChallenge(AccountChallenge challenge)
     {
         if (!Guid.TryParseExact(challenge.Id, "D", out _) || challenge.Nonce.Length != 32) throw InvalidAccountResponse();
@@ -238,12 +306,12 @@ public sealed partial class YinwyrWireClient
         return new AccountSession(token, expiry);
     }
 
-    private static void ValidateAssertion(PasskeyAssertion assertion, byte[] expectedCredential)
+    private static void ValidatePasswordCredential(byte[] passwordKey, byte[] passwordSalt, int passwordIterations)
     {
-        if (expectedCredential.Length is < 1 or > 1023 || !assertion.CredentialId.AsSpan().SequenceEqual(expectedCredential) ||
-            assertion.AuthenticatorData.Length != 37 || assertion.ClientData.Length is < 1 or > 4096 ||
-            assertion.Signature.Length is < 8 or > 80)
-            throw new InvalidDataException("Invalid platform assertion or credential mismatch.");
+        if (passwordKey.Length != AccountPassword.KeyLength ||
+            passwordSalt.Length != AccountPassword.SaltLength ||
+            passwordIterations != AccountPassword.KdfIterations)
+            throw new ArgumentException("Invalid password credential.");
     }
 
     private static InvalidDataException InvalidAccountResponse() => new("Invalid account service response.");

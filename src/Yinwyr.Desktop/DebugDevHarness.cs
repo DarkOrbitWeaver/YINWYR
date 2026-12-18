@@ -311,7 +311,7 @@ internal static class DebugDevHarness
         string accountDir = profile.AccountDirectory;
         Directory.CreateDirectory(accountDir);
 
-        var passkeys = profile.CreatePasskeys();
+        const string localPassword = "Yinwyr local account";
         var vaultProtector = profile.CreateProtector();
         var adminProtector = profile.CreateProtector();
         var store = new ProtectedVault(accountDir, vaultProtector);
@@ -325,14 +325,15 @@ internal static class DebugDevHarness
         if (store.Presence == VaultPresence.Absent)
         {
             vault = await store.CreateAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, passkeys, serviceOrigin, witness);
-            await lifecycle.RegisterAsync(handle, displayName, "Local test device", adminProtector, (_, _) => Task.FromResult(true), ct);
+            lifecycle = new AccountLifecycle(vault, wire, serviceOrigin, witness);
+            await lifecycle.RegisterAsync(handle, displayName, "Local test device", localPassword, adminProtector, (_, _) => Task.FromResult(true), ct);
         }
         else
         {
             vault = await store.OpenAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, passkeys, serviceOrigin, witness);
-            await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct);
+            lifecycle = new AccountLifecycle(vault, wire, serviceOrigin, witness);
+            if (!await lifecycle.RenewSessionAsync(ct))
+                await lifecycle.SignInAsync(localPassword, ct);
         }
 
         var chain = ControlChainState.ReplayLog(vault.LoadControlLog());

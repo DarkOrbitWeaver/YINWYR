@@ -85,9 +85,7 @@ public sealed partial class AccountHost
         {
             if (!store.CanCreateDeviceUnlock)
                 throw new InvalidOperationException("PIN app lock needs device convenience unlock, which is unavailable here.");
-            string code = await ShowPinSetupAsync("Set app PIN",
-                "Use at least 6 digits. Longer codes can include letters and spaces. Your PIN stays on this device.",
-                "Set PIN", ct);
+            string code = await ShowPinSetupAsync("Set PIN", "Set PIN", ct);
             bool hadEnvelope = store.HasDeviceUnlock;
             vault.SetPinLock(code);
             try
@@ -119,9 +117,7 @@ public sealed partial class AccountHost
             if (vault is null || shell is null) return;
             await Store().VerifyUnlockAsync(vault, ct);
             ct.ThrowIfCancellationRequested();
-            string code = await ShowPinSetupAsync("Change app PIN",
-                "Confirm with your saved unlock key, then choose a new PIN. Use at least 6 digits; longer codes can include letters and spaces.",
-                "Change PIN", ct);
+            string code = await ShowPinSetupAsync("Change PIN", "Change PIN", ct);
             vault.SetPinLock(code);
             lockMode = AppLockMode.Pin;
             pinFailures = 0;
@@ -278,48 +274,19 @@ public sealed partial class AccountHost
         HandleSystemLock();
     }
 
-    private async Task<string> ShowPinSetupAsync(string title, string description, string actionLabel, CancellationToken ct)
+    private async Task<string> ShowPinSetupAsync(string title, string actionLabel, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (stopped || stopping || locking is not null || clearPrompt is not null)
             throw new OperationCanceledException();
 
         var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var input = new TextBox
-        {
-            PasswordChar = '\u25CF',
-            IsUndoEnabled = false,
-            MaxLength = LocalCodePolicy.MaxLength,
-            PlaceholderText = "PIN or passphrase"
-        };
-        input.Classes.Add("login");
-        TextInputOptions.SetIsSensitive(input, true);
-        TextInputOptions.SetShowSuggestions(input, false);
-        TextInputOptions.SetAutoCapitalization(input, false);
-        AutomationProperties.SetName(input, "App PIN");
-
-        var reveal = new Button { Content = "Show", MinWidth = 64, MinHeight = 46, Padding = new Thickness(10, 6) };
-        reveal.Classes.Add("secondary");
-        AutomationProperties.SetName(reveal, "Show PIN");
-        ToolTip.SetTip(reveal, "Show PIN");
-        reveal.Click += (_, _) =>
-        {
-            input.RevealPassword = !input.RevealPassword;
-            reveal.Content = input.RevealPassword ? "Hide" : "Show";
-            AutomationProperties.SetName(reveal, input.RevealPassword ? "Hide PIN" : "Show PIN");
-            ToolTip.SetTip(reveal, input.RevealPassword ? "Hide PIN" : "Show PIN");
-            input.Focus();
-        };
-
-        var inputRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        inputRow.Children.Add(input);
-        Grid.SetColumn(reveal, 1);
-        inputRow.Children.Add(reveal);
-
+        var input = new PasswordInput("PIN", LocalCodePolicy.MaxLength, "App PIN", "PIN",
+            fontSize: 22, minHeight: 56, centered: true);
         var error = ErrorNote();
         var submit = Primary(actionLabel);
         var cancel = Link("Cancel");
-        var panel = Page(title, description, inputRow, error, submit, cancel);
+        var panel = Page(title, "", input, error, submit, cancel);
 
         bool confirming = false;
         string? first = null;
@@ -328,24 +295,18 @@ public sealed partial class AccountHost
         {
             confirming = false;
             first = null;
-            input.PlaceholderText = "PIN or passphrase";
-            submit.Content = actionLabel;
-        }
-
-        void Clear()
-        {
-            input.Text = "";
-            input.RevealPassword = false;
-            reveal.Content = "Show";
-            AutomationProperties.SetName(reveal, "Show PIN");
-            ToolTip.SetTip(reveal, "Show PIN");
+            input.Clear();
+            input.Placeholder = "PIN";
+            input.SetEnabled(true);
             error.Text = "";
-            ResetStage();
+            submit.IsEnabled = true;
+            submit.Content = actionLabel;
         }
 
         void Cancel()
         {
-            Clear();
+            input.Clear();
+            ResetStage();
             result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
         }
 
@@ -353,63 +314,53 @@ public sealed partial class AccountHost
         submit.Click += (_, _) =>
         {
             if (ct.IsCancellationRequested) { Cancel(); return; }
-            string raw = input.Text ?? "";
+            string raw = input.Text;
             if (!confirming)
             {
                 var check = LocalCodePolicy.Validate(raw);
                 if (!check.IsValid)
                 {
                     error.Text = check.ErrorMessage ?? "Choose a stronger PIN.";
-                    input.Focus();
+                    input.FocusInput();
                     return;
                 }
                 first = raw.Normalize(NormalizationForm.FormC);
                 confirming = true;
-                input.Text = "";
-                input.PlaceholderText = "Re-enter your PIN";
-                submit.Content = "Confirm";
+                input.Clear();
+                input.Placeholder = "Re-enter PIN";
+                input.FocusInput();
                 error.Text = "";
-                input.Focus();
+                submit.Content = actionLabel;
                 return;
             }
 
             string normalized = raw.Normalize(NormalizationForm.FormC);
             if (!string.Equals(normalized, first, StringComparison.Ordinal))
             {
-                input.Text = "";
-                error.Text = "Those PINs don't match. Try again.";
+                input.Clear();
                 ResetStage();
-                input.Focus();
+                error.Text = "PINs don't match.";
+                input.FocusInput();
                 return;
             }
 
             string code = normalized;
-            Clear();
+            input.Clear();
+            ResetStage();
             result.TrySetResult(code);
         };
         cancel.Click += (_, _) => Cancel();
-        input.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter)
-            {
-                submit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Escape)
-            {
-                Cancel();
-                e.Handled = true;
-            }
-        };
+        input.OnKeyDown(Key.Enter, () => submit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
+        input.OnKeyDown(Key.Escape, Cancel);
 
         using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
         Content = panel;
         Touch();
-        input.Focus();
+        input.FocusInput();
         try { return await result.Task; }
         finally
         {
-            Clear();
+            input.Clear();
             clearPrompt = null;
         }
     }

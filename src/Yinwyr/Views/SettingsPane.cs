@@ -259,21 +259,18 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildAccount()
     {
-        bool hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
-        string displayName = hasIdentity
-            ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName)
-            : "No account";
-        if (!hasIdentity)
+        if (string.IsNullOrWhiteSpace(snapshot.AccountHandle))
         {
             body.Children.Add(new TextBlock
             {
-                Text = displayName,
-                FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
-                TextWrapping = TextWrapping.Wrap
+                Text = "Not signed in", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush
             });
             return;
         }
 
+        string displayName = string.IsNullOrWhiteSpace(snapshot.AccountDisplayName)
+            ? snapshot.AccountHandle
+            : snapshot.AccountDisplayName;
         string initials = Initials(displayName, snapshot.AccountHandle);
         var avatar = new Border
         {
@@ -307,20 +304,20 @@ internal sealed class SettingsPane : UserControl
             Children = { avatar, identityStack }
         };
         Grid.SetColumn(identityStack, 1);
+        body.Children.Add(identityRow);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        if (!localWorkspace)
-            actions.Children.Add(ActionButton("Edit profile preview", BuildProfilePreview));
         if (serviceAvailable && !serviceAuthenticated)
             actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
         if (localWorkspace)
-            actions.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
-
-        body.Children.Add(identityRow);
+            actions.Children.Add(ActionButton("Sign out", () => SignOutRequested?.Invoke()));
         if (actions.Children.Count > 0) body.Children.Add(actions);
-        body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 4) });
-        body.Children.Add(SettingLabel("Recovery key"));
-        body.Children.Add(Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history."));
+
+        body.Children.Add(new Expander
+        {
+            Header = "Recovery key",
+            Content = Note("Use it to reset your password or recover your account. It is not stored in YINWYR.")
+        });
     }
 
     private static string Initials(string displayName, string handle)
@@ -331,37 +328,6 @@ internal sealed class SettingsPane : UserControl
             return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
         return source.Length > 0 ? char.ToUpperInvariant(source[0]).ToString() : "?";
     }
-
-    private void BuildProfilePreview()
-    {
-        body.Children.Clear();
-        body.Children.Add(SettingLabel("Edit profile · Preview"));
-        body.Children.Add(Note("Changes in this preview are not published. Display names, usernames and avatars do not verify an identity."));
-        var name = new TextBox { Text = snapshot.AccountDisplayName, MaxLength = 64, PlaceholderText = "Display name" };
-        var handle = new TextBox { Text = snapshot.AccountHandle, MaxLength = 64, PlaceholderText = "Username" };
-        var avatar = new Border { Width = 72, Height = 72, CornerRadius = new CornerRadius(36), Background = RaisedBrush,
-            HorizontalAlignment = HorizontalAlignment.Left, Child = Icons.Stroke(Icons.User, 34, SecondaryBrush) };
-        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (string color in new[] { "#383838", "#34444F", "#4E3D49" })
-        {
-            var option = new Button { Content = new Border { Width = 22, Height = 22, Background = Brush(color), CornerRadius = new CornerRadius(11) }, MinHeight = 44 };
-            AutomationProperties.SetName(option, "Sample avatar color " + color);
-            option.Click += (_, _) => avatar.Background = Brush(color);
-            choices.Children.Add(option);
-        }
-        body.Children.Add(avatar);
-        body.Children.Add(SettingLabel("Sample avatar"));
-        body.Children.Add(choices);
-        body.Children.Add(SettingLabel("Display name"));
-        AutomationProperties.SetName(name, "Display name");
-        body.Children.Add(name);
-        body.Children.Add(SettingLabel("Username"));
-        AutomationProperties.SetName(handle, "Username");
-        body.Children.Add(handle);
-        body.Children.Add(Note("Username availability and image upload require account services."));
-        body.Children.Add(ActionButton("Close preview", Rebuild));
-    }
-
     private Button ActionButton(string text, Action action)
     {
         var button = new Button
@@ -386,30 +352,16 @@ internal sealed class SettingsPane : UserControl
     {
         if (privacyMode != AppLockMode.Normal)
             body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
-        string summary = privacyMode switch
-        {
-            AppLockMode.Pin => "PIN mode asks for your PIN on launch, when you leave the app and on Lock now. Sync can keep running in the background.",
-            AppLockMode.RequireUnlockKey => "Require unlock key closes the vault and stops sync whenever YINWYR locks. Your saved unlock key opens it again.",
-            _ => "YINWYR opens straight to your chats. Turn on app lock to require a PIN on this device."
-        };
-        body.Children.Add(Note(summary));
-        body.Children.Add(SettingLabel("Privacy mode"));
-        body.Children.Add(PrivacyModeRow(AppLockMode.Normal, "Normal", "Auto-unlocked like an ordinary messenger."));
-        body.Children.Add(PrivacyModeRow(AppLockMode.Pin, "PIN app lock",
-            privacyHasPin ? "PIN is on. Sync can continue while the app is locked." : "Set a PIN to block the app without stopping background sync."));
-        body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Require unlock key",
-            "Closes the vault and turns sync off until your saved key opens it."));
+        body.Children.Add(SettingLabel("App lock"));
+        body.Children.Add(PrivacyModeRow(AppLockMode.Normal, "Normal", "Opens straight to your chats."));
+        body.Children.Add(PrivacyModeRow(AppLockMode.Pin, "PIN", "Asks for a PIN when YINWYR opens."));
+        body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Require unlock key", "Stops sync and needs your saved key."));
         if (privacyMode == AppLockMode.Pin && privacyHasPin)
             body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
         if (!privacyConfigurable)
-            body.Children.Add(Note("Privacy modes become available after sign-in on this device."));
-        else if (privacyMode == AppLockMode.Pin)
-            body.Children.Add(Note("The PIN stays on this device and never unlocks the vault key by itself. Five wrong attempts require your saved unlock key."));
+            body.Children.Add(Note("Available after sign-in."));
         body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
-        body.Children.Add(SettingLabel("Clipboard privacy"));
-        body.Children.Add(Note("Other apps and clipboard history may retain messages you copy."));
     }
-
     private Button PrivacyModeRow(AppLockMode mode, string title, string description)
     {
         bool active = privacyMode == mode;
@@ -566,10 +518,9 @@ internal sealed class SettingsPane : UserControl
         if (!notificationsAvailable)
         {
             body.Children.Add(KeyValueRow("Notifications", "Unavailable"));
-            body.Children.Add(Note("Notifications become available with secure message delivery."));
             return;
         }
-        bool android = OperatingSystem.IsAndroid();
+
         var enable = new ToggleSwitch { IsChecked = notificationEnabled, OnContent = "", OffContent = "" };
         AutomationProperties.SetName(enable, "Notifications");
         var sound = new ToggleSwitch
@@ -584,30 +535,19 @@ internal sealed class SettingsPane : UserControl
             NotificationSettingsChanged?.Invoke(on, notificationSound);
         };
         sound.IsCheckedChanged += (_, _) =>
+        {
             NotificationSettingsChanged?.Invoke(notificationEnabled, sound.IsChecked == true);
+        };
 
         body.Children.Add(SettingRow("Notifications", enable));
-        body.Children.Add(SettingRow("Notification sound", sound));
-        if (android)
+        body.Children.Add(SettingRow("Sound", sound));
+        body.Children.Add(Note("Shows the sender and \"New message\", never message text. Alerts stop when YINWYR locks."));
+        if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
-            body.Children.Add(Note("Shows the sender and \"New message\", never message text. While PIN locked, alerts say only \"New message\"."));
-            body.Children.Add(Note("Uses a local YINWYR connection and system notifications. No Google push service is used."));
-            body.Children.Add(Note("A low-priority connection notification stays visible while background sync is active. Android battery controls can still delay delivery."));
-            body.Children.Add(Note("Sync stops when YINWYR is closed or locked with Require unlock key."));
-            if (notificationPermissionRequired && !notificationPermissionGranted)
-            {
-                body.Children.Add(Note("Android notification permission is off."));
-                body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
-            }
+            body.Children.Add(Note("Blocked in Android settings."));
+            body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
         }
-        else
-        {
-            body.Children.Add(Note("Shows the sender name and \"New message\", never message text."));
-            body.Children.Add(Note("Alerts stop when YINWYR locks and only arrive while YINWYR is open on this device."));
-        }
-        body.Children.Add(Note("The sound is a short, quiet chime. You can turn it off independently."));
     }
-
     private void BuildAppearance()
     {
         var enterToggle = new ToggleSwitch
@@ -663,41 +603,49 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildStorage()
     {
-        body.Children.Add(KeyValueRow("Local storage", localWorkspace ? "Encrypted" : "Not initialized"));
         if (storageUsage is not { } usage)
         {
-            if (localWorkspace) body.Children.Add(Note("Storage usage is unavailable."));
+            body.Children.Add(KeyValueRow("Local data", "Encrypted"));
             return;
         }
-        body.Children.Add(KeyValueRow("Vault file", FormatBytes(usage.VaultBytes)));
-        body.Children.Add(KeyValueRow("Downloaded files", $"{usage.DownloadCount} · {FormatBytes(usage.DownloadBytes)}"));
+        body.Children.Add(KeyValueRow("Downloads", $"{usage.DownloadCount} · {FormatBytes(usage.DownloadBytes)}"));
         var clear = ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke());
         clear.IsEnabled = usage.DownloadCount > 0;
         body.Children.Add(clear);
-        body.Children.Add(Note("Clearing downloads keeps messages and outgoing files. Vault file space may be reused without shrinking the file."));
     }
-
     internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MiB"
         : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KiB" : $"{bytes} B";
 
     private void BuildAbout()
     {
+        body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Insert(0, new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left }); body.Children.Add(Note("Development build"));
-        body.Children.Add(SettingLabel("Privacy"));
-        body.Children.Add(Note("Your devices hold message keys. Relays can observe network metadata such as IP addresses and timing. Recipients may retain copies."));
+        body.Children.Add(Note("Your devices hold your message keys. The relay can see network metadata such as IP and timing."));
         if (!OperatingSystem.IsAndroid())
         {
-            body.Children.Add(SettingLabel("Keyboard shortcuts"));
-            body.Children.Add(KeyValueRow("Messages / Friends / Settings", "Ctrl+1 / 2 / 3"));
-            body.Children.Add(KeyValueRow("Search chats and friends", "Ctrl+K"));
-            body.Children.Add(KeyValueRow("Search conversation", "Ctrl+F"));
-            body.Children.Add(KeyValueRow("Lock now", "Ctrl+Shift+L"));
-            body.Children.Add(KeyValueRow("Back / close panel", "Esc / Alt+Left"));
+            body.Children.Add(new Expander
+            {
+                Header = "Keyboard shortcuts",
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        KeyValueRow("Chats / Friends / Settings", "Ctrl+1 / 2 / 3"),
+                        KeyValueRow("Search", "Ctrl+K"),
+                        KeyValueRow("Search in chat", "Ctrl+F"),
+                        KeyValueRow("Lock now", "Ctrl+Shift+L"),
+                        KeyValueRow("Back", "Esc / Alt+Left")
+                    }
+                }
+            });
         }
-        body.Children.Add(new Expander { Header = "Open-source licenses", Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org") });
+        body.Children.Add(new Expander
+        {
+            Header = "Open-source licenses",
+            Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org")
+        });
     }
-
     private static TextBlock SettingLabel(string title) => new()
     {
         Text = title, FontSize = 14, Foreground = PrimaryBrush,

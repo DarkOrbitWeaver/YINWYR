@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -25,7 +27,6 @@ public sealed partial class AccountHost : UserControl
 {
     private readonly string directory;
     private readonly LoginView login;
-    private readonly Func<IAccountPasskeys?> passkeys;
     private readonly Func<string, IVaultKeyProtector?> hardware;
     private readonly Uri? origin;
     private readonly bool platformReady;
@@ -62,6 +63,7 @@ public sealed partial class AccountHost : UserControl
     private bool stopped;
     private bool stopping;
     private bool platformReducedMotion;
+    private sealed class EntryException(string message) : Exception(message);
 #if DEBUG
     public sealed class DebugHooks
     {
@@ -78,7 +80,7 @@ public sealed partial class AccountHost : UserControl
 #endif
 
     public AccountHost(LoginView login, string directory, Uri? origin,
-        Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
+        Func<string, IVaultKeyProtector?> hardware, bool platformReady,
         IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null,
         INotificationPresenter? notifications = null, IBackgroundDelivery? backgroundDelivery = null,
         Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null
@@ -90,7 +92,6 @@ public sealed partial class AccountHost : UserControl
         this.login = login;
         this.directory = directory;
         this.origin = origin;
-        this.passkeys = passkeys;
         this.hardware = hardware;
         this.platformReady = platformReady;
         this.voiceAudio = voiceAudio;
@@ -105,8 +106,9 @@ public sealed partial class AccountHost : UserControl
 
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
+        login.SignInRequested += (username, password) => Begin(ct => SignInAsync(username, password, ct));
+        login.ResetPasswordRequested += ShowPasswordReset;
         login.CreateRequested += () => ShowEnrollment();
-        login.UnlockRequested += () => Begin(OpenAsync);
         login.LinkRequested += ShowNewDeviceLink;
         login.RecoveryRequested += ShowRecovery;
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
@@ -168,8 +170,8 @@ public sealed partial class AccountHost : UserControl
 
     private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanOpenExisting;
     private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
+    private bool CanSignInLocal() => CanUnlock() && origin is not null;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
-        passkeys() is not null &&
 #if DEBUG
         (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
 #else
@@ -183,9 +185,21 @@ public sealed partial class AccountHost : UserControl
         idleTimer.Stop();
         pinLocked = false;
         pinLockView = null;
-        var presence = Store().Presence;
+        var store = Store();
+        var presence = store.Presence;
         if (presence != VaultPresence.Absent)
         {
+            if (presence == VaultPresence.Present && store.IsSignedOut)
+            {
+                bool canSignIn = CanSignInLocal();
+                login.SetAvailability(true, canSignIn, false,
+                    message ?? (canSignIn ? "" : "Account access is unavailable."), false, false);
+                Content = login;
+#if DEBUG
+                debugHooks?.OnEntryShown?.Invoke(this);
+#endif
+                return;
+            }
             bool canUnlock = presence == VaultPresence.Present && CanUnlock();
             if (allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present && CanAutoUnlock())
             {
@@ -253,32 +267,73 @@ public sealed partial class AccountHost : UserControl
     private void ShowEnrollment(bool resume = false)
     {
         if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
-        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32 };
+        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false };
         TextInputOptions.SetShowSuggestions(handle, false);
         TextInputOptions.SetAutoCapitalization(handle, false);
         AutomationProperties.SetName(handle, "Username");
         handle.Classes.Add("login");
-        var name = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64 };
+        var name = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64, IsUndoEnabled = false };
         name.Classes.Add("login");
         AutomationProperties.SetName(name, "Display name (optional)");
+
+        var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
         var error = ErrorNote();
-        var next = Primary("Continue");
+        var next = Primary("Create account");
         var back = Link("Back");
-        next.Click += (_, _) =>
+
+        void Submit()
         {
             string normalized;
             try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
-            catch (ArgumentException) { error.Text = "Use 3–32 letters, numbers or underscores."; handle.Focus(); return; }
+            catch (ArgumentException)
+            {
+                error.Text = "Use 3-32 letters, numbers or underscores.";
+                handle.Focus();
+                return;
+            }
+            AccountPasswordCheck check = AccountPassword.Validate(password.Text);
+            if (!check.IsValid)
+            {
+                error.Text = check.ErrorMessage ?? "Choose a password.";
+                password.FocusInput();
+                return;
+            }
+            string first = password.Text.Normalize(System.Text.NormalizationForm.FormC);
+            string second = confirm.Text.Normalize(System.Text.NormalizationForm.FormC);
+            if (!string.Equals(first, second, StringComparison.Ordinal))
+            {
+                error.Text = "Passwords don't match.";
+                confirm.Clear();
+                confirm.FocusInput();
+                return;
+            }
             string displayName = name.Text ?? "";
+            string secret = password.Text;
             handle.Text = name.Text = "";
-            Begin(ct => EnrollAsync(normalized, displayName, ct));
+            password.Clear();
+            confirm.Clear();
+            Begin(ct => EnrollAsync(normalized, displayName, secret, ct));
+        }
+
+        next.Click += (_, _) => Submit();
+        back.Click += (_, _) =>
+        {
+            handle.Text = name.Text = "";
+            password.Clear();
+            confirm.Clear();
+            ClearLinkPage();
+            ShowEntry();
         };
-        back.Click += (_, _) => _ = LockAsync();
-        Content = Page("Create an account", "", handle, name, error, next, back);
+        handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { name.Focus(); e.Handled = true; } };
+        name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { password.FocusInput(); e.Handled = true; } };
+        password.OnKeyDown(Key.Enter, confirm.FocusInput);
+        confirm.OnKeyDown(Key.Enter, () => next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+
+        Content = Page("Create account", "", handle, name, password, confirm, error, next, back);
         Touch();
         handle.Focus();
     }
-
     private void Begin(Func<CancellationToken, Task> action)
     {
         if (stopped || stopping || operation is not null || locking is not null) return;
@@ -304,13 +359,32 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Cancelled.");
         }
+        catch (EntryException ex)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Too many attempts. Wait a bit and try again.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
+        }
+        catch (HttpRequestException)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Couldn't reach YINWYR. Check your connection and try again.");
+        }
         catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or
-            UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+            ArgumentException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (fence.IsStillValid(generation))
-                await ReturnToEntryAsync("Couldn’t access your account. Your existing data has not been replaced.");
-        }
-        finally
+                await ReturnToEntryAsync("Couldn't access your account. Your existing data has not been replaced.");
+        }        finally
         {
             if (ReferenceEquals(operationCancellation, cancellation))
             {
@@ -334,6 +408,15 @@ public sealed partial class AccountHost : UserControl
             {
                 store.DisableDeviceUnlock();
                 throw new CryptographicException("A secure lock requires the saved unlock key.");
+            }
+            var enrollment = vault.LoadEnrollment();
+            if (enrollment is not null && !enrollment.StaySignedIn)
+            {
+                vault.Dispose();
+                vault = null;
+                store.SetSignedOut(true);
+                ShowEntry(null, allowAutoOpen: false);
+                return;
             }
             await OpenAfterVaultAsync(ct, fromDeviceKey: true);
         }
@@ -373,18 +456,25 @@ public sealed partial class AccountHost : UserControl
                 ShowPendingDeviceLink(request);
                 return;
             }
-            // A cancelled registration leaves the existing vault intact. Resume
-            // enrollment after authenticating that vault, never create a replacement.
             if (!CanEnroll()) throw new CryptographicException("Enrollment is unavailable.");
             ShowEnrollment(resume: true);
             return;
         }
-        if (vault.LoadEnrollment() is { IsConfirmed: false })
+
+        var enrollment = vault.LoadEnrollment();
+        if (enrollment is null || !enrollment.IsConfirmed)
         {
-            lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-            if (!await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct))
-                throw new CryptographicException("Account setup could not be confirmed.");
+            var store = Store();
+            store.SetSignedOut(true);
+            var closed = vault;
+            vault = null;
+            closed.Dispose();
+            ShowEntry(enrollment is null
+                ? "Sign in again to refresh this device."
+                : "Enter your password to finish setting up this account.", allowAutoOpen: false);
+            return;
         }
+        ct.ThrowIfCancellationRequested();
         await OpenWorkspaceAsync(ct, showPinGate: fromDeviceKey);
     }
 
@@ -393,7 +483,7 @@ public sealed partial class AccountHost : UserControl
             UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or
             Microsoft.Data.Sqlite.SqliteException;
 
-    private async Task EnrollAsync(string handle, string name, CancellationToken ct)
+    private async Task EnrollAsync(string handle, string name, string password, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
         if (vault is null)
@@ -403,37 +493,150 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
-        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Passkeys are unavailable.");
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-        await lifecycle.RegisterAsync(handle, name, label, Protector("administrator"), ConfirmRecoveryAsync, ct);
+        await lifecycle.RegisterAsync(handle, name, label, password, Protector("administrator"), ConfirmRecoveryAsync, ct);
         ct.ThrowIfCancellationRequested();
+        Store().SetSignedOut(false);
+        await OpenWorkspaceAsync(ct, showPinGate: false);
+    }
+
+    private async Task SignInAsync(string username, string password, CancellationToken ct)
+    {
+        if (!CanSignInLocal()) throw new CryptographicException("Sign-in is unavailable.");
+        string normalized = HandleRules.NormalizeAndValidate(username);
+        var store = Store();
+        EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
+        vault = opened;
+        ct.ThrowIfCancellationRequested();
+        string? savedHandle = vault.ReadAccountHandle();
+        if (!string.Equals(savedHandle, normalized, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("Incorrect username or password.");
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        if (!await lifecycle.SignInAsync(password, ct))
+            throw new UnauthorizedAccessException("Incorrect username or password.");
+        ct.ThrowIfCancellationRequested();
+        store.SetSignedOut(false);
+        await OpenWorkspaceAsync(ct, showPinGate: false);
+    }
+
+    private async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct) =>
+        store.CanUseDeviceUnlock ? await store.OpenDeviceAsync(ct) : await store.OpenAsync(ct);
+
+    private void ShowPasswordReset()
+    {
+        if (stopped || stopping || operation is not null || locking is not null || !CanSignInLocal() || !Store().IsSignedOut)
+            return;
+        ClearLinkPage();
+        var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");
+        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "password");
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+        var error = ErrorNote();
+        var submit = Primary("Reset password");
+        var back = Link("Back");
+
+        void Submit()
+        {
+            string record = recovery.Text.Trim();
+            if (origin is null || !RecoveryKeyCodec.TryDecode(record, origin.GetLeftPart(UriPartial.Authority), out var decoded) || decoded is null)
+            {
+                error.Text = "That recovery key isn't valid for this service.";
+                recovery.FocusInput();
+                return;
+            }
+            decoded.Dispose();
+            AccountPasswordCheck check = AccountPassword.Validate(password.Text);
+            if (!check.IsValid)
+            {
+                error.Text = check.ErrorMessage ?? "Choose a password.";
+                password.FocusInput();
+                return;
+            }
+            string first = password.Text.Normalize(System.Text.NormalizationForm.FormC);
+            string second = confirm.Text.Normalize(System.Text.NormalizationForm.FormC);
+            if (!string.Equals(first, second, StringComparison.Ordinal))
+            {
+                error.Text = "Passwords don't match.";
+                confirm.Clear();
+                confirm.FocusInput();
+                return;
+            }
+            string newPassword = password.Text;
+            recovery.Clear();
+            password.Clear();
+            confirm.Clear();
+            Begin(ct => ResetPasswordAsync(record, newPassword, ct));
+        }
+
+        submit.Click += (_, _) => Submit();
+        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        recovery.OnKeyDown(Key.Enter, () => password.FocusInput());
+        password.OnKeyDown(Key.Enter, () => confirm.FocusInput());
+        confirm.OnKeyDown(Key.Enter, () => submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        clearLinkPage = () =>
+        {
+            recovery.Clear();
+            password.Clear();
+            confirm.Clear();
+        };
+        Content = Page("Reset password", "Use the recovery key from when you created your account.",
+            recovery, password, confirm, error, submit, back);
+        recovery.FocusInput();
+        Touch();
+    }
+
+    private async Task ResetPasswordAsync(string recoveryRecord, string newPassword, CancellationToken ct)
+    {
+        if (!CanSignInLocal()) throw new EntryException("Sign-in is unavailable.");
+        var store = Store();
+        EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
+        vault = opened;
+        ct.ThrowIfCancellationRequested();
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        try
+        {
+            await lifecycle.ResetPasswordAsync(recoveryRecord, newPassword, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new EntryException("That recovery key doesn't match this account.");
+        }
+        catch (CryptographicException ex)
+        {
+            throw new EntryException(ex.Message);
+        }
+        ct.ThrowIfCancellationRequested();
+        store.SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false);
     }
 
     private AccountLifecycle? CreateLifecycle(EncryptedVault opened)
     {
-        var authenticator = passkeys();
-        if (origin is null || authenticator is null) return null;
+        if (origin is null) return null;
         var verifier =
 #if DEBUG
             debugHooks?.CreateWitness?.Invoke() ?? AccountServiceConfiguration.CreateWitness();
 #else
             AccountServiceConfiguration.CreateWitness();
 #endif
-        if (verifier is null) return null;
-        YinwyrWireClient? wire=null;
+        YinwyrWireClient? wire = null;
         try
         {
-#if DEBUG
-            wire = new YinwyrWireClient(origin, debugHooks?.CreateWireHandler?.Invoke());
-#else
-            wire=new YinwyrWireClient(origin);
-#endif
-            return new AccountLifecycle(opened,wire,authenticator,origin.GetLeftPart(UriPartial.Authority),verifier);
+            wire = CreateWire();
+            return new AccountLifecycle(opened, wire, origin.GetLeftPart(UriPartial.Authority), verifier);
         }
-        catch { wire?.Dispose(); verifier.Dispose(); throw; }
+        catch { wire?.Dispose(); verifier?.Dispose(); throw; }
     }
 
+    private YinwyrWireClient CreateWire()
+    {
+        if (origin is null) throw new InvalidOperationException("Account service is unavailable.");
+#if DEBUG
+        return new YinwyrWireClient(origin, debugHooks?.CreateWireHandler?.Invoke());
+#else
+        return new YinwyrWireClient(origin);
+#endif
+    }
     private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false)
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
@@ -444,10 +647,11 @@ public sealed partial class AccountHost : UserControl
         // authentication never becomes a claim of current identity or membership.
         if (lifecycle is not null)
         {
-            try { await lifecycle.ConnectAsync(explicitSignIn: false, ct: ct); }
+            try { await lifecycle.RenewSessionAsync(ct); }
             catch (HttpRequestException) { }
         }
         ct.ThrowIfCancellationRequested();
+        Store().SetSignedOut(false);
         shell = AppShellView.OpenLocalWorkspace(vault);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.LockRequested += RequestLock;
@@ -536,11 +740,17 @@ public sealed partial class AccountHost : UserControl
                 long started = Environment.TickCount64;
                 try
                 {
-                    if (!AccountAvailability.CanSendMessages ||
-                        owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    if (owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-                        continue;
+                        bool renewed;
+                        try { renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false); }
+                        catch (HttpRequestException) { renewed = false; }
+                        if (!renewed)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        Dispatcher.UIThread.Post(UpdateServiceAccess);
                     }
                     await owner.ListenForInboxWakeAsync(async token =>
                     {
@@ -678,7 +888,7 @@ public sealed partial class AccountHost : UserControl
         if (lifecycle is null || shell is null) return;
         Begin(async ct =>
         {
-            await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct);
+            await lifecycle.RenewSessionAsync(ct);
             ct.ThrowIfCancellationRequested();
             UpdateServiceAccess();
             ShowShellContent();
@@ -692,25 +902,17 @@ public sealed partial class AccountHost : UserControl
         suppressAutoOpen = true;
         Begin(async ct =>
         {
-            bool revoked = false;
             if (lifecycle is not null)
             {
-                try { revoked = await lifecycle.SignOutAsync(ct); }
+                try { await lifecycle.SignOutAsync(ct); }
                 catch (HttpRequestException) { }
             }
             else vault.SetStaySignedIn(false);
             ct.ThrowIfCancellationRequested();
             bool saved = await DisposeWorkspaceAsync();
             ct.ThrowIfCancellationRequested();
-            string? clearFailure = null;
-            try { Store().DisableDeviceUnlock(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                clearFailure = "Quick unlock could not be cleared.";
-            }
-            string message = !saved ? "Signed out locally. A pending local change could not be saved." :
-                clearFailure ?? (revoked ? "Signed out." : "Signed out locally. Server revocation could not be confirmed.");
-            ShowEntry(message, allowAutoOpen: false);
+            Store().SetSignedOut(true);
+            ShowEntry(saved ? "Signed out." : "Signed out. A pending local change could not be saved.", allowAutoOpen: false);
         });
     }
 
@@ -875,8 +1077,8 @@ public sealed partial class AccountHost : UserControl
     private Task<byte[]> ConfirmSecretAsync(string purpose, ReadOnlyMemory<byte> secret, CancellationToken ct) =>
         PromptAsync(purpose == "vault" ? "Save your unlock key" : "Save your administrator key",
             purpose == "vault"
-                ? "Write this down or store it on another trusted device. Do not photograph it or save it here. Losing this key can make your local chats unrecoverable."
-                : "Write this down or store it on another trusted device, separately from your unlock key. Do not photograph it or save it here.",
+                ? "Store this key somewhere safe. It unlocks your local chats when quick unlock is unavailable. Losing it can make them unrecoverable."
+                : "Store this key somewhere safe. It authorizes device changes. It is not stored in YINWYR.",
             UnlockSecretText.Format(secret.Span), text =>
             {
                 byte[]? parsed = ParseSecret(text);
@@ -891,27 +1093,101 @@ public sealed partial class AccountHost : UserControl
 #if DEBUG
         if (debugHooks?.AutoConfirmRecovery == true) return true;
 #endif
-        await PromptAsync("Save your recovery key",
-            "Keep this separate from your other keys. It restores your account, not lost local chats.",
-            record, text => SameRecord(text, record) ? "confirmed" : null, ct);
-        return true;
+        return await Dispatcher.UIThread.InvokeAsync(() => ShowRecoveryKeyAsync(record, ct));
     }
 
-    private static byte[]? ParseSecret(string text) =>
-        UnlockSecretText.TryParse(text.AsSpan(), out byte[] secret) ? secret : null;
-
-    private static bool SameRecord(string entered, string expected)
+    private async Task<bool> ShowRecoveryKeyAsync(string record, CancellationToken ct)
     {
-        int i = 0, j = 0;
-        while (true)
+        ct.ThrowIfCancellationRequested();
+        if (stopped || stopping || locking is not null || clearPrompt is not null)
+            throw new OperationCanceledException();
+
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var key = new TextBox
         {
-            while (i < entered.Length && entered[i] is '-' or ' ' or '\r' or '\n') i++;
-            while (j < expected.Length && expected[j] is '-' or ' ' or '\r' or '\n') j++;
-            if (i == entered.Length || j == expected.Length) return i == entered.Length && j == expected.Length;
-            if (char.ToUpperInvariant(entered[i++]) != char.ToUpperInvariant(expected[j++])) return false;
+            Text = record,
+            IsReadOnly = true,
+            IsUndoEnabled = false,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("monospace"),
+            FontSize = 14,
+            MinHeight = 112,
+            MaxHeight = 180
+        };
+        key.Classes.Add("login");
+        AutomationProperties.SetName(key, "Recovery key");
+
+        var copy = new Button { Content = "Copy recovery key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+        copy.Classes.Add("secondary");
+        var status = Note("");
+        status.IsVisible = false;
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                if (clipboard is null) throw new InvalidOperationException("Clipboard is unavailable.");
+                await clipboard.SetTextAsync(record);
+                copy.Content = "Copied";
+                status.Text = "Copied to clipboard.";
+                status.IsVisible = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+            {
+                status.Text = "Couldn't copy automatically. Select the key and copy it yourself.";
+                status.IsVisible = true;
+            }
+        };
+
+        var saved = ConfirmCheck("I saved my recovery key somewhere safe.");
+        var proceed = Primary("Continue");
+        proceed.IsEnabled = false;
+        saved.IsCheckedChanged += (_, _) => proceed.IsEnabled = saved.IsChecked == true;
+        var cancel = Link("Cancel");
+        var panel = Page("Save your recovery key",
+            "Use it to reset your password or recover your account. It won't be shown again.",
+            key, copy, status, saved, proceed, cancel);
+
+        void Clear()
+        {
+            key.Text = "";
+            saved.IsChecked = false;
+            status.Text = "";
+        }
+
+        void Cancel()
+        {
+            Clear();
+            result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
+        }
+
+        clearPrompt = Cancel;
+        proceed.Click += (_, _) =>
+        {
+            Clear();
+            result.TrySetResult(true);
+        };
+        cancel.Click += (_, _) => Cancel();
+        key.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
+        };
+
+        using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+        Content = panel;
+        Touch();
+        key.Focus();
+        key.SelectAll();
+        try { return await result.Task; }
+        finally
+        {
+            Clear();
+            clearPrompt = null;
         }
     }
-
+    private static byte[]? ParseSecret(string text) =>
+        UnlockSecretText.TryParse(text.AsSpan(), out byte[] secret) ? secret : null;
     private Task<T> PromptAsync<T>(string title, string description, string? record,
         Func<string, T?> parse, CancellationToken ct) where T : class =>
         Dispatcher.UIThread.InvokeAsync(() => ShowPromptAsync(title, description, record, parse, ct));
@@ -924,10 +1200,102 @@ public sealed partial class AccountHost : UserControl
             throw new OperationCanceledException();
 
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (record is not null)
+        {
+            var shown = new TextBox
+            {
+                Text = record,
+                IsReadOnly = true,
+                IsUndoEnabled = false,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                FontFamily = new FontFamily("monospace"),
+                FontSize = 14,
+                MinHeight = 112,
+                MaxHeight = 180
+            };
+            shown.Classes.Add("login");
+            AutomationProperties.SetName(shown, "Key");
+            var copy = new Button { Content = "Copy key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            copy.Classes.Add("secondary");
+            var notice = Note("");
+            notice.IsVisible = false;
+            copy.Click += async (_, _) =>
+            {
+                try
+                {
+                    var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                    if (clipboard is null) throw new InvalidOperationException("Clipboard is unavailable.");
+                    await clipboard.SetTextAsync(record);
+                    copy.Content = "Copied";
+                    notice.Text = "Copied to clipboard.";
+                    notice.IsVisible = true;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+                {
+                    notice.Text = "Couldn't copy automatically. Select the key and copy it yourself.";
+                    notice.IsVisible = true;
+                }
+            };
+            var saved = ConfirmCheck("I saved this key somewhere safe.");
+            var proceed = Primary("Continue");
+            proceed.IsEnabled = false;
+            saved.IsCheckedChanged += (_, _) => proceed.IsEnabled = saved.IsChecked == true;
+            var cancel = Link("Cancel");
+            var panel = Page(title, description, shown, copy, notice, saved, proceed, cancel);
+
+            void Clear()
+            {
+                shown.Text = "";
+                saved.IsChecked = false;
+                notice.Text = "";
+                notice.IsVisible = false;
+            }
+
+            void Cancel()
+            {
+                Clear();
+                result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
+            }
+
+            clearPrompt = Cancel;
+            proceed.Click += (_, _) =>
+            {
+                T? value = parse(record);
+                if (value is null)
+                {
+                    notice.Text = "Couldn't confirm this key.";
+                    notice.IsVisible = true;
+                    return;
+                }
+                Clear();
+                if (!result.TrySetResult(value) && value is byte[] bytes)
+                    CryptographicOperations.ZeroMemory(bytes);
+            };
+            cancel.Click += (_, _) => Cancel();
+            shown.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
+            };
+
+            using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+            Content = panel;
+            Touch();
+            shown.Focus();
+            shown.SelectAll();
+            try { return await result.Task; }
+            finally
+            {
+                Clear();
+                clearPrompt = null;
+                if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "", Progress(), LinkCancel());
+            }
+        }
+
         var input = new TextBox
         {
             PasswordChar = '●', IsUndoEnabled = false, MaxLength = 1024,
-            PlaceholderText = "Enter your key", IsVisible = record is null
+            PlaceholderText = "Enter your key"
         };
         input.Classes.Add("login");
         TextInputOptions.SetIsSensitive(input, true);
@@ -937,76 +1305,58 @@ public sealed partial class AccountHost : UserControl
         input.CuttingToClipboard += (_, e) => e.Handled = true;
         input.PastingFromClipboard += (_, e) => e.Handled = true;
         AutomationProperties.SetName(input, "Enter your key");
-        var shown = Note(record ?? "");
-        shown.Foreground = Palette.Primary;
-        shown.FontFamily = new FontFamily("monospace");
-        shown.FontSize = 15;
-        shown.IsVisible = record is not null;
         var error = ErrorNote();
-        var proceed = Primary(record is null ? "Continue" : "I’ve saved it");
-        var cancel = Link("Cancel");
-        bool confirming = record is null;
-        var panel = Page(title, description, shown, input, error, proceed, cancel);
+        var continueButton = Primary("Continue");
+        var back = Link("Cancel");
+        var inputPanel = Page(title, description, input, error, continueButton, back);
 
-        void Clear()
+        void ClearInput()
         {
-            shown.Text = "";
             input.Text = "";
-            panel.IsVisible = false;
+            inputPanel.IsVisible = false;
         }
 
-        void Cancel()
+        void CancelInput()
         {
-            Clear();
+            ClearInput();
             result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
         }
 
-        clearPrompt = Cancel;
-        proceed.Click += (_, _) =>
+        clearPrompt = CancelInput;
+        continueButton.Click += (_, _) =>
         {
-            if (ct.IsCancellationRequested) { Cancel(); return; }
-            if (!confirming)
-            {
-                confirming = true;
-                shown.Text = "";
-                shown.IsVisible = false;
-                input.IsVisible = true;
-                proceed.Content = "Confirm";
-                input.PlaceholderText = "Re-enter your key";
-                error.Text = "";
-                input.Focus();
-                return;
-            }
+            if (ct.IsCancellationRequested) { CancelInput(); return; }
             T? value = parse(input.Text ?? "");
             input.Text = "";
             if (value is null)
             {
-                error.Text = record is null ? "Check your key and try again." : "That key doesn’t match. Try again.";
+                error.Text = "Check your key and try again.";
                 input.Focus();
                 return;
             }
             if (!result.TrySetResult(value) && value is byte[] bytes)
                 CryptographicOperations.ZeroMemory(bytes);
         };
-        cancel.Click += (_, _) => Cancel();
+        back.Click += (_, _) => CancelInput();
         input.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter && confirming) { proceed.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
-            else if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
+            if (e.Key == Key.Enter) { continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
+            else if (e.Key == Key.Escape) { CancelInput(); e.Handled = true; }
         };
 
-        using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
-        Content = panel;
-        if (confirming) input.Focus();
-        try { return await result.Task; }
-        finally
+        using (ct.Register(() => Dispatcher.UIThread.Post(CancelInput)))
         {
-            Clear();
-            clearPrompt = null;
-            if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "", Progress(), LinkCancel());
+            Content = inputPanel;
+            input.Focus();
+            try { return await result.Task; }
+            finally
+            {
+                ClearInput();
+                clearPrompt = null;
+                if (ReferenceEquals(Content, inputPanel)) Content = Page("Please wait", "", Progress(), LinkCancel());
+            }
         }
     }
-
     internal static Control Page(string title, string detail, params Control[] controls)
     {
         var heading = Note(title);

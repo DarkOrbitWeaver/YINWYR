@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeCbor, decodeCborIntMap, encodeCbor } from "../src/cbor.js";
-import { base64UrlEncode, parseCoseControlStructure, sha256, verifyWebAuthnAssertion } from "../src/crypto.js";
+import { parseCoseControlStructure, verifyP256Signature } from "../src/crypto.js";
 import worker from "../src/index.js";
 import { checkAndIncrementDailyBudget } from "../src/quota.js";
 import { ApiError, Env } from "../src/types.js";
@@ -25,82 +25,22 @@ describe("Canonical CBOR codec", () => {
   });
 });
 
-describe("WebAuthn P-256 verification", () => {
-  it("verifies valid ES256 assertion and rejects wrong challenge or missing UV flag", async () => {
-    const keyPair = (await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign", "verify"]
+describe("P-256 device proofs", () => {
+  it("verifies a raw P-256 signature and rejects altered messages", async () => {
+    const keys = (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
     )) as CryptoKeyPair;
-
-    const rawPub = new Uint8Array((await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer);
-    const rpId = "yinwyr.example";
-    const rpIdHash = await sha256(new TextEncoder().encode(rpId));
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-
-    const buildAssertion = async (flagsByte: number, origin: string) => {
-      const authData = new Uint8Array(37);
-      authData.set(rpIdHash, 0);
-      authData[32] = flagsByte;
-
-      const clientDataJson = new TextEncoder().encode(
-        JSON.stringify({
-          type: "webauthn.get",
-          challenge: base64UrlEncode(challenge),
-          origin,
-        })
-      );
-      const clientHash = await sha256(clientDataJson);
-      const signed = new Uint8Array(authData.length + clientHash.length);
-      signed.set(authData, 0);
-      signed.set(clientHash, authData.length);
-      const sig = new Uint8Array(
-        await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keyPair.privateKey, signed)
-      );
-      return { authData, clientDataJson, sig };
-    };
-
-    const good = await buildAssertion(0x05, "https://yinwyr.example");
-    expect(
-      await verifyWebAuthnAssertion({
-        rpId,
-        allowedOrigins: ["https://yinwyr.example"],
-        expectedChallenge: challenge,
-        publicKey: rawPub,
-        authenticatorData: good.authData,
-        clientDataJson: good.clientDataJson,
-        signature: good.sig,
-      })
-    ).toBe(true);
-
-    const noUv = await buildAssertion(0x01, "https://yinwyr.example");
-    expect(
-      await verifyWebAuthnAssertion({
-        rpId,
-        allowedOrigins: ["https://yinwyr.example"],
-        expectedChallenge: challenge,
-        publicKey: rawPub,
-        authenticatorData: noUv.authData,
-        clientDataJson: noUv.clientDataJson,
-        signature: noUv.sig,
-      })
-    ).toBe(false);
-
-    const badOrigin = await buildAssertion(0x05, "https://evil.example");
-    expect(
-      await verifyWebAuthnAssertion({
-        rpId,
-        allowedOrigins: ["https://yinwyr.example"],
-        expectedChallenge: challenge,
-        publicKey: rawPub,
-        authenticatorData: badOrigin.authData,
-        clientDataJson: badOrigin.clientDataJson,
-        signature: badOrigin.sig,
-      })
-    ).toBe(false);
+    const rawPub = new Uint8Array((await crypto.subtle.exportKey("raw", keys.publicKey)) as ArrayBuffer);
+    const message = new TextEncoder().encode("yinwyr-device-proof");
+    const signature = new Uint8Array(
+      await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, message)
+    );
+    expect(await verifyP256Signature(rawPub, message, signature)).toBe(true);
+    const changed = message.slice();
+    changed[0] = (changed[0] ?? 0) ^ 1;
+    expect(await verifyP256Signature(rawPub, changed, signature)).toBe(false);
   });
 });
-
 describe("Control parsing and admission quota shedding", () => {
   it("parses genesis COSE payload structure and rejects malformed handles", () => {
     const payload = encodeCbor(
@@ -135,7 +75,6 @@ describe("Control parsing and admission quota shedding", () => {
       YINWYR_HISTORY: {} as DurableObjectNamespace,
       YINWYR_MAX_DAILY_REQUESTS: "1000",
       YINWYR_ENABLE_HISTORY: "false",
-      YINWYR_RP_ID: "yinwyr.example",
     });
 
     await expect(checkAndIncrementDailyBudget(makeEnv(800), "registration", 1700000000)).rejects.toMatchObject({ status: 503 });
@@ -157,7 +96,6 @@ describe("Control parsing and admission quota shedding", () => {
       YINWYR_HISTORY: {} as DurableObjectNamespace,
       YINWYR_MAX_DAILY_REQUESTS: "45000",
       YINWYR_ENABLE_HISTORY: "false",
-      YINWYR_RP_ID: "yinwyr.example",
     } satisfies Env;
 
     const health = await worker.fetch(new Request("https://api.yinwyr.example/v1/health"), mockEnv);
@@ -180,13 +118,19 @@ describe("Control parsing and admission quota shedding", () => {
     );
     expect(wrongCt.status).toBe(415);
 
-    for (const route of ["accounts", "control", "groups/advance", "history/retire", "auth/start", "auth/finish"]) {
+    for (const route of ["accounts", "control", "groups/advance", "history/retire"]) {
       const response = await worker.fetch(new Request("https://api.yinwyr.example/v1/" + route, {
         method: "POST", headers: { "Content-Type": "application/cbor" }, body: encodeCbor(new Map([[1, 1]])),
       }), { ...mockEnv, YINWYR_ACCOUNTS: {} as D1Database });
       expect(response.status).toBe(503);
     }
 
+    for (const route of ["auth/start", "auth/finish", "auth/device"]) {
+      const response = await worker.fetch(new Request("https://api.yinwyr.example/v1/" + route, {
+        method: "POST", headers: { "Content-Type": "application/cbor" }, body: encodeCbor(new Map([[1, 1]])),
+      }), mockEnv);
+      expect(response.status).toBe(400);
+    }
     const hist = await worker.fetch(
       new Request("https://api.yinwyr.example/v1/history/stage", {
         method: "POST",

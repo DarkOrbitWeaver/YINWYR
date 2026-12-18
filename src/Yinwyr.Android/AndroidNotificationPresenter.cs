@@ -12,8 +12,10 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const string ConnectionChannel = "yinwyr_connection";
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const int ConnectionNotificationId = 1701;
-    private const string QuietChannel = "yinwyr_messages_quiet";
-    private const string SilentChannel = "yinwyr_messages_silent";
+    private const string QuietChannel = "yinwyr_messages_v2_quiet";
+    private const string SilentChannel = "yinwyr_messages_v2_silent";
+    private const string LegacyQuietChannel = "yinwyr_messages_quiet";
+    private const string LegacySilentChannel = "yinwyr_messages_silent";
     private const int GenericNotificationId = 2100;
     private readonly Context context;
     private readonly NotificationManager manager;
@@ -41,12 +43,17 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         connection.LockscreenVisibility = NotificationVisibility.Private;
         manager.CreateNotificationChannel(connection);
 
+        // High importance is what lets Android show a heads-up banner. New
+        // channel IDs are used because an installed channel cannot be raised.
+        manager.DeleteNotificationChannel(LegacyQuietChannel);
+        manager.DeleteNotificationChannel(LegacySilentChannel);
+
         var quietUri = global::Android.Net.Uri.Parse("android.resource://" + context.PackageName + "/" + Resource.Raw.notification_chime);
         var attributesBuilder = new AudioAttributes.Builder()!;
         attributesBuilder.SetUsage(AudioUsageKind.Notification);
         attributesBuilder.SetContentType(AudioContentType.Sonification);
         var attributes = attributesBuilder.Build()!;
-        var quiet = new NotificationChannel(QuietChannel, "Messages", NotificationImportance.Default)
+        var quiet = new NotificationChannel(QuietChannel, "Messages", NotificationImportance.High)
         {
             Description = "New message alerts with the quiet YINWYR chime."
         };
@@ -55,9 +62,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         quiet.LockscreenVisibility = NotificationVisibility.Private;
         manager.CreateNotificationChannel(quiet);
 
-        var silent = new NotificationChannel(SilentChannel, "Messages without sound", NotificationImportance.Default)
+        var silent = new NotificationChannel(SilentChannel, "Silent messages", NotificationImportance.High)
         {
-            Description = "New message alerts without a chime."
+            Description = "New message alerts without sound."
         };
         silent.SetSound(null, null);
         silent.EnableVibration(false);
@@ -79,7 +86,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle("YINWYR")
             .SetContentText("New message")
-            .Build();
+            .Build()!;
         var builder = new Notification.Builder(context, channel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle(title)
@@ -89,7 +96,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
             .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
-        manager.Notify(notificationId, builder.Build());
+        manager.Notify(notificationId, builder.Build()!);
 
         lock (gate) shown.Add(notificationId);
     }

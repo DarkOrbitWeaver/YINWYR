@@ -16,6 +16,14 @@ public sealed partial class AccountLifecycle
     public Task<WitnessedDirectory> RefreshDirectoryAsync(CancellationToken ct = default) =>
         RunAsync(RefreshDirectoryCoreAsync, ct);
 
+    public Task<byte[]> LookupAccountIdAsync(string rawHandle, CancellationToken ct = default) => RunAsync(async token =>
+    {
+        string handle = HandleRules.NormalizeAndValidate(rawHandle);
+        var log = await wire.LookupControlLogAsync(null, handle, token).ConfigureAwait(false);
+        if (log.Count == 0) throw new InvalidDataException("Account not found.");
+        return ControlChainState.ReplayLog(log).AccountId.ToArray();
+    }, ct);
+
     private async Task<WitnessedDirectory> RefreshDirectoryCoreAsync(CancellationToken ct)
     {
         var verifier = witness ?? throw new InvalidOperationException("Independent directory witness unavailable.");

@@ -22,8 +22,19 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
 
     private string DescriptorPath => Path.Combine(root, "vault.key");
     private string DeviceDescriptorPath => Path.Combine(root, "vault.device");
+    private string SignedOutMarkerPath => Path.Combine(root, "signed.out");
 
     public bool Exists => Presence == VaultPresence.Present;
+    public bool IsSignedOut => Presence == VaultPresence.Present && File.Exists(SignedOutMarkerPath);
+
+    public void SetSignedOut(bool signedOut)
+    {
+        Directory.CreateDirectory(root);
+        if (signedOut)
+            File.WriteAllBytes(SignedOutMarkerPath, []);
+        else if (File.Exists(SignedOutMarkerPath))
+            File.Delete(SignedOutMarkerPath);
+    }
 
     public VaultPresence Presence
     {
@@ -116,6 +127,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
                 devicePublished = true;
             }
             complete = true;
+            if (File.Exists(SignedOutMarkerPath)) File.Delete(SignedOutMarkerPath);
             return vault;
         }
         finally
