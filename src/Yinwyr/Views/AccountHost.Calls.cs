@@ -1,0 +1,357 @@
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
+using Avalonia.Threading;
+using Yinwyr.Core;
+using Yinwyr.Core.Calls;
+using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
+
+namespace Yinwyr.Views;
+
+public sealed partial class AccountHost
+{
+    private readonly Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory;
+    private ICallMedia? activeCall;
+    private IncomingDirectCall? incomingCall;
+    private string? activeCallChatId;
+    private Action<CallConnectionState>? activeCallStateHandler;
+    private Action<string>? activeCallFailedHandler;
+    private CancellationTokenSource? callSetupCancellation;
+    private Task? callShutdown;
+    private bool callBusy;
+    private int pendingCallRefreshBusy;
+
+    private void WireCallEvents(AppShellView workspace)
+    {
+        workspace.StartCallRequested += RequestStartCall;
+        workspace.AcceptCallRequested += RequestAcceptCall;
+        workspace.DeclineCallRequested += RequestDeclineCall;
+        workspace.ToggleCallMuteRequested += RequestToggleCallMute;
+        workspace.HangUpCallRequested += RequestHangUpCall;
+    }
+
+    private void UnwireCallEvents(AppShellView workspace)
+    {
+        workspace.StartCallRequested -= RequestStartCall;
+        workspace.AcceptCallRequested -= RequestAcceptCall;
+        workspace.DeclineCallRequested -= RequestDeclineCall;
+        workspace.ToggleCallMuteRequested -= RequestToggleCallMute;
+        workspace.HangUpCallRequested -= RequestHangUpCall;
+    }
+
+    private void UpdateCallAvailability()
+    {
+        bool live = lifecycle is { } owner && owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        shell?.SetCallsAvailable(live && callMediaFactory is not null && AccountAvailability.CanUseCalls);
+    }
+
+    private void RequestPendingCallRefresh()
+    {
+        if (stopped || stopping || pinLocked || lifecycle is not { } owner || shell is null ||
+            owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ||
+            callMediaFactory is null || !AccountAvailability.CanUseCalls)
+            return;
+        _ = RefreshPendingCallsAsync(owner, CancellationToken.None);
+    }
+
+    private async Task RefreshPendingCallsAsync(AccountLifecycle owner, CancellationToken ct)
+    {
+        if (callMediaFactory is null || !AccountAvailability.CanUseCalls || activeCall is not null || incomingCall is not null)
+            return;
+        if (Interlocked.Exchange(ref pendingCallRefreshBusy, 1) != 0) return;
+        try
+        {
+            IReadOnlyList<IncomingDirectCall> calls = await owner.GetPendingDirectCallsAsync(ct).ConfigureAwait(false);
+            if (calls.Count == 0) return;
+            await Dispatcher.UIThread.InvokeAsync(() => ShowIncomingCallIfAllowed(owner, calls[0]));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or CryptographicException or
+            InvalidOperationException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
+        {
+            Trace.TraceWarning($"Pending call refresh failed ({ex.GetType().Name}).");
+        }
+        finally
+        {
+            Volatile.Write(ref pendingCallRefreshBusy, 0);
+        }
+    }
+
+    private void ShowIncomingCallIfAllowed(AccountLifecycle owner, IncomingDirectCall call)
+    {
+        if (stopped || stopping || locking is not null || operation is not null ||
+            !ReferenceEquals(lifecycle, owner) || shell is null || Content != shell || pinLocked ||
+            activeCall is not null || incomingCall is not null || callBusy)
+            return;
+        incomingCall = call;
+        shell.ShowIncomingCall(call.ChatId, shell.ConversationDisplayName(call.ChatId));
+    }
+
+    private bool CanBeginCallSetup()
+    {
+        return !stopped && !stopping && locking is null && operation is null && Content == shell &&
+            !pinLocked && callMediaFactory is not null && lifecycle is not null && shell is not null &&
+            AccountAvailability.CanUseCalls && !callBusy && activeCall is null;
+    }
+
+    private bool CanUseCallUi(AccountLifecycle owner) =>
+        !stopped && !stopping && locking is null && ReferenceEquals(lifecycle, owner) && shell is not null &&
+        Content == shell && !pinLocked;
+
+    private void RequestStartCall(string chatId)
+    {
+        if (!CanBeginCallSetup() || incomingCall is not null || lifecycle is not { } owner || shell is null) return;
+        Touch();
+        var cancellation = new CancellationTokenSource();
+        callSetupCancellation = cancellation;
+        callBusy = true;
+        shell.ShowOutgoingCall(chatId, shell.ConversationDisplayName(chatId), CallConnectionState.Connecting);
+        _ = StartCallCoreAsync(owner, chatId, cancellation);
+    }
+
+    private async Task StartCallCoreAsync(AccountLifecycle owner, string chatId, CancellationTokenSource cancellation)
+    {
+        try
+        {
+            DirectCallSession call = await owner.StartDirectCallAsync(chatId, cancellation.Token).ConfigureAwait(false);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!CanUseCallUi(owner) || !ReferenceEquals(callSetupCancellation, cancellation))
+                {
+                    _ = owner.LeaveCallAsync(call.CallId);
+                    return;
+                }
+                BeginCallMedia(owner, call);
+            });
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (IsCallFailure(ex))
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => FailCallSetup(cancellation, ex));
+        }
+        finally
+        {
+            if (ReferenceEquals(callSetupCancellation, cancellation))
+            {
+                callSetupCancellation = null;
+                callBusy = false;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private void RequestAcceptCall(string chatId)
+    {
+        if (!CanBeginCallSetup() || incomingCall is not { } incoming || incoming.ChatId != chatId ||
+            lifecycle is not { } owner || shell is null)
+            return;
+        Touch();
+        incomingCall = null;
+        var cancellation = new CancellationTokenSource();
+        callSetupCancellation = cancellation;
+        callBusy = true;
+        shell.ShowOutgoingCall(chatId, shell.ConversationDisplayName(chatId), CallConnectionState.Connecting);
+        _ = JoinCallCoreAsync(owner, incoming, cancellation);
+    }
+
+    private async Task JoinCallCoreAsync(AccountLifecycle owner, IncomingDirectCall incoming,
+        CancellationTokenSource cancellation)
+    {
+        try
+        {
+            DirectCallSession call = await owner.JoinDirectCallAsync(incoming.ChatId, incoming.Pending, cancellation.Token)
+                .ConfigureAwait(false);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!CanUseCallUi(owner) || !ReferenceEquals(callSetupCancellation, cancellation))
+                {
+                    _ = owner.LeaveCallAsync(call.CallId);
+                    return;
+                }
+                BeginCallMedia(owner, call);
+            });
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (IsCallFailure(ex))
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => FailCallSetup(cancellation, ex));
+        }
+        finally
+        {
+            if (ReferenceEquals(callSetupCancellation, cancellation))
+            {
+                callSetupCancellation = null;
+                callBusy = false;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private void BeginCallMedia(AccountLifecycle owner, DirectCallSession call)
+    {
+        if (callMediaFactory is null || !CanUseCallUi(owner)) return;
+        ICallMedia media;
+        try
+        {
+            media = callMediaFactory(owner, call);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or NotSupportedException)
+        {
+            shell?.HideCallBanner();
+            shell?.ShowOperationError("Call audio is unavailable.");
+            _ = owner.LeaveCallAsync(call.CallId);
+            return;
+        }
+        activeCall = media;
+        activeCallChatId = call.ChatId;
+        activeCallStateHandler = next => Dispatcher.UIThread.Post(() => OnCallStateChanged(media, next));
+        activeCallFailedHandler = message => Dispatcher.UIThread.Post(() => OnCallFailed(media, message));
+        media.StateChanged += activeCallStateHandler;
+        media.Failed += activeCallFailedHandler;
+        shell?.ShowOutgoingCall(call.ChatId, shell.ConversationDisplayName(call.ChatId), media.State);
+        _ = RunCallMediaAsync(media);
+#if DEBUG
+        _ = DebugRunCallDiagnosticsAsync(media);
+#endif
+    }
+
+    private async Task RunCallMediaAsync(ICallMedia media)
+    {
+        try
+        {
+            await media.StartAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
+            CryptographicException or InvalidDataException or NotSupportedException)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => { if (ReferenceEquals(activeCall, media)) OnCallFailed(media, "Call failed."); });
+        }
+    }
+
+    private void OnCallStateChanged(ICallMedia media, CallConnectionState next)
+    {
+        if (!ReferenceEquals(activeCall, media)) return;
+        if (next is CallConnectionState.Ended or CallConnectionState.Failed)
+        {
+            BeginCallShutdownAsync(notifyServer: true);
+            return;
+        }
+        if (activeCallChatId is not null) shell?.SetCallState(activeCallChatId, next);
+    }
+
+    private void OnCallFailed(ICallMedia media, string message)
+    {
+        if (!ReferenceEquals(activeCall, media)) return;
+        shell?.ShowOperationError(message);
+        BeginCallShutdownAsync(notifyServer: true);
+    }
+
+    private void RequestDeclineCall(string chatId)
+    {
+        if (incomingCall is not { } incoming || incoming.ChatId != chatId || lifecycle is not { } owner || shell is null)
+            return;
+        incomingCall = null;
+        shell.HideCallBanner();
+        _ = DeclineCallAsync(owner, incoming);
+    }
+
+    private async Task DeclineCallAsync(AccountLifecycle owner, IncomingDirectCall incoming)
+    {
+        try
+        {
+            await owner.DeclineDirectCallAsync(incoming.ChatId, incoming.Pending).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsCallFailure(ex))
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => shell?.ShowOperationError("Couldn't decline the call."));
+        }
+    }
+
+    private void RequestToggleCallMute()
+    {
+        if (activeCall is not { } media) return;
+        media.SetMuted(!media.IsMuted);
+        shell?.SetCallMuted(media.IsMuted);
+    }
+
+    private void RequestHangUpCall()
+    {
+        if (activeCall is null) return;
+        BeginCallShutdownAsync(notifyServer: true);
+    }
+
+    private Task? BeginCallShutdownAsync(bool notifyServer)
+    {
+        incomingCall = null;
+        callBusy = false;
+        callSetupCancellation?.Cancel();
+        ICallMedia? media = activeCall;
+        activeCall = null;
+        activeCallChatId = null;
+        shell?.HideCallBanner();
+        if (media is null) return null;
+        UnsubscribeCallMedia(media);
+        Task shutdown = ShutdownMediaAsync(media, notifyServer);
+        callShutdown = shutdown;
+        return shutdown;
+    }
+
+    private async Task EnsureCallShutdownAsync(bool notifyServer)
+    {
+        Task? shutdown = callShutdown;
+        if (shutdown is null && (activeCall is not null || incomingCall is not null || callBusy))
+            shutdown = BeginCallShutdownAsync(notifyServer);
+        callShutdown = null;
+        if (shutdown is not null) await shutdown.ConfigureAwait(false);
+    }
+
+    private static async Task ShutdownMediaAsync(ICallMedia media, bool notifyServer)
+    {
+        Exception? failure = null;
+        try
+        {
+            if (notifyServer) await media.HangUpAsync().ConfigureAwait(false);
+            else await media.StopAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
+            CryptographicException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
+        {
+            failure = ex;
+        }
+        finally
+        {
+            await media.DisposeAsync().ConfigureAwait(false);
+        }
+        if (failure is not null) Trace.TraceWarning($"Call media shutdown failed ({failure.GetType().Name}).");
+    }
+
+    private void UnsubscribeCallMedia(ICallMedia media)
+    {
+        if (activeCallStateHandler is not null) media.StateChanged -= activeCallStateHandler;
+        if (activeCallFailedHandler is not null) media.Failed -= activeCallFailedHandler;
+        activeCallStateHandler = null;
+        activeCallFailedHandler = null;
+    }
+
+    private void FailCallSetup(CancellationTokenSource cancellation, Exception ex)
+    {
+        if (!ReferenceEquals(callSetupCancellation, cancellation)) return;
+        shell?.HideCallBanner();
+        if (ex is not OperationCanceledException) shell?.ShowOperationError(CallFailureMessage(ex));
+    }
+
+    private static bool IsCallFailure(Exception ex) =>
+        ex is HttpRequestException or IOException or CryptographicException or InvalidOperationException or
+            InvalidDataException or OperationCanceledException or ObjectDisposedException or NotSupportedException;
+
+    private static string CallFailureMessage(Exception ex) => ex switch
+    {
+        HttpRequestException { StatusCode: HttpStatusCode.ServiceUnavailable } => "Calls are unavailable right now.",
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } =>
+            "Sign in again to start a call.",
+        IOException => "Audio devices are unavailable.",
+        CryptographicException => "This conversation is not ready for a secure call.",
+        _ => "Couldn't start the call."
+    };
+}

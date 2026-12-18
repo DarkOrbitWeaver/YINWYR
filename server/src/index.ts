@@ -13,6 +13,7 @@ import { sha256, toHex } from "./crypto.js";
 import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
+import { handleCallRoute } from "./calls.js";
 import { checkAndIncrementDailyBudget, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS } from "./types.js";
 
@@ -76,7 +77,8 @@ export default {
 
       if (url.search) throw new ApiError(400, "unexpected_query", "Query parameters are not supported.");
       // Structural COSE parsing cannot authorize a directory change or history deletion.
-      if ((url.pathname.startsWith("/v1/groups/") && env.YINWYR_ENABLE_GROUP_ORDERING !== "true") ||
+      if ((url.pathname.startsWith("/v1/calls/") && env.YINWYR_ENABLE_CALLS !== "true") ||
+          (url.pathname.startsWith("/v1/groups/") && env.YINWYR_ENABLE_GROUP_ORDERING !== "true") ||
           (url.pathname.startsWith("/v1/attachments/") && (env.YINWYR_ENABLE_ATTACHMENTS !== "true" || !env.YINWYR_MEDIA)) ||
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
@@ -232,6 +234,11 @@ export default {
           return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
         }
         default:
+          if (url.pathname.startsWith("/v1/calls/")) {
+            const session = await requireSession(request, env, nowSec, true, body);
+            responseBytes = await handleCallRoute(env, session, url.pathname.slice("/v1/calls/".length), body, nowSec);
+            break;
+          }
           throw new ApiError(404, "not_found", "Unknown route.");
       }
 

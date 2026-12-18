@@ -54,6 +54,14 @@ export class InboxMailbox extends DurableObject<Env> {
         return new Response(null, { status: 101, webSocket: client });
       }
 
+      // Worker-internal wake for call invites. No payload or sender metadata.
+      if (url.pathname === "/wake" && request.method === "POST") {
+        for (const ws of this.ctx.getWebSockets()) {
+          try { ws.send("wake"); } catch { /* stale socket */ }
+        }
+        return new Response(null, { status: 204 });
+      }
+
       if (request.method !== "POST") {
         return new Response("Method not allowed", { status: 405 });
       }

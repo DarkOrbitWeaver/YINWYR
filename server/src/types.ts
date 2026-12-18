@@ -13,6 +13,9 @@ export interface Env {
   YINWYR_ENABLE_GROUP_ORDERING?: string;
   YINWYR_ENABLE_OWNER_RELAY?: string;
   YINWYR_ENABLE_ATTACHMENTS?: string;
+  YINWYR_ENABLE_CALLS?: string;
+  YINWYR_SFU_APP_ID?: string;
+  YINWYR_SFU_SECRET?: string;
 }
 
 export interface SessionContext {

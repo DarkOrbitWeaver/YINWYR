@@ -74,8 +74,13 @@ public sealed class SFrameReceiver : IDisposable
         SFrameCipher.DecodeHeader(ciphertext, out ulong kid, out ulong counter, out int headerLength);
         if (!keys.TryGetValue(kid, out KeyEntry? entry))
             throw new CryptographicException("No SFrame key is available for this frame.");
-        return SFrameCipher.DecryptWithKeys(entry.Suite, kid, counter, entry.Key, entry.Salt,
+        if (entry.IsReplay(counter))
+            throw new CryptographicException("SFrame replay rejected.");
+        byte[] plaintext = SFrameCipher.DecryptWithKeys(entry.Suite, kid, counter, entry.Key, entry.Salt,
             ciphertext, headerLength, metadata);
+        // Only an authenticated frame may advance the replay window.
+        entry.Accept(counter);
+        return plaintext;
     }
 
     public void Dispose()
@@ -92,9 +97,79 @@ public sealed class SFrameReceiver : IDisposable
 
     private sealed class KeyEntry(SFrameCipherSuite suite, byte[] key, byte[] salt)
     {
+        private const int ReplayWindowBits = 1024;
+        private readonly object gate = new();
+        private readonly ulong[] replayWindow = new ulong[ReplayWindowBits / 64];
+        private bool hasHighest;
+        private ulong highest;
+
         public SFrameCipherSuite Suite { get; } = suite;
         public byte[] Key { get; } = key;
         public byte[] Salt { get; } = salt;
+
+        public bool IsReplay(ulong counter)
+        {
+            lock (gate)
+            {
+                if (!hasHighest || counter > highest) return false;
+                ulong distance = highest - counter;
+                if (distance >= ReplayWindowBits) return true;
+                return (replayWindow[distance >> 6] & (1UL << (int)(distance & 63))) != 0;
+            }
+        }
+
+        public void Accept(ulong counter)
+        {
+            lock (gate)
+            {
+                if (!hasHighest)
+                {
+                    hasHighest = true;
+                    highest = counter;
+                    replayWindow[0] = 1;
+                    return;
+                }
+
+                if (counter > highest)
+                {
+                    ulong shift = counter - highest;
+                    if (shift >= ReplayWindowBits)
+                    {
+                        Array.Clear(replayWindow);
+                    }
+                    else
+                    {
+                        ShiftLeft((int)shift);
+                    }
+                    highest = counter;
+                    replayWindow[0] |= 1;
+                    return;
+                }
+
+                ulong distance = highest - counter;
+                if (distance >= ReplayWindowBits)
+                    throw new CryptographicException("SFrame replay rejected.");
+                ulong bit = 1UL << (int)(distance & 63);
+                int word = (int)(distance >> 6);
+                if ((replayWindow[word] & bit) != 0)
+                    throw new CryptographicException("SFrame replay rejected.");
+                replayWindow[word] |= bit;
+            }
+        }
+
+        private void ShiftLeft(int shift)
+        {
+            int wordShift = shift / 64;
+            int bitShift = shift % 64;
+            for (int i = replayWindow.Length - 1; i >= 0; i--)
+            {
+                int source = i - wordShift;
+                ulong value = source >= 0 ? replayWindow[source] << bitShift : 0;
+                if (bitShift != 0 && source - 1 >= 0)
+                    value |= replayWindow[source - 1] >> (64 - bitShift);
+                replayWindow[i] = value;
+            }
+        }
     }
 }
 

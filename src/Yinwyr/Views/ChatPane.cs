@@ -89,6 +89,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Border composerFrame;
     private bool reducedMotion;
     private readonly Border voiceComposer;
+    private readonly Button callButton;
     private readonly Border olderHistoryIndicator;
     private readonly Border newerHistoryIndicator;
     private readonly Grid timelineColumn;
@@ -109,6 +110,7 @@ internal sealed partial class ChatPane : UserControl
     private int activeMatchIndex = -1;
     private bool updatingComposer;
     private bool messagingAccess;
+    private bool callAccess;
     private bool previewMessagingAccess;
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
@@ -121,6 +123,7 @@ internal sealed partial class ChatPane : UserControl
 
     public event Action? BackRequested;
     public event Action? DetailsRequested;
+    internal event Action<ConversationEntry>? CallRequested;
     public event Action<string>? DraftChanged;
     public event Action<ConversationEntry, string, string?>? SendRequested;
     public event Action? RefreshRequested;
@@ -312,6 +315,13 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
+        callButton = IconActionButton(Icons.Phone, "Voice call", 18);
+        callButton.IsVisible = false;
+        callButton.Click += (_, _) =>
+        {
+            if (current is not null && callAccess && !workspaceBusy) CallRequested?.Invoke(current);
+        };
+
         searchToggleButton = IconActionButton(Icons.Search, "Search in chat (Ctrl+F)", 18);
         searchToggleButton.Click += (_, _) => ToggleSearch();
 
@@ -320,16 +330,18 @@ internal sealed partial class ChatPane : UserControl
 
         var headerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
             ColumnSpacing = 6,
             Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 4) : new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
         headerGrid.Children.Add(headerIdentityButton);
-        Grid.SetColumn(searchToggleButton, 2);
+        Grid.SetColumn(callButton, 2);
+        headerGrid.Children.Add(callButton);
+        Grid.SetColumn(searchToggleButton, 3);
         headerGrid.Children.Add(searchToggleButton);
-        Grid.SetColumn(moreButton, 3);
+        Grid.SetColumn(moreButton, 4);
         headerGrid.Children.Add(moreButton);
 
         var header = new Border
@@ -749,6 +761,7 @@ internal sealed partial class ChatPane : UserControl
         emojiButton.IsEnabled = !workspaceBusy;
         compactMode = compact;
         backButton.IsVisible = compact;
+        UpdateCallButton();
 
         avatarText.Text = entry.Initial;
         titleText.Text = entry.DisplayName;
@@ -2222,7 +2235,24 @@ internal sealed partial class ChatPane : UserControl
     }
 
     // Isolated synthetic previews only; production hosts never set this. Real send paths recheck AccountAvailability.
-    internal void SetPreviewMessagingAccess(bool enabled) => previewMessagingAccess = enabled;
+    internal void SetPreviewMessagingAccess(bool enabled)
+    {
+        previewMessagingAccess = enabled;
+        UpdateCallButton();
+    }
+
+    internal void SetCallAccess(bool allowed)
+    {
+        if (callAccess == allowed) return;
+        callAccess = allowed;
+        UpdateCallButton();
+    }
+
+    private void UpdateCallButton()
+    {
+        callButton.IsVisible = callAccess && IsMessagingEnabled() && !workspaceBusy &&
+            current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+    }
 
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
     {
@@ -2243,6 +2273,7 @@ internal sealed partial class ChatPane : UserControl
         UpdateAttachmentBar();
         composerBox.IsReadOnly = busy;
         emojiButton.IsEnabled = !busy && current is not null;
+        UpdateCallButton();
         if (busy) { ClosePicker(); reactionPicker?.Hide(); }
         if (current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();

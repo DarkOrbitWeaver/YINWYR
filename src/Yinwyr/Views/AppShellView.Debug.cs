@@ -7,6 +7,12 @@ public sealed partial class AppShellView
 {
     internal ChatPane DebugChatPane => chatPane;
 
+    internal void DebugUpdateCallDiagnostics(int transmitFrames, int receiveFrames, int decryptFailures)
+    {
+        if (callBanner.IsVisible)
+            callStatus.Text = $"{callStatusBase} tx={transmitFrames} rx={receiveFrames} fail={decryptFailures}";
+    }
+
     internal void DebugSelectRoute(AppRoute next) => Navigate(next);
 
     internal bool DebugOpenConversationWith(string handle)

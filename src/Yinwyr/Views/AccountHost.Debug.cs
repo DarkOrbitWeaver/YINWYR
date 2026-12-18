@@ -1,5 +1,7 @@
 #if DEBUG
+using Avalonia.Threading;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
@@ -17,5 +19,18 @@ public sealed partial class AccountHost
 
     internal void DebugStartEnroll(string handle, string displayName, string password) =>
         Begin(ct => EnrollAsync(handle, displayName, password, ct));
+
+    internal async Task DebugRunCallDiagnosticsAsync(ICallMedia media)
+    {
+        while (ReferenceEquals(activeCall, media))
+        {
+            int tx = media.DebugTransmitFrames;
+            int rx = media.DebugReceiveFrames;
+            int fail = media.DebugDecryptFailures;
+            Dispatcher.UIThread.Post(() => shell?.DebugUpdateCallDiagnostics(tx, rx, fail));
+            try { await Task.Delay(250).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
 }
 #endif

@@ -14,6 +14,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Calls;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
@@ -83,7 +84,8 @@ public sealed partial class AccountHost : UserControl
         Func<string, IVaultKeyProtector?> hardware, bool platformReady,
         IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null,
         INotificationPresenter? notifications = null, IBackgroundDelivery? backgroundDelivery = null,
-        Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null
+        Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null,
+        Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -100,6 +102,7 @@ public sealed partial class AccountHost : UserControl
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
+        this.callMediaFactory = callMediaFactory;
 #if DEBUG
         this.debugHooks = debugHooks;
 #endif
@@ -658,6 +661,7 @@ public sealed partial class AccountHost : UserControl
         Store().SetSignedOut(false);
         shell = AppShellView.OpenLocalWorkspace(vault);
         shell.SetPlatformMotionPreference(platformReducedMotion);
+        WireCallEvents(shell);
         shell.LockRequested += RequestLock;
         shell.SignOutRequested += RequestSignOut;
         shell.SignInRequested += RequestSignIn;
@@ -762,6 +766,7 @@ public sealed partial class AccountHost : UserControl
                     {
                         InboxSyncResult result = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
                         if (result.Changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
+                        await RefreshPendingCallsAsync(owner, token).ConfigureAwait(false);
                     }, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -886,8 +891,12 @@ public sealed partial class AccountHost : UserControl
         return true;
     }
 
-    private void UpdateServiceAccess() => shell?.SetServiceAccess(lifecycle is not null,
-        lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    private void UpdateServiceAccess()
+    {
+        shell?.SetServiceAccess(lifecycle is not null,
+            lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        UpdateCallAvailability();
+    }
 
     // Opening local chats shouldn't wait on the network. Renew the short service
     // session after the shell is visible; offline leaves local history readable.
@@ -985,6 +994,7 @@ public sealed partial class AccountHost : UserControl
         pinLocked = false;
         pinLockView = null;
         pendingChatAfterUnlock = null;
+        if (activeCall is not null || incomingCall is not null) BeginCallShutdownAsync(notifyServer: true);
         Content = Page("Locking", "", Progress());
         clearPrompt?.Invoke();
         ClearLinkPage();
@@ -1030,6 +1040,7 @@ public sealed partial class AccountHost : UserControl
 
     private async Task<bool> DisposeWorkspaceAsync()
     {
+        await EnsureCallShutdownAsync(notifyServer: true).ConfigureAwait(false);
         notifications?.ClearAll();
         pinLocked = false;
         pinLockView = null;
@@ -1052,6 +1063,7 @@ public sealed partial class AccountHost : UserControl
         {
             if (closingShell is not null)
             {
+                UnwireCallEvents(closingShell);
                 closingShell.LockRequested -= RequestLock;
                 closingShell.SignOutRequested -= RequestSignOut;
                 closingShell.SignInRequested -= RequestSignIn;

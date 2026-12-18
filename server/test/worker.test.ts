@@ -118,7 +118,7 @@ describe("Control parsing and admission quota shedding", () => {
     );
     expect(wrongCt.status).toBe(415);
 
-    for (const route of ["accounts", "control", "groups/advance", "history/retire"]) {
+    for (const route of ["accounts", "control", "groups/advance", "history/retire", "calls/pending"]) {
       const response = await worker.fetch(new Request("https://api.yinwyr.example/v1/" + route, {
         method: "POST", headers: { "Content-Type": "application/cbor" }, body: encodeCbor(new Map([[1, 1]])),
       }), { ...mockEnv, YINWYR_ACCOUNTS: {} as D1Database });

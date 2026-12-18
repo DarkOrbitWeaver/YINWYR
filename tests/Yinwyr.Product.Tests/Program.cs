@@ -13,6 +13,7 @@ using Avalonia.VisualTree;
 using SkiaSharp;
 using System.Security.Cryptography;
 using Yinwyr.Core;
+using Yinwyr.Core.Calls;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
@@ -73,6 +74,7 @@ internal static class Program
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
+        await ExerciseCallSurfaceAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
@@ -1642,6 +1644,60 @@ internal static class Program
         finally { CryptographicOperations.ZeroMemory(largeBytes); }
     }
 
+    private static async Task ExerciseCallSurfaceAsync(MainWindow window, string? captures)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+        var shell = PreviewWorkspace.Create();
+        window.SetView(shell);
+        await SettleAsync(window);
+
+        int accepted = 0, declined = 0, muted = 0, ended = 0;
+        shell.AcceptCallRequested += _ => accepted++;
+        shell.DeclineCallRequested += _ => declined++;
+        shell.ToggleCallMuteRequested += () => muted++;
+        shell.HangUpCallRequested += () => ended++;
+
+        shell.ShowIncomingCall("mira", "Mira");
+        await SettleAsync(window);
+        Require(shell.CallBannerVisible, "Incoming call banner is visible.");
+        var incomingButtons = shell.GetVisualDescendants().OfType<Button>().ToArray();
+        var accept = incomingButtons.Single(button => AutomationProperties.GetName(button) == "Accept call");
+        var decline = incomingButtons.Single(button => AutomationProperties.GetName(button) == "Decline call");
+        Require(accept.IsVisible && decline.IsVisible, "Incoming calls expose Accept and Decline.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Incoming voice call"),
+            "Incoming call status is explicit.");
+        Capture(window, captures, "call-banner-incoming.png");
+
+        accept.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        decline.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(accepted == 1 && declined == 1, "Incoming call actions raise their callbacks.");
+
+        shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connected);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Connected"),
+            "Active call status is explicit.");
+        var activeButtons = shell.GetVisualDescendants().OfType<Button>().ToArray();
+        var mute = activeButtons.Single(button => AutomationProperties.GetName(button) == "Mute microphone");
+        var hangUp = activeButtons.Single(button => AutomationProperties.GetName(button) == "End call");
+        Require(mute.IsVisible && hangUp.IsVisible, "Active calls expose Mute and End call.");
+        mute.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        hangUp.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(muted == 1 && ended == 1, "Active call actions raise their callbacks.");
+        shell.SetCallMuted(true);
+        Require(AutomationProperties.GetName(mute) == "Unmute microphone", "Muted call state is reflected in the control name.");
+        Capture(window, captures, "call-banner-connected.png");
+
+        shell.HideCallBanner();
+        await SettleAsync(window);
+        Require(!shell.CallBannerVisible, "Ending a call hides the banner.");
+        shell.DebugChatPane.SetCallAccess(true);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetName(button) == "Voice call" && button.IsVisible),
+            "Verified conversations expose the call action.");
+    }
     private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-product-fixture-" + Guid.NewGuid().ToString("N"));

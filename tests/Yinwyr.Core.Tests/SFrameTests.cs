@@ -92,4 +92,49 @@ public sealed class SFrameTests
         Assert.Equal(secondPlaintext, receiver.Decrypt(second));
         Assert.NotEqual(Convert.ToHexString(first), Convert.ToHexString(second));
     }
+
+    [Fact]
+    public void Receiver_Rejects_Replay_And_Accepts_Reordering_Within_Window()
+    {
+        using var sender = new SFrameSender(SFrameCipherSuite.Aes256GcmSha512, 3, BaseKey);
+        using var receiver = new SFrameReceiver();
+        receiver.AddKey(3, SFrameCipherSuite.Aes256GcmSha512, BaseKey);
+        byte[] frame0 = sender.Encrypt("zero"u8);
+        byte[] frame1 = sender.Encrypt("one"u8);
+        byte[] frame2 = sender.Encrypt("two"u8);
+
+        Assert.Equal("zero"u8.ToArray(), receiver.Decrypt(frame0));
+        Assert.Throws<CryptographicException>(() => receiver.Decrypt(frame0));
+        Assert.Equal("two"u8.ToArray(), receiver.Decrypt(frame2));
+        Assert.Equal("one"u8.ToArray(), receiver.Decrypt(frame1));
+        Assert.Throws<CryptographicException>(() => receiver.Decrypt(frame1));
+    }
+
+    [Fact]
+    public void Receiver_Does_Not_Advance_Window_On_Authentication_Failure()
+    {
+        using var sender = new SFrameSender(SFrameCipherSuite.Aes256GcmSha512, 4, BaseKey);
+        using var receiver = new SFrameReceiver();
+        receiver.AddKey(4, SFrameCipherSuite.Aes256GcmSha512, BaseKey);
+        byte[] valid = sender.Encrypt("authentic"u8);
+        byte[] tampered = valid.ToArray();
+        tampered[^1] ^= 0x80;
+
+        Assert.Throws<CryptographicException>(() => receiver.Decrypt(tampered));
+        Assert.Equal("authentic"u8.ToArray(), receiver.Decrypt(valid));
+    }
+
+    [Fact]
+    public void Receiver_Rejects_Frames_Older_Than_The_Replay_Window()
+    {
+        using var sender = new SFrameSender(SFrameCipherSuite.Aes256GcmSha512, 5, BaseKey);
+        using var receiver = new SFrameReceiver();
+        receiver.AddKey(5, SFrameCipherSuite.Aes256GcmSha512, BaseKey);
+        byte[] oldest = sender.Encrypt("old"u8);
+        for (int i = 1; i < 1024; i++) sender.Encrypt("skip"u8);
+        byte[] newest = sender.Encrypt("new"u8);
+
+        Assert.Equal("new"u8.ToArray(), receiver.Decrypt(newest));
+        Assert.Throws<CryptographicException>(() => receiver.Decrypt(oldest));
+    }
 }

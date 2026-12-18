@@ -31,6 +31,7 @@ internal sealed class ContactInspectorView : UserControl
     private bool serviceAuthenticated;
     private FriendEntry? currentFriend;
     private ConversationEntry? currentChat;
+    private bool callAccess;
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
@@ -40,6 +41,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? EditAliasRequested;
+    public event Action<string>? CallRequested;
     internal event Action<string>? SharedItemsRequested;
 
     public ContactInspectorView()
@@ -105,6 +107,13 @@ internal sealed class ContactInspectorView : UserControl
     }
 
     internal void SetLocalWorkspace() => localWorkspace = true;
+
+    internal void SetCallAccess(bool allowed)
+    {
+        if (callAccess == allowed) return;
+        callAccess = allowed;
+        if (currentFriend is not null) ShowContact(currentFriend, currentChat, knownContact, openedFromChat);
+    }
 
     internal void FocusCloseButton() => backButton.Focus();
 
@@ -202,6 +211,8 @@ internal sealed class ContactInspectorView : UserControl
         if (!fromChat && (!localWorkspace || chat is not null ||
             serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
             body.Children.Add(messageBtn);
+        if (callAccess && friend.Trust == FriendTrustState.Verified && chat is not null)
+            body.Children.Add(ActionRow("Voice call", Icons.Phone, () => CallRequested?.Invoke(chat.Id)));
 
         if (!knownContact)
         {

@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
@@ -190,19 +190,6 @@ public sealed class MlsEpochSecrets : IDisposable
         return CryptographicOperations.FixedTimeEquals(expected, tag);
     }
 
-    public byte[] Export(ReadOnlySpan<byte> label, ReadOnlySpan<byte> context, int length)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        byte[] derived = suite.ExpandWithLabel(ExporterSecret, System.Text.Encoding.UTF8.GetString(label), [], suite.HashSize);
-        try
-        {
-            return suite.ExpandWithLabel(derived, "exported", suite.Hash(context), length);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(derived);
-        }
-    }
 
     public void Dispose()
     {

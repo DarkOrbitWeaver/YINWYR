@@ -1,5 +1,6 @@
 using Avalonia;
 using Yinwyr.Core;
+using Yinwyr.Desktop.Calls;
 using Yinwyr.Views;
 
 namespace Yinwyr.Desktop;
@@ -77,6 +78,7 @@ internal static class Program
                         new WindowsVoiceNoteAudio(),
                         notifications: notifications,
                         deviceKeyProtector: () => deviceKeyProtector,
+                        callMediaFactory: (lifecycle, call) => new WindowsCallSession(lifecycle, call),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -86,7 +88,8 @@ internal static class Program
                 string productionDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
-                    notifications: notifications, deviceKeyProtector: () => deviceKeyProtector);
+                    notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
+                    callMediaFactory: (lifecycle, call) => new WindowsCallSession(lifecycle, call));
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

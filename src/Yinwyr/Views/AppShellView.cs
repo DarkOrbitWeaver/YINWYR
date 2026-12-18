@@ -739,9 +739,11 @@ public sealed partial class AppShellView : UserControl
         };
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
 
+        InitializeCallBanner();
         rootOverlayGrid.Children.Add(shellGrid);
         rootOverlayGrid.Children.Add(profileScrim);
         rootOverlayGrid.Children.Add(sharedScrim);
+        rootOverlayGrid.Children.Add(callBanner);
         rootOverlayGrid.Children.Add(sheetScrim);
         Content = rootOverlayGrid;
 
@@ -758,6 +760,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.TouchActionsRequested += ShowTouchActions;
         chatPane.TouchActionsClosed += CloseSheet;
         chatPane.DetailsRequested += () => OpenContactDetails();
+        chatPane.CallRequested += chat => { if (serviceAuthenticated) StartCallRequested?.Invoke(chat.Id); };
+        inspectorPane.CallRequested += chatId => { if (serviceAuthenticated) StartCallRequested?.Invoke(chatId); };
         chatPane.DraftChanged += text =>
         {
             if (selectedConversationId is not null)

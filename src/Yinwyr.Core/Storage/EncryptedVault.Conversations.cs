@@ -4,6 +4,47 @@ namespace Yinwyr.Core.Storage;
 
 public sealed partial class EncryptedVault
 {
+    public StoredConversation? LoadConversation(string chatId)
+    {
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity
+                FROM conversations WHERE chat_id = $chat AND is_hidden_local = 0;
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadStoredConversation(reader) : null;
+        });
+    }
+
+    public IReadOnlyList<StoredConversation> LoadConversations()
+    {
+        return RunRead(conn =>
+        {
+            var result = new List<StoredConversation>();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity
+                FROM conversations WHERE is_hidden_local = 0 ORDER BY last_activity DESC, chat_id;
+                """;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) result.Add(ReadStoredConversation(reader));
+            return result;
+        });
+    }
+
+    private static StoredConversation ReadStoredConversation(Microsoft.Data.Sqlite.SqliteDataReader reader) =>
+        new(
+            (string)reader["chat_id"],
+            (byte[])reader["peer_account_id"],
+            Convert.FromHexString((string)reader["group_id_hex"]),
+            Convert.ToInt32(reader["is_pinned"]) != 0,
+            Convert.ToInt32(reader["is_muted"]) != 0,
+            Convert.ToInt32(reader["is_archived"]) != 0,
+            Convert.ToInt64(reader["last_activity"]));
+
     internal static void RevealConversationInTx(SqliteConnection conn, SqliteTransaction tx, string chatId)
     {
         using var cmd = conn.CreateCommand();

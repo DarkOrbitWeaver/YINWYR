@@ -33,15 +33,8 @@ public sealed partial class MlsGroupSession
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         byte[] parent=SHA384.HashData(GroupContext.Encode());
-        return new GroupOrderSlot(ExportOrderSecret("yinwyr-order-slot-v1",parent),
-            ExportOrderSecret("yinwyr-order-capability-v1",parent),parent);
-    }
-
-    private byte[] ExportOrderSecret(string label,byte[] context)
-    {
-        byte[] derived=suite.ExpandWithLabel(exporterSecret,label,[],suite.HashSize);
-        try{return suite.ExpandWithLabel(derived,"exported",suite.Hash(context),32);}
-        finally{CryptographicOperations.ZeroMemory(derived);}
+        return new GroupOrderSlot(ExportSecret("yinwyr-order-slot-v1",parent,32),
+            ExportSecret("yinwyr-order-capability-v1",parent,32),parent);
     }
 
     internal bool HasPendingProposals=>pendingProposals.Count!=0;

@@ -1,4 +1,4 @@
-﻿namespace Yinwyr.Core;
+namespace Yinwyr.Core;
 
 public static class AccountAvailability
 {
@@ -18,6 +18,7 @@ public static class AccountAvailability
     public static bool CanUseStickers => debugOverride;
     public static bool CanInviteContacts => debugOverride;
     public static bool CanSyncHistory => debugOverride;
+    public static bool CanUseCalls => debugOverride;
 #else
     // Enable authentication and messaging only after the protocol, vault, and independent freshness checks qualify.
     public const bool CanSignIn = false;
@@ -33,5 +34,7 @@ public static class AccountAvailability
     public static bool CanUseStickers => false;
     public const bool CanInviteContacts = false;
     public const bool CanSyncHistory = false;
+    // Calls stay hidden until a platform media endpoint passes qualification.
+    public static bool CanUseCalls => false;
 #endif
 }

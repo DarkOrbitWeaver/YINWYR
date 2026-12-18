@@ -51,7 +51,9 @@ public sealed partial class AccountHost
 
     private void ShowShellContent()
     {
-        if (!stopping && locking is null && !pinLocked && shell is not null) Content = shell;
+        if (stopping || locking is not null || pinLocked || shell is null) return;
+        Content = shell;
+        RequestPendingCallRefresh();
     }
 
     private void RequestLockMode(AppLockMode target)
