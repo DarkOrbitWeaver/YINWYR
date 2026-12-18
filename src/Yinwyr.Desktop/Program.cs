@@ -100,11 +100,11 @@ internal static class Program
             };
         };
         var app = AppBuilder.Configure<App>().UsePlatformDetect();
-#if DEBUG
-        // Render audit popups inside the window so screenshots include them.
-        if (dev.AuditCaptureDir is not null && OperatingSystem.IsWindows())
+        // Popups default to separate top-level windows. Those windows are not covered by the
+        // main window's capture exclusion and can float outside a narrow window. Keep them
+        // inside the window so they share its protection and bounds.
+        if (OperatingSystem.IsWindows())
             app.With(new Win32PlatformOptions { OverlayPopups = true });
-#endif
         int exitCode = app.StartWithClassicDesktopLifetime(args);
 #if DEBUG
         if (dev.AuditCaptureDir is { } resultDir && !File.Exists(Path.Combine(resultDir, "audit-ok.txt")))

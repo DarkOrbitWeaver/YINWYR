@@ -9,6 +9,8 @@ namespace Yinwyr.Views;
 internal sealed partial class ChatPane
 {
     private readonly HashSet<string> selectedMessages = new(StringComparer.Ordinal);
+    // Focus ring only for keyboard focus; a mouse click must not leave a highlighted bubble.
+    private Border? keyboardFocusedBubble;
     private Border? selectionBar;
     private TextBlock? selectionCount;
     private Button? deleteSelection;
@@ -39,7 +41,7 @@ internal sealed partial class ChatPane
 
     private void AttachMessageSelection(Border bubble, MessageEntry message)
     {
-        bubble.Focusable = selectedMessages.Count > 0;
+        bubble.Focusable = selectedMessages.Count > 0 || !OperatingSystem.IsAndroid();
         bubble.AddHandler(InputElement.TappedEvent, (_, e) =>
         {
             if (selectedMessages.Count == 0 || workspaceBusy) return;
@@ -52,8 +54,16 @@ internal sealed partial class ChatPane
             e.Handled = true;
             ToggleMessageSelection(message);
         };
-        bubble.GotFocus += (_, _) => { if (selectedMessages.Count > 0) ApplyMatch(bubble, message); };
-        bubble.LostFocus += (_, _) => { if (selectedMessages.Count > 0) ApplyMatch(bubble, message); };
+        bubble.GotFocus += (_, e) =>
+        {
+            if (e.NavigationMethod is NavigationMethod.Tab or NavigationMethod.Directional) keyboardFocusedBubble = bubble;
+            ApplyMatch(bubble, message);
+        };
+        bubble.LostFocus += (_, _) =>
+        {
+            if (ReferenceEquals(keyboardFocusedBubble, bubble)) keyboardFocusedBubble = null;
+            ApplyMatch(bubble, message);
+        };
     }
 
     private void ToggleMessageSelection(MessageEntry message)
@@ -90,7 +100,7 @@ internal sealed partial class ChatPane
         foreach (var bubble in RealizedBubbles())
         {
             if (bubble.Tag is not MessageEntry message) continue;
-            bubble.Focusable = selectedMessages.Count > 0;
+            bubble.Focusable = selectedMessages.Count > 0 || !OperatingSystem.IsAndroid();
             ApplyMatch(bubble, message);
         }
     }

@@ -1681,15 +1681,16 @@ public sealed partial class AppShellView : UserControl
         AttachListRowKeyboard(btn);
 
         var menu = new ContextMenu();
-        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin" : "Pin", Icon = Icons.Stroke(c.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
+        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin chat" : "Pin chat", Icon = Icons.Stroke(c.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
         pinItem.Click += (_, _) => TogglePin(c.Id);
-        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute" : "Mute", Icon = Icons.Stroke(c.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
+        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute notifications" : "Mute notifications", Icon = Icons.Stroke(c.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
         muteItem.Click += (_, _) => ToggleMute(c.Id);
-        var archiveItem = new MenuItem { Header = c.IsArchived ? "Unarchive chat" : "Archive", Icon = Icons.Stroke(c.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
+        var archiveItem = new MenuItem { Header = c.IsArchived ? "Unarchive chat" : "Archive chat", Icon = Icons.Stroke(c.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
         var detailsItem = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
         detailsItem.Click += (_, _) => OpenConversationProfile(c.Id);
         var deleteItem = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+        deleteItem.Classes.Add("danger");
         deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
 
         menu.Items.Add(pinItem);
@@ -2148,7 +2149,7 @@ public sealed partial class AppShellView : UserControl
         var destinations = targets.Select(c => $"{c.DisplayName} · @{c.Handle}").ToList();
         int savedIndex = destinations.Count;
         if (message.CanSave) destinations.Add("Saved messages · on this device");
-        var target = new ComboBox { ItemsSource = destinations, SelectedIndex = -1 };
+        var target = new ComboBox { ItemsSource = destinations, SelectedIndex = -1, PlaceholderText = "Choose a destination" };
         AutomationProperties.SetName(target, "Forward destination");
         var body = new StackPanel { Spacing = 10, Children =
         {

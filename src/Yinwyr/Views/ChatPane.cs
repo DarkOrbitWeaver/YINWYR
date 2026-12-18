@@ -884,8 +884,9 @@ internal sealed partial class ChatPane : UserControl
                 narrow ? new Thickness(14, 10, 14, 12) : new Thickness(24, 12, 24, 14);
         }
 
+        // Leave a 40px narrow gutter for the 32px hover reaction trigger and its 6px gap.
         maxBubbleWidth = narrow
-            ? Math.Max(180, width - 56)
+            ? Math.Max(180, width - 68)
             : Math.Min(540, Math.Max(220, (Math.Min(width, 880) - 48) * 0.78));
 
         foreach (var bubble in RealizedBubbles()) bubble.MaxWidth = maxBubbleWidth;
@@ -1365,9 +1366,9 @@ internal sealed partial class ChatPane : UserControl
                     () => CanChangeOwnMessage(msg), destructive: true);
             }
             if (msg.CanForward && localWorkspace)
-                AddAction("Forward", Icons.Reply, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
+                AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.CanSave && localWorkspace)
-                AddAction(msg.IsSaved ? "Remove from saved" : "Save on this device", Icons.Pin,
+                AddAction(msg.IsSaved ? "Remove from saved" : "Save on this device", Icons.Bookmark,
                     () => SaveMessageRequested?.Invoke(current!, msg, !msg.IsSaved), () => !workspaceBusy && IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
             {
@@ -1382,7 +1383,7 @@ internal sealed partial class ChatPane : UserControl
             }
         }
         if (localWorkspace)
-            AddAction("Select messages", Icons.CheckDouble, () => ToggleMessageSelection(msg));
+            AddAction("Select messages", Icons.Select, () => ToggleMessageSelection(msg));
         AddAction("Info", Icons.Info, () => ToggleMessageInfo(msg), () => IsCurrentMessage(msg));
         if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
         AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
@@ -1404,10 +1405,21 @@ internal sealed partial class ChatPane : UserControl
         react.BorderBrush = DividerBrush;
         react.BorderThickness = new Thickness(1);
         react.VerticalAlignment = VerticalAlignment.Center;
-        react.HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        react.Margin = message.IsOwn ? new Thickness(-38, 0, 0, 0) : new Thickness(0, 0, -38, 0);
+        react.HorizontalAlignment = HorizontalAlignment.Center;
         react.Opacity = 0;
         react.IsHitTestVisible = false;
+        // The transparent bridge covers the 6px gap between bubble and trigger so slow or
+        // diagonal pointer movement keeps the trigger inside the hover area.
+        var bridge = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = message.IsOwn ? new Thickness(0, 0, 6, 0) : new Thickness(6, 0, 0, 0),
+            HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Left : HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = message.IsOwn ? new Thickness(-38, 0, 0, 0) : new Thickness(0, 0, -38, 0),
+            Child = react,
+            IsHitTestVisible = false
+        };
         if (!reducedMotion) react.Transitions = new Transitions
         {
             new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
@@ -1422,11 +1434,12 @@ internal sealed partial class ChatPane : UserControl
             react.Focusable = eligible;
             react.Opacity = visible ? 1 : 0;
             react.IsHitTestVisible = visible;
+            bridge.IsHitTestVisible = visible;
         }
 
         react.Click += (_, _) =>
         {
-            OpenReactionPicker(react, message);
+            OpenReactionPicker(bubble, message);
             UpdateAffordance();
         };
         react.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
@@ -1436,7 +1449,7 @@ internal sealed partial class ChatPane : UserControl
         {
             Background = Brushes.Transparent,
             HorizontalAlignment = bubble.HorizontalAlignment,
-            Children = { bubble, react }
+            Children = { bubble, bridge }
         };
         panel.PointerEntered += (_, e) =>
         {
@@ -1467,7 +1480,12 @@ internal sealed partial class ChatPane : UserControl
     {
         if (!CanReact(message)) return;
         reactionPicker?.Hide();
-        var picker = new Flyout { Placement = PlacementMode.Top };
+        // Anchored to the bubble so the picker opens above the message instead of over it,
+        // with the far edge lined up so it stays over the chat surface.
+        var picker = new Flyout
+        {
+            Placement = message.IsOwn ? PlacementMode.TopEdgeAlignedRight : PlacementMode.TopEdgeAlignedLeft
+        };
         reactionPicker = picker;
         void Choose(string glyph)
         {
@@ -1625,7 +1643,12 @@ internal sealed partial class ChatPane : UserControl
             return badge;
         }
 
-        var flyout = new Flyout { Placement = PlacementMode.Top };
+        // The badge sits below the bubble. Open below it so the breakdown does not cover
+        // the message, aligned to the badge's outer edge.
+        var flyout = new Flyout
+        {
+            Placement = message.IsOwn ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.BottomEdgeAlignedLeft
+        };
         flyout.Opening += (_, _) =>
         {
             if (!ReferenceEquals(reactionDetails, flyout)) reactionDetails?.Hide();
@@ -1951,16 +1974,27 @@ internal sealed partial class ChatPane : UserControl
         foreach (var bubble in RealizedBubbles()) bubble.ContextMenu?.Close();
     }
 
-    private static Control DeliveryGlyph(MessageDeliveryState state) => state switch
+    private static Control DeliveryGlyph(MessageDeliveryState state)
     {
-        MessageDeliveryState.Delivered => Icons.Stroke(Icons.CheckDouble, 13, PrimaryBrush, 1.7),
-        MessageDeliveryState.Sent => Icons.Stroke(Icons.Check, 13, SecondaryBrush, 1.7),
-        MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
-            Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
-        MessageDeliveryState.Failed or MessageDeliveryState.Uncertain or MessageDeliveryState.Expired or MessageDeliveryState.Cancelled =>
-            Icons.Stroke(Icons.Alert, 16, Palette.ErrorText, 1.8),
-        _ => new Border()
-    };
+        Control glyph = state switch
+        {
+            MessageDeliveryState.Delivered => Icons.Stroke(Icons.CheckDouble, 13, PrimaryBrush, 1.7),
+            MessageDeliveryState.Sent => Icons.Stroke(Icons.Check, 13, SecondaryBrush, 1.7),
+            MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
+                Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
+            MessageDeliveryState.Failed or MessageDeliveryState.Uncertain or MessageDeliveryState.Expired or MessageDeliveryState.Cancelled =>
+                Icons.Stroke(Icons.Alert, 16, Palette.ErrorText, 1.8),
+            _ => new Border()
+        };
+        if (glyph is Viewbox)
+        {
+            // Stroke icons are raw visuals. Name the drawn glyph so screen readers announce
+            // the delivery state alongside the check, clock or error mark.
+            AutomationProperties.SetName(glyph, DeliveryLabel(true, state));
+            AutomationProperties.SetAccessibilityView(glyph, AccessibilityView.Content);
+        }
+        return glyph;
+    }
 
     internal static string DeliveryLabel(MessageEntry msg) => DeliveryLabel(msg.IsOwn, msg.Delivery);
 
@@ -1994,7 +2028,8 @@ internal sealed partial class ChatPane : UserControl
         bool active = match && msg.Id == ActiveMatchId();
         bool selected = selectedMessages.Contains(msg.Id) || ReferenceEquals(bubble, touchActionTarget);
         bubble.Background = selected ? SelectedMessageBrush : msg.IsOwn ? OutgoingBrush : IncomingBrush;
-        bubble.BorderBrush = selected || active || selectedMessages.Count > 0 && bubble.IsFocused
+        bubble.BorderBrush = selected || active || bubble.IsFocused &&
+            (selectedMessages.Count > 0 || ReferenceEquals(bubble, keyboardFocusedBubble))
             ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
         // A search result must not alter row measurement or the current scroll anchor.
         bubble.BorderThickness = new Thickness(1);

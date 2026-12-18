@@ -12,7 +12,11 @@ namespace Yinwyr.Android;
 
 [Activity(Label = AndroidApp.AppLabel, Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
     Theme = "@style/YinwyrTheme",
+    // Keep resize, font/display-size and locale changes in place. Recreating the activity
+    // would lock the vault and lose focus, caret and scroll position.
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize |
+        ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Density |
+        ConfigChanges.FontScale | ConfigChanges.Locale | ConfigChanges.LayoutDirection |
         ConfigChanges.UiMode | ConfigChanges.KeyboardHidden)]
 public class MainActivity : AvaloniaMainActivity
 {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
@@ -25,7 +26,7 @@ internal static class Program
         if (args.SequenceEqual(new[] { "--preview" }))
         {
             App.ConfigureDesktop = (window, _) => window.Opened += (_, _) => OpenPreview(window);
-            return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+            return BuildApp().StartWithClassicDesktopLifetime([]);
         }
         string? captureDirectory = args.Length == 1 ? Path.GetFullPath(args[0]) : null;
         App.ConfigureDesktop = (window, _) => window.Opened += async (_, _) =>
@@ -44,7 +45,15 @@ internal static class Program
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
                 lifetime.Shutdown(exitCode);
         };
-        return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+        return BuildApp().StartWithClassicDesktopLifetime([]);
+    }
+
+    private static AppBuilder BuildApp()
+    {
+        var builder = AppBuilder.Configure<App>().UsePlatformDetect();
+        if (OperatingSystem.IsWindows())
+            builder.With(new Win32PlatformOptions { OverlayPopups = true });
+        return builder;
     }
 
     private static void OpenPreview(MainWindow window)
@@ -58,6 +67,7 @@ internal static class Program
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
         await ExerciseEntryAsync(window, captures);
+        await ExerciseReportFixesAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
@@ -692,6 +702,164 @@ internal static class Program
 
     }
 
+
+    private static async Task ExerciseReportFixesAsync(MainWindow window, string? captures)
+    {
+        var chat = MakeChat("mira", "Mira",
+        [
+            new MessageEntry("own-long", "You", new string('a', 120), "12:30", true, false, MessageDeliveryState.Delivered),
+            new MessageEntry("in-long", "Mira", new string('b', 120), "12:31", false, false,
+                MessageDeliveryState.Delivered, Reactions: ["👍"]),
+            new MessageEntry("own-reacted", "You", "Reaction target", "12:32", true, false,
+                MessageDeliveryState.Delivered, Reactions: ["❤️"])
+        ]) with { PeerAccountId = new string('a', 64) };
+        var pane = new ChatPane();
+        pane.SetLocalWorkspace();
+        pane.SetMessagingAccess(true, false);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+
+        Border Bubble(string id) => pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == id);
+        Button Trigger(string id) => ((Visual)Bubble(id).Parent!).GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "React to message");
+
+        var ownBubble = Bubble("own-long");
+        var glyph = ownBubble.GetVisualDescendants().OfType<Viewbox>()
+            .SingleOrDefault(v => AutomationProperties.GetName(v) == "Delivered to recipient");
+        Require(glyph is not null, "Delivered message glyph has an accessible name.");
+        Require(AutomationProperties.GetAccessibilityView(glyph!) == AccessibilityView.Content,
+            "Delivered glyph is exposed to automation as content.");
+        var glyphPeer = ControlAutomationPeer.CreatePeerForElement(glyph!);
+        Require(glyphPeer is not null && glyphPeer.GetName() == "Delivered to recipient",
+            "Delivered glyph automation peer exposes its state.");
+
+        ownBubble.Focus(NavigationMethod.Tab);
+        await SettleAsync(window);
+        Require(ownBubble.IsFocused, "Message bubble accepts keyboard focus.");
+        Require(ReferenceEquals(ownBubble.BorderBrush, Palette.Primary),
+            "Keyboard focus draws the message focus ring.");
+        ownBubble.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Key.Apps, Source = window });
+        await SettleAsync(window);
+        Require(ownBubble.ContextMenu?.IsOpen == true, "Keyboard context key opens the message menu.");
+        ownBubble.ContextMenu!.Close();
+        await SettleAsync(window);
+        Capture(window, captures, "report-fixes-keyboard-focus.png");
+        var composerBox = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Message");
+        composerBox.Focus();
+        ownBubble.Focus(NavigationMethod.Pointer);
+        await SettleAsync(window);
+        Require(!ReferenceEquals(ownBubble.BorderBrush, Palette.Primary),
+            "Pointer focus does not draw the keyboard focus ring.");
+
+        var ownTrigger = Trigger("own-long");
+        var ownBridge = ownTrigger.Parent as Border;
+        Require(ownBridge is not null, "Reaction trigger has a hover bridge.");
+        var bubbleOrigin = ownBubble.TranslatePoint(default, window)!.Value;
+        var triggerOrigin = ownTrigger.TranslatePoint(default, window)!.Value;
+        var gapWidth = bubbleOrigin.X - (triggerOrigin.X + ownTrigger.Bounds.Width);
+        Require(Math.Abs(gapWidth - 6) < 1.5, $"Bubble-to-trigger gap is {gapWidth:F2} units.");
+        var gapPoint = new Point((bubbleOrigin.X + triggerOrigin.X + ownTrigger.Bounds.Width) / 2,
+            triggerOrigin.Y + ownTrigger.Bounds.Height / 2);
+        var hiddenHit = window.InputHitTest(gapPoint);
+        Require(!ReferenceEquals(hiddenHit, ownBridge), "Hidden trigger bridge does not intercept the gap.");
+        ownTrigger.Focus();
+        await SettleAsync(window);
+        Require(ownTrigger.Opacity > 0.5, "Focused reaction trigger is visible.");
+        var shownHit = window.InputHitTest(gapPoint);
+        Require(ReferenceEquals(shownHit, ownBridge),
+            $"Gap hit test resolved to {shownHit?.GetType().Name ?? "null"} instead of the bridge.");
+        Capture(window, captures, "report-fixes-hover-trigger.png");
+
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        var list = pane.GetVisualDescendants().OfType<ItemsControl>()
+            .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
+        var timelineScroll = list.GetVisualAncestors().OfType<ScrollViewer>().First();
+        foreach (string id in new[] { "own-long", "in-long" })
+        {
+            var trigger = Trigger(id);
+            trigger.Focus();
+            await SettleAsync(window);
+            var point = trigger.TranslatePoint(default, timelineScroll)!.Value;
+            Require(point.X >= -0.5 && point.X + trigger.Bounds.Width <= timelineScroll.Bounds.Width + 0.5,
+                $"{id} trigger is clipped at narrow width ({point.X:F1}, width {trigger.Bounds.Width:F1}, viewport {timelineScroll.Bounds.Width:F1}).");
+            var bridge = (Border)trigger.Parent!;
+            var bridgePoint = bridge.TranslatePoint(default, timelineScroll)!.Value;
+            Require(bridgePoint.X >= -0.5 && bridgePoint.X + bridge.Bounds.Width <= timelineScroll.Bounds.Width + 0.5,
+                $"{id} reaction bridge is clipped at narrow width.");
+        }
+        Capture(window, captures, "report-fixes-narrow-chat.png");
+
+        window.Width = 1120;
+        window.Height = 740;
+        await SettleAsync(window);
+        foreach (var (id, own) in new[] { ("in-long", false), ("own-reacted", true) })
+        {
+            var badge = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, id));
+            var flyout = (Flyout)badge.Flyout!;
+            flyout.ShowAt(badge);
+            await SettleAsync(window);
+            var presenter = window.GetVisualDescendants().OfType<FlyoutPresenter>()
+                .SingleOrDefault(p => p.IsEffectivelyVisible);
+            Require(presenter is not null, $"Reaction breakdown for {id} renders inside the window overlay.");
+            var badgeOrigin = badge.TranslatePoint(default, window)!.Value;
+            var popup = presenter!;
+            var popupOrigin = popup.TranslatePoint(default, window)!.Value;
+            Console.WriteLine($"Breakdown {id}: badge x={badgeOrigin.X:F1} y={badgeOrigin.Y:F1}; popup x={popupOrigin.X:F1} y={popupOrigin.Y:F1} w={popup.Bounds.Width:F1}.");
+            Require(popupOrigin.X >= -0.5 && popupOrigin.X + popup.Bounds.Width <= window.Bounds.Width + 0.5,
+                $"Reaction breakdown for {id} stays inside the window.");
+            Require(popupOrigin.Y >= badgeOrigin.Y + badge.Bounds.Height - 1,
+                "Reaction breakdown opens below its badge without covering the message.");
+            if (own)
+                Require(Math.Abs(popupOrigin.X + popup.Bounds.Width - (badgeOrigin.X + badge.Bounds.Width)) <= 2,
+                    "Own reaction breakdown aligns its right edge with the badge.");
+            else
+                Require(Math.Abs(popupOrigin.X - badgeOrigin.X) <= 2,
+                    "Incoming reaction breakdown aligns its left edge with the badge.");
+            CaptureWindow(window, captures, $"report-fixes-breakdown-{id}.png");
+            flyout.Hide();
+            await SettleAsync(window);
+        }
+
+        foreach (var (id, own) in new[] { ("own-long", true), ("in-long", false) })
+        {
+            var trigger = Trigger(id);
+            trigger.Focus();
+            await SettleAsync(window);
+            trigger.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            var presenter = window.GetVisualDescendants().OfType<FlyoutPresenter>()
+                .SingleOrDefault(p => p.IsEffectivelyVisible);
+            Require(presenter is not null, $"Reaction picker for {id} renders inside the window overlay.");
+            var pickerBubble = Bubble(id);
+            var pickerBubbleOrigin = pickerBubble.TranslatePoint(default, window)!.Value;
+            var popup = presenter!;
+            var popupOrigin = popup.TranslatePoint(default, window)!.Value;
+            Console.WriteLine($"Picker {id}: bubble x={pickerBubbleOrigin.X:F1} y={pickerBubbleOrigin.Y:F1} w={pickerBubble.Bounds.Width:F1}; popup x={popupOrigin.X:F1} y={popupOrigin.Y:F1} w={popup.Bounds.Width:F1}.");
+            Require(popupOrigin.X >= -0.5 && popupOrigin.X + popup.Bounds.Width <= window.Bounds.Width + 0.5,
+                $"Reaction picker for {id} stays inside the window.");
+            Require(popupOrigin.Y + popup.Bounds.Height <= pickerBubbleOrigin.Y + 1,
+                "Reaction picker opens above the message without covering it.");
+            if (own)
+                Require(Math.Abs(popupOrigin.X + popup.Bounds.Width - (pickerBubbleOrigin.X + pickerBubble.Bounds.Width)) <= 2,
+                    "Own message picker aligns its right edge with the bubble.");
+            else
+                Require(Math.Abs(popupOrigin.X - pickerBubbleOrigin.X) <= 2,
+                    "Incoming message picker aligns its left edge with the bubble.");
+            CaptureWindow(window, captures, $"report-fixes-picker-{id}.png");
+            pane.LoadConversation(chat, "", null, false);
+            await SettleAsync(window);
+        }
+        pane.ClearPrivateText();
+    }
+
     private static async Task ExerciseVoiceNoteAsync(MainWindow window, string? captures)
     {
         using var buffer = new VoiceNoteCaptureBuffer();
@@ -931,6 +1099,15 @@ internal static class Program
     private static void Capture(MainWindow window, string? directory, string file)
     {
         if (window.Content is Control root) CaptureControl(root, directory, file);
+    }
+
+    private static void CaptureWindow(Window window, string? directory, string file)
+    {
+        if (directory is null) return;
+        Directory.CreateDirectory(directory);
+        using var bitmap = new RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
+        bitmap.Render(window);
+        bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
     }
 
     private static void CaptureControl(Control root, string? directory, string file)
