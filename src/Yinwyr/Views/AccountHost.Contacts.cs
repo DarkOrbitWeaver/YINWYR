@@ -32,6 +32,19 @@ public sealed partial class AccountHost
         operation=RunWorkspaceAsync(action,cancellation,generation,cleanup);
     }
 
+    // Keep network, secure-connection and identity failures distinguishable for the user.
+    private static string DescribeWorkspaceFailure(Exception ex) => ex switch
+    {
+        OperationCanceledException => "Cancelled.",
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } =>
+            "Couldn't make a secure connection to the service. Don't retry on a network you don't trust.",
+        HttpRequestException { StatusCode: not null } =>
+            "The service didn't accept this action. Check your account and try again.",
+        HttpRequestException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
+        CryptographicException => "Couldn't verify this contact or account. Check the contact's verification before trying again.",
+        _ => "Couldn't confirm the action. Check your connection and account before trying again."
+    };
+
     private async Task RunWorkspaceAsync(Func<CancellationToken,Task> action,CancellationTokenSource cancellation,long generation, Action? cleanup)
     {
         await Task.Yield();
@@ -50,8 +63,7 @@ public sealed partial class AccountHost
                 ClearLinkPage();
                 Content=shell;
                 try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
-                shell.ShowOperationError(ex is OperationCanceledException?"Cancelled.":
-                    "Couldn’t confirm the action. Check your connection and account before trying again.");
+                shell.ShowOperationError(DescribeWorkspaceFailure(ex));
             }
         }
         finally
@@ -302,6 +314,10 @@ public sealed partial class AccountHost
             await shell!.RefreshLocalWorkspaceAsync();
             if(result.EventId.Length!=0) shell.CompleteReply(chatId,replyId);
             else shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
+            if(result.EventId.Length!=0 && (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain))
+                shell.ShowOperationError(result.State==MessageDeliveryState.Uncertain
+                    ?"Delivery is unconfirmed. The message stays queued and retries with the same encrypted bytes."
+                    :"The relay rejected this message. It stays in the chat marked as not delivered.");
         });
     }
 

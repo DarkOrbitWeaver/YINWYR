@@ -413,7 +413,7 @@ public sealed class MessagingEngine
             }
 
             if (attempts.Count == 0)
-                return new SendOutcome(eventId, MessageDeliveryState.WaitingProof, "No active peer devices.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "No active peer devices.");
 
             var conversation = new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds);
             var authority = new DirectAuthorityGuard(

@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading.Channels;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
@@ -410,7 +411,58 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         await socket.ConnectAsync(uri, socketHttp, timeout.Token).ConfigureAwait(false);
     }
 
+    // A hint only says "check the inbox". Hints that arrive while a refresh is running collapse
+    // into one follow-up so a burst of deliveries cannot multiply Worker requests.
     internal static async Task ReadWakeSignalsAsync(WebSocket socket, Func<CancellationToken, Task> onWake, CancellationToken ct)
+    {
+        var hints = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true,
+            SingleWriter = true
+        });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var refreshes = RefreshHintsAsync();
+
+        async Task RefreshHintsAsync()
+        {
+            try
+            {
+                await foreach (var _ in hints.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
+                    await onWake(stop.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                stop.Cancel();
+                throw;
+            }
+        }
+
+        try
+        {
+            await ReadHintsAsync(socket, hints.Writer, stop.Token).ConfigureAwait(false);
+            hints.Writer.TryComplete();
+            await refreshes.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && refreshes.IsFaulted)
+        {
+            // The refresh failed and cancelled the socket read, so report its error.
+            await refreshes.ConfigureAwait(false);
+            throw;
+        }
+        catch
+        {
+            stop.Cancel();
+            hints.Writer.TryComplete();
+            // Wait for the running refresh so it cannot outlive the socket reader. Keep the
+            // error that stopped this method.
+            try { await refreshes.ConfigureAwait(false); }
+            catch { }
+            throw;
+        }
+    }
+
+    private static async Task ReadHintsAsync(WebSocket socket, ChannelWriter<bool> hints, CancellationToken ct)
     {
         byte[] buffer = new byte[4];
         int length = 0;
@@ -429,7 +481,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             if (!buffer.AsSpan(0, length).SequenceEqual("wake"u8))
                 throw new InvalidDataException("Unexpected mailbox wake hint.");
             length = 0;
-            await onWake(ct).ConfigureAwait(false);
+            hints.TryWrite(true);
         }
     }
 
