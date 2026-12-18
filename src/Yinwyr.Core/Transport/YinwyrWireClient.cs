@@ -21,8 +21,8 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
     public const int MaxControlBytes = 131_072;
 
     private readonly HttpClient http;
+    private readonly HttpMessageInvoker socketHttp;
     private readonly Uri baseUri;
-    private readonly SemaphoreSlim socketLock = new(1, 1);
     private string? activeSessionToken;
     private ECDsa? deviceProofKey;
     private Uri? ohttpRelayUri;
@@ -38,11 +38,8 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             throw new ArgumentException("YINWYR API endpoint must use HTTPS.", nameof(baseUri));
 
         this.baseUri = baseUri;
-        if (handler is not null)
-        {
-            http = new HttpClient(handler, disposeHandler: false);
-        }
-        else
+        bool ownsHandler = handler is null;
+        if (handler is null)
         {
             var pins = pinnedSpkiSha256?.Select(p => p.ToArray()).ToArray();
             var ssl = new SslClientAuthenticationOptions
@@ -55,13 +52,16 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
                     ? (_, cert, chain, errors) => HttpFreshnessWitness.ValidateChainAndSpkiPins(cert, chain, errors, pins)
                     : null
             };
-            http = new HttpClient(new SocketsHttpHandler
+            handler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
                 SslOptions = ssl
-            });
+            };
         }
 
+        // Use the HTTP client's TLS, pinning and redirect policy for the upgrade too.
+        socketHttp = new HttpMessageInvoker(handler, disposeHandler: false);
+        http = new HttpClient(handler, disposeHandler: ownsHandler);
         http.BaseAddress = baseUri;
         http.Timeout = TimeSpan.FromSeconds(20);
     }
@@ -385,38 +385,51 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         return resp.IsSuccessStatusCode;
     }
 
-    public async Task ListenForWakeSignalsAsync(Func<Task> onWakeSignal, CancellationToken ct)
+    internal ClientWebSocket CreateWakeSocket()
     {
-        await socketLock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            using var ws = new ClientWebSocket();
-            if (!string.IsNullOrEmpty(activeSessionToken))
-            {
-                ws.Options.SetRequestHeader("Authorization", "Bearer " + activeSessionToken);
-                if (deviceProofKey is not null)
-                    ws.Options.SetRequestHeader("X-Yinwyr-Proof", BuildPopHeader("GET", "/v1/socket", [], activeSessionToken));
-            }
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (activeSessionToken is not { Length: > 0 } token || deviceProofKey is null)
+            throw new InvalidOperationException("The mailbox wake channel requires a device session.");
 
-            var wsUri = new UriBuilder(baseUri)
-            {
-                Scheme = baseUri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
-                Path = "/v1/socket"
-            }.Uri;
+        string proof = BuildPopHeader("GET", "/v1/socket", [], token);
+        var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", "Bearer " + token);
+        socket.Options.SetRequestHeader("X-Yinwyr-Proof", proof);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
+        return socket;
+    }
 
-            await ws.ConnectAsync(wsUri, ct).ConfigureAwait(false);
-            byte[] buf = new byte[256];
-            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
-            {
-                var res = await ws.ReceiveAsync(buf, ct).ConfigureAwait(false);
-                if (res.MessageType == WebSocketMessageType.Close) break;
-                if (res.MessageType == WebSocketMessageType.Text || res.MessageType == WebSocketMessageType.Binary)
-                    await onWakeSignal().ConfigureAwait(false);
-            }
-        }
-        finally
+    internal async Task ConnectWakeSocketAsync(ClientWebSocket socket, CancellationToken ct)
+    {
+        var uri = new UriBuilder(new Uri(baseUri, "/v1/socket"))
         {
-            socketLock.Release();
+            Scheme = baseUri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws"
+        }.Uri;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        await socket.ConnectAsync(uri, socketHttp, timeout.Token).ConfigureAwait(false);
+    }
+
+    internal static async Task ReadWakeSignalsAsync(WebSocket socket, Func<CancellationToken, Task> onWake, CancellationToken ct)
+    {
+        byte[] buffer = new byte[4];
+        int length = 0;
+        while (socket.State == WebSocketState.Open)
+        {
+            var frame = await socket.ReceiveAsync(buffer.AsMemory(length), ct).ConfigureAwait(false);
+            if (frame.MessageType == WebSocketMessageType.Close) return;
+            if (frame.MessageType != WebSocketMessageType.Text || frame.Count == 0)
+                throw new InvalidDataException("Unexpected mailbox wake frame.");
+            length += frame.Count;
+            if (!frame.EndOfMessage)
+            {
+                if (length == buffer.Length) throw new InvalidDataException("Mailbox wake hint is too long.");
+                continue;
+            }
+            if (!buffer.AsSpan(0, length).SequenceEqual("wake"u8))
+                throw new InvalidDataException("Unexpected mailbox wake hint.");
+            length = 0;
+            await onWake(ct).ConfigureAwait(false);
         }
     }
 
@@ -519,7 +532,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         activeSessionToken = null;
         deviceProofKey?.Dispose();
         deviceProofKey = null;
+        socketHttp.Dispose();
         http.Dispose();
-        socketLock.Dispose();
     }
 }

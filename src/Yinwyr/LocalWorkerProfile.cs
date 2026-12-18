@@ -1,5 +1,6 @@
 #if DEBUG
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -48,42 +49,52 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
         Func<AccountHost?> getHost, bool autoUnlock, Action<AccountHost, AppShellView>? runAudit = null,
         bool allowImportedTestVault = false)
     {
-        DispatcherTimer? timer = null;
-        CancellationTokenSource? syncCancellation = null;
+        Task? wakeTask = null;
+        CancellationTokenSource? wakeCancellation = null;
         bool autoUnlockAttempted = false;
 
-        void StopPolling()
+        void StopWakeChannel()
         {
-            timer?.Stop();
-            timer = null;
-            var cancellation = syncCancellation;
-            syncCancellation = null;
+            var cancellation = wakeCancellation;
+            wakeCancellation = null;
             cancellation?.Cancel();
-            cancellation?.Dispose();
         }
 
-        void StartPolling(AccountHost host)
+        void StartWakeChannel(AccountHost host)
         {
-            StopPolling();
-            var cancellation = new CancellationTokenSource();
-            var token = cancellation.Token;
-            syncCancellation = cancellation;
-            var poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            timer = poll;
-            bool inFlight = false;
-            poll.Tick += async (_, _) =>
+            StopWakeChannel();
+            wakeCancellation = new CancellationTokenSource();
+            wakeTask = RunWakeChannelAsync(host, wakeTask, wakeCancellation);
+        }
+
+        async Task RunWakeChannelAsync(AccountHost host, Task? previous, CancellationTokenSource cancellation)
+        {
+            var ct = cancellation.Token;
+            try
             {
-                if (inFlight || token.IsCancellationRequested) return;
-                inFlight = true;
-                try
+                if (previous is not null) await previous;
+                int retrySeconds = 2;
+                while (!ct.IsCancellationRequested)
                 {
-                    bool received = await host.DebugSyncAndRefreshAsync(token);
-                    poll.Interval = TimeSpan.FromSeconds(received ? 5 : Math.Min(30, poll.Interval.TotalSeconds * 2));
+                    long started = Environment.TickCount64;
+                    try { await host.DebugListenForInboxAsync(ct); }
+                    catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
+                        InvalidOperationException or InvalidDataException or OperationCanceledException or CryptographicException)
+                    {
+                        if (!ct.IsCancellationRequested)
+                            Trace.WriteLine($"Local Worker wake channel disconnected ({ex.GetType().Name}).");
+                    }
+                    if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
+                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
+                    retrySeconds = Math.Min(30, retrySeconds * 2);
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-                finally { inFlight = false; }
-            };
-            poll.Start();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            finally
+            {
+                if (ReferenceEquals(wakeCancellation, cancellation)) wakeCancellation = null;
+                cancellation.Dispose();
+            }
         }
 
         return new AccountHost.DebugHooks
@@ -95,7 +106,7 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
             AutoConfirmRecovery = true,
             OnEntryShown = host =>
             {
-                StopPolling();
+                StopWakeChannel();
                 if (!autoUnlock || autoUnlockAttempted || !host.DebugHasVault) return;
                 autoUnlockAttempted = true;
                 Dispatcher.UIThread.Post(host.DebugStartOpen);
@@ -108,9 +119,9 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
                     runAudit(host, shell);
                     return;
                 }
-                shell.AttachedToVisualTree += (_, _) => StartPolling(host);
-                shell.DetachedFromVisualTree += (_, _) => StopPolling();
-                StartPolling(host);
+                shell.AttachedToVisualTree += (_, _) => StartWakeChannel(host);
+                shell.DetachedFromVisualTree += (_, _) => StopWakeChannel();
+                StartWakeChannel(host);
             }
         };
     }
@@ -253,10 +264,20 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.RequestUri?.GetLeftPart(UriPartial.Authority) != ServiceOrigin.GetLeftPart(UriPartial.Authority) ||
-                !endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
+            var uri = request.RequestUri;
+            if (uri is null || !endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
                 throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
-            request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + request.RequestUri.PathAndQuery);
+
+            // The wake socket upgrade is the only wss request. It reaches the loopback Worker as ws.
+            if (request.Method == HttpMethod.Get && uri.AbsoluteUri == "wss://yinwyr.test/v1/socket")
+            {
+                request.RequestUri = new UriBuilder(new Uri(endpoint, "/v1/socket")) { Scheme = "ws" }.Uri;
+                return base.SendAsync(request, ct);
+            }
+
+            if (uri.GetLeftPart(UriPartial.Authority) != ServiceOrigin.GetLeftPart(UriPartial.Authority))
+                throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
+            request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + uri.PathAndQuery);
             return base.SendAsync(request, ct);
         }
     }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
@@ -13,6 +14,29 @@ namespace Yinwyr.Core.Tests;
 
 public sealed class TransportAndWitnessTests
 {
+    [Fact]
+    public async Task MailboxSocketAcceptsOnlyTheTextWakeHint()
+    {
+        int wakes = 0;
+        Task RecordWake(CancellationToken _)
+        {
+            wakes++;
+            return Task.CompletedTask;
+        }
+
+        // A text hint split across frames, followed by a close frame.
+        using var accepted = new MemoryStream([0x01, 2, (byte)'w', (byte)'a', 0x80, 2, (byte)'k', (byte)'e', 0x88, 0]);
+        using (var socket = WebSocket.CreateFromStream(accepted, isServer: false, subProtocol: null, Timeout.InfiniteTimeSpan))
+            await YinwyrWireClient.ReadWakeSignalsAsync(socket, RecordWake, CancellationToken.None);
+        Assert.Equal(1, wakes);
+
+        using var rejected = new MemoryStream([0x82, 4, (byte)'w', (byte)'a', (byte)'k', (byte)'e']);
+        using var binarySocket = WebSocket.CreateFromStream(rejected, isServer: false, subProtocol: null, Timeout.InfiniteTimeSpan);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            YinwyrWireClient.ReadWakeSignalsAsync(binarySocket, RecordWake, CancellationToken.None));
+        Assert.Equal(1, wakes);
+    }
+
     private sealed class MockOhttpHandler(OhttpKeyConfig config, byte[] gwPriv, Func<string, byte[], (HttpStatusCode, byte[])> innerHandler)
         : HttpMessageHandler
     {

@@ -1,10 +1,29 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    public async Task ListenForInboxWakeAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    {
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime);
+        using var socket = await RunAsync(token =>
+        {
+            RequireServiceSession();
+            long seconds = Math.Max(0, SessionExpiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            connection.CancelAfter(TimeSpan.FromSeconds(seconds));
+            // Sign the handshake while session and proof-key changes are serialized.
+            return Task.FromResult(wire.CreateWakeSocket());
+        }, connection.Token).ConfigureAwait(false);
+
+        // Catch up after subscribing so a message arriving during connect is not missed.
+        await wire.ConnectWakeSocketAsync(socket, connection.Token).ConfigureAwait(false);
+        await refresh(connection.Token).ConfigureAwait(false);
+        await YinwyrWireClient.ReadWakeSignalsAsync(socket, refresh, connection.Token).ConfigureAwait(false);
+    }
+
     public Task<SendOutcome> ForwardDirectTextAsync(byte[] peerAccountId, string chatId, string sourceChatId,
         string sourceEventId, string reviewedText, CancellationToken ct = default)
     {
