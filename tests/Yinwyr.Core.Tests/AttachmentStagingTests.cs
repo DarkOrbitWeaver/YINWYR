@@ -377,6 +377,66 @@ public sealed class AttachmentStagingTests
         }
     }
 
+    [Fact]
+    public async Task CaptionPersistsAcrossReopenAndReachesReceivedRows()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-caption-stage-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        byte[] image = RandomNumberGenerator.GetBytes(120);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Guid id, pasted;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.EnsureConversation(new StoredConversation("chat", peer, group, false, false, false, 1));
+                id = await vault.StageFileAttachmentAsync(group, "photo.png", new MemoryStream(image), default, "chat", "  Lake at dawn  ");
+                pasted = vault.StagePastedTextAttachment(group, "chat", "A paste", default);
+                Assert.Equal("Lake at dawn", Assert.Single(vault.ReadAttachmentDrafts("chat", group), d => d.Id == id).Info.Caption);
+                Assert.Throws<InvalidOperationException>(() => vault.SetAttachmentDraftCaption("chat", group, pasted, "nope"));
+                Assert.Throws<InvalidDataException>(() => vault.SetAttachmentDraftCaption("chat", group, id, new string('x', 513)));
+                Assert.False(vault.SetAttachmentDraftCaption("chat", group, Guid.NewGuid(), "nope"));
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal("Lake at dawn", Assert.Single(reopened.ReadAttachmentDrafts("chat", group), d => d.Id == id).Info.Caption);
+            Assert.True(reopened.SetAttachmentDraftCaption("chat", group, id, "Edited caption"));
+            Assert.True(reopened.SetAttachmentDraftCaption("chat", group, id, null));
+            Assert.Null(Assert.Single(reopened.ReadAttachmentDrafts("chat", group), d => d.Id == id).Info.Caption);
+            Assert.True(reopened.SetAttachmentDraftCaption("chat", group, id, "Edited caption"));
+            using (var staged = reopened.ReadStagedAttachmentForTransfer(group, id))
+            {
+                Assert.Equal("Edited caption", AttachmentManifest.Describe(staged.Manifest, group).Info.Caption);
+                reopened.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                            body_text,delivery_state,created_at)
+                        VALUES('captioned','chat',$peer,$device,1,'attachment','photo.png',0,1);
+                        """;
+                    cmd.Parameters.AddWithValue("$peer", peer);
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.ExecuteNonQuery();
+                    reopened.PromoteStagedAttachmentInTx(conn, tx, "captioned", "chat", group, id, staged.Manifest, null);
+                });
+            }
+            Assert.Equal("Edited caption", reopened.ReadMessageAttachmentInfo("chat", "captioned", group).Caption);
+            Assert.Equal("Edited caption", reopened.ReadSharedAttachmentInfo("chat", "captioned")?.Caption);
+            Guid forward = reopened.StageForwardedAttachment(group, [1, 2, 3],
+                new AttachmentInfo("copy.png", AttachmentKind.Image, 3, "Forwarded caption"), default);
+            using var forwarded = reopened.ReadStagedAttachmentForTransfer(group, forward);
+            Assert.Equal("Forwarded caption", AttachmentManifest.Describe(forwarded.Manifest, group).Info.Caption);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(image);
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static void Execute(EncryptedVault vault, string sql) => vault.RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();

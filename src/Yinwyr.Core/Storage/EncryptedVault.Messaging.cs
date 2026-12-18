@@ -1185,7 +1185,7 @@ public sealed partial class EncryptedVault
                    p.body_text AS reply_body,
                    p.is_withdrawn AS reply_withdrawn,
                    p.is_deleted_local AS reply_deleted,
-                   a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,
+                   a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,a.caption AS attachment_caption,
                    a.album_id,a.album_index,a.album_count,
                    d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision,
                    EXISTS(SELECT 1 FROM saved_messages s WHERE s.event_id=e.event_id) AS is_saved
@@ -1227,7 +1227,7 @@ public sealed partial class EncryptedVault
 
             reactionsByEvent.TryGetValue(eventId, out var reactList);
             AttachmentInfo? attachment = r["attachment_name"] is string name
-                ? new AttachmentInfo(name, (AttachmentKind)Convert.ToInt32(r["attachment_kind"]), Convert.ToInt32(r["attachment_size"]))
+                ? new AttachmentInfo(name, (AttachmentKind)Convert.ToInt32(r["attachment_kind"]), Convert.ToInt32(r["attachment_size"]), r["attachment_caption"] as string)
                 : null;
             bool canEdit = isOwn && !isWithdrawn && (string)r["event_type"] == "text";
             MessageRevision? revision = canEdit ? new MessageRevision(

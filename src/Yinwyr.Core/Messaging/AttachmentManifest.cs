@@ -33,7 +33,7 @@ internal static class AttachmentManifest
     internal const int TagBytes = 16;
     internal const int MaxEncodedBytes = 4096;
     private const int Version = 1;
-    internal const int MaxCaptionBytes = 512;
+    internal const int MaxCaptionBytes = AttachmentDraft.MaxCaptionBytes;
 
     internal static int ChunkCount(int size) => (size + ChunkBytes - 1) / ChunkBytes;
 

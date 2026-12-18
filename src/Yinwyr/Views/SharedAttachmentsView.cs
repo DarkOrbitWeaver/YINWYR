@@ -120,7 +120,7 @@ internal sealed class SharedAttachmentsView : StackPanel
                 button = new Button
                 {
                     Content = media is null
-                        ? AttachmentPresentation.Row(attachment.Info, Primary, Secondary, AttachmentPresentation.Size(attachment.Info.Size))
+                        ? AttachmentPresentation.Row(attachment.Info, Primary, Secondary)
                         : MediaTile(attachment),
                     HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Margin = media is null ? new Thickness(0) : new Thickness(3)

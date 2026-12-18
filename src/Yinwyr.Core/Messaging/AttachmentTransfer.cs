@@ -9,6 +9,7 @@ public sealed record AttachmentDraft(Guid Id, AttachmentInfo Info, bool IsTextDr
 {
     public const int MaxFiles = 6;
     public const int MaxFileBytes = 8 * 1024 * 1024;
+    public const int MaxCaptionBytes = 512;
     public bool IsRegularFile => !IsTextDraft && Info.Kind is not (AttachmentKind.Voice or AttachmentKind.Sticker);
 }
 

@@ -115,6 +115,8 @@ internal sealed partial class ChatPane
         mobileReviewSend.Click += (_, _) =>
         {
             if (mobileReviewSend?.IsEnabled != true) return;
+            if (focusedCaptionBox is not null && !CommitFocusedCaption()) return;
+            if (!sendButton.IsEnabled) return;
             CloseMobileAttachmentReview();
             RequestSend();
         };
@@ -215,9 +217,16 @@ internal sealed partial class ChatPane
             Children = { metadata, actions, remove } };
         Grid.SetColumn(actions, 1);
         Grid.SetColumn(remove, 2);
+        var detailsPanel = new StackPanel { Spacing = 6, Children = { details } };
+        if (CanCaption(draft))
+        {
+            var caption = CreateCaptionBox(chat, draft, touch: true);
+            caption.Margin = new Thickness(0, 6, 0, 0);
+            detailsPanel.Children.Add(caption);
+        }
         var stage = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(12, 0),
-            Children = { art, details } };
-        Grid.SetRow(details, 1);
+            Children = { art, detailsPanel } };
+        Grid.SetRow(detailsPanel, 1);
         return stage;
     }
 

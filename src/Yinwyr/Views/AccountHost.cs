@@ -317,6 +317,7 @@ public sealed partial class AccountHost : UserControl
         shell.TextDraftPreviewRequested += RequestTextDraftPreview;
         shell.AttachmentSendRequested += RequestAttachmentSend;
         shell.AttachmentRemoveRequested += RequestAttachmentRemove;
+        shell.AttachmentCaptionRequested += RequestAttachmentCaption;
         shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
         shell.AttachmentPreviewRequested += RequestAttachmentPreview;
         shell.ImageDraftReviewRequested += RequestImageDraftReview;
@@ -496,6 +497,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.TextDraftPreviewRequested -= RequestTextDraftPreview;
                 closingShell.AttachmentSendRequested -= RequestAttachmentSend;
                 closingShell.AttachmentRemoveRequested -= RequestAttachmentRemove;
+                closingShell.AttachmentCaptionRequested -= RequestAttachmentCaption;
                 closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
                 closingShell.AttachmentPreviewRequested -= RequestAttachmentPreview;
                 closingShell.ImageDraftReviewRequested -= RequestImageDraftReview;

@@ -136,6 +136,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, Guid>? TextDraftPreviewRequested;
     internal event Action<string, string, IReadOnlyList<AttachmentDraft>, string?>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
+    internal event Action<string, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, string>? AttachmentPreviewRequested;
     internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
@@ -730,6 +731,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.TextDraftPreviewRequested += (c, draft) => TextDraftPreviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.AttachmentSendRequested += ReviewAttachmentSend;
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
+        chatPane.AttachmentCaptionRequested += (c, draft, caption) => AttachmentCaptionRequested?.Invoke(c.Id, draft, caption);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += ShowAttachmentActions;
         inspectorPane.SharedItemsRequested += OpenSharedItems;

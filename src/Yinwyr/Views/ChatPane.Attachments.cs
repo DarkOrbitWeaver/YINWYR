@@ -1,3 +1,4 @@
+using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -26,8 +27,10 @@ internal sealed partial class ChatPane
     private readonly Button attachmentReview = new();
     private readonly Button attachmentEditor = new() { Content = "Show in text field" };
     private readonly Grid specialAttachmentTile = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
-    private readonly WrapPanel desktopFileTiles = new() { ItemWidth = 116, ItemHeight = 120 };
+    private readonly WrapPanel desktopFileTiles = new() { ItemWidth = 116, ItemHeight = 154 };
     private readonly Dictionary<Guid, Button> pasteInsertButtons = [];
+    private readonly Dictionary<Guid, string> pendingCaptions = [];
+    private TextBox? focusedCaptionBox;
     private readonly ScrollViewer fileTray = new()
     {
         IsVisible = false, MaxHeight = 240,
@@ -59,6 +62,7 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? TextDraftPreviewRequested;
     internal event Action<ConversationEntry, IReadOnlyList<AttachmentDraft>, string?, bool>? AttachmentSendRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
+    internal event Action<ConversationEntry, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? VoiceDraftReviewRequested;
     internal event Action<ConversationEntry>? StickerLibraryRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? StickerDraftReviewRequested;
@@ -81,7 +85,7 @@ internal sealed partial class ChatPane
         var button = new Button
         {
             Content = AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush,
-                message.Album is { } album ? $"Album · {album.Index + 1} of {album.Count}" : null),
+                info.Caption ?? (message.Album is { } album ? $"Album · {album.Index + 1} of {album.Count}" : null)),
             HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8),
             MinWidth = 130
         };
@@ -197,6 +201,8 @@ internal sealed partial class ChatPane
         RefreshFileTray();
         foreach (var file in files.Where(d => d.IsPastedText))
             if (pasteInsertButtons.TryGetValue(file.Id, out var insert)) insert.IsVisible = CanInsertPastedText(file);
+        foreach (Guid id in pendingCaptions.Keys.Where(id => files.All(d => d.Id != id)).ToArray())
+            pendingCaptions.Remove(id);
         foreach (Guid id in fileThumbnails.Keys.Where(id => !attachmentBar.IsVisible || files.All(d => d.Id != id)).ToArray())
         {
             AttachmentBitmap.ClearAndDispose(fileThumbnails[id]);
@@ -329,9 +335,98 @@ internal sealed partial class ChatPane
         };
     }
 
+    internal static bool CanCaption(AttachmentDraft draft) => draft.IsRegularFile && !draft.IsPastedText &&
+        draft.Info.Kind is AttachmentKind.File or AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio;
+
+    private static string? NormalizeCaption(string? text)
+    {
+        string? trimmed = text?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
+    private IReadOnlyList<AttachmentDraft> WithPendingCaptions(IReadOnlyList<AttachmentDraft> files)
+    {
+        if (pendingCaptions.Count == 0) return files;
+        var result = files.ToArray();
+        for (int i = 0; i < result.Length; i++)
+        {
+            var draft = result[i];
+            if (!CanCaption(draft) || !pendingCaptions.TryGetValue(draft.Id, out string? text)) continue;
+            string? caption = NormalizeCaption(text);
+            if (caption != draft.Info.Caption)
+                result[i] = draft with { Info = draft.Info with { Caption = caption } };
+        }
+        return result;
+    }
+
+    private Control CreateCaptionBox(ConversationEntry chat, AttachmentDraft draft, bool touch = false)
+    {
+        string initial = pendingCaptions.TryGetValue(draft.Id, out string? pending) ? pending : draft.Info.Caption ?? "";
+        var box = new TextBox
+        {
+            Text = initial,
+            PlaceholderText = "Add a caption",
+            FontSize = touch ? 14 : 12,
+            MinHeight = touch ? 48 : 24,
+            Padding = touch ? new Thickness(10, 8) : new Thickness(6, 3),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+        // No obsidian-inner class here: its template style makes the field transparent, and a caption box needs a visible edge.
+            IsEnabled = CanUseAttachments()
+        };
+        box.Classes.Add("obsidian-inner");
+        AutomationProperties.SetName(box, $"Caption for {draft.Info.Name}");
+        box.TextChanged += (_, _) => pendingCaptions[draft.Id] = box.Text ?? "";
+        box.GotFocus += (_, _) => focusedCaptionBox = box;
+        bool committed = false;
+        bool Commit()
+        {
+            if (committed) return true;
+            string? caption = NormalizeCaption(box.Text);
+            if (caption is not null && Encoding.UTF8.GetByteCount(caption) > AttachmentDraft.MaxCaptionBytes)
+            {
+                AttachmentError?.Invoke("That caption is too long.");
+                return false;
+            }
+            committed = true;
+            if (caption != draft.Info.Caption)
+                AttachmentCaptionRequested?.Invoke(chat, draft, caption);
+            return true;
+        }
+        Func<bool> commit = Commit;
+        box.Tag = commit;
+        box.LostFocus += (_, _) =>
+        {
+            if (ReferenceEquals(focusedCaptionBox, box)) focusedCaptionBox = null;
+            commit();
+        };
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            if (commit() && !OperatingSystem.IsAndroid()) composerBox.Focus();
+        };
+        return new Border
+        {
+            Background = InsetBrush,
+            BorderBrush = MutedBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 3, 0, 0),
+            Child = box
+        };
+    }
+
+    internal bool CommitFocusedCaption()
+    {
+        if (focusedCaptionBox?.Tag is Func<bool> commit) return commit();
+        return true;
+    }
+
     private Control CreateDesktopFileTile(ConversationEntry chat, AttachmentDraft draft)
     {
-        var visual = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto") };
+        var visual = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto") };
         Control artwork = fileThumbnails.TryGetValue(draft.Id, out var thumbnail)
             ? new Image { Source = thumbnail, Stretch = Stretch.UniformToFill }
             : Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 28, SecondaryBrush);
@@ -385,7 +480,13 @@ internal sealed partial class ChatPane
             footer = insert;
         }
         else footer = new TextBlock { Text = AttachmentPresentation.Size(draft.Info.Size), FontSize = 11, Foreground = SecondaryBrush };
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
+        if (CanCaption(draft))
+        {
+            var caption = CreateCaptionBox(chat, draft);
+            Grid.SetRow(caption, 2);
+            visual.Children.Add(caption);
+        }
         visual.Children.Add(footer);
 
         var remove = IconActionButton(Icons.Close, $"Remove {draft.Info.Name}", 12);

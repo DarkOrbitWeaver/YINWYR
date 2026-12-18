@@ -41,7 +41,7 @@ public sealed partial class AppShellView
         {
             if (workspaceBusy || selectedConversationId != chat.Id ||
                 conversations.SingleOrDefault(c => c.Id == chat.Id) is not { Trust: FriendTrustState.Verified } live ||
-                !live.StagedFiles.SequenceEqual(files)) { CloseSheet(); return; }
+                !live.StagedFiles.Select(d => d.Id).SequenceEqual(files.Select(d => d.Id))) { CloseSheet(); return; }
             CloseSheet();
             AttachmentSendRequested?.Invoke(peer, chat.Id, files, null);
         };

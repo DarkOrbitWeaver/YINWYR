@@ -255,6 +255,15 @@ public sealed partial class AccountHost
                 {
                     if (!ct.IsCancellationRequested) shell?.ShowAttachmentProgress(chatId, value, draft.Info.Name, number, drafts.Count);
                 });
+                if (draft.IsRegularFile && draft.Info.Kind is AttachmentKind.File or AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio)
+                {
+                    try { await lifecycle!.SetDirectAttachmentCaptionAsync(chatId, draft.Id, draft.Info.Caption, ct); }
+                    catch (InvalidDataException)
+                    {
+                        shell!.ShowOperationError("That caption is too long. Shorten it and try again.");
+                        break;
+                    }
+                }
                 var result = await lifecycle!.SendDirectAttachmentAsync(peer, chatId, draft.Id,
                     draft.IsTextDraft ? originalText : null, progress, ct);
                 ct.ThrowIfCancellationRequested();
@@ -265,6 +274,20 @@ public sealed partial class AccountHost
                     break;
                 }
             }
+        });
+    }
+
+    private void RequestAttachmentCaption(string chatId, AttachmentDraft draft, string? caption)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        BeginWorkspace(async ct =>
+        {
+            try { await lifecycle!.SetDirectAttachmentCaptionAsync(chatId, draft.Id, caption, ct); }
+            catch (InvalidDataException)
+            {
+                shell!.ShowOperationError("That caption is too long. Shorten it and try again.");
+            }
+            await shell!.RefreshLocalWorkspaceAsync();
         });
     }
 

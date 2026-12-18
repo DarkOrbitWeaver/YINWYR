@@ -625,6 +625,7 @@ public sealed partial class EncryptedVault : IDisposable
                 byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 8388608),
                 file_name TEXT NULL,
                 file_kind INTEGER NULL,
+                caption TEXT NULL,
                 is_pasted_text INTEGER NOT NULL DEFAULT 0 CHECK(is_pasted_text IN (0,1)),
                 is_forward INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))
             );
@@ -668,7 +669,8 @@ public sealed partial class EncryptedVault : IDisposable
                 manifest BLOB NOT NULL,
                 file_name TEXT NOT NULL,
                 file_kind INTEGER NOT NULL,
-                byte_count INTEGER NOT NULL
+                byte_count INTEGER NOT NULL,
+                caption TEXT NULL
             );
 
             CREATE TABLE IF NOT EXISTS message_attachment_chunks (
@@ -771,6 +773,9 @@ public sealed partial class EncryptedVault : IDisposable
                 EnsureColumn(conn, tx, "message_attachments", "byte_count", "INTEGER NULL");
                 MigrateMessageAttachmentInfo(conn, tx);
             }
+            EnsureColumn(conn, tx, "staged_attachments", "caption", "TEXT NULL");
+            if (EnsureColumn(conn, tx, "message_attachments", "caption", "TEXT NULL"))
+                MigrateMessageAttachmentCaptions(conn, tx);
             foreach (string table in new[] { "staged_attachments", "message_attachments" })
             {
                 EnsureColumn(conn, tx, table, "album_id", "BLOB NULL");

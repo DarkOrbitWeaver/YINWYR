@@ -40,6 +40,14 @@ internal static class PreviewWorkspace
             chat = chat with { AttachmentDrafts = files.ToArray() };
             pane.LoadConversation(chat, "Unsent draft", null, true);
         };
+        pane.AttachmentCaptionRequested += (_, draft, caption) =>
+        {
+            int index = files.FindIndex(f => f.Id == draft.Id);
+            if (index < 0) return;
+            files[index] = files[index] with { Info = files[index].Info with { Caption = caption } };
+            chat = chat with { AttachmentDrafts = files.ToArray() };
+            pane.LoadConversation(chat, "Unsent draft", null, true);
+        };
         pane.FilePickerRequested += _ =>
         {
             if (files.Count >= AttachmentDraft.MaxFiles) return;

@@ -10,7 +10,7 @@ public sealed partial class EncryptedVault
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT e.event_id,a.file_name,a.file_kind,a.byte_count,e.created_at,a.album_count
+            SELECT e.event_id,a.file_name,a.file_kind,a.byte_count,e.created_at,a.album_count,a.caption
             FROM events anchor
             JOIN conversations c ON c.chat_id=anchor.chat_id AND c.is_hidden_local=0
             JOIN message_attachments target ON target.event_id=anchor.event_id
@@ -30,7 +30,7 @@ public sealed partial class EncryptedVault
         int expected = 0;
         while (rows.Read())
         {
-            var info = new AttachmentInfo(rows.GetString(1), (AttachmentKind)rows.GetInt32(2), rows.GetInt32(3));
+            var info = new AttachmentInfo(rows.GetString(1), (AttachmentKind)rows.GetInt32(2), rows.GetInt32(3), rows.IsDBNull(6) ? null : rows.GetString(6));
             AttachmentManifest.ValidateInfo(info);
             if (info.Kind is not (AttachmentKind.Image or AttachmentKind.Video))
                 throw new InvalidDataException("Invalid album media.");
@@ -55,7 +55,7 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT e.event_id,a.file_name,a.file_kind,a.byte_count,e.created_at
+                SELECT e.event_id,a.file_name,a.file_kind,a.byte_count,e.created_at,a.caption
                 FROM message_attachments a JOIN events e ON e.event_id=a.event_id JOIN conversations c ON c.chat_id=e.chat_id
                 WHERE e.chat_id=$chat AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND c.is_hidden_local=0
                     AND (e.expires_at IS NULL OR e.expires_at>$now)
@@ -68,7 +68,7 @@ public sealed partial class EncryptedVault
             var result = new List<SharedAttachmentEntry>();
             while (reader.Read())
             {
-                var info = new AttachmentInfo(reader.GetString(1), (AttachmentKind)reader.GetInt32(2), reader.GetInt32(3));
+                var info = new AttachmentInfo(reader.GetString(1), (AttachmentKind)reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(5) ? null : reader.GetString(5));
                 AttachmentManifest.ValidateInfo(info);
                 result.Add(new SharedAttachmentEntry(reader.GetString(0), info, reader.GetInt64(4)));
             }
@@ -87,7 +87,7 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT e.event_id,e.created_at,a.file_name,a.file_kind,a.byte_count,
+                SELECT e.event_id,e.created_at,a.file_name,a.file_kind,a.byte_count,a.caption,
                     CASE WHEN e.event_type='text' AND length(e.body_text)<=8192 THEN e.body_text ELSE '' END
                 FROM events e JOIN conversations c ON c.chat_id=e.chat_id
                 LEFT JOIN message_attachments a ON a.event_id=e.event_id
@@ -116,11 +116,11 @@ public sealed partial class EncryptedVault
                 long created = rows.GetInt64(1);
                 if (filter == SharedAttachmentFilter.All && !rows.IsDBNull(2))
                 {
-                    var info = new AttachmentInfo(rows.GetString(2), (AttachmentKind)rows.GetInt32(3), rows.GetInt32(4));
+                    var info = new AttachmentInfo(rows.GetString(2), (AttachmentKind)rows.GetInt32(3), rows.GetInt32(4), rows.IsDBNull(5) ? null : rows.GetString(5));
                     AttachmentManifest.ValidateInfo(info);
                     Add(new SharedAttachmentEntry(id, info, created));
                 }
-                foreach (var link in MessageLinks.Find(rows.GetString(5)))
+                foreach (var link in MessageLinks.Find(rows.GetString(6)))
                 {
                     if (items.Count == count) break;
                     Add(new SharedLinkEntry(id, link, created));
@@ -134,7 +134,7 @@ public sealed partial class EncryptedVault
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT a.file_name,a.file_kind,a.byte_count FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+            SELECT a.file_name,a.file_kind,a.byte_count,a.caption FROM message_attachments a JOIN events e ON e.event_id=a.event_id
                 JOIN conversations c ON c.chat_id=e.chat_id WHERE e.chat_id=$chat AND e.event_id=$event
                 AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND c.is_hidden_local=0;
             """;
@@ -142,7 +142,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$event", eventId);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
-        var info = new AttachmentInfo(reader.GetString(0), (AttachmentKind)reader.GetInt32(1), reader.GetInt32(2));
+        var info = new AttachmentInfo(reader.GetString(0), (AttachmentKind)reader.GetInt32(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3));
         AttachmentManifest.ValidateInfo(info);
         return info;
     });

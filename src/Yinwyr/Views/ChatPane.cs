@@ -791,6 +791,13 @@ internal sealed partial class ChatPane : UserControl
             else historyScroll.Focus();
             return true;
         }
+        if (focusedCaptionBox is not null)
+        {
+            CommitFocusedCaption();
+            if (mobileReviewSend is not null) mobileReviewSend.Focus();
+            else emojiButton.Focus();
+            return true;
+        }
         if (CloseMobileAttachmentReview()) return true;
         if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
         if (reactionPicker is { IsOpen: true } reactions)
@@ -1861,8 +1868,10 @@ internal sealed partial class ChatPane : UserControl
     private void OnPickerImeStateChanged(object? sender, InputPaneStateEventArgs e)
     {
         if (!mobilePickerHost.IsVisible) return;
-        if (e.NewState == InputPaneState.Closed && (mediaPicker?.IsSearching == true || mobileReactionPicker?.IsSearching == true))
+        if (e.NewState == InputPaneState.Closed && mediaPicker?.IsSearching == true)
             mediaPicker.EndTouchSearch();
+        else if (e.NewState == InputPaneState.Closed && mobileReactionPicker?.IsSearching == true)
+            mobileReactionPicker.EndTouchSearch();
         UpdateMobilePickerViewport();
     }
 
@@ -2015,7 +2024,7 @@ internal sealed partial class ChatPane : UserControl
                     RequestTextReview(current, text);
                 return;
             }
-            AttachmentSendRequested?.Invoke(current, current.StagedFiles, textFile ? text : null,
+            AttachmentSendRequested?.Invoke(current, WithPendingCaptions(current.StagedFiles), textFile ? text : null,
                 !textFile && !string.IsNullOrWhiteSpace(text));
             return;
         }

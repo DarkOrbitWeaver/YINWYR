@@ -44,11 +44,11 @@ public sealed partial class EncryptedVault
     }
 
     internal async Task<Guid> StageFileAttachmentAsync(byte[] group, string name, Stream source, CancellationToken ct,
-        string? chatId = null)
+        string? chatId = null, string? caption = null)
     {
         ValidateAttachmentTarget(group);
         var kind = FileKind(name);
-        AttachmentManifest.ValidateInfo(new AttachmentInfo(name, kind, 1));
+        AttachmentManifest.ValidateInfo(new AttachmentInfo(name, kind, 1, NormalizeCaption(caption)));
         long available = source.CanSeek ? source.Length - source.Position : MaxBytes;
         if (available is < 1 or > MaxBytes)
             throw new InvalidDataException("Choose a nonempty file up to 8 MiB.");
@@ -72,7 +72,7 @@ public sealed partial class EncryptedVault
             finally { CryptographicOperations.ZeroMemory(extra); }
             if (size == 0 || source.CanSeek && size != limit)
                 throw new InvalidDataException("The file changed while reading.");
-            var info = new AttachmentInfo(name, kind, size);
+            var info = new AttachmentInfo(name, kind, size, NormalizeCaption(caption));
             return await Task.Run(() => StageAttachment(group, buffer, size, info, ct, chatId), ct).ConfigureAwait(false);
         }
         finally
@@ -80,6 +80,12 @@ public sealed partial class EncryptedVault
             CryptographicOperations.ZeroMemory(buffer);
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    private static string? NormalizeCaption(string? caption)
+    {
+        string? trimmed = caption?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
     private static AttachmentKind FileKind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
@@ -173,14 +179,15 @@ public sealed partial class EncryptedVault
             using var insert = conn.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText = """
-                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,is_forward,is_pasted_text)
-                VALUES($id,$group,$size,$name,$kind,$forward,$pasted);
+                INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,caption,is_forward,is_pasted_text)
+                VALUES($id,$group,$size,$name,$kind,$caption,$forward,$pasted);
                 """;
             insert.Parameters.AddWithValue("$id", idBytes);
             insert.Parameters.AddWithValue("$group", group);
             insert.Parameters.AddWithValue("$size", totalBytes);
             insert.Parameters.AddWithValue("$name", (object?)info?.Name ?? DBNull.Value);
             insert.Parameters.AddWithValue("$kind", info is null ? DBNull.Value : (int)info.Kind);
+            insert.Parameters.AddWithValue("$caption", (object?)info?.Caption ?? DBNull.Value);
             insert.Parameters.AddWithValue("$forward", isForward ? 1 : 0);
             insert.Parameters.AddWithValue("$pasted", isPastedText ? 1 : 0);
             insert.ExecuteNonQuery();
@@ -243,7 +250,7 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count,a.is_pasted_text FROM draft_attachments d
+            SELECT d.chat_id,a.id,a.byte_count,a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count,a.is_pasted_text,a.caption FROM draft_attachments d
             JOIN staged_attachments a ON a.id=d.attachment_id
             JOIN conversations c ON c.chat_id=d.chat_id AND c.group_id_hex=hex(a.group_id)
             WHERE c.is_hidden_local=0 AND ($chat IS NULL OR d.chat_id=$chat) AND ($group IS NULL OR a.group_id=$group)
@@ -258,7 +265,8 @@ public sealed partial class EncryptedVault
             bool text = rows.IsDBNull(3);
             int size = rows.GetInt32(2);
             var info = text ? new AttachmentInfo("Message.txt", AttachmentKind.Text, size)
-                : new AttachmentInfo(rows.GetString(3), (AttachmentKind)rows.GetInt32(4), size);
+                : new AttachmentInfo(rows.GetString(3), (AttachmentKind)rows.GetInt32(4), size,
+                    rows.IsDBNull(9) ? null : rows.GetString(9));
             AttachmentManifest.ValidateInfo(info);
             bool pasted = rows.GetBoolean(8);
             if (pasted && (text || info.Kind != AttachmentKind.Text))
@@ -300,7 +308,7 @@ public sealed partial class EncryptedVault
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT a.byte_count, c.chunk_index, length(c.ciphertext), c.digest, c.ciphertext, c.nonce, c.key,
-                    a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count
+                    a.file_name,a.file_kind,a.album_id,a.album_index,a.album_count,a.caption
                 FROM staged_attachments a LEFT JOIN staged_attachment_chunks c ON c.attachment_id = a.id
                 WHERE a.id = $id AND a.group_id = $group
                 ORDER BY c.chunk_index;
@@ -313,7 +321,7 @@ public sealed partial class EncryptedVault
             if (totalBytes is < 1 or > MaxBytes)
                 throw new InvalidDataException("Invalid staged attachment size.");
             AttachmentInfo? info = rows.IsDBNull(7) ? null : new AttachmentInfo(rows.GetString(7),
-                (AttachmentKind)rows.GetInt32(8), totalBytes);
+                (AttachmentKind)rows.GetInt32(8), totalBytes, rows.IsDBNull(12) ? null : rows.GetString(12));
             int count = ChunkCount(totalBytes);
             byte[][] chunks = new byte[count][];
             // Preallocate so resizing never leaves an obsolete buffer containing chunk keys.
@@ -372,8 +380,8 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count,album_id,album_index,album_count)
-            VALUES($event,$group,$manifest,$name,$kind,$size,$album,$position,$count);
+            INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count,caption,album_id,album_index,album_count)
+            VALUES($event,$group,$manifest,$name,$kind,$size,$caption,$album,$position,$count);
             """;
         cmd.Parameters.AddWithValue("$event", eventId);
         cmd.Parameters.AddWithValue("$group", group);
@@ -381,6 +389,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$name", info.Name);
         cmd.Parameters.AddWithValue("$kind", (int)info.Kind);
         cmd.Parameters.AddWithValue("$size", info.Size);
+        cmd.Parameters.AddWithValue("$caption", (object?)info.Caption ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$album", (object?)album?.Id.ToByteArray() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$position", (object?)album?.Index ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$count", (object?)album?.Count ?? DBNull.Value);
@@ -448,6 +457,75 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$draft", matchingDraft);
         cmd.ExecuteNonQuery();
+    }
+
+    internal bool SetAttachmentDraftCaption(string chatId, byte[] group, Guid id, string? caption)
+    {
+        string? normalized = NormalizeCaption(caption);
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var read = conn.CreateCommand();
+            read.Transaction = tx;
+            read.CommandText = """
+                SELECT a.file_name,a.file_kind,a.byte_count,a.is_pasted_text FROM draft_attachments d
+                JOIN staged_attachments a ON a.id=d.attachment_id
+                WHERE d.chat_id=$chat AND d.attachment_id=$id AND a.group_id=$group;
+                """;
+            read.Parameters.AddWithValue("$chat", chatId);
+            read.Parameters.AddWithValue("$id", id.ToByteArray());
+            read.Parameters.AddWithValue("$group", group);
+            using var rows = read.ExecuteReader();
+            if (!rows.Read()) return false;
+            if (rows.IsDBNull(0) || rows.GetBoolean(3))
+                throw new InvalidOperationException("This draft cannot have a caption.");
+            AttachmentManifest.ValidateInfo(new AttachmentInfo(rows.GetString(0),
+                (AttachmentKind)rows.GetInt32(1), rows.GetInt32(2), normalized));
+            rows.Close();
+            using var update = conn.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE staged_attachments SET caption=$caption WHERE id=$id AND group_id=$group;";
+            update.Parameters.AddWithValue("$caption", (object?)normalized ?? DBNull.Value);
+            update.Parameters.AddWithValue("$id", id.ToByteArray());
+            update.Parameters.AddWithValue("$group", group);
+            return update.ExecuteNonQuery() == 1;
+        });
+    }
+
+    private static void MigrateMessageAttachmentCaptions(SqliteConnection conn, SqliteTransaction tx)
+    {
+        // Runs once when the caption column is added. Null captions stay null, so
+        // completion is tracked by offset instead of a marker value.
+        int offset = 0;
+        while (true)
+        {
+            var batch = new List<(string Id, string? Caption)>();
+            using (var read = conn.CreateCommand())
+            {
+                read.Transaction = tx;
+                read.CommandText = "SELECT event_id,group_id,manifest FROM message_attachments LIMIT 64 OFFSET $offset;";
+                read.Parameters.AddWithValue("$offset", offset);
+                using var rows = read.ExecuteReader();
+                while (rows.Read())
+                {
+                    byte[] manifest = (byte[])rows[2];
+                    try { batch.Add((rows.GetString(0), AttachmentManifest.Describe(manifest, (byte[])rows[1]).Info.Caption)); }
+                    finally { CryptographicOperations.ZeroMemory(manifest); }
+                }
+            }
+            if (batch.Count == 0) return;
+            offset += batch.Count;
+            using var update = conn.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE message_attachments SET caption=$caption WHERE event_id=$id;";
+            var caption = update.Parameters.AddWithValue("$caption", DBNull.Value);
+            var id = update.Parameters.AddWithValue("$id", "");
+            foreach (var item in batch)
+            {
+                caption.Value = (object?)item.Caption ?? DBNull.Value;
+                id.Value = item.Id;
+                update.ExecuteNonQuery();
+            }
+        }
     }
 
     internal AttachmentInfo ReadMessageAttachmentInfo(string chatId, string eventId, byte[] group) => RunRead(conn =>

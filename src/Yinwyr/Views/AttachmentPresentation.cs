@@ -34,7 +34,8 @@ internal static class AttachmentPresentation
             Text = info.Name, Foreground = foreground, FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
-        details.Children.Add(new TextBlock { Text = subtitle ?? Size(info.Size), Foreground = secondary, FontSize = 12 });
+        details.Children.Add(new TextBlock { Text = subtitle ?? info.Caption ?? Size(info.Size), Foreground = secondary, FontSize = 12,
+            TextWrapping = TextWrapping.Wrap, MaxLines = 3 });
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, MinHeight = 42 };
         grid.Children.Add(Icons.Stroke(Icon(info.Kind), 22, secondary));
         Grid.SetColumn(details, 1);
