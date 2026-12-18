@@ -139,6 +139,35 @@ internal sealed partial class ChatPane : UserControl
 
     public string CurrentDraft => composerBox.Text ?? "";
     internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);
+    internal event Action? TimelineViewportChanged;
+    private string? firstUnreadMessageId;
+
+    internal IReadOnlyList<string> VisibleUnreadMessages(IReadOnlySet<string> unread)
+    {
+        if (restorePending || mobileAttachmentReview.IsVisible || mobilePickerHost.IsVisible || emojiTarget is not null ||
+            reactionPicker is { IsOpen: true } || reactionDetails is { IsOpen: true } ||
+            historyScroll.Viewport.Height <= 0)
+            return [];
+
+        var visible = new List<string>();
+        foreach (var container in timelineHost.GetRealizedContainers())
+        {
+            int index = timelineHost.IndexFromContainer(container);
+            if (index < 0 || index >= timelineRows.Count || timelineRows[index].Message is not { IsOwn: false } message ||
+                !unread.Contains(message.Id) || container.TranslatePoint(default, historyScroll) is not { } point)
+                continue;
+            double height = container.Bounds.Height;
+            double bottom = point.Y + height;
+            // A message taller than the viewport is read when its end comes into view.
+            if (height > 0 && bottom > 0 && bottom <= historyScroll.Viewport.Height + 0.5 &&
+                (point.Y >= -0.5 || height >= historyScroll.Viewport.Height))
+            {
+                visible.Add(message.Id);
+                if (visible.Count >= 100) break;
+            }
+        }
+        return visible;
+    }
 
     internal HistoryPosition CaptureHistoryPosition()
     {
@@ -166,6 +195,7 @@ internal sealed partial class ChatPane : UserControl
             if (revision != historyRevision) return;
             restorePending = false;
             if (current is null || TopLevel.GetTopLevel(this) is null) return;
+            TimelineViewportChanged?.Invoke();
             if (position is null || position.FollowLatest)
             {
                 if (timelineRows.Count > 0)
@@ -427,6 +457,7 @@ internal sealed partial class ChatPane : UserControl
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = timelineColumn
         };
+        historyScroll.ScrollChanged += (_, _) => TimelineViewportChanged?.Invoke();
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
@@ -463,6 +494,7 @@ internal sealed partial class ChatPane : UserControl
             // Leave room for the flyout border and keep the grid within the presenter.
             double width = Math.Clamp(Bounds.Width - 28, 280, 420);
             mediaPicker ??= CreateMediaPicker(width);
+            mediaPicker.SetStickersAvailable(CanPickSticker());
             mediaPicker.SetViewport(width, Math.Min(420, Bounds.Height * 0.72));
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
@@ -672,6 +704,7 @@ internal sealed partial class ChatPane : UserControl
             current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
         if (!sameChat)
         {
+            firstUnreadMessageId = null;
             CloseMobileAttachmentReview();
             ClosePicker();
             ResetHistorySearch();
@@ -930,7 +963,7 @@ internal sealed partial class ChatPane : UserControl
         {
             if (current!.HasOlderMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Older));
             string? lastDate = null;
-            bool shownUnread = false;
+            firstUnreadMessageId ??= messages.FirstOrDefault(message => message.IsUnread)?.Id;
             for (int i = 0; i < messages.Count; i++)
             {
                 var msg = messages[i];
@@ -938,8 +971,7 @@ internal sealed partial class ChatPane : UserControl
                 var next = i + 1 < messages.Count ? messages[i + 1] : null;
                 bool newDate = msg.DateGroup != lastDate;
                 lastDate = msg.DateGroup;
-                bool firstUnread = msg.IsUnread && !shownUnread;
-                shownUnread |= firstUnread;
+                bool firstUnread = msg.Id == firstUnreadMessageId;
                 bool joinedAbove = prev is not null && prev.IsOwn == msg.IsOwn &&
                     prev.Author == msg.Author && prev.DateGroup == msg.DateGroup && prev.IsUnread == msg.IsUnread && msg.ReplyPreview is null;
                 bool joinedBelow = next is not null && next.IsOwn == msg.IsOwn &&
@@ -1452,7 +1484,7 @@ internal sealed partial class ChatPane : UserControl
                 OpenMobileReactionPicker(message);
                 return;
             }
-            picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 480));
+            picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 420));
             picker.ShowAt(anchor);
             return;
         }
@@ -1483,7 +1515,7 @@ internal sealed partial class ChatPane : UserControl
         var more = IconActionButton(Icons.Plus, "More reactions", 17);
         more.Width = more.Height = 38;
         more.MinWidth = more.MinHeight = 38;
-        more.Click += (_, _) => picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 440));
+        more.Click += (_, _) => picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 420));
         choices.Children.Add(more);
         picker.Content = choices;
         picker.ShowAt(anchor);
@@ -2142,6 +2174,7 @@ internal sealed partial class ChatPane : UserControl
         if (emojiTarget is null || current?.Id != emojiTarget || !this.IsAttachedToVisualTree()) return;
         var padding = mobilePickerHost.Padding;
         mediaPicker ??= CreateMediaPicker(Bounds.Width - padding.Left - padding.Right);
+        mediaPicker.SetStickersAvailable(CanPickSticker());
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
         UpdateMobilePickerViewport();
@@ -2200,13 +2233,16 @@ internal sealed partial class ChatPane : UserControl
         (mobilePickerHost.Child as MediaPicker)?.SetViewport(Bounds.Width - padding.Left - padding.Right, preferred);
     }
 
+    private bool CanPickSticker() =>
+        CanUseAttachments() && AccountAvailability.CanUseStickers && current is { StagedFiles.Count: 0 };
+
     private MediaPicker CreateMediaPicker(double width)
     {
-        var picker = new MediaPicker(InsertEmoji, width, docked: OperatingSystem.IsAndroid());
+        var picker = new MediaPicker(InsertEmoji, width, docked: OperatingSystem.IsAndroid(), offerStickers: true);
         if (OperatingSystem.IsAndroid()) picker.SearchModeChanged += UpdateMobilePickerViewport;
         picker.StickersRequested += () =>
         {
-            if (!CanUseAttachments() || !AccountAvailability.CanUseStickers || current is not { StagedFiles.Count: 0 }) return;
+            if (!CanPickSticker() || current is null) return;
             var chat = current;
             ClosePicker();
             StickerLibraryRequested?.Invoke(chat);

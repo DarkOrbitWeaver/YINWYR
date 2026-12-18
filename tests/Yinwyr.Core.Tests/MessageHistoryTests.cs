@@ -49,6 +49,12 @@ public sealed class MessageHistoryTests
             var newer = vault.ReadConversationWindow("chat", older.Messages[^1].Cursor, before: false)!;
             Assert.Equal("m0901", newer.Messages[0].Id);
             Assert.False(newer.HasNewer);
+            Assert.Equal("m0001", vault.ReadFirstUnreadMessage("chat")?.EventId);
+            Assert.Equal(1, vault.MarkVisibleMessagesRead("chat", ["m0002", "missing"]));
+            Assert.Equal(1, vault.MarkVisibleMessagesRead("chat", ["m0002"]));
+            Assert.Equal("m0001", vault.ReadFirstUnreadMessage("chat")?.EventId);
+            Assert.Equal(1, vault.MarkConversationRead("chat"));
+            Assert.Null(vault.ReadFirstUnreadMessage("chat"));
             Assert.Equal("m0001", Assert.Single(vault.SearchConversation("chat", "ÉARLIER").Matches).EventId);
             var matches = vault.SearchConversation("chat", "needle");
             Assert.Equal(500, matches.Matches.Count);

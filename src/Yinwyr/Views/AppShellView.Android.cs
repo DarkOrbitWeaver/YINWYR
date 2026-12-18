@@ -66,7 +66,7 @@ public sealed partial class AppShellView
                 return;
             e.Handled = true;
             bool StillPresent() => !closed && !workspaceBusy && conversations.Any(chat => chat.Id == chatId);
-            TouchAction[] actions =
+            List<TouchAction> actions =
             [
                 new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
                     () => TogglePin(chatId), StillPresent),
@@ -77,6 +77,8 @@ public sealed partial class AppShellView
                 new("Contact details", Icons.User, () => OpenConversationProfile(chatId), StillPresent),
                 new("Delete chat", Icons.Trash, () => ConfirmDeleteChat(chat), StillPresent, Destructive: true)
             ];
+            if (chat.UnreadCount > 0)
+                actions.Insert(2, new("Mark as read", Icons.CheckDouble, () => MarkChatRead(chatId), StillPresent));
             var body = new StackPanel { Spacing = 2 };
             TouchActionList.AddButtons(body, actions, CloseSheet);
             ShowTouchActions(body);

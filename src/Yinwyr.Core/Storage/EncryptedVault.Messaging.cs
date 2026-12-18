@@ -183,6 +183,27 @@ public sealed partial class EncryptedVault
         });
     }
 
+    public int MarkVisibleMessagesRead(string chatId, IReadOnlyList<string> eventIds)
+    {
+        if (eventIds.Count is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(eventIds));
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            var parameters = new string[eventIds.Count];
+            for (int i = 0; i < eventIds.Count; i++)
+            {
+                parameters[i] = $"$event{i}";
+                cmd.Parameters.AddWithValue(parameters[i], eventIds[i]);
+            }
+            cmd.CommandText = "UPDATE events SET is_unread=0 WHERE chat_id=$chat AND is_unread=1 " +
+                $"AND is_deleted_local=0 AND event_type NOT IN ('receipt','control') AND event_id IN ({string.Join(',', parameters)});";
+            cmd.ExecuteNonQuery();
+            return CountUnreadMessages(conn, chatId, tx);
+        });
+    }
+
     public bool DeleteLocalMessage(string chatId, string eventId, long nowUnixSeconds) =>
         DeleteLocalMessages(chatId, [eventId], nowUnixSeconds);
 

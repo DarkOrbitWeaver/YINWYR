@@ -66,7 +66,6 @@ public sealed partial class AppShellView : UserControl
         VerticalAlignment = VerticalAlignment.Center
     };
     private readonly Button addFriendButton;
-    private readonly Button savedMessagesButton;
     private readonly Button lockNowTopButton;
     private readonly Border searchFrame;
     private readonly TextBox searchBox;
@@ -199,6 +198,7 @@ public sealed partial class AppShellView : UserControl
         var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true,summariesOnly:true,activeChatId:selectedConversationId);
         if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
         snapshot=next;
+        readInCurrentWindow.Clear();
         conversations.Clear();conversations.AddRange(next.Conversations);
         if (selectedConversationId is { } selectedId && historyAnchors.ContainsKey(selectedId)) RestoreHistoryWindow(selectedId);
         friends.Clear();friends.AddRange(next.Friends);
@@ -407,10 +407,6 @@ public sealed partial class AppShellView : UserControl
         AutomationProperties.SetName(addFriendButton, "Add friend");
         addFriendButton.Click += (_, _) => ShowAddFriendSheet();
 
-        savedMessagesButton = new Button { Content = "Saved", MinHeight = 34, Padding = new Thickness(11, 7), IsVisible = false };
-        savedMessagesButton.Classes.Add("secondary");
-        AutomationProperties.SetName(savedMessagesButton, "Saved messages");
-        savedMessagesButton.Click += (_, _) => ShowSavedMessages();
 
         lockNowTopButton = new Button
         {
@@ -439,7 +435,7 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(16, 16, 16, 10)
         };
         listHeaderGrid.Children.Add(listHeading);
-        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { savedMessagesButton, addFriendButton, lockNowTopButton } };
+        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { addFriendButton, lockNowTopButton } };
         Grid.SetColumn(headerActionHost, 1);
         listHeaderGrid.Children.Add(headerActionHost);
 
@@ -760,6 +756,21 @@ public sealed partial class AppShellView : UserControl
         chatPane.ForwardMessageRequested += ShowForwardMessage;
         chatPane.SaveMessageRequested += SetMessageSaved;
         chatPane.HistoryPageRequested += ShowHistoryPage;
+        chatPane.TimelineViewportChanged += QueueVisibleRead;
+        Window? readWindow = null;
+        void WindowActivated(object? sender, EventArgs args) => QueueVisibleRead();
+        AttachedToVisualTree += (_, _) =>
+        {
+            readWindow = TopLevel.GetTopLevel(this) as Window;
+            if (readWindow is not null) readWindow.Activated += WindowActivated;
+            QueueVisibleRead();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            if (readWindow is not null) readWindow.Activated -= WindowActivated;
+            readWindow = null;
+            readInCurrentWindow.Clear();
+        };
         chatPane.HistorySearchRequested += StartHistorySearch;
         chatPane.SearchTargetRequested += ShowHistoryTarget;
         chatPane.EditMessageRequested += ShowMessageEdit;
@@ -1107,6 +1118,7 @@ public sealed partial class AppShellView : UserControl
         sheetOpener = null;
         if (opener is not null && (!OperatingSystem.IsAndroid() || opener is not TextBox))
             Dispatcher.UIThread.Post(() => opener.Focus());
+        QueueVisibleRead();
     }
 
     private void OpenConversation(string id, bool focusComposer)
@@ -1115,6 +1127,7 @@ public sealed partial class AppShellView : UserControl
         bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
         bool refreshList = !OperatingSystem.IsAndroid() || route != AppRoute.Messages;
         SaveCurrentChatState();
+        readInCurrentWindow.Clear();
         if (selectedConversationId is { } previousId && previousId != id)
         {
             int previousIndex = conversations.FindIndex(c => c.Id == previousId);
@@ -1124,7 +1137,9 @@ public sealed partial class AppShellView : UserControl
                 conversations[previousIndex] = previous with { Messages = [previous.Messages[^1]] };
             }
         }
-        RestoreHistoryWindow(id);
+        var firstUnread = entering && !scrolls.ContainsKey(id) && conversations.Any(c => c.Id == id && c.UnreadCount > 0)
+            ? localVault?.ReadFirstUnreadMessage(id) : null;
+        RestoreHistoryWindow(id, firstUnread);
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (closed || conv is null) return;
         selectedConversationId = conv.Id;
@@ -1147,6 +1162,8 @@ public sealed partial class AppShellView : UserControl
 
         string draft = drafts.GetValueOrDefault(conv.Id, "");
         var scroll = scrolls.GetValueOrDefault(conv.Id);
+        if (firstUnread is not null)
+            scroll = new ChatPane.HistoryPosition(firstUnread.EventId, 32, false, default);
         chatPane.LoadConversation(conv, draft, scroll, Compact);
 
         if (inspectorOpen)
@@ -1398,6 +1415,9 @@ public sealed partial class AppShellView : UserControl
     {
         var names = new List<string>();
         bool searching = term.Length > 0;
+
+        if (!searching && localVault is not null)
+            listRows.Children.Add(CreateUtilityRow(Icons.Bookmark, "Saved messages", null, ShowSavedMessages));
 
         if (!searching && requests.Count > 0)
         {
@@ -1674,6 +1694,12 @@ public sealed partial class AppShellView : UserControl
 
         menu.Items.Add(pinItem);
         menu.Items.Add(muteItem);
+        if (c.UnreadCount > 0)
+        {
+            var readItem = new MenuItem { Header = "Mark as read", Icon = Icons.Stroke(Icons.CheckDouble, 17, SecondaryBrush) };
+            readItem.Click += (_, _) => MarkChatRead(c.Id);
+            menu.Items.Add(readItem);
+        }
         menu.Items.Add(archiveItem);
         menu.Items.Add(detailsItem);
         menu.Items.Add(new Separator());
@@ -2118,12 +2144,15 @@ public sealed partial class AppShellView : UserControl
         if (workspaceBusy || localVault is null || !message.CanForward) return;
         var targets = conversations.Where(c => c.Id != source.Id && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (targets.Length == 0) { ShowLocalError("No other verified chat is available."); return; }
-        var target = new ComboBox { ItemsSource = targets.Select(c => $"{c.DisplayName} · @{c.Handle}").ToArray(), SelectedIndex = -1 };
+        if (targets.Length == 0 && !message.CanSave) { ShowLocalError("No other verified chat is available."); return; }
+        var destinations = targets.Select(c => $"{c.DisplayName} · @{c.Handle}").ToList();
+        int savedIndex = destinations.Count;
+        if (message.CanSave) destinations.Add("Saved messages · on this device");
+        var target = new ComboBox { ItemsSource = destinations, SelectedIndex = -1 };
         AutomationProperties.SetName(target, "Forward destination");
         var body = new StackPanel { Spacing = 10, Children =
         {
-            new TextBlock { Text = "Choose a verified chat to send this as a new message.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = "Send to a verified chat or save the original on this device.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
             target,
             new ScrollViewer { MaxHeight = 160, Content = message.Attachment is { } attachment
                 ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
@@ -2134,10 +2163,20 @@ public sealed partial class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
         var send = new Button { Content = "Send", IsEnabled = false };
         send.Classes.Add("primary");
-        target.SelectionChanged += (_, _) => send.IsEnabled = target.SelectedIndex >= 0 && target.SelectedIndex < targets.Length;
+        target.SelectionChanged += (_, _) =>
+        {
+            send.IsEnabled = target.SelectedIndex >= 0 && target.SelectedIndex < destinations.Count;
+            send.Content = target.SelectedIndex == savedIndex ? "Save" : "Send";
+        };
         send.Click += (_, _) =>
         {
-            if (closed || workspaceBusy || target.SelectedIndex < 0 || target.SelectedIndex >= targets.Length) return;
+            if (closed || workspaceBusy || target.SelectedIndex < 0 || target.SelectedIndex >= destinations.Count) return;
+            if (target.SelectedIndex == savedIndex)
+            {
+                CloseSheet();
+                SetMessageSaved(source, message, true);
+                return;
+            }
             var destination = targets[target.SelectedIndex];
             if (destination.PeerAccountId is null) return;
             CloseSheet();
@@ -2627,7 +2666,6 @@ public sealed partial class AppShellView : UserControl
 
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        savedMessagesButton.IsVisible = route == AppRoute.Messages && localVault is not null;
         lockNowTopButton.IsVisible = route == AppRoute.Settings && !railContainer.IsVisible;
         searchFrame.IsVisible = route != AppRoute.Settings;
 
@@ -2676,6 +2714,7 @@ public sealed partial class AppShellView : UserControl
             listCol.Width = new GridLength(listWidth);
             detailCol.Width = GridLength.Star;
         }
+        QueueVisibleRead();
     }
 
     private void SetSheetHeight(bool bottom) =>

@@ -8,7 +8,6 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
-using Yinwyr.Core;
 
 namespace Yinwyr.Controls;
 
@@ -32,6 +31,7 @@ internal sealed class MediaPicker : UserControl
     private int selectedCategory;
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
+    private readonly Border? stickerTabs;
     private Grid? touchSearch;
     private ItemsControl? searchResults;
     private ScrollViewer? searchResultScroll;
@@ -55,14 +55,14 @@ internal sealed class MediaPicker : UserControl
         ("All emoji", "All emoji", "", Icons.Grid)
     ];
 
-    internal MediaPicker(Action<string> insert, double availableWidth, bool docked = false)
+    internal MediaPicker(Action<string> insert, double availableWidth, bool docked = false, bool offerStickers = false)
     {
         this.insert = insert;
         this.docked = docked;
         cellSize = docked ? 44 : 42;
         columns = ColumnCount(availableWidth);
         Width = Math.Max(cellSize + 24, availableWidth);
-        Background = Views.Palette.Panel;
+        Background = docked ? Views.Palette.Panel : Brushes.Transparent;
         Padding = docked ? new Thickness(4, 2) : new Thickness(12, 10);
         search.Classes.Add("obsidian-inner");
         search.Classes.Add("emoji-search");
@@ -157,53 +157,53 @@ internal sealed class MediaPicker : UserControl
             browse.Children.Add(sectionTitle);
         }
         browse.Children.Add(scroll);
-        if (AccountAvailability.CanUseStickers)
+        if (offerStickers)
         {
-            var footer = new StackPanel
+            var emojiTab = new Border
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 4,
-                HorizontalAlignment = HorizontalAlignment.Center
+                Background = Views.Palette.Selected,
+                CornerRadius = new CornerRadius(9, 0, 0, 9),
+                Child = Icons.Stroke(Icons.Smile, 17, Views.Palette.Primary)
             };
-            var emojiTab = new Button
-            {
-                Content = Icons.Stroke(Icons.Smile, 16, Views.Palette.Primary),
-                MinHeight = 32,
-                Padding = new Thickness(14, 4),
-                CornerRadius = new CornerRadius(14),
-                IsHitTestVisible = false
-            };
-            emojiTab.Classes.Add("picker-category");
-            emojiTab.Classes.Add("active");
+            AutomationProperties.SetName(emojiTab, "Emoji selected");
             var stickers = new Button
             {
-                Content = "Stickers",
-                FontSize = 12.5,
-                MinHeight = 32,
-                Padding = new Thickness(14, 4),
-                CornerRadius = new CornerRadius(14)
+                Content = Icons.Stroke(Icons.Sticker, 17, Views.Palette.Primary),
+                MinHeight = docked ? 48 : 36,
+                Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                CornerRadius = new CornerRadius(0, 9, 9, 0)
             };
             stickers.Classes.Add("picker-category");
+            AutomationProperties.SetName(stickers, "Stickers");
+            if (!docked) ToolTip.SetTip(stickers, "Stickers");
             stickers.Click += (_, _) => StickersRequested?.Invoke();
-            footer.Children.Add(emojiTab);
-            footer.Children.Add(stickers);
-            var pill = new Border
+            var footer = new Grid { ColumnDefinitions = new ColumnDefinitions(docked ? "48,48" : "44,44"), Children = { emojiTab, stickers } };
+            Grid.SetColumn(stickers, 1);
+            stickerTabs = new Border
             {
+                IsVisible = false,
                 Background = Views.Palette.Inset,
                 BorderBrush = Views.Palette.Divider,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(3),
+                CornerRadius = new CornerRadius(10),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 4, 0, 0),
                 Child = footer
             };
-            browse.Children.Add(pill);
+            browse.Children.Add(stickerTabs);
         }
         var layout = new StackPanel { Spacing = 4, Children = { browse, notice } };
         if (docked) layout.Children.Insert(1, BuildTouchSearch());
         Content = layout;
         Filter();
+    }
+
+    internal void SetStickersAvailable(bool available)
+    {
+        if (stickerTabs is not null) stickerTabs.IsVisible = available;
     }
 
     internal void ShowNotice(string? message)
@@ -230,7 +230,7 @@ internal sealed class MediaPicker : UserControl
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double chromeHeight = docked ? 48 : 124 + (AccountAvailability.CanUseStickers ? 50 : 0);
+        double chromeHeight = docked ? 48 : 124 + (stickerTabs?.IsVisible == true ? 50 : 0);
         double gridHeight = height - chromeHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 320);

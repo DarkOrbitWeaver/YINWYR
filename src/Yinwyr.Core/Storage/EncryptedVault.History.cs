@@ -56,13 +56,27 @@ public sealed partial class EncryptedVault
         return new MessageWindow(messages, reader.GetBoolean(0), reader.GetBoolean(1));
     }
 
-    private static int CountUnreadMessages(SqliteConnection conn, string chatId)
+    private static int CountUnreadMessages(SqliteConnection conn, string chatId, SqliteTransaction? tx = null)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT COUNT(*) FROM events WHERE chat_id=$chat AND is_unread=1 AND is_deleted_local=0 AND event_type NOT IN ('receipt','control');";
         cmd.Parameters.AddWithValue("$chat", chatId);
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
+
+    public MessageCursor? ReadFirstUnreadMessage(string chatId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT created_at,logical_seq,event_id FROM events
+            WHERE chat_id=$chat AND is_unread=1 AND is_deleted_local=0 AND event_type NOT IN ('receipt','control')
+            ORDER BY created_at,logical_seq,event_id LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? new MessageCursor(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)) : null;
+    });
 
     public MessageWindow? ReadConversationWindow(string chatId, MessageCursor? cursor, bool before = true, bool inclusive = false) =>
         RunRead(conn =>

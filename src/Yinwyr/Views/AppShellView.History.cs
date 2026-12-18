@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using Avalonia.Threading;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
 
@@ -7,6 +9,57 @@ public sealed partial class AppShellView
 {
     private readonly Dictionary<string, MessageCursor> historyAnchors = new(StringComparer.Ordinal);
     private CancellationTokenSource? historySearchCancellation;
+    private bool readCheckQueued;
+    private readonly HashSet<string> readInCurrentWindow = new(StringComparer.Ordinal);
+
+    private void QueueVisibleRead()
+    {
+        if (closed || readCheckQueued || localVault is null || !ChatVisible) return;
+        readCheckQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            readCheckQueued = false;
+            if (closed || route != AppRoute.Messages || !ChatVisible || SheetVisible || inspectorOpen ||
+                sharedScrim.IsVisible || TopLevel.GetTopLevel(this) is not { } top ||
+                top is Window { IsActive: false } || visibleRowButtons.Any(row => row.RowButton.ContextMenu?.IsOpen == true) ||
+                conversations.Find(chat => chat.Id == selectedConversationId) is not { UnreadCount: > 0 } selected)
+                return;
+
+            var unread = selected.Messages.Where(message => message.IsUnread && !readInCurrentWindow.Contains(message.Id)).Select(message => message.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            var visible = chatPane.VisibleUnreadMessages(unread);
+            if (visible.Count > 0) MarkChatRead(selected.Id, visible);
+        }, DispatcherPriority.Background);
+    }
+
+    private void MarkChatRead(string chatId, IReadOnlyList<string>? visible = null)
+    {
+        int index = conversations.FindIndex(chat => chat.Id == chatId);
+        if (closed || index < 0) return;
+        var chat = conversations[index];
+        int remaining = 0;
+        try
+        {
+            if (localVault is { } vault)
+            {
+                if (visible is null) vault.MarkConversationRead(chatId);
+                else remaining = vault.MarkVisibleMessagesRead(chatId, visible);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (visible is null) ShowLocalError("Couldn’t mark this chat as read.");
+            else System.Diagnostics.Trace.TraceWarning("Couldn’t update local unread state.");
+            return;
+        }
+
+        if (visible is not null) readInCurrentWindow.UnionWith(visible);
+        // Keep the displayed message objects and entry divider stable while the badge changes.
+        conversations[index] = chat with { UnreadCount = remaining };
+        string? focusedChat = visibleRowButtons.Find(row => row.RowButton.IsFocused).Id;
+        RefreshList();
+        if (focusedChat is not null) visibleRowButtons.Find(row => row.Id == focusedChat).RowButton?.Focus();
+    }
 
     private void CancelHistorySearch()
     {
@@ -51,6 +104,7 @@ public sealed partial class AppShellView
     {
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0 || window.Messages.Count == 0) return false;
+        readInCurrentWindow.Clear();
         conversations[index] = conversations[index] with
         {
             Messages = window.Messages, HasOlderMessages = window.HasOlder, HasNewerMessages = window.HasNewer
@@ -61,9 +115,14 @@ public sealed partial class AppShellView
         return true;
     }
 
-    private void RestoreHistoryWindow(string chatId)
+    private void RestoreHistoryWindow(string chatId, MessageCursor? firstUnread = null)
     {
         if (localVault is not { } vault) return;
+        if (firstUnread is not null)
+        {
+            var unread = vault.ReadConversationWindow(chatId, firstUnread, before: false, inclusive: true);
+            if (unread is not null && ApplyHistoryWindow(chatId, unread)) return;
+        }
         if (!historyAnchors.TryGetValue(chatId, out var anchor))
         {
             var latest = vault.ReadConversationWindow(chatId, null);

@@ -111,6 +111,6 @@ internal static class PreviewWorkspace
     }
 
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
-        new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
+        new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", messages.Count(message => message.IsUnread),
             false, false, false, FriendTrustState.Verified, null, messages, PeerAccountId: Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(id)).ToLowerInvariant().PadRight(64, '0'));
 }

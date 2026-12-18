@@ -65,7 +65,8 @@ internal static class Program
         await SettleAsync(window);
         Require(defaultPicker.GetVisualDescendants().OfType<TextBox>().Any(b => AutomationProperties.GetName(b) == "Search emoji"),
             "Emoji search is visible without preview features.");
-        Require(!defaultPicker.GetVisualDescendants().OfType<Button>().Any(b => b.Content is "GIFs" or "Stickers"),
+        Require(!defaultPicker.GetVisualDescendants().OfType<Button>().Any(b =>
+            AutomationProperties.GetName(b) is "GIFs" or "Stickers"),
             "The default picker only exposes available media.");
         window.Width = 1120;
         window.Height = 740;

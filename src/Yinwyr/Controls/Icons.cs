@@ -42,6 +42,8 @@ internal static class Icons
     public const string Camera = "M3 7H7L9 4H15L17 7H21V20H3Z M12 16A4 4 0 1 0 12 8A4 4 0 1 0 12 16Z";
     public const string UserMinus = "M14.5 19.5V18C14.5 15.79 12.71 14 10.5 14H6.5C4.29 14 2.5 15.79 2.5 18V19.5 M8.5 11A3.5 3.5 0 1 0 8.5 4A3.5 3.5 0 1 0 8.5 11Z M15.5 11H21.5";
     public const string Smile = "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21Z M8 14C10 17 14 17 16 14 M9 9H9.01 M15 9H15.01";
+    public const string Sticker = "M13 21H6A3 3 0 0 1 3 18V6A3 3 0 0 1 6 3H18A3 3 0 0 1 21 6V13L13 21Z M13 21V16A3 3 0 0 1 16 13H21";
+    public const string Bookmark = "M6 4H18V21L12 17L6 21Z";
     public const string Paperclip = "M16.5 7.5L9.5 14.5A2.5 2.5 0 0 0 13 18L19.5 11.5A4 4 0 0 0 13.8 5.8L6.8 12.8A5.5 5.5 0 0 0 14.6 20.6L20 15.2";
     public const string File = "M6 3.5H14L19 8.5V20.5H6Z M14 3.5V8.5H19";
     public const string FileText = "M6 3.5H14L19 8.5V20.5H6Z M14 3.5V8.5H19 M9 12H16 M9 15.5H16";
