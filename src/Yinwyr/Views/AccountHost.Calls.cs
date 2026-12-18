@@ -222,6 +222,7 @@ public sealed partial class AccountHost
         {
             await media.StartAsync(CancellationToken.None).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
             CryptographicException or InvalidDataException or NotSupportedException)
         {

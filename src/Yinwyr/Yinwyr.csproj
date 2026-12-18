@@ -7,6 +7,8 @@
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SIPSorcery" />
+    <PackageReference Include="SIPSorceryMedia.Abstractions" />
     <ProjectReference Include="../Yinwyr.Core/Yinwyr.Core.csproj" />
     <AvaloniaResource Include="Assets/**" />
     <InternalsVisibleTo Include="Yinwyr.Product.Tests" />

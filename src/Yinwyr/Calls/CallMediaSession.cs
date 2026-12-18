@@ -9,12 +9,12 @@ using Yinwyr.Core.Calls;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;
 
-namespace Yinwyr.Desktop.Calls;
+namespace Yinwyr.Calls;
 
 // One direct-call media endpoint. Publishing and receiving use separate SFU
 // sessions because the staging SFU accepts same-connection publish/subscribe
 // but does not deliver media after the resulting renegotiation.
-internal sealed class WindowsCallSession : ICallMedia
+public sealed class CallMediaSession : ICallMedia
 {
     private readonly AccountLifecycle lifecycle;
     private readonly DirectCallSession call;
@@ -29,7 +29,8 @@ internal sealed class WindowsCallSession : ICallMedia
     private readonly AudioEncoder captureEncoder = new(false, true);
     private readonly AudioEncoder playbackEncoder = new(false, true);
     private readonly AudioFormat opusFormat;
-    private WindowsCallAudio? audio;
+    private readonly Func<ICallAudio> createAudio;
+    private ICallAudio? audio;
     private RTCPeerConnection? publisher;
     private RTCPeerConnection? receiver;
     private CallMediaKey? outboundKey;
@@ -48,10 +49,11 @@ internal sealed class WindowsCallSession : ICallMedia
     public event Action<CallConnectionState>? StateChanged;
     public event Action<string>? Failed;
 
-    public WindowsCallSession(AccountLifecycle lifecycle, DirectCallSession call)
+    public CallMediaSession(AccountLifecycle lifecycle, DirectCallSession call, Func<ICallAudio> createAudio)
     {
         this.lifecycle = lifecycle;
         this.call = call;
+        this.createAudio = createAudio;
         opusFormat = captureEncoder.SupportedFormats.First(format => format.Codec == AudioCodecsEnum.OPUS);
     }
 
@@ -132,7 +134,7 @@ internal sealed class WindowsCallSession : ICallMedia
 
         await WaitForConnectionAsync(peer, "publisher", ct).ConfigureAwait(false);
         outboundKey = await lifecycle.CreateOutboundCallMediaKeyAsync(call, CallTrackKind.Audio, ct).ConfigureAwait(false);
-        var device = new WindowsCallAudio();
+        var device = createAudio();
         audio = device;
         device.FrameCaptured += OnCapturedFrame;
         device.Failed += OnAudioDeviceFailed;
@@ -148,7 +150,7 @@ internal sealed class WindowsCallSession : ICallMedia
         {
             byte[] opus = captureEncoder.EncodeAudio(pcm, opusFormat);
             byte[] protectedFrame = key.Protect(opus);
-            peer.SendAudio(WindowsCallAudio.FrameRtpUnits, protectedFrame);
+            peer.SendAudio(CallAudioFormat.FrameRtpUnits, protectedFrame);
             Interlocked.Increment(ref transmitFrames);
         }
         catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or ObjectDisposedException)
@@ -226,6 +228,9 @@ internal sealed class WindowsCallSession : ICallMedia
             remoteDeviceId = remote.DeviceId.ToArray();
             inboundKey = await lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId,
                 CallTrackKind.Audio, ct).ConfigureAwait(false);
+            // The SFU track row is visible before the remote publisher finishes ICE
+            // and starts capture. Let RTP warm up before asking for the remote track.
+            await Task.Delay(500, ct).ConfigureAwait(false);
             SfuCallDescription? offer = null;
             var deadline = Stopwatch.StartNew();
             while (offer is null)
@@ -274,7 +279,7 @@ internal sealed class WindowsCallSession : ICallMedia
     private void OnRemoteAudioFrame(EncodedAudioFrame frame)
     {
         CallMediaKey? key = inboundKey;
-        WindowsCallAudio? device = audio;
+        ICallAudio? device = audio;
         if (key is null || device is null) return;
         try
         {
@@ -385,7 +390,7 @@ internal sealed class WindowsCallSession : ICallMedia
 
     private async Task TeardownMediaAsync()
     {
-        WindowsCallAudio? device = Interlocked.Exchange(ref audio, null);
+        ICallAudio? device = Interlocked.Exchange(ref audio, null);
         if (device is not null)
         {
             device.FrameCaptured -= OnCapturedFrame;

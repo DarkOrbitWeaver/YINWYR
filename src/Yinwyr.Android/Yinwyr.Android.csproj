@@ -31,4 +31,6 @@
     <PackageReference Include="Avalonia.Android" />
     <ProjectReference Include="../Yinwyr/Yinwyr.csproj" />
   </ItemGroup>
-</Project>
+  <ItemGroup>
+    <AndroidAsset Include="..\..\THIRD-PARTY-NOTICES.md" Link="Assets\THIRD-PARTY-NOTICES.md" />
+  </ItemGroup></Project>

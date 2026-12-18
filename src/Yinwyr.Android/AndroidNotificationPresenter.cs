@@ -10,6 +10,8 @@ namespace Yinwyr.Android;
 internal sealed class AndroidNotificationPresenter : INotificationPresenter
 {
     internal const string ConnectionChannel = "yinwyr_connection";
+    internal const string CallChannel = "yinwyr_call";
+    internal const int CallNotificationId = 1702;
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const int ConnectionNotificationId = 1701;
     private const string QuietChannel = "yinwyr_messages_v2_quiet";
@@ -42,6 +44,16 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         connection.SetShowBadge(false);
         connection.LockscreenVisibility = NotificationVisibility.Private;
         manager.CreateNotificationChannel(connection);
+
+        var call = new NotificationChannel(CallChannel, "Calls", NotificationImportance.Low)
+        {
+            Description = "Shows while a call is active."
+        };
+        call.SetSound(null, null);
+        call.EnableVibration(false);
+        call.SetShowBadge(false);
+        call.LockscreenVisibility = NotificationVisibility.Private;
+        manager.CreateNotificationChannel(call);
 
         // High importance is what lets Android show a heads-up banner. New
         // channel IDs are used because an installed channel cannot be raised.

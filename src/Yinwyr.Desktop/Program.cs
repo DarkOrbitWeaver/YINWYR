@@ -1,5 +1,6 @@
 using Avalonia;
 using Yinwyr.Core;
+using Yinwyr.Calls;
 using Yinwyr.Desktop.Calls;
 using Yinwyr.Views;
 
@@ -78,7 +79,7 @@ internal static class Program
                         new WindowsVoiceNoteAudio(),
                         notifications: notifications,
                         deviceKeyProtector: () => deviceKeyProtector,
-                        callMediaFactory: (lifecycle, call) => new WindowsCallSession(lifecycle, call),
+                        callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -89,7 +90,7 @@ internal static class Program
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
-                    callMediaFactory: (lifecycle, call) => new WindowsCallSession(lifecycle, call));
+                    callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()));
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

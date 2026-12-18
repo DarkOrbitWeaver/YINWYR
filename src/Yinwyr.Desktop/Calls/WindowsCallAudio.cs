@@ -1,28 +1,26 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Yinwyr.Core.Calls;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Desktop.Calls;
 
 // Continuous 48 kHz stereo audio for calls. Captured and played frames are
 // 20 ms so the Opus RTP path has one fixed cadence on both sides.
-internal sealed partial class WindowsCallAudio : IDisposable
+internal sealed partial class WindowsCallAudio : ICallAudio
 {
-    public const int SampleRate = 48_000;
-    public const int Channels = 2;
-    public const int FrameSamples = SampleRate / 50 * Channels;
-    public const int FrameBytes = FrameSamples * 2;
-    public const uint FrameRtpUnits = SampleRate / 50;
+    public const int SampleRate = CallAudioFormat.SampleRate;
+    public const int Channels = CallAudioFormat.Channels;
+    public const int FrameSamples = CallAudioFormat.FrameSamples;
+    public const int FrameBytes = CallAudioFormat.FrameBytes;
+    public const uint FrameRtpUnits = CallAudioFormat.FrameRtpUnits;
     private const int BufferCount = 4;
-    private const int MaxQueuedFrames = 50;
     private const uint Mapper = uint.MaxValue;
     private const uint Done = 1;
     private const uint Prepared = 2;
 
-    private readonly object playbackGate = new();
-    private readonly Queue<short[]> playbackQueue = new();
-    private readonly short[] partialFrame = new short[FrameSamples];
-    private int partialCount;
+    private readonly CallAudioPlaybackQueue playback = new();
     private CancellationTokenSource? stop;
     private Task? captureTask;
     private Task? playbackTask;
@@ -71,43 +69,7 @@ internal sealed partial class WindowsCallAudio : IDisposable
     public void SetMuted(bool muted) => Muted = muted;
     public bool Muted { get; private set; }
 
-    public void EnqueuePlayback(ReadOnlySpan<short> samples)
-    {
-        if (samples.IsEmpty) return;
-        lock (playbackGate)
-        {
-            int offset = 0;
-            if (partialCount > 0)
-            {
-                int take = Math.Min(FrameSamples - partialCount, samples.Length);
-                samples[..take].CopyTo(partialFrame.AsSpan(partialCount));
-                partialCount += take;
-                offset += take;
-                if (partialCount == FrameSamples)
-                {
-                    EnqueueFrameLocked(partialFrame);
-                    partialCount = 0;
-                }
-            }
-            while (offset + FrameSamples <= samples.Length)
-            {
-                EnqueueFrameLocked(samples.Slice(offset, FrameSamples));
-                offset += FrameSamples;
-            }
-            if (offset < samples.Length)
-            {
-                int rest = samples.Length - offset;
-                samples[offset..].CopyTo(partialFrame.AsSpan(0, rest));
-                partialCount = rest;
-            }
-        }
-    }
-
-    private void EnqueueFrameLocked(ReadOnlySpan<short> frame)
-    {
-        if (playbackQueue.Count >= MaxQueuedFrames) playbackQueue.Dequeue();
-        playbackQueue.Enqueue(frame.ToArray());
-    }
+    public void EnqueuePlayback(ReadOnlySpan<short> samples) => playback.Enqueue(samples);
 
     private unsafe void CaptureLoop(CancellationToken ct, TaskCompletionSource<Exception?> ready)
     {
@@ -206,7 +168,8 @@ internal sealed partial class WindowsCallAudio : IDisposable
                     ct.WaitHandle.WaitOne(2);
                     continue;
                 }
-                short[] frame = DequeuePlayback() ?? new short[FrameSamples];
+                short[] frame = new short[FrameSamples];
+                if (!playback.TryDequeue(frame)) Array.Clear(frame);
                 frame.AsSpan().CopyTo(new Span<short>((void*)current.Header->Data, FrameSamples));
                 current.Header->Flags &= ~Done;
                 Check(waveOutWrite(device, current.Header, (uint)sizeof(WaveHeader)));
@@ -232,10 +195,6 @@ internal sealed partial class WindowsCallAudio : IDisposable
         }
     }
 
-    private short[]? DequeuePlayback()
-    {
-        lock (playbackGate) return playbackQueue.Count == 0 ? null : playbackQueue.Dequeue();
-    }
 
     public async Task StopAsync()
     {
@@ -243,17 +202,13 @@ internal sealed partial class WindowsCallAudio : IDisposable
         if (cancellation is null) return;
         cancellation.Cancel();
         Task capture = captureTask ?? Task.CompletedTask;
-        Task playback = playbackTask ?? Task.CompletedTask;
-        await Task.WhenAll(capture, playback).ConfigureAwait(false);
+        Task playbackLoopTask = playbackTask ?? Task.CompletedTask;
+        await Task.WhenAll(capture, playbackLoopTask).ConfigureAwait(false);
         cancellation.Dispose();
         captureTask = null;
         playbackTask = null;
-        lock (playbackGate)
-        {
-            playbackQueue.Clear();
-            Array.Clear(partialFrame);
-            partialCount = 0;
-        }
+        playback.Clear();
+
     }
 
     private static WaveFormat Format() => new()

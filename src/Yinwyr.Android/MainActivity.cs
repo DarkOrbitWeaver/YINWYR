@@ -5,6 +5,7 @@ using Android.OS;
 using Android.Views;
 using Avalonia.Android;
 using Avalonia.Controls;
+using Yinwyr.Calls;
 using Yinwyr.Core;
 using Yinwyr.Views;
 
@@ -46,7 +47,25 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
     }
 
-    internal async Task<bool> RequestMicrophoneAccessAsync(CancellationToken ct)
+    internal Task<bool> RequestMicrophoneAccessAsync(CancellationToken ct)
+    {
+        if (Looper.MyLooper() != Looper.MainLooper)
+        {
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunOnUiThread(() => { _ = CompleteMicrophoneAccessAsync(completion, ct); });
+            return completion.Task;
+        }
+        return RequestMicrophoneAccessCoreAsync(ct);
+    }
+
+    private async Task CompleteMicrophoneAccessAsync(TaskCompletionSource<bool> completion, CancellationToken ct)
+    {
+        try { completion.TrySetResult(await RequestMicrophoneAccessCoreAsync(ct)); }
+        catch (System.OperationCanceledException) { completion.TrySetCanceled(ct); }
+        catch (Exception ex) { completion.TrySetException(ex); }
+    }
+
+    private async Task<bool> RequestMicrophoneAccessCoreAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         const string permission = global::Android.Manifest.Permission.RecordAudio;
@@ -131,6 +150,38 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
     }
 
+    private Task RunOnUiThreadAsync(Action action)
+    {
+        if (Looper.MyLooper() == Looper.MainLooper)
+        {
+            try { action(); return Task.CompletedTask; }
+            catch (Exception ex) { return Task.FromException(ex); }
+        }
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RunOnUiThread(() =>
+        {
+            try { action(); completion.TrySetResult(true); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        });
+        return completion.Task;
+    }
+
+    internal Task StartCallForegroundServiceAsync(CancellationToken ct) =>
+        RunOnUiThreadAsync(() =>
+        {
+            try { StartForegroundService(new Intent(this, typeof(AndroidCallService))); }
+            catch (Java.Lang.Exception ex) { throw new IOException("Call audio service could not start.", ex); }
+        }).WaitAsync(ct);
+
+    internal Task StopCallForegroundServiceAsync() =>
+        RunOnUiThreadAsync(() =>
+        {
+            try { StopService(new Intent(this, typeof(AndroidCallService))); }
+            catch (Java.Lang.Exception ex)
+            {
+                global::Android.Util.Log.Warn("Yinwyr", "Call audio service could not stop: " + ex.GetType().Name);
+            }
+        });
     private void StartBackgroundService()
     {
         try
@@ -189,7 +240,8 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
-                isForeground: () => resumed);
+                isForeground: () => resumed,
+                callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)));
 #endif
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
@@ -225,6 +277,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
             isForeground: () => resumed,
+            callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
 #endif
