@@ -7,7 +7,6 @@ public static class AccountAvailability
 
     public static void SetDebugOverride(bool enabled) => debugOverride = enabled;
 
-    // let local debug harness flip these with --dev; keep release locked at false
     public static bool CanSignIn => debugOverride;
     public static bool CanCreateAccount => debugOverride;
     public static bool CanLinkDevices => debugOverride;

@@ -7,7 +7,7 @@ namespace Yinwyr.Desktop;
 internal static class Program
 {
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
         if (OperatingSystem.IsWindows()) WindowsWindowSecurity.ApplyProcessHardening();
 
@@ -17,11 +17,17 @@ internal static class Program
         {
             try
             {
+                if (dev.AuditCaptureDir is { } captureDir)
+                {
+                    Directory.CreateDirectory(captureDir);
+                    File.Delete(Path.Combine(captureDir, "audit-ok.txt"));
+                    File.Delete(Path.Combine(captureDir, "audit-error.txt"));
+                }
                 AccountAvailability.SetDebugOverride(true);
                 if (dev.SeedDemo)
                     DebugDevHarness.SeedDemoNetworkAsync(dev).GetAwaiter().GetResult();
                 if (dev.SeedOnly)
-                    return;
+                    return 0;
             }
             catch (Exception ex)
             {
@@ -92,8 +98,17 @@ internal static class Program
                 window.Close();
             };
         };
-        AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .StartWithClassicDesktopLifetime(args);
+        var app = AppBuilder.Configure<App>().UsePlatformDetect();
+#if DEBUG
+        // Render audit popups inside the window so screenshots include them.
+        if (dev.AuditCaptureDir is not null && OperatingSystem.IsWindows())
+            app.With(new Win32PlatformOptions { OverlayPopups = true });
+#endif
+        int exitCode = app.StartWithClassicDesktopLifetime(args);
+#if DEBUG
+        if (dev.AuditCaptureDir is { } resultDir && !File.Exists(Path.Combine(resultDir, "audit-ok.txt")))
+            return 1;
+#endif
+        return exitCode;
     }
 }

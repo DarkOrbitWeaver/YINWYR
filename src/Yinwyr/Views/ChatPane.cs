@@ -460,7 +460,8 @@ internal sealed partial class ChatPane : UserControl
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            double width = Math.Min(480, Math.Max(280, Bounds.Width - 28));
+            // Leave room for the flyout border and keep the grid within the presenter.
+            double width = Math.Clamp(Bounds.Width - 28, 280, 420);
             mediaPicker ??= CreateMediaPicker(width);
             mediaPicker.SetViewport(width, Math.Min(420, Bounds.Height * 0.72));
             emojiFlyout.Content = mediaPicker;
@@ -1362,7 +1363,7 @@ internal sealed partial class ChatPane : UserControl
 
     private Control WithReactionButton(Border bubble, MessageEntry message)
     {
-        // negative gutter margin keeps this hover trigger out of layout flow
+        // Use the side gutter so revealing the button does not move the bubble.
         var react = IconActionButton(Icons.Smile, "React to message", 16);
         react.Width = react.Height = 32;
         react.MinWidth = react.MinHeight = 32;
@@ -1609,7 +1610,6 @@ internal sealed partial class ChatPane : UserControl
         return badge;
     }
 
-    // expand message details inline below the bubble instead of another modal window
     private void ToggleMessageInfo(MessageEntry msg)
     {
         if (!IsCurrentMessage(msg)) return;

@@ -30,7 +30,6 @@ internal sealed record DevLaunchOptions(
     bool AutoUnlock,
     string? AuditCaptureDir);
 
-// local-only debug harness for wrangler dev and side-by-side test profiles; stripped out of Release builds
 internal static class DebugDevHarness
 {
     internal static readonly Uri ServiceOrigin = new("https://yinwyr.test");
@@ -68,7 +67,11 @@ internal static class DebugDevHarness
             !endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
             throw new InvalidOperationException("Dev endpoint must be an HTTP loopback URI.");
 
-        return new DevLaunchOptions(dev, ResolveDevRoot(), endpoint, SanitizeProfile(profile), seedDemo, seedOnly, autoUnlock, auditDir);
+        profile = SanitizeProfile(profile);
+        if (auditDir is not null && (profile != "demo" || seedOnly))
+            throw new InvalidOperationException("Run the live audit with the demo profile and without --seed-only.");
+
+        return new DevLaunchOptions(dev, ResolveDevRoot(), endpoint, profile, seedDemo, seedOnly, autoUnlock, auditDir);
     }
 
     public static string ProfileAccountDirectory(DevLaunchOptions options) =>
@@ -194,30 +197,44 @@ internal static class DebugDevHarness
     {
         try
         {
-            Directory.CreateDirectory(captureDir);
             window.Width = 1220;
             window.Height = 820;
             await WaitUiAsync(150);
 
             CaptureWindow(window, Path.Combine(captureDir, "01-chats-list.png"));
 
-            if (!shell.DebugOpenConversationWith("alice_w") && !shell.DebugOpenFirstConversation())
-                throw new InvalidOperationException("No seeded conversation found for demo profile.");
+            if (!shell.DebugOpenConversationWith("alice_w"))
+                throw new InvalidOperationException("Alice's conversation is missing from the demo profile.");
             await WaitUiAsync(120);
             CaptureWindow(window, Path.Combine(captureDir, "02-active-chat.png"));
 
-            // push a message from alice while demo is open to check live worker sync
+            var chatPane = shell.DebugChatPane;
+            string chatId = chatPane.DebugCurrentChatId ?? throw new InvalidOperationException("Alice's chat did not open.");
+            var vault = host.DebugVault ?? throw new InvalidOperationException("The demo vault is locked.");
+            var lifecycle = host.DebugLifecycle ?? throw new InvalidOperationException("The demo session is unavailable.");
             var (witnessSeed, witnessPub) = LoadOrCreateWitnessKeys(options.DevRoot);
+            const string deliveryText = "Live Worker delivery check from Alice.";
+            string eventId;
             using (var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, witnessSeed, witnessPub, "alice", "alice_w", "Alice", CancellationToken.None))
             {
-                var demoAccountId = ControlChainState.ReplayLog(host.DebugVault!.LoadControlLog()).AccountId;
-                await alice.Lifecycle.SendDirectTextAsync(demoAccountId, "Real-time Worker delivery check from Alice!", ct: CancellationToken.None);
+                var demoAccountId = ControlChainState.ReplayLog(vault.LoadControlLog()).AccountId;
+                var sent = await alice.Lifecycle.SendDirectTextAsync(demoAccountId, deliveryText, expectedChatId: chatId);
+                eventId = sent.EventId;
+                await lifecycle.ReceiveDirectMessagesAsync(alice.AccountId);
             }
-            await host.DebugSyncAndRefreshAsync();
+
+            // Check the new event by ID so an earlier run cannot satisfy the audit.
+            var cursor = vault.ReadMessageCursor(chatId, eventId);
+            if (cursor is null || vault.ReadConversationWindow(chatId, cursor, inclusive: true)?.Messages.Any(
+                message => message.Id == eventId && !message.IsOwn && message.Body == deliveryText) != true)
+            {
+                throw new InvalidOperationException("The demo vault did not receive Alice's audit message.");
+            }
+
+            await shell.RefreshLocalWorkspaceAsync();
             await WaitUiAsync(120);
             CaptureWindow(window, Path.Combine(captureDir, "03-live-received.png"));
 
-            var chatPane = shell.DebugChatPane;
             chatPane.DebugSetHoverReactOpen(0, true);
             await WaitUiAsync(80);
             CaptureWindow(window, Path.Combine(captureDir, "04-hover-react-flyout.png"));
@@ -229,40 +246,13 @@ internal static class DebugDevHarness
             CaptureWindow(window, Path.Combine(captureDir, "05-inline-message-info.png"));
             chatPane.DebugToggleMessageInfo(1);
 
-            shell.DebugSetOverlay(new Yinwyr.Controls.MediaPicker(_ => { }, 368));
+            chatPane.DebugSetEmojiPickerOpen(true);
             await WaitUiAsync(80);
             CaptureWindow(window, Path.Combine(captureDir, "06-emoji-picker-popup.png"));
-            shell.DebugSetOverlay(null);
+            chatPane.DebugSetEmojiPickerOpen(false);
             await WaitUiAsync(40);
 
-            // stage two images to check the single-caption filmstrip layout
-            byte[] pngA = CreateTestPngBytes(360, 220, 0x35, 0x7A, 0x62);
-            byte[] pngB = CreateTestPngBytes(240, 240, 0x72, 0x4E, 0x8C);
-            using (var msA = new MemoryStream(pngA))
-            using (var msB = new MemoryStream(pngB))
-            {
-                string chatId = chatPane.DebugCurrentChatId!;
-                var d1 = await host.DebugLifecycle!.StageDirectFileAsync(chatId, "preview-photo.png", msA, CancellationToken.None, "Shot from live session");
-                var d2 = await host.DebugLifecycle!.StageDirectFileAsync(chatId, "second-clip.png", msB, CancellationToken.None, "");
-                await shell.RefreshLocalWorkspaceAsync();
-                using var decA = AttachmentImageDecoder.DecodeThumbnail(pngA, CancellationToken.None);
-                using var decB = AttachmentImageDecoder.DecodeThumbnail(pngB, CancellationToken.None);
-                shell.SetFileThumbnail(chatId, d1.Id, AttachmentBitmap.Create(decA));
-                shell.SetFileThumbnail(chatId, d2.Id, AttachmentBitmap.Create(decB));
-                chatPane.DebugSelectStagedCaption(chatId, d1.Id, "Shot from live session");
-            }
-            await WaitUiAsync(100);
-            CaptureWindow(window, Path.Combine(captureDir, "07-attachment-stage.png"));
-
-            // remove the test drafts after snapping so the demo chat stays clean
-            if (chatPane.DebugCurrentChatId is { } activeId &&
-                host.DebugVault!.BuildWorkspaceSnapshot(false, true, summariesOnly: true)
-                    .Conversations.FirstOrDefault(c => c.Id == activeId) is { } activeConv)
-            {
-                foreach (var draft in activeConv.StagedFiles)
-                    await host.DebugLifecycle!.DiscardDirectAttachmentDraftAsync(activeId, draft.Id, CancellationToken.None);
-                await shell.RefreshLocalWorkspaceAsync();
-            }
+            await CaptureAttachmentStageAsync(captureDir, window, shell, lifecycle, chatId);
 
             chatPane.DebugOpenDetails();
             await WaitUiAsync(80);
@@ -282,12 +272,19 @@ internal static class DebugDevHarness
             await WaitUiAsync(80);
             CaptureWindow(window, Path.Combine(captureDir, "10b-settings-appearance.png"));
 
-            // shrink window to check narrow mobile layout
             window.Width = 420;
             window.Height = 800;
             shell.DebugSelectRoute(AppRoute.Messages);
             await WaitUiAsync(100);
-            CaptureWindow(window, Path.Combine(captureDir, "11-narrow-chat.png"));
+            CaptureWindow(window, Path.Combine(captureDir, "11-narrow-list.png"));
+            if (!shell.DebugOpenConversationWith("alice_w"))
+                throw new InvalidOperationException("Alice's conversation is missing from the narrow chat list.");
+            await WaitUiAsync(100);
+            CaptureWindow(window, Path.Combine(captureDir, "12-narrow-chat.png"));
+            chatPane.DebugSetEmojiPickerOpen(true);
+            await WaitUiAsync(80);
+            CaptureWindow(window, Path.Combine(captureDir, "13-narrow-emoji-picker.png"));
+            chatPane.DebugSetEmojiPickerOpen(false);
 
             File.WriteAllText(Path.Combine(captureDir, "audit-ok.txt"), "ok\n");
         }
@@ -300,6 +297,43 @@ internal static class DebugDevHarness
         finally
         {
             Dispatcher.UIThread.Post(() => window.Close());
+        }
+    }
+
+    private static async Task CaptureAttachmentStageAsync(
+        string captureDir, MainWindow window, AppShellView shell, AccountLifecycle lifecycle, string chatId)
+    {
+        const string caption = "Photo from the live audit";
+        byte[] firstImage = CreateTestPngBytes(360, 220, 0x35, 0x7A, 0x62);
+        byte[] secondImage = CreateTestPngBytes(240, 240, 0x72, 0x4E, 0x8C);
+        using var firstStream = new MemoryStream(firstImage);
+        using var secondStream = new MemoryStream(secondImage);
+
+        // Keep the IDs of our drafts so cleanup leaves any existing drafts in place.
+        var first = await lifecycle.StageDirectFileAsync(chatId, "preview-photo.png", firstStream, CancellationToken.None, caption);
+        try
+        {
+            var second = await lifecycle.StageDirectFileAsync(chatId, "second-photo.png", secondStream, CancellationToken.None);
+            try
+            {
+                await shell.RefreshLocalWorkspaceAsync();
+                using var firstThumbnail = AttachmentImageDecoder.DecodeThumbnail(firstImage, CancellationToken.None);
+                using var secondThumbnail = AttachmentImageDecoder.DecodeThumbnail(secondImage, CancellationToken.None);
+                shell.SetFileThumbnail(chatId, first.Id, AttachmentBitmap.Create(firstThumbnail));
+                shell.SetFileThumbnail(chatId, second.Id, AttachmentBitmap.Create(secondThumbnail));
+                shell.DebugChatPane.DebugSelectStagedFile(first.Id);
+                await WaitUiAsync(100);
+                CaptureWindow(window, Path.Combine(captureDir, "07-attachment-stage.png"));
+            }
+            finally
+            {
+                await lifecycle.DiscardDirectAttachmentDraftAsync(chatId, second.Id);
+            }
+        }
+        finally
+        {
+            await lifecycle.DiscardDirectAttachmentDraftAsync(chatId, first.Id);
+            await shell.RefreshLocalWorkspaceAsync();
         }
     }
 
@@ -465,7 +499,7 @@ internal static class DebugDevHarness
         public void Dispose() => Lifecycle.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    // stores the vault key on disk for debug runs instead of prompting on every open
+    // Local test vaults use a file key in place of platform key protection.
     private sealed class DevFileVaultProtector(string keyPath) : IVaultKeyProtector
     {
         public PlatformQualificationReport ProbeQualification() =>
@@ -515,7 +549,7 @@ internal static class DebugDevHarness
         }
     }
 
-    // software P-256 passkey stored on disk so multiple test accounts can run side by side
+    // Each test profile keeps its own software passkey on disk.
     private sealed class DevPasskeys(string path) : IAccountPasskeys
     {
         public Task<PasskeyCreation> CreateAsync(string rpId, byte[] accountId, string handle, byte[] challenge, CancellationToken ct)
@@ -592,19 +626,20 @@ internal static class DebugDevHarness
         }
     }
 
-    // rewrites yinwyr.test calls to local wrangler dev and blocks non-loopback targets
-    private sealed class LoopbackWireHandler(Uri endpoint) : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+    // Send local Worker requests directly so a system proxy cannot see them.
+    private sealed class LoopbackWireHandler(Uri endpoint) : DelegatingHandler(
+        new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.GetLeftPart(UriPartial.Authority) != ServiceOrigin.GetLeftPart(UriPartial.Authority) || !endpoint.IsLoopback)
                 throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
-            request.RequestUri = new Uri(endpoint, request.RequestUri.PathAndQuery);
+            request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + request.RequestUri.PathAndQuery);
             return base.SendAsync(request, ct);
         }
     }
 
-    // local witness signer for wrangler dev runs; does not give independent operator trust
+    // This test witness signs the same local Worker's view for the client.
     private sealed class LocalWitnessHandler(YinwyrWireClient directory, byte[] signingSeed, bool disposeDirectory) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

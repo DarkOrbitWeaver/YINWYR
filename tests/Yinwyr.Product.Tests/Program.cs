@@ -161,8 +161,11 @@ internal static class Program
         var emojiRows = media.GetVisualDescendants().OfType<ItemsControl>()
             .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
         int emojiRealized = emojiRows.GetRealizedContainers().Count();
-        Require(media.Width > 440 && emojiRows.ItemCount < 643 && emojiRealized > 0 && emojiRealized < 20,
+        Require(emojiRows.ItemCount < 643 && emojiRealized > 0 && emojiRealized < 20,
             "The wide picker fits more columns and realizes only visible rows.");
+        var presenter = media.GetVisualAncestors().OfType<FlyoutPresenter>().First();
+        var gridRight = media.TranslatePoint(new Point(media.Bounds.Width, 0), presenter)!.Value.X;
+        Require(gridRight <= presenter.Bounds.Width + 0.5, "The picker fits within its flyout.");
         Console.WriteLine($"OpenMoji: {MediaPicker.CatalogCount} catalog entries, {emojiRows.ItemCount} virtual rows, {emojiRealized} realized.");
         var emojiSearch = media.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search emoji");
         emojiSearch.Text = "goldfish";

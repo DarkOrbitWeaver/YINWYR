@@ -22,7 +22,6 @@ internal sealed class MediaPicker : UserControl
         Catalog.Value.Where(e => e.Sendable).Select(e => e.Glyph).ToHashSet(StringComparer.Ordinal));
     private readonly Action<string> insert;
     private readonly double cellSize;
-    private readonly double categorySize;
     private readonly bool docked;
     private readonly StackPanel browse = new() { Spacing = 6 };
     private readonly TextBlock sectionTitle = new() { FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = Views.Palette.Secondary };
@@ -61,8 +60,6 @@ internal sealed class MediaPicker : UserControl
         this.insert = insert;
         this.docked = docked;
         cellSize = docked ? 44 : 42;
-        double innerWidth = Math.Max(cellSize, availableWidth - (docked ? 8 : 34));
-        categorySize = docked ? 42 : Math.Clamp(Math.Floor(innerWidth / Categories.Length), 32, 40);
         columns = ColumnCount(availableWidth);
         Width = Math.Max(cellSize + 24, availableWidth);
         Background = Views.Palette.Panel;
@@ -70,7 +67,9 @@ internal sealed class MediaPicker : UserControl
         search.Classes.Add("obsidian-inner");
         search.Classes.Add("emoji-search");
         AutomationProperties.SetName(search, "Search emoji");
-        var categories = new StackPanel { Orientation = Orientation.Horizontal, Spacing = docked ? 2 : 0 };
+        Panel categories = docked
+            ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 }
+            : new UniformGrid { Columns = Categories.Length };
         categoryButtons = Categories.Select((category, i) =>
         {
             var icon = Icons.Stroke(category.Icon, docked ? 19 : 18, Views.Palette.Secondary);
@@ -90,8 +89,8 @@ internal sealed class MediaPicker : UserControl
             var button = new Button
             {
                 Content = content,
-                MinWidth = categorySize, Width = docked ? categorySize : Math.Floor(innerWidth / Categories.Length),
-                Height = categorySize, Padding = new Thickness(0),
+                MinWidth = 0, Width = docked ? 42 : double.NaN,
+                Height = docked ? 42 : 36, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
@@ -224,12 +223,6 @@ internal sealed class MediaPicker : UserControl
     internal void SetViewport(double width, double height)
     {
         Width = Math.Max(cellSize + 24, width);
-        double innerWidth = Math.Max(cellSize, width - (docked ? 8 : 34));
-        if (!docked)
-        {
-            double tabWidth = Math.Floor(innerWidth / Categories.Length);
-            foreach (var (button, _) in categoryButtons) button.Width = tabWidth;
-        }
         int next = ColumnCount(width);
         if (columns != next)
         {
@@ -237,8 +230,8 @@ internal sealed class MediaPicker : UserControl
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double headerHeight = docked ? 48 : 88 + categorySize;
-        double gridHeight = height - headerHeight;
+        double chromeHeight = docked ? 48 : 124 + (AccountAvailability.CanUseStickers ? 50 : 0);
+        double gridHeight = height - chromeHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 320);
     }

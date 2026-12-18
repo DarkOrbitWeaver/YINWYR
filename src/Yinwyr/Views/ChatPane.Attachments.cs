@@ -689,7 +689,7 @@ internal sealed partial class ChatPane
         remove.HorizontalAlignment = HorizontalAlignment.Right;
         remove.VerticalAlignment = VerticalAlignment.Top;
         remove.Margin = new Thickness(0, 3, 3, 0);
-        // hide with opacity instead of IsVisible so keyboard focus and UI tests still find non-selected tile buttons
+        // Keep the remove button in the tab order even while it is hidden.
         remove.Opacity = selected ? 1 : 0;
         remove.IsHitTestVisible = selected;
         remove.Click += (_, _) => RemoveFileTile(chat, draft, remove);
