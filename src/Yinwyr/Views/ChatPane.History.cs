@@ -16,8 +16,6 @@ internal sealed partial class ChatPane
     internal event Action<string, MessageCursor, bool>? HistoryPageRequested;
     private bool historyPageLoading;
     private HistoryPage? loadingHistoryPage;
-    private Button? olderPageButton;
-    private Button? newerPageButton;
     private TranslateTransform? historyPull;
     internal event Action<string, string>? HistorySearchRequested;
     internal event Action<string, MessageCursor>? SearchTargetRequested;
@@ -29,7 +27,7 @@ internal sealed partial class ChatPane
     private MessageCursor? ActiveHistoryMatch => historySearch is { } result && historyMatchIndex >= 0 && historyMatchIndex < result.Matches.Count
         ? result.Matches[historyMatchIndex] : null;
 
-    private void RequestHistoryPage(HistoryPage page, bool automatic = false)
+    private void RequestHistoryPage(HistoryPage page)
     {
         if (historyPageLoading || workspaceBusy || current?.Messages is not { Count: > 0 } messages) return;
         bool older = page == HistoryPage.Older;
@@ -37,7 +35,7 @@ internal sealed partial class ChatPane
         if (messages[older ? 0 : messages.Count - 1].Cursor is not { } cursor) return;
         historyPageLoading = true;
         loadingHistoryPage = page;
-        UpdateHistoryPageButtons();
+        UpdateHistoryIndicators();
         HistoryPageRequested?.Invoke(current.Id, cursor, older);
     }
 
@@ -49,12 +47,12 @@ internal sealed partial class ChatPane
         double threshold = Math.Max(160, historyScroll.Viewport.Height * 0.72);
         if (historyScroll.Offset.Y <= threshold)
         {
-            if (current.HasOlderMessages) RequestHistoryPage(HistoryPage.Older, automatic: true);
+            if (current.HasOlderMessages) RequestHistoryPage(HistoryPage.Older);
             return;
         }
         double remaining = historyScroll.Extent.Height - historyScroll.Viewport.Height - historyScroll.Offset.Y;
         if (remaining <= threshold && current.HasNewerMessages)
-            RequestHistoryPage(HistoryPage.Newer, automatic: true);
+            RequestHistoryPage(HistoryPage.Newer);
     }
 
     internal void CompleteHistoryPage(string chatId)
@@ -62,7 +60,7 @@ internal sealed partial class ChatPane
         if (current?.Id != chatId) return;
         historyPageLoading = false;
         loadingHistoryPage = null;
-        UpdateHistoryPageButtons();
+        UpdateHistoryIndicators();
         // A short page can leave the viewport near the same edge, so check once more
         // after the restored anchor has settled.
         Dispatcher.UIThread.Post(RequestHistoryNearEdge, DispatcherPriority.Background);
@@ -73,32 +71,37 @@ internal sealed partial class ChatPane
         if (current?.Id != chatId) return;
         historyPageLoading = false;
         loadingHistoryPage = null;
-        UpdateHistoryPageButtons();
+        UpdateHistoryIndicators();
     }
 
     private void ResetHistoryPaging()
     {
         historyPageLoading = false;
         loadingHistoryPage = null;
-        olderPageButton = null;
-        newerPageButton = null;
         historyPull = null;
         timelineHost.RenderTransform = null;
+        UpdateHistoryIndicators();
     }
 
-    private void ApplyHistoryPageButton(Button button, HistoryPage page)
+    private void UpdateHistoryIndicators()
     {
-        bool loading = historyPageLoading && loadingHistoryPage == page;
-        button.Content = page == HistoryPage.Older
-            ? (loading ? "Loading earlier messages..." : "Load earlier messages")
-            : (loading ? "Loading newer messages..." : "Load newer messages");
-        button.IsEnabled = !loading;
+        olderHistoryIndicator.IsVisible = historyPageLoading && loadingHistoryPage == HistoryPage.Older;
+        newerHistoryIndicator.IsVisible = historyPageLoading && loadingHistoryPage == HistoryPage.Newer;
     }
 
-    private void UpdateHistoryPageButtons()
+    private static Border CreateHistoryIndicator(string label)
     {
-        if (olderPageButton is not null) ApplyHistoryPageButton(olderPageButton, HistoryPage.Older);
-        if (newerPageButton is not null) ApplyHistoryPageButton(newerPageButton, HistoryPage.Newer);
+        var bar = new ProgressBar { IsIndeterminate = true, Width = 34, Height = 2,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        var text = new TextBlock { Text = label, FontSize = 11.5, Foreground = Palette.Secondary,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Children = { bar, text } };
+        return new Border
+        {
+            IsVisible = false, IsHitTestVisible = false, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Background = Palette.Panel, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999), Padding = new Thickness(10, 4), Child = row
+        };
     }
 
     private void BindHistoryOverscroll()

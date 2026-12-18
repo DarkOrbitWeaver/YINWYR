@@ -366,6 +366,47 @@ public sealed partial class AccountHost
         });
     }
 
+    private void RequestAttachmentGallery(string chatId, IReadOnlyList<SharedAttachmentEntry> entries, int start)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanPreviewImages) return;
+        var gallery = new List<AttachmentGalleryItem>();
+        int selected = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.Info.Kind != AttachmentKind.Image || !AttachmentPresentation.IsPreviewableImage(entry.Info)) continue;
+            if (i == start) selected = gallery.Count;
+            gallery.Add(new AttachmentGalleryItem(entry.EventId, entry.Info.Name, entry.Info.Caption));
+        }
+        if (gallery.Count == 0) return;
+        if (selected < 0) selected = Math.Clamp(start, 0, gallery.Count - 1);
+        BeginWorkspace(async ct =>
+        {
+            attachmentPreviewActive = true;
+            try
+            {
+                using var view = new AttachmentImageView(gallery, selected, async (itemIndex, token) =>
+                {
+                    var item = gallery[itemIndex];
+                    byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, token);
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return await Task.Run(() => AttachmentImageDecoder.Decode(bytes, token), token);
+                    }
+                    finally { CryptographicOperations.ZeroMemory(bytes); }
+                });
+                Content = view;
+                await view.WaitForCloseAsync(ct);
+            }
+            finally
+            {
+                attachmentPreviewActive = false;
+                ShowShellContent();
+            }
+        });
+    }
+
     private async Task ReviewAttachmentImageAsync(string name, byte[] bytes, CancellationToken ct)
     {
         attachmentPreviewActive = true;

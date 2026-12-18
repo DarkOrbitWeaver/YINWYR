@@ -86,9 +86,8 @@ internal static class AttachmentImageDecoder
         finally { CryptographicOperations.ZeroMemory(pixels); }
     }
 
-    public static DecodedAttachmentImage DecodeThumbnail(byte[] encoded, CancellationToken ct)
+    public static DecodedAttachmentImage DecodeThumbnail(byte[] encoded, CancellationToken ct, int maxEdge = 160)
     {
-        const int maxEdge = 160;
         using var source = Decode(encoded, maxEdge * 2, ct);
         double scale = Math.Min(1, maxEdge / (double)Math.Max(source.Width, source.Height));
         int width = Math.Max(1, (int)(source.Width * scale));

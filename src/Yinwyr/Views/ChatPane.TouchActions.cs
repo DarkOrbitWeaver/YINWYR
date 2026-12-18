@@ -54,14 +54,24 @@ internal sealed partial class ChatPane
         {
             if (e.Handled || e.PointerType != PointerType.Touch || e.HoldingState != HoldingState.Started ||
                 workspaceBusy || selectedMessages.Count != 0 || !IsCurrentMessage(message) ||
-                e.Source is Visual source && (source is Button ||
-                    source.GetVisualAncestors().TakeWhile(ancestor => ancestor != bubble).Any(ancestor => ancestor is Button)))
+                e.Source is Visual source && IsNestedMessageControl(source, bubble))
                 return;
             e.Handled = true;
             ShowTouchMessageActions(bubble, message, actions);
         };
     }
 
+    // A media tile is one large tap target; holding anywhere on it still opens the message sheet.
+    private static bool IsNestedMessageControl(Visual source, Border bubble)
+    {
+        if (source is Button own && !own.Classes.Contains("attachment-body")) return true;
+        foreach (var ancestor in source.GetVisualAncestors())
+        {
+            if (ReferenceEquals(ancestor, bubble)) return false;
+            if (ancestor is Button button && !button.Classes.Contains("attachment-body")) return true;
+        }
+        return false;
+    }
     private void ShowTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
     {
         ClearTouchActionTarget();

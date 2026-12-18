@@ -25,6 +25,9 @@ internal static class Icons
     public const string More = "M6 12H6.01 M12 12H12.01 M18 12H18.01";
     public const string Send = "M4.5 12L20 4.5L15.5 20L12.5 13.5L4.5 12Z M12.5 13.5L20 4.5";
     public const string Play = "M8 5L19 12L8 19Z";
+    public const string ZoomIn = "M11 18A7 7 0 1 0 11 4A7 7 0 1 0 11 18Z M16.2 16.2L20 20 M8 11H14 M11 8V14";
+    public const string ZoomOut = "M11 18A7 7 0 1 0 11 4A7 7 0 1 0 11 18Z M16.2 16.2L20 20 M8 11H14";
+    public const string Fit = "M4 9V4H9 M15 4H20V9 M20 15V20H15 M9 20H4V15";
     public const string Pause = "M9 5V19 M15 5V19";
     public const string Stop = "M6 6H18V18H6Z";
     public const string Mic = "M9 4.5A3 3 0 0 1 15 4.5V11A3 3 0 0 1 9 11Z M5.5 10.5V11.5A6.5 6.5 0 0 0 18.5 11.5V10.5 M12 18V21 M9 21H15";

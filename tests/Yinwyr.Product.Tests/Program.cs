@@ -329,8 +329,6 @@ internal static class Program
             Messages = [new MessageEntry("history-current", "Ren", "Current", "12:34", false, false,
                 MessageDeliveryState.Delivered, Cursor: cursor)], HasOlderMessages = true
         };
-        pane.LoadConversation(historyChat, "", null, false);
-        await SettleAsync(window);
         MessageCursor? requestedPage = null, requestedMatch = null;
         string? searched = null;
         void Page(string _, MessageCursor c, bool older) { if (older) requestedPage = c; }
@@ -339,9 +337,19 @@ internal static class Program
         pane.HistoryPageRequested += Page;
         pane.HistorySearchRequested += Search;
         pane.SearchTargetRequested += Target;
-        pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Load earlier messages"))
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(requestedPage == cursor, "History paging uses the visible boundary.");
+        pane.LoadConversation(historyChat, "", null, false);
+        await SettleAsync(window);
+        Require(requestedPage == cursor, "A short history page requests older messages from the edge.");
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.Content is string label &&
+            label.StartsWith("Load ", StringComparison.Ordinal)), "History paging has no manual load buttons.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading earlier messages"),
+            "History paging shows an inline loading indicator.");
+        Capture(window, captures, "history-loading-indicator.png");
+        pane.LoadConversation(historyChat with { HasOlderMessages = false }, "", null, false);
+        pane.CompleteHistoryPage(historyChat.Id);
+        await SettleAsync(window);
+        Require(!pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading earlier messages"),
+            "The history loading indicator clears when the page completes.");
         pane.ToggleSearch();
         pane.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search in conversation").Text = "Earlier";
         await SettleAsync(window);
@@ -992,7 +1000,7 @@ internal static class Program
             var list = pane.GetVisualDescendants().OfType<ItemsControl>()
                 .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
             var scroll = list.GetVisualAncestors().OfType<ScrollViewer>().First();
-            Require(list.ItemCount == 151, $"Latest page plus the older-page action expected, found {list.ItemCount} rows.");
+            Require(list.ItemCount == 150, $"Latest page expected 150 rows, found {list.ItemCount}.");
 
             scroll.Offset = new Vector(scroll.Offset.X, 0);
             await SettleAsync(window);
@@ -1017,7 +1025,7 @@ internal static class Program
             await SettleAsync(window);
             var restored = pane.CaptureHistoryPosition();
             Require(restored.MessageId == "m0151", $"Returning to the chat should restore the reading anchor, got {restored.MessageId ?? "none"}.");
-            Require(list.ItemCount == 152, $"The restored window holds 150 messages around the anchor plus two page actions, found {list.ItemCount} rows.");
+            Require(list.ItemCount == 150, $"The restored window holds 150 messages around the anchor, found {list.ItemCount} rows.");
 
             vault.RunWriteTransaction((conn, tx) =>
             {
@@ -1036,13 +1044,13 @@ internal static class Program
             await SettleAsync(window);
             Require(pane.CaptureHistoryPosition().MessageId == "m0151",
                 "Refreshing while reading history must keep the reading anchor.");
-            Require(list.ItemCount == 152,
+            Require(list.ItemCount == 150,
                 $"Refreshing while reading history must keep the loaded range, found {list.ItemCount} rows.");
 
             scroll.Offset = new Vector(scroll.Offset.X, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
             await SettleAsync(window);
             await SettleAsync(window);
-            Require(list.ItemCount == 227,
+            Require(list.ItemCount == 226,
                 $"Scrolling to the bottom should merge the newer page, found {list.ItemCount} rows.");
             Require(pane.CaptureHistoryPosition().FollowLatest,
                 "Loading the newest page follows the latest message.");
@@ -1123,9 +1131,11 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "Open sunset.png");
         Require(imageButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
             "A cached verified image attachment shows a thumbnail in the chat bubble.");
-        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Sunset from the pier") &&
-            pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == $"Photo · {AttachmentPresentation.Size(png.Length)}"),
-            "Image previews keep the caption and show a photo metadata line.");
+        Require(imageButton.Classes.Contains("attachment-body"), "The whole media tile is the tap target.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Sunset from the pier"),
+            "Image previews keep the caption under the photo.");
+        Require(!pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("Photo ·", StringComparison.Ordinal) == true),
+            "Image bubbles do not show a generic photo metadata line under the picture.");
         var fileButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open roadmap.pdf");
         Require(fileButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "roadmap.pdf") &&
@@ -1543,11 +1553,58 @@ internal static class Program
             await SettleAsync(window);
             Capture(window, captures, "image-preview-fixture.png");
             var buttons = view.GetVisualDescendants().OfType<Button>().ToArray();
-            buttons.Single(b => Equals(b.Content, "Zoom in")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            buttons.Single(b => Equals(b.Content, "Fit")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(buttons.Any(b => AutomationProperties.GetName(b) == "Zoom in") &&
+                buttons.Any(b => AutomationProperties.GetName(b) == "Fit") &&
+                buttons.Any(b => AutomationProperties.GetName(b) == "Close"),
+                "The photo viewer exposes polish icon controls with accessible names.");
+            var previewImage = view.GetVisualDescendants().OfType<Image>().Single();
+            double beforeZoom = previewImage.Width;
+            buttons.Single(b => AutomationProperties.GetName(b) == "Zoom in").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(previewImage.Width > beforeZoom, "Zoom in enlarges the photo.");
+            buttons.Single(b => AutomationProperties.GetName(b) == "Fit").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(Math.Abs(previewImage.Width - beforeZoom) < 0.1, "Fit restores the photo to the viewport.");
             Task closed = view.WaitForCloseAsync(default);
-            buttons.Single(b => Equals(b.Content, "Close")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            buttons.Single(b => AutomationProperties.GetName(b) == "Close").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await closed;
+
+            using var gallery = new AttachmentImageView(
+                [new AttachmentGalleryItem("a", "First photo", "First caption"),
+                 new AttachmentGalleryItem("b", "Second photo", "Second caption")], 0,
+                (index, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)));
+            window.SetView(gallery);
+            await SettleAsync(window);
+            for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"); i++)
+                await Task.Delay(20);
+            Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First photo") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First caption") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
+                "A photo album opens with its item counter, title and caption.");
+            Capture(window, captures, "album-gallery-fixture.png");
+            var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo");
+            Require(next.IsEnabled, "Album navigation is available on the first photo.");
+            next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"); i++)
+                await Task.Delay(20);
+            Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second caption") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
+                "Next photo moves through the album in order.");
+            Require(!gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo").IsEnabled,
+                "Album navigation stops at the last photo.");
+            var galleryScroll = gallery.GetVisualDescendants().OfType<ScrollViewer>().Single();
+            var swipeStart = galleryScroll.TranslatePoint(new Point(620, 370), window)!.Value;
+            var swipePointer = new Pointer(307, PointerType.Touch, true);
+            TouchPress(galleryScroll, window, swipePointer, swipeStart);
+            TouchMove(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
+            TouchRelease(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
+            for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"); i++)
+                await Task.Delay(20);
+            Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
+                "A horizontal swipe returns to the previous photo.");
+            Task galleryClosed = gallery.WaitForCloseAsync(default);
+            gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await galleryClosed;
         }
         finally { CryptographicOperations.ZeroMemory(encoded); }
 

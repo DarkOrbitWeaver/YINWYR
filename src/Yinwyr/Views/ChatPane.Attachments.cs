@@ -98,102 +98,110 @@ internal sealed partial class ChatPane
 
     private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info)
     {
-        bool image = info.Kind == AttachmentKind.Image;
-        string kindLabel = AttachmentKindLabel(info.Kind);
-        string sizeLabel = AttachmentPresentation.Size(info.Size);
-        string? caption = info.Caption;
-        if (string.IsNullOrWhiteSpace(caption) && message.Album is { } album)
-            caption = $"Album · {album.Index + 1} of {album.Count}";
-        caption = string.IsNullOrWhiteSpace(caption) ? null : caption;
-
-        var content = new StackPanel { Spacing = 6 };
-        Border? artwork = null;
-        if (image)
-        {
-            artwork = new Border
-            {
-                MinWidth = 200, MinHeight = 124, MaxWidth = 240, MaxHeight = 200,
-                CornerRadius = new CornerRadius(10), Background = Palette.DeepSurface,
-                ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Left,
-                Child = new StackPanel
-                {
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Spacing = 5,
-                    Children =
-                    {
-                        Icons.Stroke(Icons.Image, 26, SecondaryBrush),
-                        new TextBlock { Text = $"{kindLabel} · {sizeLabel}", FontSize = 12, Foreground = SecondaryBrush }
-                    }
-                }
-            };
-            content.Children.Add(artwork);
-        }
-
-        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        details.Children.Add(new TextBlock
-        {
-            Text = caption ?? info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
-            FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 2, TextWrapping = TextWrapping.Wrap
-        });
-        string meta = image || caption is null
-            ? $"{kindLabel} · {sizeLabel}"
-            : $"{info.Name} · {sizeLabel}";
-        details.Children.Add(new TextBlock
-        {
-            Text = meta, Foreground = SecondaryBrush, FontSize = 12,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
-        });
-
-        if (image)
-        {
-            content.Children.Add(details);
-        }
-        else
-        {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-            row.Children.Add(new Border
-            {
-                Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Background = Palette.DarkSurface,
-                Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 20, SecondaryBrush)
-            });
-            Grid.SetColumn(details, 1);
-            row.Children.Add(details);
-            content.Children.Add(row);
-        }
-
-        var button = new Button
-        {
-            Content = content, HorizontalAlignment = HorizontalAlignment.Left,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(2), MinWidth = 0
-        };
-        button.Classes.Add("link");
-        button.Click += (_, _) =>
+        string caption = string.IsNullOrWhiteSpace(info.Caption) ? "" : info.Caption!;
+        Action open = () =>
         {
             if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
                 AttachmentOpenRequested?.Invoke(current.Id, message);
         };
-        AutomationProperties.SetName(button, $"Open {info.Name}");
 
-        if (image && artwork is not null && CachedImageReader is not null && current is { } chat &&
-            AttachmentPresentation.IsPreviewableImage(info))
+        if (info.Kind == AttachmentKind.Image)
         {
-            var cancellation = new CancellationTokenSource();
-            WriteableBitmap? loaded = null;
-            button.DetachedFromVisualTree += (_, _) =>
+            var frame = new Border
             {
-                cancellation.Cancel();
-                cancellation.Dispose();
-                if (loaded is not null)
+                Width = 248, Height = 170, CornerRadius = new CornerRadius(10),
+                Background = Palette.DeepSurface, ClipToBounds = true,
+                Child = new StackPanel
                 {
-                    artwork.Child = null;
-                    AttachmentBitmap.ClearAndDispose(loaded);
-                    loaded = null;
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    Spacing = 6,
+                    Children =
+                    {
+                        Icons.Stroke(Icons.Image, 24, SecondaryBrush),
+                        new TextBlock { Text = "Photo", FontSize = 11.5, Foreground = SecondaryBrush }
+                    }
                 }
             };
-            _ = LoadBubbleThumbnailAsync(chat.Id, message.Id, artwork, cancellation.Token, bitmap => loaded = bitmap);
+            var button = new Button
+            {
+                Content = frame, Padding = new Thickness(0), CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch, MinWidth = 0
+            };
+            button.Classes.Add("link");
+            button.Classes.Add("attachment-body");
+            AutomationProperties.SetName(button, $"Open {info.Name}");
+            button.Click += (_, _) => open();
+            var stack = new StackPanel { Spacing = 6 };
+            stack.Children.Add(button);
+            if (caption.Length > 0)
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = caption, Foreground = PrimaryBrush, FontSize = 13.5 * textScale, LineHeight = 18 * textScale,
+                    TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 248, HorizontalAlignment = HorizontalAlignment.Left
+                });
+            }
+            if (CachedImageReader is not null && current is { } chat && AttachmentPresentation.IsPreviewableImage(info))
+            {
+                var cancellation = new CancellationTokenSource();
+                WriteableBitmap? loaded = null;
+                button.DetachedFromVisualTree += (_, _) =>
+                {
+                    cancellation.Cancel();
+                    cancellation.Dispose();
+                    if (loaded is not null)
+                    {
+                        frame.Child = null;
+                        AttachmentBitmap.ClearAndDispose(loaded);
+                        loaded = null;
+                    }
+                };
+                _ = LoadBubbleThumbnailAsync(chat.Id, message.Id, frame, cancellation.Token, bitmap => loaded = bitmap);
+            }
+            return stack;
         }
-        return button;
+
+        var icon = new Border
+        {
+            Width = 42, Height = 42, CornerRadius = new CornerRadius(12), Background = Palette.DarkSurface,
+            Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 20, SecondaryBrush)
+        };
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        details.Children.Add(new TextBlock
+        {
+            Text = info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
+            FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+        });
+        details.Children.Add(new TextBlock
+        {
+            Text = $"{AttachmentKindLabel(info.Kind)} · {AttachmentPresentation.Size(info.Size)}",
+            Foreground = SecondaryBrush, FontSize = 12
+        });
+        if (caption.Length > 0)
+        {
+            details.Children.Add(new TextBlock
+            {
+                Text = caption, Foreground = PrimaryBrush, FontSize = 12.5 * textScale, LineHeight = 17 * textScale,
+                TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
+        row.Children.Add(icon);
+        Grid.SetColumn(details, 1);
+        row.Children.Add(details);
+        var card = new Button
+        {
+            Content = row, Padding = new Thickness(4), CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            MinWidth = 0
+        };
+        card.Classes.Add("link");
+        card.Classes.Add("attachment-body");
+        AutomationProperties.SetName(card, $"Open {info.Name}");
+        card.Click += (_, _) => open();
+        return card;
     }
 
     private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
@@ -206,7 +214,7 @@ internal sealed partial class ChatPane
             bytes = await read(chatId, eventId, ct);
             if (bytes is null || ct.IsCancellationRequested) return;
             byte[] copy = bytes;
-            using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(copy, ct), ct);
+            using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(copy, ct, 320), ct);
             ct.ThrowIfCancellationRequested();
             var bitmap = AttachmentBitmap.Create(decoded);
             if (ct.IsCancellationRequested)
@@ -214,7 +222,11 @@ internal sealed partial class ChatPane
                 AttachmentBitmap.ClearAndDispose(bitmap);
                 return;
             }
-            frame.Child = new Image { Source = bitmap, Stretch = Stretch.Uniform, MaxWidth = 240, MaxHeight = 200 };
+            frame.Child = new Image
+            {
+                Source = bitmap, Stretch = Stretch.UniformToFill,
+                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch
+            };
             loaded(bitmap);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

@@ -89,6 +89,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly Border composerFrame;
     private bool reducedMotion;
     private readonly Border voiceComposer;
+    private readonly Border olderHistoryIndicator;
+    private readonly Border newerHistoryIndicator;
     private readonly Grid timelineColumn;
     private readonly Grid composerColumn;
     private readonly TextBlock composerHintText;
@@ -196,35 +198,42 @@ internal sealed partial class ChatPane : UserControl
         {
             if (revision != historyRevision) return;
             restorePending = false;
-            if (current is null || TopLevel.GetTopLevel(this) is null) return;
-            TimelineViewportChanged?.Invoke();
-            if (position is null || position.FollowLatest)
+            if (current is not null && TopLevel.GetTopLevel(this) is not null)
             {
-                if (timelineRows.Count > 0)
+                TimelineViewportChanged?.Invoke();
+                if (position is null || position.FollowLatest)
                 {
-                    timelineHost.ScrollIntoView(timelineRows.Count - 1);
-                    timelineHost.UpdateLayout();
+                    if (timelineRows.Count > 0)
+                    {
+                        timelineHost.ScrollIntoView(timelineRows.Count - 1);
+                        timelineHost.UpdateLayout();
+                    }
+                    historyScroll.ScrollToEnd();
                 }
-                historyScroll.ScrollToEnd();
-                return;
+                else
+                {
+                    bool restored = false;
+                    if (position.MessageId is not null && messageIndices.TryGetValue(position.MessageId, out int index))
+                    {
+                        var container = timelineHost.ContainerFromIndex(index);
+                        if (container is null)
+                        {
+                            timelineHost.ScrollIntoView(index);
+                            timelineHost.UpdateLayout();
+                            container = timelineHost.ContainerFromIndex(index);
+                        }
+                        if (container?.TranslatePoint(default, historyScroll) is { } point)
+                        {
+                            var offset = historyScroll.Offset;
+                            historyScroll.Offset = new Vector(offset.X, offset.Y + point.Y - position.Top);
+                            restored = true;
+                        }
+                    }
+                    if (!restored) historyScroll.Offset = position.Offset;
+                }
             }
-            if (position.MessageId is not null && messageIndices.TryGetValue(position.MessageId, out int index))
-            {
-                var container = timelineHost.ContainerFromIndex(index);
-                if (container is null)
-                {
-                    timelineHost.ScrollIntoView(index);
-                    timelineHost.UpdateLayout();
-                    container = timelineHost.ContainerFromIndex(index);
-                }
-                if (container?.TranslatePoint(default, historyScroll) is { } point)
-                {
-                    var offset = historyScroll.Offset;
-                    historyScroll.Offset = new Vector(offset.X, offset.Y + point.Y - position.Top);
-                    return;
-                }
-            }
-            historyScroll.Offset = position.Offset;
+            // A short window can still sit at the edge after restoring; let paging fill it.
+            Dispatcher.UIThread.Post(RequestHistoryNearEdge, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
     }
 
@@ -466,6 +475,17 @@ internal sealed partial class ChatPane : UserControl
         };
         BindHistoryOverscroll();
 
+        olderHistoryIndicator = CreateHistoryIndicator("Loading earlier messages");
+        olderHistoryIndicator.Margin = new Thickness(0, 6, 0, 2);
+        newerHistoryIndicator = CreateHistoryIndicator("Loading newer messages");
+        newerHistoryIndicator.Margin = new Thickness(0, 2, 0, 6);
+        var historyArea = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        Grid.SetRow(historyScroll, 1);
+        Grid.SetRow(newerHistoryIndicator, 2);
+        historyArea.Children.Add(olderHistoryIndicator);
+        historyArea.Children.Add(historyScroll);
+        historyArea.Children.Add(newerHistoryIndicator);
+
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
 
@@ -663,8 +683,8 @@ internal sealed partial class ChatPane : UserControl
         root.Children.Add(interactionBars);
         Grid.SetRow(statusBanner, 2);
         root.Children.Add(statusBanner);
-        Grid.SetRow(historyScroll, 3);
-        root.Children.Add(historyScroll);
+        Grid.SetRow(historyArea, 3);
+        root.Children.Add(historyArea);
         Grid.SetRow(composerBar, 4);
         root.Children.Add(composerBar);
         InitializeAttachmentDrop(root);
@@ -956,7 +976,7 @@ internal sealed partial class ChatPane : UserControl
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
         bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
-        HistoryPage? Page = null, bool ShowInfo = false);
+        bool ShowInfo = false);
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
@@ -970,7 +990,6 @@ internal sealed partial class ChatPane : UserControl
         var messages = current?.Messages;
         if (messages is { Count: > 0 })
         {
-            if (current!.HasOlderMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Older));
             string? lastDate = null;
             firstUnreadMessageId ??= messages.FirstOrDefault(message => message.IsUnread)?.Id;
             for (int i = 0; i < messages.Count; i++)
@@ -989,7 +1008,6 @@ internal sealed partial class ChatPane : UserControl
                     !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
                     joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id));
             }
-            if (current.HasNewerMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Newer));
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
 
@@ -1027,19 +1045,6 @@ internal sealed partial class ChatPane : UserControl
     private Control? CreateTimelineRow(TimelineRow? row)
     {
         if (row is null) return null;
-        if (row.Page is { } page)
-        {
-            var button = new Button
-            {
-                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12)
-            };
-            button.Classes.Add("secondary");
-            button.Click += (_, _) => RequestHistoryPage(page);
-            if (page == HistoryPage.Older) olderPageButton = button;
-            else newerPageButton = button;
-            ApplyHistoryPageButton(button, page);
-            return button;
-        }
         if (row.Message is not { } msg)
         {
             return new StackPanel

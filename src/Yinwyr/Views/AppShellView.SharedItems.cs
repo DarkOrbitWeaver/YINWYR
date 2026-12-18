@@ -5,6 +5,8 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Yinwyr.Controls;
+using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -18,7 +20,13 @@ public sealed partial class AppShellView
         sharedOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         var shared = new SharedAttachmentsView((filter, offset, count, ct) =>
             vault.ReadSharedItems(chatId, filter, offset, count, ct));
-        shared.OpenRequested += item => ShowAttachmentActions(chatId, item.EventId, item.Info);
+        shared.OpenRequested += item =>
+        {
+            if (AttachmentPresentation.IsPreviewableImage(item.Info) && AccountAvailability.CanPreviewImages)
+                AttachmentGalleryRequested?.Invoke(chatId, [item], 0);
+            else
+                ShowAttachmentActions(chatId, item.EventId, item.Info);
+        };
         shared.LinkRequested += link => ShowLinkReview([link]);
 
         var back = new Button { Content = Icons.Stroke(Icons.ChevronLeft, 18, SecondaryBrush) };

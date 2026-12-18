@@ -141,6 +141,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, string>? AttachmentPreviewRequested;
+    internal event Action<string, IReadOnlyList<SharedAttachmentEntry>, int>? AttachmentGalleryRequested;
     internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action<string, string, IStorageFile>? AttachmentExportRequested;
     public event Action? RefreshMessagesRequested;
