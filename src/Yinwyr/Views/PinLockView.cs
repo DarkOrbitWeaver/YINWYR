@@ -17,7 +17,7 @@ public sealed class PinLockView : UserControl
     private readonly Button unlockButton;
 
     public event Action<string>? UnlockRequested;
-    public event Action? UseSavedKeyRequested;
+    public event Action? UsePasswordRequested;
 
     internal string EnteredPin => input.Text;
     internal bool HasError => error.IsVisible;
@@ -80,10 +80,10 @@ public sealed class PinLockView : UserControl
         unlockButton.Classes.Add("primary");
         unlockButton.Click += (_, _) => Submit();
 
-        var recovered = new Button { Content = "Use saved unlock key", HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
+        var recovered = new Button { Content = "Use password instead", HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
         recovered.Classes.Add("link");
-        AutomationProperties.SetName(recovered, "Use saved unlock key");
-        recovered.Click += (_, _) => UseSavedKeyRequested?.Invoke();
+        AutomationProperties.SetName(recovered, "Use password instead");
+        recovered.Click += (_, _) => UsePasswordRequested?.Invoke();
 
         var card = new StackPanel
         {

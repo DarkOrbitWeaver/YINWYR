@@ -30,6 +30,8 @@ public sealed record PlatformQualificationReport(
 
     public bool CanProtectDeviceLocalKeys =>
         ProtectionKind == KeyProtectionKind.DeviceLocalKey && IsDeviceLocalProtectionQualified;
+
+    public bool CanProtectPrivateKeys => CanProtectKeys || CanProtectDeviceLocalKeys;
 }
 
 public interface IVaultKeyProtector

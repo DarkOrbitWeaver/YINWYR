@@ -180,7 +180,7 @@ public sealed partial class AccountLifecycle
     {
         if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             throw new InvalidOperationException("Sign in before approving an account change.");
-        if (!protector.ProbeQualification().CanProtectKeys)
+        if (!protector.ProbeQualification().CanProtectPrivateKeys)
             throw new CryptographicException("Administrator key custody unavailable.");
 
         var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");

@@ -6,9 +6,8 @@ using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Desktop;
 
-// Convenience protection for normal and PIN modes. DPAPI binds the envelope to
-// the current Windows user; Require unlock key mode removes it and uses the
-// separate external-secret envelope instead.
+// Normal and PIN modes wrap the vault key for the current Windows user.
+// Secure lock generates a saved unlock key on demand and removes this envelope.
 [SupportedOSPlatform("windows")]
 internal sealed partial class WindowsDeviceKeyProtector : IVaultKeyProtector
 {

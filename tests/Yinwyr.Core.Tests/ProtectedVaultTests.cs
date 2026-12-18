@@ -15,10 +15,12 @@ public sealed class ProtectedVaultTests
         public bool Authorized { get; set; } = true;
         public bool DeviceLocalAuthorized { get; set; } = true;
         public bool FailUnwrap { get; set; }
+        public bool FailWrap { get; set; }
         public PlatformQualificationReport ProbeQualification() => new(Level, false, false, "Test fixture", Authorized, DeviceLocalAuthorized);
         public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
+            if (FailWrap) throw new CryptographicException("External secret generation must not run.");
             byte[] envelope = new byte[60];
             RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
             using var aes = new AesGcm(key, 16);
@@ -103,24 +105,26 @@ public sealed class ProtectedVaultTests
     }
 
     [Fact]
-    public async Task DeviceEnvelopeOpensAndRespectsLockMode()
+    public async Task DeviceOnlyVaultCreatesNoExternalEnvelopeAndSecureLockIsExplicit()
     {
         string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var primary = new Protector();
+        using var primary = new Protector { FailWrap = true };
         using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey };
         try
         {
             var store = new ProtectedVault(root, primary, device);
             using (var vault = await store.CreateAsync(enableDeviceUnlock: true))
                 Assert.Equal("ok", vault.VerifyIntegrity());
-            Assert.True(store.HasDeviceUnlock && store.CanUseDeviceUnlock);
-
+            Assert.True(store.HasDeviceUnlock && store.CanUseDeviceUnlock && store.CanOpenExisting);
+            Assert.False(File.Exists(Path.Combine(root, "vault.key")));
+            Assert.True(File.Exists(Path.Combine(root, "vault.device")));
             using (var vault = await store.OpenDeviceAsync())
                 Assert.Equal("ok", vault.VerifyIntegrity());
 
             using (var rejectingPrimary = new Protector { FailUnwrap = true })
             {
                 var deviceOnly = new ProtectedVault(root, rejectingPrimary, device);
+                Assert.True(deviceOnly.CanOpenExisting);
                 using var vault = await deviceOnly.OpenDeviceAsync();
                 Assert.Equal("ok", vault.VerifyIntegrity());
             }
@@ -129,40 +133,31 @@ public sealed class ProtectedVaultTests
                 await Assert.ThrowsAnyAsync<CryptographicException>(() =>
                     new ProtectedVault(root, new Protector(), wrongDevice).OpenDeviceAsync());
 
+            // Turning on secure lock generates the external key on demand and removes the device envelope last.
+            primary.FailWrap = false;
             string devicePath = Path.Combine(root, "vault.device");
-            byte[] original = File.ReadAllBytes(devicePath);
-            byte[] altered = original.ToArray();
-            altered[^1] ^= 1;
-            File.WriteAllBytes(devicePath, altered);
-            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
-            File.WriteAllBytes(devicePath, original);
-
-            // A full unlock replaces a stale convenience envelope so quick unlock recovers.
-            File.WriteAllBytes(devicePath, altered);
-            using (var vault = await store.OpenAsync())
-                Assert.Equal("ok", vault.VerifyIntegrity());
+            string keyPath = Path.Combine(root, "vault.key");
             using (var vault = await store.OpenDeviceAsync())
-                Assert.Equal("ok", vault.VerifyIntegrity());
-
-            using (var vault = await store.OpenDeviceAsync())
+            {
+                await store.EnableExternalLockAsync(vault, primary);
                 vault.SetLockMode(AppLockMode.RequireUnlockKey);
+            }
+            Assert.False(File.Exists(devicePath));
+            Assert.True(File.Exists(keyPath));
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
             using (var vault = await store.OpenAsync())
                 Assert.Equal(AppLockMode.RequireUnlockKey, vault.ReadPrivacyPreferences().LockMode);
-            Assert.False(File.Exists(devicePath));
 
+            // Turning secure lock off restores the OS envelope and removes the external key.
             using (var vault = await store.OpenAsync())
+            {
+                await store.EnableDeviceUnlockAsync(vault);
                 vault.SetLockMode(AppLockMode.Normal);
-            Assert.False(File.Exists(devicePath));
-            using (var vault = await store.OpenAsync())
-                Assert.Equal(AppLockMode.Normal, vault.ReadPrivacyPreferences().LockMode);
+            }
             Assert.True(File.Exists(devicePath));
-
-            store.DisableDeviceUnlock();
-            Assert.False(store.HasDeviceUnlock);
-            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
-            using (var vault = await store.OpenAsync())
-                Assert.Equal("ok", vault.VerifyIntegrity());
-            Assert.True(store.HasDeviceUnlock);
+            Assert.False(File.Exists(keyPath));
+            using (var vault = await store.OpenDeviceAsync())
+                Assert.Equal(AppLockMode.Normal, vault.ReadPrivacyPreferences().LockMode);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -170,20 +165,38 @@ public sealed class ProtectedVaultTests
     public async Task RefusesUnqualifiedProtectorAndCancelledCreation()
     {
         string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string freshRoot = root + "-fresh";
         using var protector = new Protector { Authorized = false };
-        var store = new ProtectedVault(root, protector);
-        await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
-        protector.Authorized = true;
-        protector.Level = KeyProtectionKind.SoftwareTestOnly;
-        await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+            protector.Authorized = true;
+            protector.Level = KeyProtectionKind.SoftwareTestOnly;
+            await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+            protector.Level = KeyProtectionKind.ExternalSecret;
+            using (var created = await store.CreateAsync())
+                Assert.Equal("ok", created.VerifyIntegrity());
 #if DEBUG
-        var imported = ProtectedVault.ForImportedLocalTest(root, protector);
-        Assert.False(imported.IsProtectionQualified);
-        Assert.True(imported.CanOpenExisting);
-        await Assert.ThrowsAsync<CryptographicException>(() => imported.CreateAsync());
+            protector.Authorized = false;
+            protector.Level = KeyProtectionKind.SoftwareTestOnly;
+            var imported = ProtectedVault.ForImportedLocalTest(root, protector);
+            Assert.False(imported.IsProtectionQualified);
+            Assert.True(imported.CanOpenExisting);
+            await Assert.ThrowsAsync<CryptographicException>(() => imported.CreateAsync());
+            using (var reopened = await imported.OpenAsync())
+                Assert.Equal("ok", reopened.VerifyIntegrity());
 #endif
-        protector.Level = KeyProtectionKind.ExternalSecret;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.CreateAsync(new CancellationToken(true)));
-        Assert.False(Directory.Exists(root));
+            protector.Authorized = true;
+            protector.Level = KeyProtectionKind.ExternalSecret;
+            var fresh = new ProtectedVault(freshRoot, protector);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fresh.CreateAsync(new CancellationToken(true)));
+            Assert.False(Directory.Exists(freshRoot));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(freshRoot)) Directory.Delete(freshRoot, true);
+        }
     }
 }

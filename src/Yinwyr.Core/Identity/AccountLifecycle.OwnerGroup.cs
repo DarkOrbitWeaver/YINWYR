@@ -24,7 +24,7 @@ public sealed partial class AccountLifecycle
             try
             {
                 if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 } ||
-                    !administrator.ProbeQualification().CanProtectKeys)
+                    !administrator.ProbeQualification().CanProtectPrivateKeys)
                     throw new CryptographicException("Approving device authority unavailable.");
                 seed = await administrator.UnwrapAsync(account.WrappedAdminPrivateSeed,
                     [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId], token).ConfigureAwait(false);

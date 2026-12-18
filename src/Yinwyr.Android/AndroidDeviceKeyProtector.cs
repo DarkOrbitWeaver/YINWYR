@@ -9,9 +9,9 @@ using CipherMode = Javax.Crypto.CipherMode;
 
 namespace Yinwyr.Android;
 
-// Non-user-auth Keystore key for normal and PIN app-lock convenience unlocks.
-// It is hardware-backed, non-exportable and requires an unlocked device. Full
-// unlock and Require unlock key mode still use the external-secret envelope.
+// Non-user-auth Keystore key for normal and PIN modes. It is hardware-backed,
+// non-exportable and requires an unlocked device. Secure lock generates a saved
+// unlock key on demand and removes this device envelope.
 internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
 {
     private const string AndroidKeyStore = "AndroidKeyStore";

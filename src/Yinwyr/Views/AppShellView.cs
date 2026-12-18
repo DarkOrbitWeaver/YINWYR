@@ -946,12 +946,12 @@ public sealed partial class AppShellView : UserControl
         if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable)
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool secureLockAvailable = true)
     {
         privacyMode = mode;
         privacyHasPin = hasPin;
         privacyConfigurable = configurable;
-        settingsPane.SetPrivacyState(mode, hasPin, configurable);
+        settingsPane.SetPrivacyState(mode, hasPin, configurable, secureLockAvailable);
         UpdateLockVisibility();
         if (route == AppRoute.Settings) RefreshList();
     }

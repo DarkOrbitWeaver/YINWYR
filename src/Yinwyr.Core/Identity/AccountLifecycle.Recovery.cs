@@ -17,7 +17,7 @@ public sealed partial class AccountLifecycle
     {
         if (vault.HasAccount() || vault.HasPendingDeviceLink())
             throw new InvalidOperationException("Recovery requires an unused installation.");
-        if (!adminProtector.ProbeQualification().CanProtectKeys)
+        if (!adminProtector.ProbeQualification().CanProtectPrivateKeys)
             throw new CryptographicException("Protected administrator key custody is unavailable.");
         AccountPasswordCheck passwordCheck = AccountPassword.Validate(newPassword);
         if (!passwordCheck.IsValid) throw new ArgumentException(passwordCheck.ErrorMessage, nameof(newPassword));

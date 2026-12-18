@@ -80,7 +80,7 @@ public sealed partial class AccountHost
                 vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
                 lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
                 await lifecycle.RecoverAccountAsync(entered, newPassword, OperatingSystem.IsAndroid() ? "Android" : "Windows",
-                    Protector("administrator"), ct);
+                    AdminProtector(), ct);
                 ct.ThrowIfCancellationRequested();
                 Store().SetSignedOut(false);
                 await OpenWorkspaceAsync(ct);
@@ -237,7 +237,7 @@ public sealed partial class AccountHost
             Begin(async ct=>
             {
                 if(!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
-                var result=await lifecycle.ApproveDeviceRequestAsync(request,Protector("administrator"),ct);
+                var result=await lifecycle.ApproveDeviceRequestAsync(request,AdminProtector(),ct);
                 ct.ThrowIfCancellationRequested();
                 ShowApprovalReturn(result.ApprovalReturn,request);
             });
@@ -263,7 +263,7 @@ public sealed partial class AccountHost
         remove.Click+=(_,_)=>Begin(async ct=>
         {
             if(!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            await lifecycle.RevokeDeviceAsync(id,Protector("administrator"),ct);
+            await lifecycle.RevokeDeviceAsync(id,AdminProtector(),ct);
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
             ShowShellContent();
@@ -283,7 +283,7 @@ public sealed partial class AccountHost
         var welcome=Primary("Continue linking");
         welcome.Click+=(_,_)=>BeginWorkspace(async ct=>
         {
-            byte[] record=await lifecycle!.CreateOwnerGroupWelcomeAsync(request,Protector("administrator"),ct);
+            byte[] record=await lifecycle!.CreateOwnerGroupWelcomeAsync(request,AdminProtector(),ct);
             ct.ThrowIfCancellationRequested();
             ShowOwnerWelcome(record);
         });

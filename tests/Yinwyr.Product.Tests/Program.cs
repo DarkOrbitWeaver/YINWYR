@@ -1329,7 +1329,7 @@ internal static class Program
         var names = buttons.Select(b => AutomationProperties.GetName(b) ?? "").ToArray();
         Require(names.Any(n => n.StartsWith("Normal. ", StringComparison.Ordinal)), "Normal privacy mode row is present.");
         Require(names.Any(n => n.StartsWith("PIN, selected. ", StringComparison.Ordinal)), "PIN mode is visibly selected.");
-        Require(names.Any(n => n.StartsWith("Require unlock key. ", StringComparison.Ordinal)), "Require unlock key row is present.");
+        Require(names.Any(n => n.StartsWith("Secure lock. ", StringComparison.Ordinal)), "Secure lock row is present.");
         Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
             (t.Text ?? "").Contains("Asks for a PIN when YINWYR opens.", StringComparison.Ordinal)), "Privacy copy describes PIN lock.");
@@ -1359,9 +1359,9 @@ internal static class Program
         show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(!input.RevealPassword && AutomationProperties.GetName(show) == "Show PIN", "Hide PIN masks again.");
         string? entered = null;
-        bool savedKey = false;
+        bool passwordFallback = false;
         pin.UnlockRequested += code => entered = code;
-        pin.UseSavedKeyRequested += () => savedKey = true;
+        pin.UsePasswordRequested += () => passwordFallback = true;
         var unlock = pin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock"));
         unlock.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(pin.HasError && entered is null, "An empty PIN is rejected inline.");
@@ -1371,9 +1371,9 @@ internal static class Program
         Require(entered == "482915", "Unlock submits the entered PIN.");
         pin.ShowError("That PIN doesn't match. 4 attempts left.");
         Require(input.Text == "" && pin.HasError, "A failed PIN clears the field and keeps the error visible.");
-        var saved = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Use saved unlock key");
-        saved.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(savedKey, "The PIN gate offers recovery through the saved unlock key.");
+        var passwordButton = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Use password instead");
+        passwordButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(passwordFallback, "The PIN gate offers password sign-in instead of a saved internal key.");
         window.Width = 410;
         window.Height = 780;
         await SettleAsync(window);

@@ -39,6 +39,7 @@ internal sealed class SettingsPane : UserControl
     private AppLockMode privacyMode = AppLockMode.Normal;
     private bool privacyHasPin;
     private bool privacyConfigurable;
+    private bool secureLockAvailable = true;
     private bool serviceAvailable;
     private bool localWorkspace;
 
@@ -69,12 +70,13 @@ internal sealed class SettingsPane : UserControl
         if (currentSection == SettingsSection.Notifications) Rebuild();
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable)
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool secureAvailable = true)
     {
-        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable) return;
+        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable && secureLockAvailable == secureAvailable) return;
         privacyMode = mode;
         privacyHasPin = hasPin;
         privacyConfigurable = configurable;
+        secureLockAvailable = secureAvailable;
         if (currentSection == SettingsSection.Privacy) Rebuild();
     }
     private bool serviceAuthenticated;
@@ -355,12 +357,12 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingLabel("App lock"));
         body.Children.Add(PrivacyModeRow(AppLockMode.Normal, "Normal", "Opens straight to your chats."));
         body.Children.Add(PrivacyModeRow(AppLockMode.Pin, "PIN", "Asks for a PIN when YINWYR opens."));
-        body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Require unlock key", "Stops sync and needs your saved key."));
+        if (secureLockAvailable || privacyMode == AppLockMode.RequireUnlockKey)
+            body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Secure lock", "Stops sync. Uses a saved unlock key."));
         if (privacyMode == AppLockMode.Pin && privacyHasPin)
             body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
         if (!privacyConfigurable)
             body.Children.Add(Note("Available after sign-in."));
-        body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
     }
     private Button PrivacyModeRow(AppLockMode mode, string title, string description)
     {

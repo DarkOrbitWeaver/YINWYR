@@ -157,6 +157,14 @@ public sealed partial class AccountHost : UserControl
         return deviceProtectorInstance;
     }
 
+    private IVaultKeyProtector AdminProtector()
+    {
+#if DEBUG
+        if (debugHooks?.OverrideProtector?.Invoke("administrator") is { } overridden) return overridden;
+#endif
+        return DeviceProtector() ?? Protector("administrator");
+    }
+
     private ProtectedVault Store()
     {
         var protector = Protector("vault");
@@ -168,16 +176,16 @@ public sealed partial class AccountHost : UserControl
         return new ProtectedVault(directory, protector, deviceProtector);
     }
 
-    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanOpenExisting;
+    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().HasExternalUnlock;
     private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
-    private bool CanSignInLocal() => CanUnlock() && origin is not null;
+    private bool CanSignInLocal() => platformReady && AccountAvailability.CanSignIn && origin is not null && Store().CanOpenExisting;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
 #if DEBUG
         (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
 #else
         AccountServiceConfiguration.HasWitnessConfiguration &&
 #endif
-        Store().IsProtectionQualified && Protector("administrator").ProbeQualification().CanProtectKeys;
+        Store().IsProtectionQualified && AdminProtector().ProbeQualification().CanProtectPrivateKeys;
 
     private void ShowEntry(string? message = null, bool allowAutoOpen = true)
     {
@@ -430,7 +438,9 @@ public sealed partial class AccountHost : UserControl
         {
             suppressAutoOpen = true;
             await DisposeWorkspaceAsync();
-            ShowEntry("Quick unlock is unavailable. Enter your saved unlock key.", allowAutoOpen: false);
+            ShowEntry(Store().HasExternalUnlock
+                ? "Quick unlock is unavailable. Enter your saved unlock key."
+                : "Quick unlock is unavailable. Local chats on this device cannot be opened.", allowAutoOpen: false);
         }
     }
 
@@ -495,7 +505,7 @@ public sealed partial class AccountHost : UserControl
         if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
         lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-        await lifecycle.RegisterAsync(handle, name, label, password, Protector("administrator"), ConfirmRecoveryAsync, ct);
+        await lifecycle.RegisterAsync(handle, name, label, password, AdminProtector(), ConfirmRecoveryAsync, ct);
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false);
@@ -702,7 +712,7 @@ public sealed partial class AccountHost : UserControl
 #if DEBUG
         Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
 #endif
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock);
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock, Store().CanUseExternalLock);
         if (backgroundDelivery is not null)
             shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateServiceAccess();
@@ -896,7 +906,9 @@ public sealed partial class AccountHost : UserControl
         });
     }
 
-    private void RequestSignOut()
+    private void RequestSignOut() => RequestSignOutCore(null);
+
+    private void RequestSignOutCore(string? message)
     {
         if (stopped || operation is not null || locking is not null || vault is null) return;
         suppressAutoOpen = true;
@@ -912,7 +924,7 @@ public sealed partial class AccountHost : UserControl
             bool saved = await DisposeWorkspaceAsync();
             ct.ThrowIfCancellationRequested();
             Store().SetSignedOut(true);
-            ShowEntry(saved ? "Signed out." : "Signed out. A pending local change could not be saved.", allowAutoOpen: false);
+            ShowEntry(message ?? (saved ? "Signed out." : "Signed out. A pending local change could not be saved."), allowAutoOpen: false);
         });
     }
 
@@ -1189,11 +1201,11 @@ public sealed partial class AccountHost : UserControl
     private static byte[]? ParseSecret(string text) =>
         UnlockSecretText.TryParse(text.AsSpan(), out byte[] secret) ? secret : null;
     private Task<T> PromptAsync<T>(string title, string description, string? record,
-        Func<string, T?> parse, CancellationToken ct) where T : class =>
-        Dispatcher.UIThread.InvokeAsync(() => ShowPromptAsync(title, description, record, parse, ct));
+        Func<string, T?> parse, CancellationToken ct, string? placeholder = null) where T : class =>
+        Dispatcher.UIThread.InvokeAsync(() => ShowPromptAsync(title, description, record, parse, ct, placeholder));
 
     private async Task<T> ShowPromptAsync<T>(string title, string description, string? record,
-        Func<string, T?> parse, CancellationToken ct) where T : class
+        Func<string, T?> parse, CancellationToken ct, string? placeholder = null) where T : class
     {
         ct.ThrowIfCancellationRequested();
         if (stopped || stopping || locking is not null || clearPrompt is not null)
@@ -1295,7 +1307,7 @@ public sealed partial class AccountHost : UserControl
         var input = new TextBox
         {
             PasswordChar = '●', IsUndoEnabled = false, MaxLength = 1024,
-            PlaceholderText = "Enter your key"
+            PlaceholderText = placeholder ?? "Enter your key"
         };
         input.Classes.Add("login");
         TextInputOptions.SetIsSensitive(input, true);

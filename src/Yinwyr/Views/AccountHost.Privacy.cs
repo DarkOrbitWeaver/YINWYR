@@ -68,8 +68,8 @@ public sealed partial class AccountHost
 
         if (target == AppLockMode.RequireUnlockKey)
         {
-            // Removing quick unlock first keeps the secure state true even if the process stops early.
-            store.DisableDeviceUnlock();
+            await store.EnableExternalLockAsync(vault, Protector("vault"), ct);
+            ct.ThrowIfCancellationRequested();
             vault.SetLockMode(AppLockMode.RequireUnlockKey);
         }
         else if (target == AppLockMode.Normal)
@@ -84,17 +84,17 @@ public sealed partial class AccountHost
         else if (target == AppLockMode.Pin)
         {
             if (!store.CanCreateDeviceUnlock)
-                throw new InvalidOperationException("PIN app lock needs device convenience unlock, which is unavailable here.");
+                throw new InvalidOperationException("PIN lock is unavailable on this device.");
             string code = await ShowPinSetupAsync("Set PIN", "Set PIN", ct);
-            bool hadEnvelope = store.HasDeviceUnlock;
             vault.SetPinLock(code);
             try
             {
-                if (!hadEnvelope) await store.EnableDeviceUnlockAsync(vault, ct);
+                if (previous == AppLockMode.RequireUnlockKey)
+                    await store.EnableDeviceUnlockAsync(vault, ct);
             }
             catch
             {
-                // Keep the previous mode when quick unlock could not be stored.
+                // Keep the previous mode when the device envelope could not be stored.
                 vault.SetLockMode(previous);
                 throw;
             }
@@ -104,7 +104,7 @@ public sealed partial class AccountHost
         pinFailures = 0;
         UpdateBackgroundDeliveryState();
         var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock);
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, store.CanUseExternalLock);
         ShowShellContent();
         Touch();
     }
@@ -115,13 +115,12 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             if (vault is null || shell is null) return;
-            await Store().VerifyUnlockAsync(vault, ct);
             ct.ThrowIfCancellationRequested();
             string code = await ShowPinSetupAsync("Change PIN", "Change PIN", ct);
             vault.SetPinLock(code);
             lockMode = AppLockMode.Pin;
             pinFailures = 0;
-            shell.SetPrivacyState(lockMode, true, Store().CanCreateDeviceUnlock);
+            shell.SetPrivacyState(lockMode, true, Store().CanCreateDeviceUnlock, Store().CanUseExternalLock);
             ShowShellContent();
             Touch();
         });
@@ -146,7 +145,7 @@ public sealed partial class AccountHost
         if (cancelOperation) operationCancellation?.Cancel();
         var view = new PinLockView(message);
         view.UnlockRequested += code => _ = TryUnlockPinAsync(view, code);
-        view.UseSavedKeyRequested += UseSavedKeyFromPinGate;
+        view.UsePasswordRequested += UsePasswordFromPinGate;
         pinLockView = view;
         notifications?.ClearAll();
         Content = view;
@@ -201,32 +200,14 @@ public sealed partial class AccountHost
             return;
         }
 
-        view.ShowError("Too many attempts.");
-        suppressAutoOpen = true;
-        string message = "Too many PIN attempts. Enter your saved unlock key to open YINWYR.";
-        try { Store().DisableDeviceUnlock(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
-        {
-            vault?.SetLockMode(AppLockMode.RequireUnlockKey);
-            lockMode = AppLockMode.RequireUnlockKey;
-            message = "Too many PIN attempts. Enter your saved unlock key to open YINWYR. Quick unlock could not be cleared.";
-        }
-        _ = LockAsync(message);
+        pinFailures = 0;
+        RequestSignOutCore("Too many PIN attempts. Sign in with your password.");
     }
 
-    private void UseSavedKeyFromPinGate()
+    private void UsePasswordFromPinGate()
     {
         if (!pinLocked || locking is not null) return;
-        suppressAutoOpen = true;
-        string message = "Enter your saved unlock key to open YINWYR.";
-        try { Store().DisableDeviceUnlock(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
-        {
-            vault?.SetLockMode(AppLockMode.RequireUnlockKey);
-            lockMode = AppLockMode.RequireUnlockKey;
-            message = "Enter your saved unlock key to open YINWYR. Quick unlock could not be cleared.";
-        }
-        _ = LockAsync(message);
+        RequestSignOutCore(null);
     }
 
     private void RequestLock()
@@ -237,16 +218,7 @@ public sealed partial class AccountHost
             EnterPinLock();
             return;
         }
-        string? message = null;
-        try { Store().DisableDeviceUnlock(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
-        {
-            // Refuse auto-open on the next launch even if the stale envelope remains.
-            vault?.SetLockMode(AppLockMode.RequireUnlockKey);
-            lockMode = AppLockMode.RequireUnlockKey;
-            message = "Locked. Quick unlock could not be cleared; enter your saved unlock key.";
-        }
-        _ = LockAsync(message);
+        if (lockMode == AppLockMode.RequireUnlockKey) _ = LockAsync();
     }
 
     // Windows session lock/suspend and Android backgrounding use the same policy.

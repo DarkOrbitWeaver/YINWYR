@@ -42,90 +42,86 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         {
             try
             {
-                var files = Directory.EnumerateFileSystemEntries(root);
+                bool hasDescriptor = false;
                 bool interrupted = false;
-                foreach (string path in files)
+                bool hasDatabase = false;
+                foreach (string path in Directory.EnumerateFileSystemEntries(root))
                 {
                     string name = Path.GetFileName(path);
-                    if (name.Equals("vault.key", StringComparison.OrdinalIgnoreCase))
-                        return File.GetAttributes(path).HasFlag(FileAttributes.Directory)
-                            ? VaultPresence.Interrupted : VaultPresence.Present;
+                    bool isKey = name.Equals("vault.key", StringComparison.OrdinalIgnoreCase);
+                    bool isDevice = name.Equals("vault.device", StringComparison.OrdinalIgnoreCase);
+                    if (isKey || isDevice)
+                    {
+                        if (File.GetAttributes(path).HasFlag(FileAttributes.Directory))
+                            return VaultPresence.Interrupted;
+                        hasDescriptor = true;
+                        continue;
+                    }
                     if (name.StartsWith("vault.key.", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("vault.device", StringComparison.OrdinalIgnoreCase) ||
-                        name.StartsWith("vault.device.", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains(".vault", StringComparison.OrdinalIgnoreCase))
+                        name.StartsWith("vault.device.", StringComparison.OrdinalIgnoreCase))
                         interrupted = true;
+                    else if (name.Contains(".vault", StringComparison.OrdinalIgnoreCase))
+                        hasDatabase = true;
                 }
-                return interrupted ? VaultPresence.Interrupted : VaultPresence.Absent;
+                if (hasDescriptor) return VaultPresence.Present;
+                return interrupted || hasDatabase ? VaultPresence.Interrupted : VaultPresence.Absent;
             }
             catch (DirectoryNotFoundException) { return VaultPresence.Absent; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { return VaultPresence.Unavailable; }
         }
     }
-
-    public bool IsProtectionQualified => protector.ProbeQualification().CanProtectKeys;
-    public bool CanOpenExisting => CanUseProtector(protector.ProbeQualification(), openingExisting: true);
+    public bool IsProtectionQualified => CanCreateDeviceUnlock || protector.ProbeQualification().CanProtectKeys;
+    public bool CanOpenExisting =>
+        (File.Exists(DeviceDescriptorPath) && CanCreateDeviceUnlock) ||
+        (File.Exists(DescriptorPath) && CanUseProtector(protector.ProbeQualification(), openingExisting: true));
     public bool HasDeviceUnlock => Presence == VaultPresence.Present && File.Exists(DeviceDescriptorPath);
     public bool CanCreateDeviceUnlock => deviceKeyProtector?.ProbeQualification().CanProtectDeviceLocalKeys == true;
-    public bool CanUseDeviceUnlock => HasDeviceUnlock && CanCreateDeviceUnlock &&
+    public bool CanUseDeviceUnlock => HasDeviceUnlock && CanCreateDeviceUnlock;
+    public bool HasExternalUnlock => Presence == VaultPresence.Present && File.Exists(DescriptorPath) &&
         CanUseProtector(protector.ProbeQualification(), openingExisting: true);
+    public bool CanUseExternalLock => CanCreateDeviceUnlock && protector.ProbeQualification().CanProtectKeys;
 
     public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default, bool enableDeviceUnlock = false)
     {
         ct.ThrowIfCancellationRequested();
-        RequireQualifiedProtector();
-        if (enableDeviceUnlock && !CanCreateDeviceUnlock)
-            throw new CryptographicException("Device convenience unlock is unavailable.");
+        bool deviceProtected = enableDeviceUnlock && CanCreateDeviceUnlock;
+        if (enableDeviceUnlock && !deviceProtected)
+            throw new CryptographicException("Device unlock is unavailable.");
+        if (!deviceProtected) RequireQualifiedProtector();
         Directory.CreateDirectory(root);
         using var guard = AcquireLifecycleLock();
-        // A missing descriptor with surviving data is not a new installation.
         if (Presence != VaultPresence.Absent)
             throw new InvalidOperationException("An existing or interrupted vault requires recovery.");
 
         byte[] id = RandomNumberGenerator.GetBytes(16);
         string database = DatabasePath(id);
-        string temporary = DescriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        string? deviceTemporary = null;
+        string descriptorPath = deviceProtected ? DeviceDescriptorPath : DescriptorPath;
+        byte descriptorVersion = deviceProtected ? DeviceFormatVersion : FormatVersion;
+        string descriptorTemporary = descriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         byte[] key = RandomNumberGenerator.GetBytes(32);
-        byte[]? deviceWrapped = null;
+        byte[]? wrapped = null;
         EncryptedVault? vault = null;
         bool reserved = false;
-        bool primaryPublished = false;
-        bool devicePublished = false;
+        bool published = false;
         bool complete = false;
         try
         {
-            byte[] wrapped = await protector.WrapAsync(key, Context(id), ct).ConfigureAwait(false);
+            wrapped = deviceProtected
+                ? await deviceKeyProtector!.WrapAsync(key, DeviceContext(id), ct).ConfigureAwait(false)
+                : await protector.WrapAsync(key, Context(id), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (wrapped.Length is < 1 or > MaxWrappedKeyLength)
-                throw new CryptographicException("Invalid platform key envelope.");
-            if (enableDeviceUnlock)
-            {
-                deviceWrapped = await deviceKeyProtector!.WrapAsync(key, DeviceContext(id), ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
-                if (deviceWrapped.Length is < 1 or > MaxWrappedKeyLength)
-                    throw new CryptographicException("Invalid device key envelope.");
-            }
+                throw new CryptographicException("Invalid key envelope.");
 
             using (File.Open(database, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
             reserved = true;
             vault = EncryptedVault.OpenOrCreate(database, key);
 
-            // Publish descriptors only after SQLite has created and committed its schema.
-            WriteDescriptorFile(temporary, FormatVersion, id, wrapped, ct);
+            WriteDescriptorFile(descriptorTemporary, descriptorVersion, id, wrapped, ct);
             ct.ThrowIfCancellationRequested();
-            File.Move(temporary, DescriptorPath, overwrite: false);
-            primaryPublished = true;
-
-            if (deviceWrapped is not null)
-            {
-                deviceTemporary = DeviceDescriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                WriteDescriptorFile(deviceTemporary, DeviceFormatVersion, id, deviceWrapped, ct);
-                ct.ThrowIfCancellationRequested();
-                File.Move(deviceTemporary, DeviceDescriptorPath, overwrite: false);
-                devicePublished = true;
-            }
+            File.Move(descriptorTemporary, descriptorPath, overwrite: false);
+            published = true;
             complete = true;
             if (File.Exists(SignedOutMarkerPath)) File.Delete(SignedOutMarkerPath);
             return vault;
@@ -133,15 +129,13 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         finally
         {
             CryptographicOperations.ZeroMemory(key);
-            if (deviceWrapped is not null) CryptographicOperations.ZeroMemory(deviceWrapped);
+            if (wrapped is not null) CryptographicOperations.ZeroMemory(wrapped);
             if (!complete)
             {
                 vault?.Dispose();
-                TryDelete(temporary);
-                if (deviceTemporary is not null) TryDelete(deviceTemporary);
-                if (devicePublished) TryDelete(DeviceDescriptorPath);
-                if (primaryPublished) TryDelete(DescriptorPath);
-                if (reserved && !File.Exists(DescriptorPath))
+                TryDelete(descriptorTemporary);
+                if (published) TryDelete(descriptorPath);
+                if (reserved && !File.Exists(descriptorPath))
                 {
                     TryDelete(database + "-journal");
                     TryDelete(database);
@@ -149,7 +143,6 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             }
         }
     }
-
     public async Task<EncryptedVault> OpenAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -199,24 +192,25 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     public async Task<EncryptedVault> OpenDeviceAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        RequireQualifiedProtector(openingExisting: true);
-        if (deviceKeyProtector is null || !deviceKeyProtector.ProbeQualification().CanProtectDeviceLocalKeys)
-            throw new CryptographicException("Device convenience unlock is unavailable.");
+        if (!CanCreateDeviceUnlock)
+            throw new CryptographicException("Device unlock is unavailable.");
         if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
         using var guard = AcquireLifecycleLock();
-        byte[] descriptor = ReadDescriptor(DescriptorPath, FormatVersion);
-        byte[] id = descriptor.AsSpan(1, 16).ToArray();
+        if (!File.Exists(DeviceDescriptorPath))
+            throw new CryptographicException("Device unlock is not configured.");
+        byte[] device = ReadDescriptor(DeviceDescriptorPath, DeviceFormatVersion);
+        byte[] id = device.AsSpan(1, 16).ToArray();
+        if (File.Exists(DescriptorPath))
+        {
+            byte[] primary = ReadDescriptor(DescriptorPath, FormatVersion);
+            if (!CryptographicOperations.FixedTimeEquals(primary.AsSpan(1, 16), id))
+                throw new CryptographicException("Vault descriptors do not match.");
+        }
         string database = DatabasePath(id);
         if (!File.Exists(database) || new FileInfo(database).Length == 0)
             throw new InvalidDataException("The encrypted vault database is missing or empty.");
-        if (!File.Exists(DeviceDescriptorPath))
-            throw new CryptographicException("Device convenience unlock is not configured.");
 
-        byte[] device = ReadDescriptor(DeviceDescriptorPath, DeviceFormatVersion);
-        if (!CryptographicOperations.FixedTimeEquals(device.AsSpan(1, 16), id))
-            throw new CryptographicException("Device unlock descriptor does not match this vault.");
-
-        byte[] key = await deviceKeyProtector.UnwrapAsync(device[DeviceHeaderLength..], DeviceContext(id), ct).ConfigureAwait(false);
+        byte[] key = await deviceKeyProtector!.UnwrapAsync(device[DeviceHeaderLength..], DeviceContext(id), ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -231,36 +225,105 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
-
     public async Task EnableDeviceUnlockAsync(EncryptedVault active, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        RequireQualifiedProtector(openingExisting: true);
-        if (deviceKeyProtector is null || !deviceKeyProtector.ProbeQualification().CanProtectDeviceLocalKeys)
-            throw new CryptographicException("Device convenience unlock is unavailable.");
+        if (!CanCreateDeviceUnlock)
+            throw new CryptographicException("Device unlock is unavailable.");
+        if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
         using var guard = AcquireLifecycleLock();
-        byte[] descriptor = ReadDescriptor(DescriptorPath, FormatVersion);
-        byte[] id = descriptor.AsSpan(1, 16).ToArray();
-        byte[] key = await protector.UnwrapAsync(descriptor[HeaderLength..], Context(id), ct).ConfigureAwait(false);
+        byte[] descriptor;
+        byte[] id;
+        byte[] key;
+        if (File.Exists(DescriptorPath))
+        {
+            RequireQualifiedProtector(openingExisting: true);
+            descriptor = ReadDescriptor(DescriptorPath, FormatVersion);
+            id = descriptor.AsSpan(1, 16).ToArray();
+            key = await protector.UnwrapAsync(descriptor[HeaderLength..], Context(id), ct).ConfigureAwait(false);
+        }
+        else if (File.Exists(DeviceDescriptorPath))
+        {
+            descriptor = ReadDescriptor(DeviceDescriptorPath, DeviceFormatVersion);
+            id = descriptor.AsSpan(1, 16).ToArray();
+            key = await deviceKeyProtector!.UnwrapAsync(descriptor[DeviceHeaderLength..], DeviceContext(id), ct).ConfigureAwait(false);
+        }
+        else
+        {
+            throw new InvalidDataException("Vault descriptor is missing.");
+        }
         try
         {
             ct.ThrowIfCancellationRequested();
             if (!active.MatchesKey(key))
                 throw new CryptographicException("The unlock key does not match the open vault.");
-            await WriteDeviceDescriptorAsync(id, key, overwrite: true, ct).ConfigureAwait(false);
+            if (!File.Exists(DeviceDescriptorPath))
+                await WriteDeviceDescriptorAsync(id, key, overwrite: true, ct).ConfigureAwait(false);
+            if (File.Exists(DescriptorPath))
+            {
+                File.Delete(DescriptorPath);
+                if (File.Exists(DescriptorPath))
+                    throw new IOException("Could not remove the external unlock envelope.");
+            }
         }
         finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    // Turning on Secure lock generates and confirms a new external key
+    // while the vault is open, then removes the device envelope last.
+    public async Task EnableExternalLockAsync(EncryptedVault active, IVaultKeyProtector externalProtector, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!CanCreateDeviceUnlock)
+            throw new CryptographicException("Device unlock is unavailable.");
+        if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
+        if (!externalProtector.ProbeQualification().CanProtectKeys)
+            throw new CryptographicException("External unlock key protection is unavailable.");
+        using var guard = AcquireLifecycleLock();
+        if (!File.Exists(DeviceDescriptorPath))
+            throw new CryptographicException("Device unlock is required before creating a secure lock.");
+        byte[] device = ReadDescriptor(DeviceDescriptorPath, DeviceFormatVersion);
+        byte[] id = device.AsSpan(1, 16).ToArray();
+        string database = DatabasePath(id);
+        if (!File.Exists(database) || new FileInfo(database).Length == 0)
+            throw new InvalidDataException("The encrypted vault database is missing or empty.");
+
+        byte[] key = await deviceKeyProtector!.UnwrapAsync(device[DeviceHeaderLength..], DeviceContext(id), ct).ConfigureAwait(false);
+        byte[]? wrapped = null;
+        string temporary = DescriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!active.MatchesKey(key))
+                throw new CryptographicException("Device envelope does not match the open vault.");
+            wrapped = await externalProtector.WrapAsync(key, Context(id), ct).ConfigureAwait(false);
+            if (wrapped.Length is < 1 or > MaxWrappedKeyLength)
+                throw new CryptographicException("Invalid external key envelope.");
+            WriteDescriptorFile(temporary, FormatVersion, id, wrapped, ct);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temporary, DescriptorPath, overwrite: true);
+            File.Delete(DeviceDescriptorPath);
+            if (File.Exists(DeviceDescriptorPath))
+                throw new IOException("Could not remove the device unlock envelope.");
+        }
+        finally
+        {
+            TryDelete(temporary);
+            if (wrapped is not null) CryptographicOperations.ZeroMemory(wrapped);
+            CryptographicOperations.ZeroMemory(key);
+        }
     }
 
     public void DisableDeviceUnlock()
     {
         if (!Directory.Exists(root)) return;
         using var guard = AcquireLifecycleLock();
+        if (!File.Exists(DescriptorPath))
+            throw new InvalidOperationException("An external unlock envelope is required before removing device unlock.");
         if (File.Exists(DeviceDescriptorPath)) File.Delete(DeviceDescriptorPath);
         if (File.Exists(DeviceDescriptorPath))
-            throw new IOException("Could not remove the device convenience envelope.");
+            throw new IOException("Could not remove the device unlock envelope.");
     }
-
     // Re-entering the external secret must unlock the same vault that is currently open.
     public async Task VerifyUnlockAsync(EncryptedVault active, CancellationToken ct = default)
     {

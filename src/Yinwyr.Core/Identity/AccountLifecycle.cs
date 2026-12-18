@@ -48,7 +48,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         AccountPasswordCheck passwordCheck = AccountPassword.Validate(password);
         if (!passwordCheck.IsValid) throw new ArgumentException(passwordCheck.ErrorMessage, nameof(password));
         var qualification = adminProtector.ProbeQualification();
-        if (!qualification.CanProtectKeys)
+        if (!qualification.CanProtectPrivateKeys)
             throw new CryptographicException("Protected administrator key custody is unavailable.");
 
         string handle = HandleRules.NormalizeAndValidate(rawHandle);

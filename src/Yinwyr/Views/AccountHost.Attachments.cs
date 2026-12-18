@@ -396,11 +396,22 @@ public sealed partial class AccountHost
 
     private async Task ExportAttachmentAsync(string chatId, string eventId, IStorageFile destination, CancellationToken ct)
     {
-        // Export requires the independently held vault secret again, even while unlocked.
-        var protector = new ExternalSecretVaultKeyProtector(
-            token => PromptAsync("Verify export", "Enter your saved unlock key to export an unencrypted copy.", null, ParseSecret, token),
-            hardware("vault"));
-        await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
+        if (!Store().CanUseDeviceUnlock)
+        {
+            var protector = new ExternalSecretVaultKeyProtector(
+                token => PromptAsync("Verify export", "Enter your saved unlock key to export an unencrypted copy.", null, ParseSecret, token),
+                hardware("vault"));
+            await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
+        }
+        else
+        {
+            string? password = await PromptAsync("Verify export",
+                "Enter your account password to export an unencrypted copy.",
+                null, text => string.IsNullOrEmpty(text) ? null : text, ct, "Password");
+            try { await lifecycle!.SignInAsync(password!, ct); }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            { throw new CryptographicException("Incorrect password."); }
+        }
         byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
         try
         {
