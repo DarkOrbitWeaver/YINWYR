@@ -139,6 +139,7 @@ export async function handleAuthFinish(env: Env, body: Uint8Array, nowSec: numbe
     await recordAuthFailure(env, credHex, nowSec);
     throw new ApiError(401, "invalid_device_pop", "Device proof failed.");
   }
+  await purgeExpiredSessions(env, nowSec);
   const scope = "linked";
 
   const rawToken = crypto.getRandomValues(new Uint8Array(32));
@@ -289,4 +290,12 @@ export async function handleAuthLogout(request: Request, env: Env, body: Uint8Ar
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")
     .bind(tokenHash, session.accountId, session.deviceId).run();
   return encodeCbor(new Map([[1, true]]));
+}
+
+// Expired sessions are unusable, but they retain account and device pairs until removed.
+// Delete a bounded batch during sign-in so anonymous callers cannot drive unbounded deletes.
+export async function purgeExpiredSessions(env: Env, nowSec: number): Promise<void> {
+  await env.YINWYR_ACCOUNTS.prepare(
+    "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE expires_at <= ? LIMIT 64)"
+  ).bind(nowSec).run();
 }

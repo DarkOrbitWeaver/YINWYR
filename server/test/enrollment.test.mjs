@@ -1,7 +1,7 @@
 import { test, expect } from "vitest";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { build } from "esbuild";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { encodeCbor, decodeCborIntMap } from "../src/cbor.ts";
@@ -21,6 +21,7 @@ test("actual enrollment verifies both key proofs and commits account, credential
   const rp = "yinwyr.test", secret = hex(bytes(32));
   const androidOrigin = "android:apk-key-hash:" + Buffer.from(bytes(32)).toString("base64url");
   const bundle = await build({entryPoints:["src/staging.ts"],bundle:true,format:"esm",write:false,external:["cloudflare:workers"]});
+  mkdirSync(resolve("../artifacts"), { recursive: true });
   const storage = mkdtempSync(resolve("../artifacts/yw-enroll-"));
   const options = await convertV4MiniflareOptions({
     host:"127.0.0.1",port:0,workers:[{name:"yw-enroll",modules:true,script:bundle.outputFiles[0].text,

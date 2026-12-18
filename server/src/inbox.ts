@@ -1,4 +1,4 @@
-﻿import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "cloudflare:workers";
 import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
 import { sha256, sha384, toHex } from "./crypto.js";
 import { ApiError, Env, LIMITS } from "./types.js";
@@ -98,6 +98,16 @@ export class InboxMailbox extends DurableObject<Env> {
       .exec<{ total: number }>("SELECT COALESCE(SUM(length(ciphertext)), 0) as total FROM inbox_items")
       .one();
     this.ctx.storage.sql.exec("UPDATE mailbox_meta SET bytes_stored = ? WHERE id = 1", sumRow.total);
+    // Keep purging as long as anything remains. Without this, a quiet mailbox keeps
+    // expired ciphertext until the next put arms another alarm.
+    const remaining = this.ctx.storage.sql
+      .exec<{ next: number | null }>(
+        "SELECT MIN(expires_at) AS next FROM (SELECT expires_at FROM inbox_items UNION ALL SELECT expires_at FROM delivery_dedup)")
+      .one();
+    if (remaining.next !== null) {
+      // The 60 second floor keeps many short-lived rows from scheduling an alarm storm.
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 60_000, remaining.next * 1000));
+    }
   }
 
   override webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {
@@ -192,9 +202,12 @@ export class InboxMailbox extends DurableObject<Env> {
       ciphertext.length
     );
 
+    // Move the alarm earlier when this item expires sooner than the existing schedule.
+    // A later expiry must not push the existing alarm out.
+    const candidateAlarm = Math.max(Date.now() + 60_000, boundedExpiry * 1000);
     const existingAlarm = await this.ctx.storage.getAlarm();
-    if (existingAlarm === null) {
-      await this.ctx.storage.setAlarm(Date.now() + 3600_000);
+    if (existingAlarm === null || candidateAlarm < existingAlarm) {
+      await this.ctx.storage.setAlarm(candidateAlarm);
     }
 
     // Wake connected hibernated sockets with an opaque hint (no metadata).

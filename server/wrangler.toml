@@ -1,7 +1,12 @@
-﻿name = "yinwyr-api"
+name = "yinwyr-api"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["webcrypto_modern_algorithms"]
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = false
 
 [vars]
 YINWYR_MAX_DAILY_REQUESTS = "45000"

@@ -1,7 +1,7 @@
 import { test, expect } from "vitest";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { build } from "esbuild";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { encodeCbor, decodeCbor, decodeCborIntMap } from "../src/cbor.ts";
@@ -38,6 +38,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     },
     bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
   });
+  mkdirSync(resolve("../artifacts"), { recursive: true });
   const storage = mkdtempSync(resolve("../artifacts/yw-d1-"));
   const options = await convertV4MiniflareOptions({
     host: "127.0.0.1", port: 0, workers: [{
@@ -60,7 +61,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
   const decode = async response => decodeCbor(new Uint8Array(await response.arrayBuffer()));
   try {
     const db = await worker.getD1Database("YINWYR_ACCOUNTS", "yw-stage");
-    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql"]) {
+    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql","0009_session_expiry_index.sql"]) {
       const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
       for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
     }
