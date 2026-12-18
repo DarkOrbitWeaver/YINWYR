@@ -1352,6 +1352,7 @@ internal static class Program
         Require(!input.RevealPassword, "PIN is masked by default.");
         Require(input.FontSize >= 20 && input.MinHeight >= 52, "PIN input is large and touch-friendly.");
         Require(!pin.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "YINWYR is locked"), "PIN gate avoids stale lock copy.");
+        Require(!pin.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Enter your PIN"), "PIN gate has no redundant title.");
         var show = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Show PIN");
         show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(input.RevealPassword && AutomationProperties.GetName(show) == "Hide PIN", "Show PIN reveals without replacing the control.");

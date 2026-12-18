@@ -39,14 +39,6 @@ public sealed class PinLockView : UserControl
         RenderOptions.SetBitmapInterpolationMode(wordmark, BitmapInterpolationMode.HighQuality);
         AutomationProperties.SetName(wordmark, "YINWYR");
 
-        var title = new TextBlock
-        {
-            Text = "Enter your PIN",
-            FontSize = 22,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Palette.Primary,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
         var subtitle = new TextBlock
         {
             Text = message ?? "",
@@ -95,7 +87,6 @@ public sealed class PinLockView : UserControl
             Children =
             {
                 new StackPanel { Spacing = 8, Children = { mark, wordmark } },
-                title,
                 subtitle,
                 input,
                 error,
