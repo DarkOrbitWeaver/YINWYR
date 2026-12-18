@@ -12,6 +12,7 @@ namespace Yinwyr.Views;
 public interface INotificationPresenter
 {
     void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open);
+    void ShowCall(string chatId, string? caller, bool playSound, Action open);
     void ClearAll();
 }
 
@@ -85,13 +86,14 @@ public sealed class NotificationToastView : UserControl
     internal string Summary { get; }
     internal event Action? Clicked;
 
-    public NotificationToastView(string? sender, int count)
+    public NotificationToastView(string? sender, int count, bool incomingCall = false)
     {
         Sender = string.IsNullOrWhiteSpace(sender) ? "YINWYR" : sender;
-        if (string.IsNullOrWhiteSpace(sender) || count <= 0) Summary = "New message";
+        if (incomingCall) Summary = "Incoming call";
+        else if (string.IsNullOrWhiteSpace(sender) || count <= 0) Summary = "New message";
         else if (count == 1) Summary = "New message";
         else Summary = $"{count} new messages";
-        var icon = Icons.Stroke(Icons.Bell, 18, Palette.Primary);
+        var icon = Icons.Stroke(incomingCall ? Icons.Phone : Icons.Bell, 18, Palette.Primary);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         icon.VerticalAlignment = VerticalAlignment.Center;
         var badge = new Border
@@ -137,7 +139,7 @@ public sealed class NotificationToastWindow : Window
     private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromSeconds(6) };
     public event Action? OpenRequested;
 
-    public NotificationToastWindow(string? sender, int count)
+    public NotificationToastWindow(string? sender, int count, bool incomingCall = false)
     {
         WindowDecorations = WindowDecorations.None;
         ShowInTaskbar = false;
@@ -150,7 +152,7 @@ public sealed class NotificationToastWindow : Window
         Background = Brushes.Transparent;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Title = "YINWYR notification";
-        var view = new NotificationToastView(sender, count);
+        var view = new NotificationToastView(sender, count, incomingCall);
         view.Clicked += () => { OpenRequested?.Invoke(); Close(); };
         Content = view;
         dismiss.Tick += (_, _) => { dismiss.Stop(); Close(); };

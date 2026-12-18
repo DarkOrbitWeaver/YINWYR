@@ -163,6 +163,97 @@ internal sealed partial class ChatPane
             return stack;
         }
 
+        if (info.Kind == AttachmentKind.Video)
+        {
+            var preview = new Border
+            {
+                Width = 248, Height = 140, CornerRadius = new CornerRadius(10),
+                Background = Palette.DeepSurface, ClipToBounds = true,
+                Child = new Border
+                {
+                    Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+                    Background = Palette.DarkSurface, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    Child = Icons.Stroke(Icons.Video, 20, SecondaryBrush)
+                }
+            };
+            var videoContent = new StackPanel { Spacing = 6 };
+            videoContent.Children.Add(preview);
+            videoContent.Children.Add(new TextBlock
+            {
+                Text = info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
+                FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, MaxWidth = 248
+            });
+            videoContent.Children.Add(new TextBlock
+            {
+                Text = $"Video · {AttachmentPresentation.Size(info.Size)}",
+                Foreground = SecondaryBrush, FontSize = 12
+            });
+            if (caption.Length > 0)
+            {
+                videoContent.Children.Add(new TextBlock
+                {
+                    Text = caption, Foreground = PrimaryBrush, FontSize = 13.5 * textScale, LineHeight = 18 * textScale,
+                    TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 248
+                });
+            }
+            var button = new Button
+            {
+                Content = videoContent, Padding = new Thickness(0), CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch, MinWidth = 0
+            };
+            button.Classes.Add("link");
+            button.Classes.Add("attachment-body");
+            AutomationProperties.SetName(button, $"Open {info.Name}");
+            button.Click += (_, _) => open();
+            return button;
+        }
+
+        if (info.Kind == AttachmentKind.Audio)
+        {
+            var badge = new Border
+            {
+                Width = 44, Height = 44, CornerRadius = new CornerRadius(22), Background = Palette.DarkSurface,
+                Child = Icons.Stroke(Icons.Music, 20, SecondaryBrush)
+            };
+            var audioDetails = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            audioDetails.Children.Add(new TextBlock
+            {
+                Text = System.IO.Path.GetFileNameWithoutExtension(info.Name) is { Length: > 0 } title ? title : info.Name,
+                Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
+                FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+            });
+            audioDetails.Children.Add(new TextBlock
+            {
+                Text = $"Audio · {AttachmentPresentation.Size(info.Size)}",
+                Foreground = SecondaryBrush, FontSize = 12
+            });
+            if (caption.Length > 0)
+            {
+                audioDetails.Children.Add(new TextBlock
+                {
+                    Text = caption, Foreground = PrimaryBrush, FontSize = 12.5 * textScale, LineHeight = 17 * textScale,
+                    TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            var audioRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Width = 248 };
+            audioRow.Children.Add(badge);
+            Grid.SetColumn(audioDetails, 1);
+            audioRow.Children.Add(audioDetails);
+            var audioCard = new Button
+            {
+                Content = audioRow, Padding = new Thickness(4), CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                MinWidth = 0
+            };
+            audioCard.Classes.Add("link");
+            audioCard.Classes.Add("attachment-body");
+            AutomationProperties.SetName(audioCard, $"Open {info.Name}");
+            audioCard.Click += (_, _) => open();
+            return audioCard;
+        }
+
         var icon = new Border
         {
             Width = 42, Height = 42, CornerRadius = new CornerRadius(12), Background = Palette.DarkSurface,
@@ -222,10 +313,24 @@ internal sealed partial class ChatPane
                 AttachmentBitmap.ClearAndDispose(bitmap);
                 return;
             }
+            if (decoded.Width > 0 && decoded.Height > 0)
+            {
+                const double maxWidth = 248, maxHeight = 210, minHeight = 110;
+                double aspect = decoded.Width / (double)decoded.Height;
+                double width = Math.Min(maxWidth, maxHeight * aspect);
+                double height = width / aspect;
+                if (height < minHeight)
+                {
+                    height = minHeight;
+                    width = Math.Min(maxWidth, height * aspect);
+                }
+                frame.Width = Math.Max(72, width);
+                frame.Height = height;
+            }
             frame.Child = new Image
             {
-                Source = bitmap, Stretch = Stretch.UniformToFill,
-                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch
+                Source = bitmap, Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             };
             loaded(bitmap);
         }

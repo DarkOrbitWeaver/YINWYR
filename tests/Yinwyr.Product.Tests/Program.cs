@@ -1688,6 +1688,9 @@ internal static class Program
         Require(AutomationProperties.GetName(mute) == "Unmute microphone", "Muted call state is reflected in the control name.");
         Capture(window, captures, "call-banner-connected.png");
 
+        var callToast = new NotificationToastView("Mira", 0, incomingCall: true);
+        Require(callToast.Summary == "Incoming call" && callToast.Sender == "Mira",
+            "Call notifications identify incoming calls.");
         shell.HideCallBanner();
         await SettleAsync(window);
         Require(!shell.CallBannerVisible, "Ending a call hides the banner.");

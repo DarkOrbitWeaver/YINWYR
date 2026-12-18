@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
 using System.Net;
 using System.Security.Cryptography;
 using Avalonia.Threading;
@@ -81,11 +83,20 @@ public sealed partial class AccountHost
     private void ShowIncomingCallIfAllowed(AccountLifecycle owner, IncomingDirectCall call)
     {
         if (stopped || stopping || locking is not null || operation is not null ||
-            !ReferenceEquals(lifecycle, owner) || shell is null || Content != shell || pinLocked ||
-            activeCall is not null || incomingCall is not null || callBusy)
+            !ReferenceEquals(lifecycle, owner) || shell is null || activeCall is not null ||
+            incomingCall is not null || callBusy)
             return;
+        bool locked = pinLocked;
+        bool visible = Content == shell;
+        Window? window = TopLevel.GetTopLevel(this) as Window;
+        bool focused = isForeground?.Invoke() ?? window?.IsActive == true;
+        string caller = locked || !visible ? "YINWYR" : shell.ConversationDisplayName(call.ChatId);
+        if ((locked || !focused) && notifications is not null && shell.NotificationsEnabled)
+            notifications.ShowCall(call.ChatId, locked ? null : caller, shell.NotificationSoundEnabled,
+                () => OpenFromNotification(owner, call.ChatId));
+        if (locked || !visible) return;
         incomingCall = call;
-        shell.ShowIncomingCall(call.ChatId, shell.ConversationDisplayName(call.ChatId));
+        shell.ShowIncomingCall(call.ChatId, caller);
     }
 
     private bool CanBeginCallSetup()

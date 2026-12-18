@@ -18,11 +18,17 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private GCHandle sound;
     private bool playing;
 
-    public void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open)
+    public void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open) =>
+        ShowToast(new NotificationToastWindow(sender, count), playSound, open);
+
+    public void ShowCall(string chatId, string? caller, bool playSound, Action open) =>
+        ShowToast(new NotificationToastWindow(caller, 0, incomingCall: true), playSound, open);
+
+    private void ShowToast(NotificationToastWindow toast, bool playSound, Action open)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => ShowMessage(chatId, sender, count, playSound, open));
+            Dispatcher.UIThread.Post(() => ShowToast(toast, playSound, open));
             return;
         }
         while (active.Count >= 3)
@@ -31,7 +37,6 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
             active.RemoveAt(0);
             oldest.Close();
         }
-        var toast = new NotificationToastWindow(sender, count);
         toast.OpenRequested += () =>
         {
             active.Remove(toast);

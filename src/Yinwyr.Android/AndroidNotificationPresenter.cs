@@ -12,6 +12,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const string ConnectionChannel = "yinwyr_connection";
     internal const string CallChannel = "yinwyr_call";
     internal const int CallNotificationId = 1702;
+    internal const int IncomingCallNotificationId = 1703;
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const int ConnectionNotificationId = 1701;
     private const string QuietChannel = "yinwyr_messages_v2_quiet";
@@ -113,6 +114,29 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         lock (gate) shown.Add(notificationId);
     }
 
+    public void ShowCall(string chatId, string? caller, bool playSound, Action open)
+    {
+        if (!manager.AreNotificationsEnabled()) return;
+        bool generic = string.IsNullOrWhiteSpace(caller);
+        string title = generic ? "YINWYR" : caller!;
+        string channel = playSound ? QuietChannel : SilentChannel;
+        var publicVersion = new Notification.Builder(context, SilentChannel)
+            .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetContentTitle("YINWYR")
+            .SetContentText("Incoming call")
+            .Build()!;
+        var builder = new Notification.Builder(context, channel)
+            .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetContentTitle(title)
+            .SetContentText("Incoming call")
+            .SetAutoCancel(true)
+            .SetCategory(Notification.CategoryCall)
+            .SetVisibility(NotificationVisibility.Private)
+            .SetPublicVersion(publicVersion)
+            .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
+        manager.Notify(IncomingCallNotificationId, builder.Build()!);
+        lock (gate) shown.Add(IncomingCallNotificationId);
+    }
     public void ClearAll()
     {
         int[] ids;
