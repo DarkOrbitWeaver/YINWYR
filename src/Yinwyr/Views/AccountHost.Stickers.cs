@@ -63,7 +63,7 @@ public sealed partial class AccountHost
             finally
             {
                 attachmentPreviewActive = false;
-                if (!stopping && locking is null && shell is not null) Content = shell;
+                ShowShellContent();
             }
         });
     }

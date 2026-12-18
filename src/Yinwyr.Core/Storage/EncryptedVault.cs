@@ -225,6 +225,14 @@ public sealed partial class EncryptedVault : IDisposable
                 sound INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS local_privacy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                lock_mode INTEGER NOT NULL CHECK (lock_mode IN (0, 1, 2)),
+                pin_hash BLOB NULL,
+                pin_salt BLOB NULL,
+                pin_iterations INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS account_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 account_id BLOB NOT NULL,

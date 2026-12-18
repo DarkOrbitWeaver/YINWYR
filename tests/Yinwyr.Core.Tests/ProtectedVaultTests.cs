@@ -13,7 +13,9 @@ public sealed class ProtectedVaultTests
         private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
         public KeyProtectionKind Level { get; set; } = KeyProtectionKind.ExternalSecret;
         public bool Authorized { get; set; } = true;
-        public PlatformQualificationReport ProbeQualification() => new(Level, false, false, "Test fixture", Authorized);
+        public bool DeviceLocalAuthorized { get; set; } = true;
+        public bool FailUnwrap { get; set; }
+        public PlatformQualificationReport ProbeQualification() => new(Level, false, false, "Test fixture", Authorized, DeviceLocalAuthorized);
         public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
@@ -27,6 +29,7 @@ public sealed class ProtectedVaultTests
         public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
+            if (FailUnwrap) throw new CryptographicException("Primary unwrap must not be called.");
             byte[] secret = new byte[32];
             try
             {
@@ -99,6 +102,70 @@ public sealed class ProtectedVaultTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task DeviceEnvelopeOpensAndRespectsLockMode()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var primary = new Protector();
+        using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey };
+        try
+        {
+            var store = new ProtectedVault(root, primary, device);
+            using (var vault = await store.CreateAsync(enableDeviceUnlock: true))
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            Assert.True(store.HasDeviceUnlock && store.CanUseDeviceUnlock);
+
+            using (var vault = await store.OpenDeviceAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+
+            using (var rejectingPrimary = new Protector { FailUnwrap = true })
+            {
+                var deviceOnly = new ProtectedVault(root, rejectingPrimary, device);
+                using var vault = await deviceOnly.OpenDeviceAsync();
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            }
+
+            using (var wrongDevice = new Protector { Level = KeyProtectionKind.DeviceLocalKey })
+                await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+                    new ProtectedVault(root, new Protector(), wrongDevice).OpenDeviceAsync());
+
+            string devicePath = Path.Combine(root, "vault.device");
+            byte[] original = File.ReadAllBytes(devicePath);
+            byte[] altered = original.ToArray();
+            altered[^1] ^= 1;
+            File.WriteAllBytes(devicePath, altered);
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
+            File.WriteAllBytes(devicePath, original);
+
+            // A full unlock replaces a stale convenience envelope so quick unlock recovers.
+            File.WriteAllBytes(devicePath, altered);
+            using (var vault = await store.OpenAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            using (var vault = await store.OpenDeviceAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+
+            using (var vault = await store.OpenDeviceAsync())
+                vault.SetLockMode(AppLockMode.RequireUnlockKey);
+            using (var vault = await store.OpenAsync())
+                Assert.Equal(AppLockMode.RequireUnlockKey, vault.ReadPrivacyPreferences().LockMode);
+            Assert.False(File.Exists(devicePath));
+
+            using (var vault = await store.OpenAsync())
+                vault.SetLockMode(AppLockMode.Normal);
+            Assert.False(File.Exists(devicePath));
+            using (var vault = await store.OpenAsync())
+                Assert.Equal(AppLockMode.Normal, vault.ReadPrivacyPreferences().LockMode);
+            Assert.True(File.Exists(devicePath));
+
+            store.DisableDeviceUnlock();
+            Assert.False(store.HasDeviceUnlock);
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
+            using (var vault = await store.OpenAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            Assert.True(store.HasDeviceUnlock);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
     [Fact]
     public async Task RefusesUnqualifiedProtectorAndCancelledCreation()
     {

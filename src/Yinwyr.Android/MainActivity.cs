@@ -11,6 +11,7 @@ using Yinwyr.Views;
 namespace Yinwyr.Android;
 
 [Activity(Label = AndroidApp.AppLabel, Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
+    LaunchMode = LaunchMode.SingleTask,
     Theme = "@style/YinwyrTheme",
     // Keep resize, font/display-size and locale changes in place. Recreating the activity
     // would lock the vault and lose focus, caret and scroll position.
@@ -18,13 +19,32 @@ namespace Yinwyr.Android;
         ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Density |
         ConfigChanges.FontScale | ConfigChanges.Locale | ConfigChanges.LayoutDirection |
         ConfigChanges.UiMode | ConfigChanges.KeyboardHidden)]
-public class MainActivity : AvaloniaMainActivity
+public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 {
     private const int MicrophoneRequest = 7421;
+    private const int NotificationRequest = 7422;
     private TaskCompletionSource<bool>? microphonePermission;
+    private TaskCompletionSource<bool>? notificationPermission;
+    private AndroidNotificationPresenter? notificationPresenter;
     private AccountHost? host;
     private Func<LoginView, Control>? configureMobile;
     private TopLevel? backRoot;
+    private bool resumed;
+    private string? pendingNotificationChat;
+
+    public bool RequiresNotificationPermission => OperatingSystem.IsAndroidVersionAtLeast(33);
+
+    public bool HasNotificationPermission
+    {
+        get
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
+                CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+                return false;
+            return GetSystemService(NotificationService) is NotificationManager manager &&
+                manager.AreNotificationsEnabled();
+        }
+    }
 
     internal async Task<bool> RequestMicrophoneAccessAsync(CancellationToken ct)
     {
@@ -43,17 +63,111 @@ public class MainActivity : AvaloniaMainActivity
         catch (Java.Lang.Exception ex)
         {
             if (ReferenceEquals(microphonePermission, request)) microphonePermission = null;
-            throw new IOException("Couldn’t request microphone access.", ex);
+            throw new IOException("Couldn't request microphone access.", ex);
+        }
+    }
+
+    public async Task<bool> RequestNotificationPermissionAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33)) return HasNotificationPermission;
+        const string permission = global::Android.Manifest.Permission.PostNotifications;
+        if (CheckSelfPermission(permission) == Permission.Granted) return HasNotificationPermission;
+        if (notificationPermission is not null) return false;
+        var request = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        notificationPermission = request;
+        using var registration = ct.Register(() => request.TrySetCanceled(ct));
+        try
+        {
+            RequestPermissions([permission], NotificationRequest);
+            return await request.Task && HasNotificationPermission;
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            if (ReferenceEquals(notificationPermission, request)) notificationPermission = null;
+            throw new IOException("Couldn't request notification access.", ex);
+        }
+    }
+
+    public void OpenNotificationSettings()
+    {
+        try
+        {
+            var intent = new Intent(global::Android.Provider.Settings.ActionAppNotificationSettings);
+            intent.PutExtra(global::Android.Provider.Settings.ExtraAppPackage, PackageName);
+            intent.AddFlags(ActivityFlags.NewTask);
+            StartActivity(intent);
+        }
+        catch (ActivityNotFoundException)
+        {
+            var details = new Intent(global::Android.Provider.Settings.ActionApplicationDetailsSettings,
+                global::Android.Net.Uri.Parse("package:" + PackageName));
+            details.AddFlags(ActivityFlags.NewTask);
+            StartActivity(details);
+        }
+    }
+
+    public void UpdateBackgroundDelivery(bool sessionActive, bool notificationsEnabled, bool keepSyncingWhenLocked)
+    {
+        if (Looper.MyLooper() != Looper.MainLooper)
+        {
+            RunOnUiThread(() => UpdateBackgroundDelivery(sessionActive, notificationsEnabled, keepSyncingWhenLocked));
+            return;
+        }
+        if (!sessionActive)
+        {
+            notificationPresenter?.ClearAll();
+            StopBackgroundService();
+            return;
+        }
+        if (notificationsEnabled || keepSyncingWhenLocked) StartBackgroundService();
+        else StopBackgroundService();
+
+        if (!string.IsNullOrEmpty(pendingNotificationChat) && host is not null)
+        {
+            string chat = pendingNotificationChat!;
+            pendingNotificationChat = null;
+            host.OpenPendingChat(chat);
+        }
+    }
+
+    private void StartBackgroundService()
+    {
+        try
+        {
+            StartForegroundService(new Intent(this, typeof(AndroidInboxService)));
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            global::Android.Util.Log.Warn("Yinwyr", "Background connection could not start: " + ex.GetType().Name);
+        }
+    }
+
+    private void StopBackgroundService()
+    {
+        try { StopService(new Intent(this, typeof(AndroidInboxService))); }
+        catch (Java.Lang.Exception ex)
+        {
+            global::Android.Util.Log.Warn("Yinwyr", "Background connection could not stop: " + ex.GetType().Name);
         }
     }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != MicrophoneRequest) return;
-        var request = microphonePermission;
-        microphonePermission = null;
-        request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
+        if (requestCode == MicrophoneRequest)
+        {
+            var request = microphonePermission;
+            microphonePermission = null;
+            request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
+            return;
+        }
+        if (requestCode == NotificationRequest)
+        {
+            var request = notificationPermission;
+            notificationPermission = null;
+            request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
+        }
     }
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -61,8 +175,10 @@ public class MainActivity : AvaloniaMainActivity
 #if !(DEBUG && YINWYR_DEBUG_CAPTURE)
         Window?.AddFlags(WindowManagerFlags.Secure);
 #endif
+        pendingNotificationChat = TakeNotificationChat(Intent) ?? pendingNotificationChat;
         configureMobile = login =>
         {
+            notificationPresenter ??= new AndroidNotificationPresenter(this);
             bool captureProtected = Window?.Attributes?.Flags.HasFlag(WindowManagerFlags.Secure) == true;
 #if DEBUG && YINWYR_LOCAL_WORKER
             host = CreateLocalWorkerHost(login, captureProtected);
@@ -70,7 +186,10 @@ public class MainActivity : AvaloniaMainActivity
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
                 AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
-                captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris);
+                captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
+                notifications: notificationPresenter, backgroundDelivery: this,
+                deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
+                isForeground: () => resumed);
 #endif
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
@@ -103,9 +222,30 @@ public class MainActivity : AvaloniaMainActivity
         return new AccountHost(login, Path.Combine(directory, "account"),
             profile is null ? null : LocalWorkerProfile.ServiceOrigin, () => profile?.CreatePasskeys(),
             _ => null, captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
+            notifications: notificationPresenter, backgroundDelivery: this,
+            deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
+            isForeground: () => resumed,
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
 #endif
+
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        if (intent is null) return;
+        Intent = intent;
+        string? chat = TakeNotificationChat(intent);
+        if (string.IsNullOrEmpty(chat)) return;
+        if (host is not null) host.OpenPendingChat(chat);
+        else pendingNotificationChat = chat;
+    }
+
+    private static string? TakeNotificationChat(Intent? intent)
+    {
+        if (intent?.GetStringExtra(AndroidNotificationPresenter.ChatExtra) is not { Length: > 0 } chat) return null;
+        intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
+        return chat;
+    }
 
     private IReadOnlyList<System.Uri> ReadClipboardFileUris()
     {
@@ -131,27 +271,39 @@ public class MainActivity : AvaloniaMainActivity
         if (!e.Handled && host?.TryNavigateBack() == true) e.Handled = true;
     }
 
-    protected override void OnStop()
+    protected override void OnResume()
     {
-        if (host is not null) _ = host.LockAsync();
-        base.OnStop();
+        base.OnResume();
+        resumed = true;
+        host?.RefreshPlatformState();
+        host?.RestorePinGate();
     }
 
     protected override void OnPause()
     {
+        resumed = false;
         host?.PauseVoiceOnInterruption();
         base.OnPause();
+    }
+
+    protected override void OnStop()
+    {
+        host?.HandleAppBackground();
+        base.OnStop();
     }
 
     protected override void OnDestroy()
     {
         microphonePermission?.TrySetCanceled();
         microphonePermission = null;
+        notificationPermission?.TrySetCanceled();
+        notificationPermission = null;
+        StopBackgroundService();
+        notificationPresenter?.ClearAll();
         if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
         backRoot = null;
         if (ReferenceEquals(App.ConfigureMobile, configureMobile)) App.ConfigureMobile = null;
         if (host is not null) _ = host.StopAsync();
         base.OnDestroy();
     }
-
 }

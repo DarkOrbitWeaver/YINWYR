@@ -18,7 +18,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private GCHandle sound;
     private bool playing;
 
-    public void ShowMessage(string chatId, string sender, int count, bool playSound, Action open)
+    public void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {

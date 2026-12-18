@@ -11,8 +11,19 @@ namespace Yinwyr.Views;
 
 public interface INotificationPresenter
 {
-    void ShowMessage(string chatId, string sender, int count, bool playSound, Action open);
+    void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open);
     void ClearAll();
+}
+
+// Platform-owned background sync and permission hook. Windows leaves this null;
+// Android keeps a local foreground service alive without any third-party push.
+public interface IBackgroundDelivery
+{
+    bool RequiresNotificationPermission { get; }
+    bool HasNotificationPermission { get; }
+    Task<bool> RequestNotificationPermissionAsync(CancellationToken ct);
+    void OpenNotificationSettings();
+    void UpdateBackgroundDelivery(bool sessionActive, bool notificationsEnabled, bool keepSyncingWhenLocked);
 }
 
 public static class NotificationChime
@@ -74,10 +85,12 @@ public sealed class NotificationToastView : UserControl
     internal string Summary { get; }
     internal event Action? Clicked;
 
-    public NotificationToastView(string sender, int count)
+    public NotificationToastView(string? sender, int count)
     {
-        Sender = sender;
-        Summary = count == 1 ? "New message" : $"{count} new messages";
+        Sender = string.IsNullOrWhiteSpace(sender) ? "YINWYR" : sender;
+        if (string.IsNullOrWhiteSpace(sender) || count <= 0) Summary = "New message";
+        else if (count == 1) Summary = "New message";
+        else Summary = $"{count} new messages";
         var icon = Icons.Stroke(Icons.Bell, 18, Palette.Primary);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         icon.VerticalAlignment = VerticalAlignment.Center;
@@ -90,7 +103,7 @@ public sealed class NotificationToastView : UserControl
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock
         {
-            Text = sender, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
+            Text = Sender, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
             TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
         });
         text.Children.Add(new TextBlock { Text = Summary, FontSize = 12.5, Foreground = Palette.Secondary });
@@ -108,14 +121,14 @@ public sealed class NotificationToastView : UserControl
         };
         button.Classes.Add("link");
         button.Click += (_, _) => Clicked?.Invoke();
-        AutomationProperties.SetName(button, $"{sender}: {Summary}");
+        AutomationProperties.SetName(button, string.IsNullOrWhiteSpace(sender) ? Summary : $"{Sender}: {Summary}");
 
         Content = new Border
         {
             Background = Palette.Panel, BorderBrush = Palette.StrongBorder, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = button
         };
-        AutomationProperties.SetName(this, $"{sender}: {Summary}");
+        AutomationProperties.SetName(this, string.IsNullOrWhiteSpace(sender) ? Summary : $"{Sender}: {Summary}");
     }
 }
 
@@ -124,7 +137,7 @@ public sealed class NotificationToastWindow : Window
     private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromSeconds(6) };
     public event Action? OpenRequested;
 
-    public NotificationToastWindow(string sender, int count)
+    public NotificationToastWindow(string? sender, int count)
     {
         WindowDecorations = WindowDecorations.None;
         ShowInTaskbar = false;

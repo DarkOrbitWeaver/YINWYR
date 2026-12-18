@@ -61,7 +61,7 @@ public sealed partial class AccountHost
             if(fence.IsStillValid(generation) && shell is not null)
             {
                 ClearLinkPage();
-                Content=shell;
+                ShowShellContent();
                 try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
                 shell.ShowOperationError(DescribeWorkspaceFailure(ex));
             }
@@ -93,7 +93,7 @@ public sealed partial class AccountHost
     private void ReturnToWorkspace()
     {
         ClearLinkPage();
-        Content=shell;
+        ShowShellContent();
         Touch();
     }
 

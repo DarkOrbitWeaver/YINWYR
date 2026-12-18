@@ -1,4 +1,4 @@
-﻿namespace Yinwyr.Core.Platform;
+namespace Yinwyr.Core.Platform;
 
 public enum KeyProtectionKind
 {
@@ -8,7 +8,8 @@ public enum KeyProtectionKind
     AndroidTeeKeystore = 3,
     AndroidStrongBoxKeystore = 4,
     ExternalSecret = 5,
-    ExternalSecretAndHardware = 6
+    ExternalSecretAndHardware = 6,
+    DeviceLocalKey = 7
 }
 
 public sealed record PlatformQualificationReport(
@@ -16,7 +17,8 @@ public sealed record PlatformQualificationReport(
     bool IsHardwareKeyCustodyReady,
     bool CanEnforceUserVerificationForDecrypt,
     string DiagnosticSummary,
-    bool IsExternalSecretProtectionQualified = false)
+    bool IsExternalSecretProtectionQualified = false,
+    bool IsDeviceLocalProtectionQualified = false)
 {
     public bool CanProtectKeys => ProtectionKind switch
     {
@@ -25,6 +27,9 @@ public sealed record PlatformQualificationReport(
             IsExternalSecretProtectionQualified && IsHardwareKeyCustodyReady && CanEnforceUserVerificationForDecrypt,
         _ => false
     };
+
+    public bool CanProtectDeviceLocalKeys =>
+        ProtectionKind == KeyProtectionKind.DeviceLocalKey && IsDeviceLocalProtectionQualified;
 }
 
 public interface IVaultKeyProtector

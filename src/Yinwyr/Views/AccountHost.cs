@@ -32,6 +32,18 @@ public sealed partial class AccountHost : UserControl
     private readonly IVoiceNoteAudio? voiceAudio;
     private readonly Func<IReadOnlyList<Uri>>? readAndroidClipboardUris;
     private readonly INotificationPresenter? notifications;
+    private readonly IBackgroundDelivery? backgroundDelivery;
+    private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
+    private readonly Func<bool>? isForeground;
+    private IVaultKeyProtector? deviceProtectorInstance;
+    private AppLockMode lockMode = AppLockMode.Normal;
+    private PinLockView? pinLockView;
+    private bool pinLocked;
+    private int pinFailures;
+    private bool suppressAutoOpen;
+    private bool autoOpenPending;
+    private string? pendingChatAfterUnlock;
+    private string? fullLockMessage;
     private VoiceRecordingGesture? activeVoiceGesture;
     private bool attachmentPreviewActive;
     private readonly LockGenerationFence fence = new();
@@ -68,7 +80,8 @@ public sealed partial class AccountHost : UserControl
     public AccountHost(LoginView login, string directory, Uri? origin,
         Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
         IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null,
-        INotificationPresenter? notifications = null
+        INotificationPresenter? notifications = null, IBackgroundDelivery? backgroundDelivery = null,
+        Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -83,6 +96,9 @@ public sealed partial class AccountHost : UserControl
         this.voiceAudio = voiceAudio;
         this.readAndroidClipboardUris = readAndroidClipboardUris;
         this.notifications = notifications;
+        this.backgroundDelivery = backgroundDelivery;
+        this.deviceKeyProtector = deviceKeyProtector;
+        this.isForeground = isForeground;
 #if DEBUG
         this.debugHooks = debugHooks;
 #endif
@@ -106,9 +122,12 @@ public sealed partial class AccountHost : UserControl
                     owner.SessionExpiresAtUnixSeconds is > 0 && owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                     sessionExpiry = ExpireSessionAsync(owner);
             }
-            if ((vault is not null || operation is not null) &&
+            if (!pinLocked && vault is not null && shell is not null &&
                 Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds)
-                _ = LockAsync();
+            {
+                if (lockMode == AppLockMode.Pin) EnterPinLock();
+                else if (lockMode == AppLockMode.RequireUnlockKey) _ = LockAsync();
+            }
         };
         ShowEntry();
     }
@@ -130,17 +149,25 @@ public sealed partial class AccountHost : UserControl
         ct => RequestSecretAsync(purpose, ct), hardware(purpose),
         (secret, ct) => ConfirmSecretAsync(purpose, secret, ct));
 
+    private IVaultKeyProtector? DeviceProtector()
+    {
+        deviceProtectorInstance ??= deviceKeyProtector?.Invoke();
+        return deviceProtectorInstance;
+    }
+
     private ProtectedVault Store()
     {
         var protector = Protector("vault");
+        var deviceProtector = DeviceProtector();
 #if DEBUG
         if (debugHooks is { AllowImportedTestVault: true })
-            return ProtectedVault.ForImportedLocalTest(directory, protector);
+            return ProtectedVault.ForImportedLocalTest(directory, protector, deviceProtector);
 #endif
-        return new ProtectedVault(directory, protector);
+        return new ProtectedVault(directory, protector, deviceProtector);
     }
 
     private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanOpenExisting;
+    private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
         passkeys() is not null &&
 #if DEBUG
@@ -150,21 +177,46 @@ public sealed partial class AccountHost : UserControl
 #endif
         Store().IsProtectionQualified && Protector("administrator").ProbeQualification().CanProtectKeys;
 
-    private void ShowEntry(string? message = null)
+    private void ShowEntry(string? message = null, bool allowAutoOpen = true)
     {
         if (stopped || stopping) return;
         idleTimer.Stop();
+        pinLocked = false;
+        pinLockView = null;
         var presence = Store().Presence;
         if (presence != VaultPresence.Absent)
         {
             bool canUnlock = presence == VaultPresence.Present && CanUnlock();
+            if (allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present && CanAutoUnlock())
+            {
+                Content = Page("Opening YINWYR", "", Progress());
+                if (!autoOpenPending)
+                {
+                    autoOpenPending = true;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        autoOpenPending = false;
+                        if (stopped || stopping || operation is not null || locking is not null) return;
+                        if (!allowAutoOpen || suppressAutoOpen || !CanAutoUnlock())
+                        {
+                            ShowEntry(null, allowAutoOpen: false);
+                            return;
+                        }
+                        Begin(TryAutoOpenAsync);
+                    });
+                }
+#if DEBUG
+                debugHooks?.OnEntryShown?.Invoke(this);
+#endif
+                return;
+            }
             var locked = new LockView(canUnlock, message ?? (presence switch
             {
                 VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
                 VaultPresence.Unavailable => "Can’t access your saved data. Check storage access.",
                 _ => canUnlock ? null : "Unlock is unavailable."
             }));
-            locked.UnlockRequested += () => Begin(OpenAsync);
+            locked.UnlockRequested += () => { suppressAutoOpen = true; Begin(OpenAsync); };
             Content = locked;
 #if DEBUG
             debugHooks?.OnEntryShown?.Invoke(this);
@@ -172,6 +224,7 @@ public sealed partial class AccountHost : UserControl
             return;
         }
 
+        lockMode = AppLockMode.Normal;
         bool canEnroll = CanEnroll(), canLink = CanLink(), canRecover = CanRecover();
         login.SetAvailability(false, false, canEnroll, message ??
             (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
@@ -270,18 +323,53 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
+    private async Task TryAutoOpenAsync(CancellationToken ct)
+    {
+        try
+        {
+            var store = Store();
+            vault = await store.OpenDeviceAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+            {
+                store.DisableDeviceUnlock();
+                throw new CryptographicException("A secure lock requires the saved unlock key.");
+            }
+            await OpenAfterVaultAsync(ct, fromDeviceKey: true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            suppressAutoOpen = true;
+            await DisposeWorkspaceAsync();
+            ShowEntry(null, allowAutoOpen: false);
+        }
+        catch (Exception ex) when (IsEntryFailure(ex))
+        {
+            suppressAutoOpen = true;
+            await DisposeWorkspaceAsync();
+            ShowEntry("Quick unlock is unavailable. Enter your saved unlock key.", allowAutoOpen: false);
+        }
+    }
+
     private async Task OpenAsync(CancellationToken ct)
     {
+        suppressAutoOpen = true;
         if (!CanUnlock()) throw new CryptographicException("Vault unlock is unavailable.");
         vault = await Store().OpenAsync(ct);
         ct.ThrowIfCancellationRequested();
+        await OpenAfterVaultAsync(ct, fromDeviceKey: false);
+    }
+
+    private async Task OpenAfterVaultAsync(CancellationToken ct, bool fromDeviceKey)
+    {
+        if (vault is null) throw new InvalidOperationException("No unlocked vault.");
         if (!vault.HasAccount())
         {
             if (vault.HasPendingDeviceLink())
             {
                 if (!CanLink()) throw new CryptographicException("Device linking is not available.");
-                lifecycle=CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-                var request=await lifecycle.ReadPendingLinkRequestAsync(ct) ?? throw new InvalidDataException("Pending link request missing.");
+                lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                var request = await lifecycle.ReadPendingLinkRequestAsync(ct) ?? throw new InvalidDataException("Pending link request missing.");
                 ShowPendingDeviceLink(request);
                 return;
             }
@@ -291,26 +379,35 @@ public sealed partial class AccountHost : UserControl
             ShowEnrollment(resume: true);
             return;
         }
-        if(vault.LoadEnrollment() is {IsConfirmed:false})
+        if (vault.LoadEnrollment() is { IsConfirmed: false })
         {
-            lifecycle=CreateLifecycle(vault)??throw new CryptographicException("Account service unavailable.");
-            if(!await lifecycle.ConnectAsync(explicitSignIn:true,ct:ct))
+            lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+            if (!await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct))
                 throw new CryptographicException("Account setup could not be confirmed.");
         }
-        await OpenWorkspaceAsync(ct);
+        await OpenWorkspaceAsync(ct, showPinGate: fromDeviceKey);
     }
+
+    private static bool IsEntryFailure(Exception ex) =>
+        ex is CryptographicException or IOException or InvalidOperationException or
+            UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or
+            Microsoft.Data.Sqlite.SqliteException;
 
     private async Task EnrollAsync(string handle, string name, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
-        vault ??= await Store().CreateAsync(ct);
+        if (vault is null)
+        {
+            var store = Store();
+            vault = await store.CreateAsync(ct, enableDeviceUnlock: store.CanCreateDeviceUnlock);
+        }
         ct.ThrowIfCancellationRequested();
         if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
         lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Passkeys are unavailable.");
         string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
         await lifecycle.RegisterAsync(handle, name, label, Protector("administrator"), ConfirmRecoveryAsync, ct);
         ct.ThrowIfCancellationRequested();
-        await OpenWorkspaceAsync(ct);
+        await OpenWorkspaceAsync(ct, showPinGate: false);
     }
 
     private AccountLifecycle? CreateLifecycle(EncryptedVault opened)
@@ -337,9 +434,11 @@ public sealed partial class AccountHost : UserControl
         catch { wire?.Dispose(); verifier.Dispose(); throw; }
     }
 
-    private async Task OpenWorkspaceAsync(CancellationToken ct)
+    private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false)
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
+        var privacy = vault.ReadPrivacyPreferences();
+        lockMode = privacy.LockMode;
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
@@ -391,14 +490,30 @@ public sealed partial class AccountHost : UserControl
         shell.SendReactionRequested += RequestSendReaction;
         shell.RefreshMessagesRequested += RequestRefreshMessages;
         shell.BlockContactRequested += ShowBlockContact;
+        shell.LockModeRequested += RequestLockMode;
+        shell.ChangePinRequested += RequestChangePin;
+        shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
+        shell.RequestNotificationPermission = RequestNotificationPermissionAsync;
+        shell.OpenNotificationSettings = () => backgroundDelivery?.OpenNotificationSettings();
 #if DEBUG
         Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
 #endif
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock);
+        if (backgroundDelivery is not null)
+            shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateServiceAccess();
-        Content = shell;
+        if (showPinGate && privacy.LockMode == AppLockMode.Pin && privacy.HasPin)
+            EnterPinLock(cancelOperation: false);
+        else
+        {
+            pinLocked = false;
+            ShowShellContent();
+        }
         Touch();
         idleTimer.Start();
         StartInboxSync();
+        UpdateBackgroundDeliveryState();
+        ConsumePendingChat();
     }
 
     private void StartInboxSync()
@@ -462,19 +577,28 @@ public sealed partial class AccountHost : UserControl
     {
         if (!CanUseWorkspace() || !ReferenceEquals(lifecycle, owner) || operation is not null || locking is not null) return;
         var window = TopLevel.GetTopLevel(this) as Window;
-        bool focused = window?.IsActive == true;
+        bool focused = isForeground?.Invoke() ?? window?.IsActive == true;
         string? selected = shell?.SelectedConversationId;
         if (shell is { NotificationsEnabled: true } workspace && notifications is not null && result.Received.Count > 0)
         {
             bool sound = workspace.NotificationSoundEnabled;
-            foreach (var chat in result.Received)
+            if (pinLocked)
             {
-                if (chat.Count <= 0 || chat.IsMuted) continue;
-                if (focused && workspace.CurrentRoute == AppRoute.Messages && selected == chat.ChatId) continue;
-                string chatId = chat.ChatId;
-                notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, sound,
-                    () => OpenFromNotification(owner, chatId));
-                sound = false;
+                // A locked screen never shows who wrote or how many messages arrived.
+                if (result.Received.Any(chat => chat.Count > 0 && !chat.IsMuted))
+                    notifications.ShowMessage("", null, 0, sound, () => OpenFromNotification(owner, null));
+            }
+            else
+            {
+                foreach (var chat in result.Received)
+                {
+                    if (chat.Count <= 0 || chat.IsMuted) continue;
+                    if (focused && workspace.CurrentRoute == AppRoute.Messages && selected == chat.ChatId) continue;
+                    string chatId = chat.ChatId;
+                    notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, sound,
+                        () => OpenFromNotification(owner, chatId));
+                    sound = false;
+                }
             }
         }
         BeginWorkspace(async _ =>
@@ -483,22 +607,46 @@ public sealed partial class AccountHost : UserControl
         }, markActivity: false);
     }
 
-    private void OpenFromNotification(AccountLifecycle owner, string chatId)
+    internal void OpenFromNotification(AccountLifecycle owner, string? chatId)
     {
-        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner) || shell is not { } workspace) return;
+        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
+        if (shell is null)
+        {
+            pendingChatAfterUnlock = chatId;
+            return;
+        }
         if (TopLevel.GetTopLevel(this) is Window window)
         {
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Show();
             window.Activate();
         }
-        try { workspace.SelectConversation(chatId); }
+        if (pinLocked)
+        {
+            if (chatId is not null) pendingChatAfterUnlock = chatId;
+            return;
+        }
+        if (chatId is null) return;
+        try { shell.SelectConversation(chatId); }
         catch (ArgumentException) { }
+    }
+
+    // Android notifications can arrive before the activity has finished opening a workspace.
+    public void OpenPendingChat(string? chatId)
+    {
+        if (chatId is null) return;
+        if (shell is not null && !pinLocked)
+        {
+            try { shell.SelectConversation(chatId); }
+            catch (ArgumentException) { }
+        }
+        else pendingChatAfterUnlock = chatId;
     }
 
     public bool TryNavigateBack()
     {
         if (stopped || stopping || locking is not null) return true;
+        if (Content is PinLockView) return false;
         if (clearPrompt is not null) { clearPrompt(); return true; }
         if (operation is not null)
         {
@@ -513,15 +661,14 @@ public sealed partial class AccountHost : UserControl
         }
         if (shell is not null)
         {
+            if (pinLocked) return false;
             if (!ReferenceEquals(Content, shell)) { ReturnToWorkspace(); return true; }
             return shell.TryBack();
         }
-        if (Content is LoginView or LockView) return false;
+        if (Content is LoginView or LockView or PinLockView) return false;
         _ = LockAsync();
         return true;
     }
-
-    private void RequestLock() => _ = LockAsync();
 
     private void UpdateServiceAccess() => shell?.SetServiceAccess(lifecycle is not null,
         lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -534,7 +681,7 @@ public sealed partial class AccountHost : UserControl
             await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct);
             ct.ThrowIfCancellationRequested();
             UpdateServiceAccess();
-            Content = shell;
+            ShowShellContent();
             StartInboxSync();
         });
     }
@@ -542,6 +689,7 @@ public sealed partial class AccountHost : UserControl
     private void RequestSignOut()
     {
         if (stopped || operation is not null || locking is not null || vault is null) return;
+        suppressAutoOpen = true;
         Begin(async ct =>
         {
             bool revoked = false;
@@ -554,8 +702,15 @@ public sealed partial class AccountHost : UserControl
             ct.ThrowIfCancellationRequested();
             bool saved = await DisposeWorkspaceAsync();
             ct.ThrowIfCancellationRequested();
-            ShowEntry(!saved ? "Signed out locally. A pending local change could not be saved." :
-                revoked ? "Signed out." : "Signed out locally. Server revocation could not be confirmed.");
+            string? clearFailure = null;
+            try { Store().DisableDeviceUnlock(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                clearFailure = "Quick unlock could not be cleared.";
+            }
+            string message = !saved ? "Signed out locally. A pending local change could not be saved." :
+                clearFailure ?? (revoked ? "Signed out." : "Signed out locally. Server revocation could not be confirmed.");
+            ShowEntry(message, allowAutoOpen: false);
         });
     }
 
@@ -571,14 +726,19 @@ public sealed partial class AccountHost : UserControl
         catch (Exception) { Environment.Exit(1); }
     }
 
-    public Task LockAsync()
+    public Task LockAsync(string? message = null)
     {
+        if (message is not null) fullLockMessage = message;
         ClearPendingDocumentSelection();
         notifications?.ClearAll();
+        suppressAutoOpen = true;
         if (locking is not null) return locking;
         if (stopped) return Task.CompletedTask;
         idleTimer.Stop();
         fence.AdvanceGeneration();
+        pinLocked = false;
+        pinLockView = null;
+        pendingChatAfterUnlock = null;
         Content = Page("Locking", "", Progress());
         clearPrompt?.Invoke();
         ClearLinkPage();
@@ -596,10 +756,13 @@ public sealed partial class AccountHost : UserControl
             if (sessionExpiry is not null) await sessionExpiry;
             sessionExpiry = null;
             bool saved = await DisposeWorkspaceAsync();
-            string? message = voiceDraftSaveFailed ? "Locked. The voice draft could not be saved."
-                : saved ? null : "Locked. A pending local change could not be saved.";
+            string? message;
+            if (voiceDraftSaveFailed) message = "Locked. The voice draft could not be saved.";
+            else if (!saved) message = "Locked. A pending local change could not be saved.";
+            else message = fullLockMessage;
+            fullLockMessage = null;
             voiceDraftSaveFailed = false;
-            ShowEntry(message);
+            ShowEntry(message, allowAutoOpen: false);
         }
         catch (Exception)
         {
@@ -622,6 +785,10 @@ public sealed partial class AccountHost : UserControl
     private async Task<bool> DisposeWorkspaceAsync()
     {
         notifications?.ClearAll();
+        pinLocked = false;
+        pinLockView = null;
+        pendingChatAfterUnlock = null;
+        lockMode = AppLockMode.Normal;
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;
@@ -633,6 +800,7 @@ public sealed partial class AccountHost : UserControl
         shell = null;
         lifecycle = null;
         vault = null;
+        backgroundDelivery?.UpdateBackgroundDelivery(false, false, false);
         bool saved = true;
         try
         {
@@ -678,6 +846,11 @@ public sealed partial class AccountHost : UserControl
                 closingShell.SendReactionRequested -= RequestSendReaction;
                 closingShell.RefreshMessagesRequested -= RequestRefreshMessages;
                 closingShell.BlockContactRequested -= ShowBlockContact;
+                closingShell.LockModeRequested -= RequestLockMode;
+                closingShell.ChangePinRequested -= RequestChangePin;
+                closingShell.NotificationSettingsChanged -= UpdateBackgroundDeliveryState;
+                closingShell.RequestNotificationPermission = null;
+                closingShell.OpenNotificationSettings = null;
                 saved = await closingShell.CloseLocalWorkspaceAsync();
             }
         }

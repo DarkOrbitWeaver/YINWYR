@@ -381,7 +381,7 @@ public sealed partial class AccountHost
         finally
         {
             attachmentPreviewActive = false;
-            if (!stopping && locking is null && shell is not null) Content = shell;
+            ShowShellContent();
         }
     }
 
@@ -413,7 +413,7 @@ public sealed partial class AccountHost
             }
             if (!stopping && locking is null && shell is not null)
             {
-                Content = shell;
+                ShowShellContent();
                 shell.ShowAttachmentSaved();
             }
         }
@@ -421,7 +421,7 @@ public sealed partial class AccountHost
         {
             if (!stopping && locking is null && shell is not null)
             {
-                Content = shell;
+                ShowShellContent();
                 shell.ShowOperationError("Couldn’t finish saving. The chosen location may contain a partial copy.");
             }
         }

@@ -76,6 +76,7 @@ internal static class Program
         await ExerciseEmojiBubblesAsync(window, captures);
         await ExercisePendingSendsAsync(window, captures);
         await ExerciseNotificationsAsync(window, captures);
+        await ExercisePrivacyAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
@@ -1228,6 +1229,120 @@ internal static class Program
         Require(samples is > 6000 and < 12000, $"Chime duration is {samples} samples.");
         window.SetView(PreviewWorkspace.Create());
         await SettleAsync(window);
+    }
+    private static async Task ExercisePrivacyAsync(MainWindow window, string? captures)
+    {
+        var shell = PreviewWorkspace.Create();
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(shell);
+        await SettleAsync(window);
+        Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
+            b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),
+            "Normal mode has no lock action.");
+        shell.SetPrivacyState(AppLockMode.Pin, true, true);
+        shell.Navigate(AppRoute.Settings);
+        shell.SelectSettings(SettingsSection.Privacy);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<Button>().Any(b =>
+            b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),
+            "PIN mode exposes the lock action.");
+
+        var buttons = shell.GetVisualDescendants().OfType<Button>().ToArray();
+        var names = buttons.Select(b => AutomationProperties.GetName(b) ?? "").ToArray();
+        Require(names.Any(n => n.StartsWith("Normal. ", StringComparison.Ordinal)), "Normal privacy mode row is present.");
+        Require(names.Any(n => n.StartsWith("PIN app lock, selected. ", StringComparison.Ordinal)), "PIN mode is visibly selected.");
+        Require(names.Any(n => n.StartsWith("Require unlock key. ", StringComparison.Ordinal)), "Require unlock key row is present.");
+        Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+            (t.Text ?? "").Contains("Five wrong attempts", StringComparison.Ordinal)), "Privacy copy explains the PIN attempt limit.");
+        AppLockMode? requested = null;
+        shell.LockModeRequested += mode => requested = mode;
+        var normal = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Normal. ", StringComparison.Ordinal) == true);
+        normal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requested == AppLockMode.Normal, "Selecting Normal requests the normal privacy mode.");
+        Capture(window, captures, "settings-privacy.png");
+        shell.SetPrivacyState(AppLockMode.Normal, false, true);
+        await SettleAsync(window);
+        Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
+            b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),
+            "Turning app lock off removes the lock action.");
+
+        var pin = new PinLockView("Enter your PIN to continue.");
+        window.SetView(pin);
+        await SettleAsync(window);
+        var input = pin.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "PIN");
+        Require(!input.RevealPassword, "PIN is masked by default.");
+        var show = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Show PIN");
+        show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(input.RevealPassword && AutomationProperties.GetName(show) == "Hide PIN", "Show PIN reveals without replacing the control.");
+        show = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Hide PIN");
+        show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!input.RevealPassword && AutomationProperties.GetName(show) == "Show PIN", "Hide PIN masks again.");
+        string? entered = null;
+        bool savedKey = false;
+        pin.UnlockRequested += code => entered = code;
+        pin.UseSavedKeyRequested += () => savedKey = true;
+        var unlock = pin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock"));
+        unlock.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(pin.HasError && entered is null, "An empty PIN is rejected inline.");
+        pin.SetInput("482915");
+        unlock = pin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock"));
+        unlock.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(entered == "482915", "Unlock submits the entered PIN.");
+        pin.ShowError("That PIN doesn't match. 4 attempts left.");
+        Require(input.Text == "" && pin.HasError, "A failed PIN clears the field and keeps the error visible.");
+        var saved = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Use saved unlock key");
+        saved.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(savedKey, "The PIN gate offers recovery through the saved unlock key.");
+        window.Width = 410;
+        window.Height = 780;
+        await SettleAsync(window);
+        Capture(window, captures, "compact-pin-lock.png");
+
+        var generic = new NotificationToastView(null, 0);
+        Require(generic.Sender == "YINWYR" && generic.Summary == "New message", "Locked notification is generic.");
+        Require(!generic.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("Mira", StringComparison.Ordinal) == true),
+            "Locked notification has no sender.");
+        Require(AutomationProperties.GetName(generic) == "New message", "Generic notification has an accessible name.");
+        var frame = new Border
+        {
+            Width = 380, Height = 110, Background = Palette.Canvas, Child = generic,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        generic.Width = 360;
+        generic.Height = 86;
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(frame);
+        await SettleAsync(window);
+        Capture(window, captures, "notification-generic.png");
+
+        var permissionShell = PreviewWorkspace.Create();
+        window.SetView(permissionShell);
+        await SettleAsync(window);
+        permissionShell.SetNotificationPermissionState(true, false);
+        permissionShell.Navigate(AppRoute.Settings);
+        permissionShell.SelectSettings(SettingsSection.Notifications);
+        await SettleAsync(window);
+        bool requestedPermission = false;
+        permissionShell.RequestNotificationPermission = () => { requestedPermission = true; return Task.FromResult(false); };
+        var enable = permissionShell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notifications");
+        enable.IsChecked = true;
+        await SettleAsync(window);
+        Require(requestedPermission, "Enabling notifications asks the platform permission hook first.");
+        Require(!permissionShell.NotificationsEnabled, "Denied notification permission keeps notifications off.");
+        var afterDenied = permissionShell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notifications");
+        Require(afterDenied.IsChecked != true, "Denied notification permission resets the visible toggle.");
+
+        permissionShell.SetNotificationPermissionState(true, true);
+        permissionShell.RequestNotificationPermission = () => Task.FromResult(true);
+        enable = permissionShell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notifications");
+        enable.IsChecked = true;
+        await SettleAsync(window);
+        Require(permissionShell.NotificationsEnabled, "Granted notification permission enables notifications.");
+        window.Width = 1120;
+        window.Height = 740;
     }
     private static async Task ExerciseVoiceNoteAsync(MainWindow window, string? captures)
     {

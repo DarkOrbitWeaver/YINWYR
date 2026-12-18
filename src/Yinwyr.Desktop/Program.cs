@@ -61,7 +61,8 @@ internal static class Program
 #else
                 bool captureProtected = WindowsWindowSecurity.TrySetCaptureExclusion(window);
 #endif
-                bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) _ = host.LockAsync(); });
+                bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) host.HandleSystemLock(); });
+                var deviceKeyProtector = new WindowsDeviceKeyProtector();
 #if DEBUG
                 if (dev.Enabled)
                 {
@@ -76,6 +77,7 @@ internal static class Program
                         true,
                         new WindowsVoiceNoteAudio(),
                         notifications: notifications,
+                        deviceKeyProtector: () => deviceKeyProtector,
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -87,7 +89,7 @@ internal static class Program
                     () => OperatingSystem.IsWindows() && WindowsPasskeys.PlatformAvailable && window.TryGetPlatformHandle() is { } handle
                         ? new WindowsPasskeys(handle.Handle) : null,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
-                    notifications: notifications);
+                    notifications: notifications, deviceKeyProtector: () => deviceKeyProtector);
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

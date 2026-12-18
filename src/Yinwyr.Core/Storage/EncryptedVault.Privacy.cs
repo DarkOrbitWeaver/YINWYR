@@ -1,0 +1,141 @@
+using System.Security.Cryptography;
+using System.Text;
+using Yinwyr.Core.Identity;
+
+namespace Yinwyr.Core.Storage;
+
+public enum AppLockMode
+{
+    Normal = 0,
+    Pin = 1,
+    RequireUnlockKey = 2
+}
+
+public sealed record PrivacyPreferences(AppLockMode LockMode, bool HasPin);
+
+public sealed partial class EncryptedVault
+{
+    // The PIN is an optional local UI check. It never derives, wraps or recovers the vault key.
+    private const int PinSaltLength = 16;
+    private const int PinHashLength = 32;
+    private const int PinIterations = 210_000;
+
+    public PrivacyPreferences ReadPrivacyPreferences() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations FROM local_privacy WHERE id=1;";
+        using var row = cmd.ExecuteReader();
+        if (!row.Read()) return new PrivacyPreferences(AppLockMode.Normal, false);
+
+        int rawMode = row.GetInt32(0);
+        if (!Enum.IsDefined(typeof(AppLockMode), rawMode))
+            throw new InvalidDataException("Unknown local privacy mode.");
+
+        var mode = (AppLockMode)rawMode;
+        bool hasPin = !row.IsDBNull(1) && !row.IsDBNull(2) &&
+            row.GetFieldValue<byte[]>(1).Length == PinHashLength &&
+            row.GetFieldValue<byte[]>(2).Length == PinSaltLength &&
+            row.GetInt32(3) >= 100_000;
+        return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin);
+    });
+
+    public void SetPinLock(string pin)
+    {
+        var check = LocalCodePolicy.Validate(pin);
+        if (!check.IsValid) throw new ArgumentException(check.ErrorMessage ?? "Choose a stronger PIN.", nameof(pin));
+
+        string normalized = NormalizePin(pin);
+        byte[] salt = RandomNumberGenerator.GetBytes(PinSaltLength);
+        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(normalized);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(utf8, salt, PinIterations, HashAlgorithmName.SHA256, PinHashLength);
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO local_privacy(id, lock_mode, pin_hash, pin_salt, pin_iterations)
+                    VALUES(1, $mode, $hash, $salt, $iterations)
+                    ON CONFLICT(id) DO UPDATE SET
+                        lock_mode=excluded.lock_mode, pin_hash=excluded.pin_hash,
+                        pin_salt=excluded.pin_salt, pin_iterations=excluded.pin_iterations;
+                    """;
+                cmd.Parameters.AddWithValue("$mode", (int)AppLockMode.Pin);
+                cmd.Parameters.AddWithValue("$hash", hash);
+                cmd.Parameters.AddWithValue("$salt", salt);
+                cmd.Parameters.AddWithValue("$iterations", PinIterations);
+                cmd.ExecuteNonQuery();
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(salt);
+            CryptographicOperations.ZeroMemory(utf8);
+            CryptographicOperations.ZeroMemory(hash);
+        }
+    }
+
+    public void SetLockMode(AppLockMode mode)
+    {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (mode == AppLockMode.Pin && !ReadPrivacyPreferences().HasPin)
+            throw new InvalidOperationException("Set a PIN before enabling app lock.");
+        if (mode == AppLockMode.Pin) return;
+
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, pin_hash, pin_salt, pin_iterations)
+                VALUES(1, $mode, NULL, NULL, 0)
+                ON CONFLICT(id) DO UPDATE SET
+                    lock_mode=excluded.lock_mode, pin_hash=NULL, pin_salt=NULL, pin_iterations=0;
+                """;
+            cmd.Parameters.AddWithValue("$mode", (int)mode);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public bool VerifyPin(string? pin)
+    {
+        if (string.IsNullOrEmpty(pin)) return false;
+        string normalized = NormalizePin(pin);
+
+        byte[]? salt = null;
+        byte[]? expected = null;
+        int iterations = 0;
+        RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations FROM local_privacy WHERE id=1;";
+            using var row = cmd.ExecuteReader();
+            if (!row.Read() || row.GetInt32(0) != (int)AppLockMode.Pin) return 0;
+            if (row.IsDBNull(1) || row.IsDBNull(2)) return 0;
+            expected = row.GetFieldValue<byte[]>(1);
+            salt = row.GetFieldValue<byte[]>(2);
+            iterations = row.GetInt32(3);
+            return 0;
+        });
+
+        if (expected is not { Length: PinHashLength } || salt is not { Length: PinSaltLength } || iterations < 100_000)
+            return false;
+
+        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(normalized);
+        byte[] actual = Rfc2898DeriveBytes.Pbkdf2(utf8, salt, iterations, HashAlgorithmName.SHA256, PinHashLength);
+        try
+        {
+            return CryptographicOperations.FixedTimeEquals(actual, expected);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+            CryptographicOperations.ZeroMemory(actual);
+            CryptographicOperations.ZeroMemory(salt);
+            CryptographicOperations.ZeroMemory(expected);
+        }
+    }
+
+    private static string NormalizePin(string pin) => pin.Normalize(System.Text.NormalizationForm.FormC);
+}

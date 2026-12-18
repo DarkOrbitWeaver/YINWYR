@@ -34,6 +34,11 @@ internal sealed class SettingsPane : UserControl
     private bool notificationEnabled;
     private bool notificationSound;
     private bool notificationsAvailable;
+    private bool notificationPermissionRequired;
+    private bool notificationPermissionGranted = true;
+    private AppLockMode privacyMode = AppLockMode.Normal;
+    private bool privacyHasPin;
+    private bool privacyConfigurable;
     private bool serviceAvailable;
     private bool localWorkspace;
 
@@ -44,7 +49,6 @@ internal sealed class SettingsPane : UserControl
 
     internal void SetNotifications(bool enabled, bool sound)
     {
-        if (notificationEnabled == enabled && notificationSound == sound) return;
         notificationEnabled = enabled;
         notificationSound = sound;
         if (currentSection == SettingsSection.Notifications) Rebuild();
@@ -55,6 +59,23 @@ internal sealed class SettingsPane : UserControl
         if (notificationsAvailable == available) return;
         notificationsAvailable = available;
         if (currentSection == SettingsSection.Notifications) Rebuild();
+    }
+
+    internal void SetNotificationPermissionState(bool required, bool granted)
+    {
+        if (notificationPermissionRequired == required && notificationPermissionGranted == granted) return;
+        notificationPermissionRequired = required;
+        notificationPermissionGranted = granted;
+        if (currentSection == SettingsSection.Notifications) Rebuild();
+    }
+
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable)
+    {
+        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable) return;
+        privacyMode = mode;
+        privacyHasPin = hasPin;
+        privacyConfigurable = configurable;
+        if (currentSection == SettingsSection.Privacy) Rebuild();
     }
     private bool serviceAuthenticated;
     private LocalStorageUsage? storageUsage;
@@ -77,8 +98,11 @@ internal sealed class SettingsPane : UserControl
 
     public event Action? BackRequested;
     public event Action? LockRequested;
+    internal event Action<AppLockMode>? LockModeRequested;
+    internal event Action? ChangePinRequested;
     public event Action<double, bool, bool>? PreferencesChanged;
     internal event Action<bool, bool>? NotificationSettingsChanged;
+    internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
 
     internal void SetStorageUsage(LocalStorageUsage? usage)
@@ -178,6 +202,10 @@ internal sealed class SettingsPane : UserControl
         storageUsage = null;
         localWorkspace = false;
         notificationEnabled = notificationSound = notificationsAvailable = false;
+        notificationPermissionRequired = false;
+        notificationPermissionGranted = true;
+        privacyMode = AppLockMode.Normal;
+        privacyHasPin = privacyConfigurable = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
     }
@@ -356,12 +384,82 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildPrivacy()
     {
-        body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
-        body.Children.Add(KeyValueRow("Auto-lock", "2 minutes"));
-        body.Children.Add(Note(OperatingSystem.IsAndroid() ? "Also locks when you leave the app." : "Also locks when you lock or suspend your computer."));
+        if (privacyMode != AppLockMode.Normal)
+            body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
+        string summary = privacyMode switch
+        {
+            AppLockMode.Pin => "PIN mode asks for your PIN on launch, when you leave the app and on Lock now. Sync can keep running in the background.",
+            AppLockMode.RequireUnlockKey => "Require unlock key closes the vault and stops sync whenever YINWYR locks. Your saved unlock key opens it again.",
+            _ => "YINWYR opens straight to your chats. Turn on app lock to require a PIN on this device."
+        };
+        body.Children.Add(Note(summary));
+        body.Children.Add(SettingLabel("Privacy mode"));
+        body.Children.Add(PrivacyModeRow(AppLockMode.Normal, "Normal", "Auto-unlocked like an ordinary messenger."));
+        body.Children.Add(PrivacyModeRow(AppLockMode.Pin, "PIN app lock",
+            privacyHasPin ? "PIN is on. Sync can continue while the app is locked." : "Set a PIN to block the app without stopping background sync."));
+        body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Require unlock key",
+            "Closes the vault and turns sync off until your saved key opens it."));
+        if (privacyMode == AppLockMode.Pin && privacyHasPin)
+            body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
+        if (!privacyConfigurable)
+            body.Children.Add(Note("Privacy modes become available after sign-in on this device."));
+        else if (privacyMode == AppLockMode.Pin)
+            body.Children.Add(Note("The PIN stays on this device and never unlocks the vault key by itself. Five wrong attempts require your saved unlock key."));
         body.Children.Add(KeyValueRow("Blocked contacts", snapshot.Friends.Count(c => c.Trust == FriendTrustState.Blocked).ToString()));
         body.Children.Add(SettingLabel("Clipboard privacy"));
         body.Children.Add(Note("Other apps and clipboard history may retain messages you copy."));
+    }
+
+    private Button PrivacyModeRow(AppLockMode mode, string title, string description)
+    {
+        bool active = privacyMode == mode;
+        var marker = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            BorderBrush = active ? PrimaryBrush : StrokeBrush,
+            BorderThickness = new Thickness(1.5),
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = active ? new Border
+            {
+                Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = PrimaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            } : null
+        };
+        var text = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = title, FontSize = 14.5, FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium, Foreground = PrimaryBrush },
+                new TextBlock { Text = description, FontSize = 12.5, LineHeight = 18, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap }
+            }
+        };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 12,
+            Margin = new Thickness(12, 10)
+        };
+        grid.Children.Add(marker);
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var button = new Button
+        {
+            Content = grid,
+            MinHeight = 56,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = privacyConfigurable
+        };
+        button.Classes.Add("list-row");
+        if (active) button.Classes.Add("active");
+        AutomationProperties.SetName(button, active ? $"{title}, selected. {description}" : $"{title}. {description}");
+        button.Click += (_, _) => { if (!active) LockModeRequested?.Invoke(mode); };
+        return button;
     }
 
     private void BuildDevices()
@@ -471,13 +569,7 @@ internal sealed class SettingsPane : UserControl
             body.Children.Add(Note("Notifications become available with secure message delivery."));
             return;
         }
-        if (OperatingSystem.IsAndroid())
-        {
-            body.Children.Add(KeyValueRow("Notifications", "Unavailable"));
-            body.Children.Add(Note("Background alerts need a separate wake path on Android. Open YINWYR to check for messages."));
-            return;
-        }
-
+        bool android = OperatingSystem.IsAndroid();
         var enable = new ToggleSwitch { IsChecked = notificationEnabled, OnContent = "", OffContent = "" };
         AutomationProperties.SetName(enable, "Notifications");
         var sound = new ToggleSwitch
@@ -496,8 +588,23 @@ internal sealed class SettingsPane : UserControl
 
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(SettingRow("Notification sound", sound));
-        body.Children.Add(Note("Shows the sender name and \"New message\", never message text."));
-        body.Children.Add(Note("Alerts stop when YINWYR locks and only arrive while YINWYR is open on this device."));
+        if (android)
+        {
+            body.Children.Add(Note("Shows the sender and \"New message\", never message text. While PIN locked, alerts say only \"New message\"."));
+            body.Children.Add(Note("Uses a local YINWYR connection and system notifications. No Google push service is used."));
+            body.Children.Add(Note("A low-priority connection notification stays visible while background sync is active. Android battery controls can still delay delivery."));
+            body.Children.Add(Note("Sync stops when YINWYR is closed or locked with Require unlock key."));
+            if (notificationPermissionRequired && !notificationPermissionGranted)
+            {
+                body.Children.Add(Note("Android notification permission is off."));
+                body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
+            }
+        }
+        else
+        {
+            body.Children.Add(Note("Shows the sender name and \"New message\", never message text."));
+            body.Children.Add(Note("Alerts stop when YINWYR locks and only arrive while YINWYR is open on this device."));
+        }
         body.Children.Add(Note("The sound is a short, quiet chime. You can turn it off independently."));
     }
 

@@ -121,6 +121,59 @@ public sealed class MessageHistoryTests
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
     [Fact]
+    public void PrivacyPreferencesDefaultNormalAndPinPolicyHold()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-privacy-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string path = Path.Combine(directory.FullName, "vault.db");
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false), vault.ReadPrivacyPreferences());
+                Assert.Throws<ArgumentException>(() => vault.SetPinLock("12345"));
+                Assert.Throws<ArgumentException>(() => vault.SetPinLock("123456"));
+                Assert.Throws<ArgumentException>(() => vault.SetPinLock("777777"));
+                vault.SetPinLock("482915");
+                Assert.Equal(new PrivacyPreferences(AppLockMode.Pin, true), vault.ReadPrivacyPreferences());
+                Assert.True(vault.VerifyPin("482915"));
+                Assert.False(vault.VerifyPin("482916"));
+                Assert.False(vault.VerifyPin(null));
+
+                byte[] pinBytes = System.Text.Encoding.UTF8.GetBytes("482915");
+                byte[]? storedHash = null, storedSalt = null;
+                int iterations = 0;
+                vault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT pin_hash, pin_salt, pin_iterations FROM local_privacy WHERE id=1;";
+                    using var row = cmd.ExecuteReader();
+                    Assert.True(row.Read());
+                    storedHash = row.GetFieldValue<byte[]>(0);
+                    storedSalt = row.GetFieldValue<byte[]>(1);
+                    iterations = row.GetInt32(2);
+                    return 0;
+                });
+                Assert.Equal(32, storedHash!.Length);
+                Assert.Equal(16, storedSalt!.Length);
+                Assert.True(iterations >= 100_000);
+                Assert.False(storedHash.AsSpan().SequenceEqual(pinBytes));
+                Assert.False(storedSalt.AsSpan().SequenceEqual(pinBytes));
+
+                vault.SetLockMode(AppLockMode.RequireUnlockKey);
+                Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false), vault.ReadPrivacyPreferences());
+                Assert.False(vault.VerifyPin("482915"));
+            }
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+                Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false), vault.ReadPrivacyPreferences());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+    [Fact]
     public void NotificationPreferencesDefaultOffAndRoundTripLocally()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-notify-");

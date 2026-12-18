@@ -163,7 +163,7 @@ public sealed partial class AccountHost
             }
             ShowLinkConfirmation(request,description);
         };
-        back.Click+=(_,_)=>{ClearLinkPage();Content=shell;};
+        back.Click+=(_,_)=>{ClearLinkPage();ShowShellContent();};
         Content=Page("Link a device","Enter this account ID on your new device, then paste its request from a channel you already trust.",id,input,error,review,back);
         Touch();
     }
@@ -212,9 +212,9 @@ public sealed partial class AccountHost
             await lifecycle.RevokeDeviceAsync(id,Protector("administrator"),ct);
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
-            Content=shell;
+            ShowShellContent();
         });
-        cancel.Click+=(_,_)=>{ ClearLinkPage(); Content=shell; };
+        cancel.Click+=(_,_)=>{ ClearLinkPage(); ShowShellContent(); };
         Content=Page("Remove "+target.Label+"?",
             "This device will lose account access. Copies it already received remain. Some chats may need to reconnect.",
             remove,cancel);
@@ -239,7 +239,7 @@ public sealed partial class AccountHost
             ClearLinkPage();
             shell?.RefreshAccountSummary();
             UpdateServiceAccess();
-            Content=shell;
+            ShowShellContent();
         };
         Content=Page("Approval recorded","Send this approval code directly to the new device. Then continue linking; approval alone does not give it access to chats or history.",output,welcome,done);
         Touch();

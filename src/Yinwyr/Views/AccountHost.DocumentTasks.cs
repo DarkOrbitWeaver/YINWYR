@@ -183,7 +183,7 @@ public sealed partial class AccountHost
             finally
             {
                 vault?.EndDocumentTask(selection.Id);
-                if (!stopping && locking is null && shell is not null) Content = shell;
+                ShowShellContent();
             }
         }, () => DisposeDocumentFiles(selection.Files));
     }

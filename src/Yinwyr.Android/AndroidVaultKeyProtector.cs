@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Android.OS;
+using Android.Runtime;
 using Android.Security.Keystore;
 using Java.Security;
 using Javax.Crypto;
@@ -137,13 +138,13 @@ public sealed class AndroidVaultKeyProtector
         throw new CryptographicException("Android vault unwrap requires an authenticated BiometricPrompt CryptoObject.");
     }
 
-    private ISecretKey? GetOrCreateKey(out KeyProtectionKind level, bool create = true)
+    private IKey? GetOrCreateKey(out KeyProtectionKind level, bool create = true)
     {
         level = KeyProtectionKind.Unsupported;
         using var ks = KeyStore.GetInstance(AndroidKeyStore)!;
         ks.Load(null);
 
-        ISecretKey? key = ks.GetKey(keyAlias, null) as ISecretKey;
+        IKey? key = ks.GetKey(keyAlias, null);
         if (key is null && create)
         {
             using var keyGen = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStore)!;
@@ -160,8 +161,9 @@ public sealed class AndroidVaultKeyProtector
 
         if (key is null) return null;
 
-        using var factory = SecretKeyFactory.GetInstance(key.Algorithm, AndroidKeyStore)!;
-        using var spec = (KeyInfo)factory.GetKeySpec(key, Java.Lang.Class.FromType(typeof(KeyInfo)))!;
+        using var secretKey = key.JavaCast<ISecretKey>();
+        using var factory = SecretKeyFactory.GetInstance(secretKey.Algorithm, AndroidKeyStore)!;
+        using var spec = (KeyInfo)factory.GetKeySpec(secretKey, Java.Lang.Class.FromType(typeof(KeyInfo)))!;
         if (!spec.IsUserAuthenticationRequired || !spec.IsUserAuthenticationRequirementEnforcedBySecureHardware ||
             spec.UserAuthenticationValidityDurationSeconds > 0 || spec.KeySize != 256)
             return null;

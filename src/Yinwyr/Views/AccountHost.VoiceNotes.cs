@@ -185,7 +185,7 @@ public sealed partial class AccountHost
         finally
         {
             voiceSessionActive = false;
-            if (!stopping && locking is null && shell is not null) Content = shell;
+            ShowShellContent();
         }
     }
 }

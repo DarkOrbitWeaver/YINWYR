@@ -66,6 +66,7 @@ public sealed partial class AppShellView : UserControl
         VerticalAlignment = VerticalAlignment.Center
     };
     private readonly Button addFriendButton;
+    private readonly Button railLockButton;
     private readonly Button lockNowTopButton;
     private readonly Border searchFrame;
     private readonly TextBox searchBox;
@@ -281,7 +282,10 @@ public sealed partial class AppShellView : UserControl
     public IReadOnlyList<string> VisibleNames { get; private set; } = [];
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
+    internal AppLockMode PrivacyMode => privacyMode;
     internal string? SelectedConversationId => selectedConversationId;
+    internal event Action<AppLockMode>? LockModeRequested;
+    internal event Action? ChangePinRequested;
     internal string ConversationDisplayName(string chatId) =>
         conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
 
@@ -292,6 +296,14 @@ public sealed partial class AppShellView : UserControl
     private AppearancePreferences? pendingAppearance;
     private bool previewMessagingAccess;
     private bool closed;
+    private AppLockMode privacyMode = AppLockMode.Normal;
+    private bool privacyHasPin;
+    private bool privacyConfigurable;
+    private bool notificationPermissionRequired;
+    private bool notificationPermissionGranted = true;
+    internal Func<Task<bool>>? RequestNotificationPermission { get; set; }
+    internal Action? OpenNotificationSettings { get; set; }
+    internal event Action? NotificationSettingsChanged;
 
     public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
     {
@@ -307,6 +319,8 @@ public sealed partial class AppShellView : UserControl
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         var notifications = vault.ReadNotificationPreferences();
         shell.SetNotificationSettings(notifications.Enabled, notifications.Sound);
+        var privacy = vault.ReadPrivacyPreferences();
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true);
         shell.ProjectLayout();
         return shell;
     }
@@ -337,6 +351,8 @@ public sealed partial class AppShellView : UserControl
         {
             NotificationsEnabled = false;
             NotificationSoundEnabled = false;
+            privacyMode = AppLockMode.Normal;
+            privacyHasPin = privacyConfigurable = false;
             previewMessagingAccess = false;
             CloseSheet();
             searchBox.Text = "";
@@ -385,7 +401,7 @@ public sealed partial class AppShellView : UserControl
         railNavStack.Children.Add(CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: true));
         railNavStack.Children.Add(CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: true));
 
-        var railLockButton = new Button
+        railLockButton = new Button
         {
             Content = Icons.Stroke(Icons.Lock, 18, SecondaryBrush),
             Width = 44,
@@ -852,6 +868,9 @@ public sealed partial class AppShellView : UserControl
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
+        settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
+        settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
+        settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
         settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
@@ -927,6 +946,23 @@ public sealed partial class AppShellView : UserControl
         if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
     }
 
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable)
+    {
+        privacyMode = mode;
+        privacyHasPin = hasPin;
+        privacyConfigurable = configurable;
+        settingsPane.SetPrivacyState(mode, hasPin, configurable);
+        UpdateLockVisibility();
+        if (route == AppRoute.Settings) RefreshList();
+    }
+
+    private void UpdateLockVisibility()
+    {
+        bool appLockEnabled = privacyMode != AppLockMode.Normal;
+        railLockButton.IsVisible = appLockEnabled;
+        lockNowTopButton.IsVisible = appLockEnabled && route == AppRoute.Settings && !railContainer.IsVisible;
+    }
+
     internal void SetNotificationSettings(bool enabled, bool sound)
     {
         NotificationsEnabled = enabled;
@@ -934,14 +970,45 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetNotifications(enabled, sound);
     }
 
-    private void ApplyNotificationSettings(bool enabled, bool sound)
+    internal void SetNotificationPermissionState(bool required, bool granted)
+    {
+        notificationPermissionRequired = required;
+        notificationPermissionGranted = granted;
+        settingsPane.SetNotificationPermissionState(required, granted);
+    }
+
+    private async void ApplyNotificationSettings(bool enabled, bool sound)
     {
         if (closed) return;
         bool previousEnabled = NotificationsEnabled;
         bool previousSound = NotificationSoundEnabled;
+        if (enabled && !previousEnabled && notificationPermissionRequired && !notificationPermissionGranted &&
+            RequestNotificationPermission is not null)
+        {
+            bool granted;
+            try { granted = await RequestNotificationPermission(); }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException)
+            {
+                granted = false;
+            }
+            if (closed) return;
+            SetNotificationPermissionState(notificationPermissionRequired, granted);
+            if (!granted)
+            {
+                SetNotificationSettings(previousEnabled, previousSound);
+                if (route == AppRoute.Settings) RefreshList();
+                ShowLocalError("Notifications need Android permission. Open system settings to allow them.");
+                NotificationSettingsChanged?.Invoke();
+                return;
+            }
+        }
         SetNotificationSettings(enabled, sound);
         if (route == AppRoute.Settings) RefreshList();
-        if (localVault is not { } vault) return;
+        if (localVault is not { } vault)
+        {
+            NotificationSettingsChanged?.Invoke();
+            return;
+        }
         try { vault.SaveNotificationPreferences(new NotificationPreferences(enabled, sound)); }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -949,6 +1016,7 @@ public sealed partial class AppShellView : UserControl
             if (route == AppRoute.Settings) RefreshList();
             ShowLocalError("Could not save notification settings.");
         }
+        NotificationSettingsChanged?.Invoke();
     }
 
     internal void SetPlatformMotionPreference(bool reduced)
@@ -1543,7 +1611,7 @@ public sealed partial class AppShellView : UserControl
         var sections = new List<(SettingsSection Section, string Icon, string Subtitle)>
         {
             (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
-            (SettingsSection.Privacy, Icons.ShieldCheck, ""),
+            (SettingsSection.Privacy, Icons.ShieldCheck, privacyConfigurable ? privacyMode switch { AppLockMode.Pin => "PIN", AppLockMode.RequireUnlockKey => "Saved key", _ => "Normal" } : ""),
             (SettingsSection.Devices, Icons.Devices, snapshot.Devices.Count == 0 ? "No linked devices" : $"{snapshot.Devices.Count} registered"),
             (SettingsSection.Appearance, Icons.Sliders, ""),
             (SettingsSection.Storage, Icons.Storage, ""),
@@ -2701,7 +2769,7 @@ public sealed partial class AppShellView : UserControl
         if (e.Handled) return;
         if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
-        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
+        if (privacyMode != AppLockMode.Normal && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
         if (sheetScrim.IsVisible || inspectorOpen || e.KeyModifiers != KeyModifiers.Control) return;
 
         switch (e.Key)
@@ -2750,7 +2818,7 @@ public sealed partial class AppShellView : UserControl
 
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        lockNowTopButton.IsVisible = route == AppRoute.Settings && !railContainer.IsVisible;
+        UpdateLockVisibility();
         searchFrame.IsVisible = route != AppRoute.Settings;
 
         if (!hasDetail)
