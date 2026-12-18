@@ -71,7 +71,7 @@ internal static class Program
                     host = new AccountHost(
                         login,
                         directory,
-                        LocalWorkerProfile.ServiceOrigin,
+                        profile.ServiceOrigin,
                         _ => null,
                         true,
                         new WindowsVoiceNoteAudio(),

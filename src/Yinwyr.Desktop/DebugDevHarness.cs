@@ -16,6 +16,8 @@ internal sealed record DevLaunchOptions(
     bool Enabled,
     string DevRoot,
     Uri Endpoint,
+    Uri ServiceOrigin,
+    string? StagingAccessKey,
     string Profile,
     bool SeedDemo,
     bool SeedOnly,
@@ -29,6 +31,9 @@ internal static class DebugDevHarness
         bool dev = string.Equals(Environment.GetEnvironmentVariable("YINWYR_DEV"), "1", StringComparison.Ordinal);
         string profile = Environment.GetEnvironmentVariable("YINWYR_DEV_PROFILE") ?? "demo";
         string endpointText = Environment.GetEnvironmentVariable("YINWYR_DEV_ENDPOINT") ?? LocalWorkerProfile.LoopbackEndpoint.AbsoluteUri;
+        string? stagingUrl = Environment.GetEnvironmentVariable("YINWYR_STAGING_URL");
+        string? stagingKey = Environment.GetEnvironmentVariable("YINWYR_STAGING_KEY")?.Trim();
+        if (!string.IsNullOrWhiteSpace(stagingUrl)) endpointText = stagingUrl;
         string? auditDir = null;
         bool seedDemo = false;
         bool seedOnly = false;
@@ -51,21 +56,43 @@ internal static class DebugDevHarness
             }
         }
 
-        if (!Uri.TryCreate(endpointText, UriKind.Absolute, out var endpoint) ||
-            !endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
-            throw new InvalidOperationException("Dev endpoint must be an HTTP loopback URI.");
+        if (!Uri.TryCreate(endpointText, UriKind.Absolute, out var endpoint))
+            throw new InvalidOperationException("Dev endpoint must be an absolute URI.");
+
+        Uri serviceOrigin;
+        string? accessKey = null;
+        bool staging = !string.IsNullOrWhiteSpace(stagingUrl) || !string.IsNullOrWhiteSpace(stagingKey);
+        if (staging)
+        {
+            if (string.IsNullOrWhiteSpace(stagingKey) || stagingKey.Length != 64 ||
+                stagingKey.Any(c => !Uri.IsHexDigit(c)))
+                throw new InvalidOperationException("Staging dev needs a 64-hex YINWYR_STAGING_KEY.");
+            if (endpoint.Scheme != Uri.UriSchemeHttps || endpoint.Port != 443 || endpoint.AbsolutePath != "/" ||
+                endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0 ||
+                endpoint.IsLoopback)
+                throw new InvalidOperationException("Staging dev endpoint must be an HTTPS origin.");
+            serviceOrigin = endpoint;
+            accessKey = stagingKey;
+        }
+        else
+        {
+            if (!endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
+                throw new InvalidOperationException("Dev endpoint must be an HTTP loopback URI.");
+            serviceOrigin = LocalWorkerProfile.TestOrigin;
+        }
 
         profile = SanitizeProfile(profile);
         if (auditDir is not null && (profile != "demo" || seedOnly))
             throw new InvalidOperationException("Run the live audit with the demo profile and without --seed-only.");
 
-        return new DevLaunchOptions(dev, ResolveDevRoot(), endpoint, profile, seedDemo, seedOnly, autoUnlock, auditDir);
+        return new DevLaunchOptions(dev, ResolveDevRoot(), endpoint, serviceOrigin, accessKey, profile, seedDemo, seedOnly, autoUnlock, auditDir);
     }
 
     internal static LocalWorkerProfile OpenProfile(DevLaunchOptions options)
     {
         var (seed, publicKey) = LoadOrCreateWitnessKeys(options.DevRoot);
-        return new LocalWorkerProfile(Path.Combine(options.DevRoot, "profiles", options.Profile), options.Endpoint, seed, publicKey);
+        return new LocalWorkerProfile(Path.Combine(options.DevRoot, "profiles", options.Profile), options.Endpoint, seed, publicKey,
+            options.ServiceOrigin, options.StagingAccessKey);
     }
 
     public static AccountHost.DebugHooks CreateHooks(
@@ -101,9 +128,9 @@ internal static class DebugDevHarness
         Directory.CreateDirectory(options.DevRoot);
         var (witnessSeed, witnessPub) = LoadOrCreateWitnessKeys(options.DevRoot);
 
-        using var demo = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, witnessSeed, witnessPub, "demo", "demo_user", "Demo User", ct);
-        using var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, witnessSeed, witnessPub, "alice", "alice_w", "Alice", ct);
-        using var bob = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, witnessSeed, witnessPub, "bob", "bob_k", "Bob", ct);
+        using var demo = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, options.ServiceOrigin, options.StagingAccessKey, witnessSeed, witnessPub, "demo", "demo_user", "Demo User", ct);
+        using var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, options.ServiceOrigin, options.StagingAccessKey, witnessSeed, witnessPub, "alice", "alice_w", "Alice", ct);
+        using var bob = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, options.ServiceOrigin, options.StagingAccessKey, witnessSeed, witnessPub, "bob", "bob_k", "Bob", ct);
 
         bool demoAliceCreated = await EnsureDirectPairAsync(demo, alice, ct);
         bool demoBobCreated = await EnsureDirectPairAsync(demo, bob, ct);
@@ -156,7 +183,7 @@ internal static class DebugDevHarness
             var (witnessSeed, witnessPub) = LoadOrCreateWitnessKeys(options.DevRoot);
             const string deliveryText = "Live Worker delivery check from Alice.";
             string eventId;
-            using (var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, witnessSeed, witnessPub, "alice", "alice_w", "Alice", CancellationToken.None))
+            using (var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, options.ServiceOrigin, options.StagingAccessKey, witnessSeed, witnessPub, "alice", "alice_w", "Alice", CancellationToken.None))
             {
                 var demoAccountId = ControlChainState.ReplayLog(vault.LoadControlLog()).AccountId;
                 var sent = await alice.Lifecycle.SendDirectTextAsync(demoAccountId, deliveryText, expectedChatId: chatId);
@@ -299,6 +326,8 @@ internal static class DebugDevHarness
     private static async Task<DevProfileSession> OpenOrEnrollProfileAsync(
         string devRoot,
         Uri endpoint,
+        Uri serviceOrigin,
+        string? stagingAccessKey,
         byte[] witnessSeed,
         byte[] witnessPub,
         string profileName,
@@ -307,7 +336,7 @@ internal static class DebugDevHarness
         CancellationToken ct)
     {
         string profileDir = Path.Combine(devRoot, "profiles", profileName);
-        var profile = new LocalWorkerProfile(profileDir, endpoint, witnessSeed, witnessPub);
+        var profile = new LocalWorkerProfile(profileDir, endpoint, witnessSeed, witnessPub, serviceOrigin, stagingAccessKey);
         string accountDir = profile.AccountDirectory;
         Directory.CreateDirectory(accountDir);
 
@@ -316,22 +345,22 @@ internal static class DebugDevHarness
         var adminProtector = profile.CreateProtector();
         var store = new ProtectedVault(accountDir, vaultProtector);
 
-        var wire = new YinwyrWireClient(LocalWorkerProfile.ServiceOrigin, handler: profile.CreateWireHandler());
+        var wire = new YinwyrWireClient(profile.ServiceOrigin, handler: profile.CreateWireHandler());
         var witness = profile.CreateWitness();
-        string serviceOrigin = LocalWorkerProfile.ServiceOrigin.GetLeftPart(UriPartial.Authority);
+        string service = profile.ServiceOrigin.GetLeftPart(UriPartial.Authority);
 
         EncryptedVault vault;
         AccountLifecycle lifecycle;
         if (store.Presence == VaultPresence.Absent)
         {
             vault = await store.CreateAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, serviceOrigin, witness);
+            lifecycle = new AccountLifecycle(vault, wire, service, witness);
             await lifecycle.RegisterAsync(handle, displayName, "Local test device", localPassword, adminProtector, (_, _) => Task.FromResult(true), ct);
         }
         else
         {
             vault = await store.OpenAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, serviceOrigin, witness);
+            lifecycle = new AccountLifecycle(vault, wire, service, witness);
             if (!await lifecycle.RenewSessionAsync(ct))
                 await lifecycle.SignInAsync(localPassword, ct);
         }

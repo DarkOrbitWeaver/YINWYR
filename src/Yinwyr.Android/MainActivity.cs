@@ -220,7 +220,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
         AccountAvailability.SetDebugOverride(profile is not null);
         return new AccountHost(login, Path.Combine(directory, "account"),
-            profile is null ? null : LocalWorkerProfile.ServiceOrigin,
+            profile?.ServiceOrigin,
             _ => null, captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),

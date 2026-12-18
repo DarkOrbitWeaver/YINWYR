@@ -13,15 +13,17 @@ using Yinwyr.Views;
 
 namespace Yinwyr;
 
-internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] witnessSeed, byte[] witnessPublicKey)
+internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] witnessSeed, byte[] witnessPublicKey,
+    Uri? serviceOrigin = null, string? stagingAccessKey = null)
 {
-    internal static readonly Uri ServiceOrigin = new("https://yinwyr.test");
+    internal static readonly Uri TestOrigin = new("https://yinwyr.test");
     internal static readonly Uri LoopbackEndpoint = new("http://127.0.0.1:8787");
     private static readonly Uri WitnessOrigin = new("https://witness.test");
 
+    internal Uri ServiceOrigin { get; } = serviceOrigin ?? TestOrigin;
     internal string AccountDirectory => Path.Combine(directory, "account");
     internal IVaultKeyProtector CreateProtector() => new DevFileVaultProtector(Path.Combine(directory, "protector.key"));
-    internal HttpMessageHandler CreateWireHandler() => new LoopbackWireHandler(endpoint);
+    internal HttpMessageHandler CreateWireHandler() => new DevWireHandler(endpoint, ServiceOrigin, stagingAccessKey);
 
     internal HttpFreshnessWitness CreateWitness()
     {
@@ -120,26 +122,50 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
         }
     }
 
-    // Send local Worker requests directly so a system proxy cannot see them.
-    private sealed class LoopbackWireHandler(Uri endpoint) : DelegatingHandler(
-        new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+    // Debug requests go to a loopback dev Worker or a real HTTPS staging Worker.
+    private sealed class DevWireHandler : DelegatingHandler
     {
+        private readonly Uri endpoint;
+        private readonly Uri serviceOrigin;
+        private readonly string? stagingAccessKey;
+
+        public DevWireHandler(Uri endpoint, Uri serviceOrigin, string? stagingAccessKey)
+            : base(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            this.endpoint = endpoint;
+            this.serviceOrigin = serviceOrigin;
+            this.stagingAccessKey = stagingAccessKey;
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            var uri = request.RequestUri;
-            if (uri is null || !endpoint.IsLoopback || endpoint.Scheme != Uri.UriSchemeHttp)
-                throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
+            var uri = request.RequestUri ?? throw new InvalidOperationException("Dev request had no URI.");
+            if (!string.Equals(uri.Host, serviceOrigin.Host, StringComparison.OrdinalIgnoreCase) ||
+                uri.Port != serviceOrigin.Port)
+                throw new InvalidOperationException("Dev request escaped configured service origin.");
 
-            // The wake socket upgrade is the only wss request. It reaches the loopback Worker as ws.
-            if (request.Method == HttpMethod.Get && uri.AbsoluteUri == "wss://yinwyr.test/v1/socket")
+            if (endpoint.IsLoopback)
             {
-                request.RequestUri = new UriBuilder(new Uri(endpoint, "/v1/socket")) { Scheme = "ws" }.Uri;
-                return base.SendAsync(request, ct);
+                if (endpoint.Scheme != Uri.UriSchemeHttp)
+                    throw new InvalidOperationException("Loopback dev endpoint must use HTTP.");
+                // The wake socket upgrade is the only wss request. It reaches the loopback Worker as ws.
+                if (request.Method == HttpMethod.Get && uri.AbsolutePath == "/v1/socket")
+                    request.RequestUri = new UriBuilder(new Uri(endpoint, "/v1/socket")) { Scheme = "ws" }.Uri;
+                else
+                    request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + uri.PathAndQuery);
             }
-
-            if (uri.GetLeftPart(UriPartial.Authority) != ServiceOrigin.GetLeftPart(UriPartial.Authority))
-                throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
-            request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + uri.PathAndQuery);
+            else
+            {
+                if (endpoint.Scheme != Uri.UriSchemeHttps || endpoint != serviceOrigin)
+                    throw new InvalidOperationException("Staging dev endpoint must be HTTPS and match the service origin.");
+                if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != "wss")
+                    throw new InvalidOperationException("Staging dev requests must use HTTPS or WSS.");
+            }
+            if (!string.IsNullOrEmpty(stagingAccessKey))
+            {
+                request.Headers.Remove("X-Yinwyr-Staging");
+                request.Headers.TryAddWithoutValidation("X-Yinwyr-Staging", stagingAccessKey);
+            }
             return base.SendAsync(request, ct);
         }
     }
