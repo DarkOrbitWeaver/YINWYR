@@ -334,6 +334,34 @@ public sealed partial class AccountHost
         });
     }
 
+    private void RequestCancelPendingSend(string chatId, string? peerId, string eventId)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages) return;
+        BeginWorkspace(async ct =>
+        {
+            await lifecycle!.CancelPendingTextSendAsync(chatId, eventId, ct);
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestRetryPendingSend(string chatId, string? peerId, string eventId)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages || !TryHex(peerId ?? "", 32, out var peer)) return;
+        BeginWorkspace(async ct =>
+        {
+            bool reset = await lifecycle!.RetryPendingTextSendAsync(chatId, eventId, ct);
+            if (reset)
+            {
+                try { await lifecycle.ReceiveDirectMessagesAsync(peer, ct); }
+                catch (Exception ex) when ((ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException) ||
+                    (ex is OperationCanceledException && !ct.IsCancellationRequested)) { }
+            }
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+        });
+    }
+
     private void RequestRefreshMessages()
     {
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages)return;

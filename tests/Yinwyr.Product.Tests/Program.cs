@@ -72,6 +72,8 @@ internal static class Program
         await ExerciseReportFixesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
+        await ExerciseEmojiBubblesAsync(window, captures);
+        await ExercisePendingSendsAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
@@ -733,12 +735,14 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "React to message");
 
         var ownBubble = Bubble("own-long");
-        var glyph = ownBubble.GetVisualDescendants().OfType<Viewbox>()
-            .SingleOrDefault(v => AutomationProperties.GetName(v) == "Delivered to recipient");
-        Require(glyph is not null, "Delivered message glyph has an accessible name.");
-        Require(AutomationProperties.GetAccessibilityView(glyph!) == AccessibilityView.Content,
+        var glyphHost = ownBubble.GetVisualDescendants().OfType<Label>()
+            .SingleOrDefault(l => AutomationProperties.GetName(l) == "Delivered to recipient");
+        Require(glyphHost is not null, "Delivered message glyph has a peer-backed accessible host.");
+        Require(glyphHost!.GetVisualDescendants().OfType<Viewbox>().Any(),
+            "Delivered state host still contains the drawn double-check glyph.");
+        Require(AutomationProperties.GetAccessibilityView(glyphHost!) == AccessibilityView.Content,
             "Delivered glyph is exposed to automation as content.");
-        var glyphPeer = ControlAutomationPeer.CreatePeerForElement(glyph!);
+        var glyphPeer = ControlAutomationPeer.CreatePeerForElement(glyphHost!);
         Require(glyphPeer is not null && glyphPeer.GetName() == "Delivered to recipient",
             "Delivered glyph automation peer exposes its state.");
 
@@ -1057,6 +1061,106 @@ internal static class Program
         pane.ClearPrivateText();
     }
 
+    private static async Task ExerciseEmojiBubblesAsync(MainWindow window, string? captures)
+    {
+        var chat = MakeChat("mira", "Mira", [
+            new MessageEntry("e1", "You", "\U0001F319", "12:30", true, false, MessageDeliveryState.Delivered),
+            new MessageEntry("e2", "Mira", "\U0001F525\U0001F389", "12:31", false, false, MessageDeliveryState.Delivered),
+            new MessageEntry("t1", "Mira", "Nice \U0001F319", "12:32", false, false, MessageDeliveryState.Delivered),
+            new MessageEntry("e4", "Mira", "\U0001F602\u2764\uFE0F\U0001F44D\U0001F525", "12:33", false, false, MessageDeliveryState.Delivered)
+        ]);
+        var pane = new ChatPane();
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+
+        Border Bubble(string id) => pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == id);
+        var single = Bubble("e1");
+        Require(single.Classes.Contains("emoji-only") && ReferenceEquals(single.Background, Brushes.Transparent),
+            "A single emoji message renders without a bubble surface.");
+        double singleSize = single.GetVisualDescendants().OfType<TextBlock>().Max(t => t.FontSize);
+        Require(Math.Abs(singleSize - 46) < 0.1, $"Single emoji size is {singleSize:F1}, expected 46.");
+        var pair = Bubble("e2");
+        Require(pair.Classes.Contains("emoji-only"), "Two emoji render as a bubbleless emoji block.");
+        double pairSize = pair.GetVisualDescendants().OfType<TextBlock>().Max(t => t.FontSize);
+        Require(Math.Abs(pairSize - 38) < 0.1, $"Two emoji size is {pairSize:F1}, expected 38.");
+        var mixed = Bubble("t1");
+        Require(!mixed.Classes.Contains("emoji-only") && ReferenceEquals(mixed.Background, Palette.Incoming),
+            "Emoji mixed with text keeps the normal bubble.");
+        var four = Bubble("e4");
+        Require(!four.Classes.Contains("emoji-only") && ReferenceEquals(four.Background, Palette.Incoming),
+            "More than three emoji keeps the normal bubble.");
+        Capture(window, captures, "emoji-only-bubbles.png");
+        pane.ClearPrivateText();
+    }
+    private static async Task ExercisePendingSendsAsync(MainWindow window, string? captures)
+    {
+        var chat = MakeChat("mira", "Mira", [
+            new MessageEntry("p1", "You", "Queued offline message", "12:30", true, false, MessageDeliveryState.Queued,
+                Cursor: new MessageCursor(100, 1, "p1"), IsPendingSend: true),
+            new MessageEntry("p2", "You", "Failed offline message", "12:31", true, false, MessageDeliveryState.Failed,
+                Cursor: new MessageCursor(101, 1, "p2"), IsPendingSend: true,
+                DeliveryNote: "Contact identity changed; verify before sending.")
+        ]) with { PeerAccountId = new string('a', 64) };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false);
+        pane.MessageDetailsReader = (_, _) => null;
+        ConversationEntry? cancelledChat = null, retriedChat = null;
+        MessageEntry? cancelledMessage = null, retriedMessage = null;
+        pane.CancelPendingSendRequested += (c, m) => { cancelledChat = c; cancelledMessage = m; };
+        pane.RetryPendingSendRequested += (c, m) => { retriedChat = c; retriedMessage = m; };
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+
+        Border Bubble(string id) => pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == id);
+        var queuedBubble = Bubble("p1");
+        Require(queuedBubble.GetVisualDescendants().OfType<Viewbox>().Any(v =>
+            AutomationProperties.GetName(v) == "Queued offline"), "Pending bubble shows the accessible clock state.");
+        var queuedHeaders = queuedBubble.ContextMenu!.Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
+        Require(queuedHeaders.Contains("Cancel send") && queuedHeaders.Contains("Info") && !queuedHeaders.Contains("Retry send"),
+            "Queued message menu offers Cancel and Info only.");
+        Require(!queuedHeaders.Any(h => h is "Reply" or "Edit message" or "Delete for everyone" or "Forward" or
+            "Save on this device" or "Select messages" or "Delete for me"),
+            "Pending messages hide actions that require a committed event.");
+        var failedBubble = Bubble("p2");
+        Require(failedBubble.GetVisualDescendants().OfType<Viewbox>().Any(v =>
+            AutomationProperties.GetName(v) == "Couldn't send"), "Failed pending bubble shows the alert state.");
+        var failedMenu = failedBubble.ContextMenu!;
+        Require(failedMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")),
+            "Failed pending message offers Retry send.");
+
+        failedMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Retry send"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(retriedMessage?.Id == "p2" && retriedChat?.Id == "mira", "Retry send targets the exact pending message.");
+        queuedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Cancel send"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(cancelledMessage?.Id == "p1" && cancelledChat?.Id == "mira", "Cancel send targets the exact pending message.");
+
+        queuedBubble = Bubble("p1");
+        queuedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Info"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Queued offline") &&
+            !pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "This message is no longer available on this device."),
+            "Pending message info shows its queued status instead of a missing-event warning.");
+        failedBubble = Bubble("p2");
+        failedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Info"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Contact identity changed; verify before sending."),
+            "Failed pending message info shows the failure reason.");
+        Capture(window, captures, "pending-sends.png");
+        pane.ClearPrivateText();
+    }
     private static async Task ExerciseVoiceNoteAsync(MainWindow window, string? captures)
     {
         using var buffer = new VoiceNoteCaptureBuffer();

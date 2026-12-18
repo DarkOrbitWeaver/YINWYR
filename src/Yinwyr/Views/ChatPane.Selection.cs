@@ -68,7 +68,7 @@ internal sealed partial class ChatPane
 
     private void ToggleMessageSelection(MessageEntry message)
     {
-        if (workspaceBusy || !IsCurrentMessage(message)) return;
+        if (workspaceBusy || !IsCurrentMessage(message) || message.IsPendingSend) return;
         if (!selectedMessages.Remove(message.Id))
         {
             if (selectedMessages.Count >= 100) return;

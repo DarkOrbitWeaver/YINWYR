@@ -70,17 +70,31 @@ internal sealed partial class ChatPane
         var body = new StackPanel { Spacing = 2 };
         if (CanReact(message))
         {
-            var reactions = new UniformGrid { Columns = 6 };
+            // Keep the quick reactions in a compact centered pill. A stretched grid spread
+            // the six buttons across the whole sheet with empty gaps between them.
+            var reactions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 2,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
             (string Glyph, string Name)[] choices =
-                [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
+            [
+                ("\u2764\uFE0F", "Heart"),
+                ("\U0001F44D", "Thumbs up"),
+                ("\U0001F602", "Laugh"),
+                ("\U0001F62E", "Surprised"),
+                ("\U0001F622", "Sad"),
+                ("\U0001F525", "Fire")
+            ];
             foreach (var (glyph, name) in choices)
             {
                 bool own = glyph == message.OwnReaction;
                 var choice = new Button
                 {
-                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 28 },
-                    Height = 44, MinHeight = 44, Padding = new Thickness(0),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 27 },
+                    Width = 44, Height = 44, MinWidth = 44, MinHeight = 44, Padding = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     VerticalContentAlignment = VerticalAlignment.Center
                 };
@@ -97,10 +111,12 @@ internal sealed partial class ChatPane
                 reactions.Children.Add(choice);
             }
             var more = IconActionButton(Icons.Plus, "More reactions", 18);
-            more.Width = double.NaN;
+            more.Width = 44;
             more.Height = 44;
-            more.HorizontalAlignment = HorizontalAlignment.Stretch;
-            more.VerticalAlignment = VerticalAlignment.Stretch;
+            more.MinWidth = 44;
+            more.MinHeight = 44;
+            more.HorizontalAlignment = HorizontalAlignment.Center;
+            more.VerticalAlignment = VerticalAlignment.Center;
             more.HorizontalContentAlignment = HorizontalAlignment.Center;
             more.VerticalContentAlignment = VerticalAlignment.Center;
             more.Click += (_, _) =>
@@ -115,6 +131,7 @@ internal sealed partial class ChatPane
                 CornerRadius = new CornerRadius(22),
                 Padding = new Thickness(4),
                 Margin = new Thickness(0, 0, 0, 8),
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Child = reactions
             });
         }

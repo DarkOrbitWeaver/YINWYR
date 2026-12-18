@@ -136,6 +136,8 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, MessageEntry>? ForwardMessageRequested;
     internal event Action<ConversationEntry, MessageEntry, bool>? SaveMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
+    internal event Action<ConversationEntry, MessageEntry>? CancelPendingSendRequested;
+    internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
 
     public string CurrentDraft => composerBox.Text ?? "";
     internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);
@@ -1072,7 +1074,7 @@ internal sealed partial class ChatPane : UserControl
             bubble.ContextMenu?.Close();
             if (reactionPicker is { } picker && ReferenceEquals(picker.Target, bubble)) picker.Hide();
         };
-        Control message = !OperatingSystem.IsAndroid() && !msg.IsWithdrawn ? WithReactionButton(bubble, msg) : bubble;
+        Control message = !OperatingSystem.IsAndroid() && !msg.IsWithdrawn && !msg.IsPendingSend ? WithReactionButton(bubble, msg) : bubble;
         var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { message } };
         bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (hasReactions || row.ShowInfo)
@@ -1094,7 +1096,7 @@ internal sealed partial class ChatPane : UserControl
             }
             messageRow.RowDefinitions = rowDefs;
         }
-        if (!msg.IsWithdrawn) AttachReplySwipe(messageRow, bubble, msg);
+        if (!msg.IsWithdrawn && !msg.IsPendingSend) AttachReplySwipe(messageRow, bubble, msg);
         panel.Children.Add(messageRow);
         return panel;
     }
@@ -1187,6 +1189,7 @@ internal sealed partial class ChatPane : UserControl
         double maxBubbleWidth,
         bool isSearchMatch)
     {
+        bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
         double outer = 14;
         double inner = 5;
         CornerRadius radius = msg.IsOwn
@@ -1237,7 +1240,7 @@ internal sealed partial class ChatPane : UserControl
             }
             : attachmentAccess && msg.Attachment is { } info
                 ? AttachmentMessageBody(msg, info)
-                : CreateMessageText(msg.Body);
+                : largeEmoji ? CreateLargeEmojiText(msg.Body.Trim(), emojiCount) : CreateMessageText(msg.Body);
 
         if (showFooter)
         {
@@ -1254,7 +1257,13 @@ internal sealed partial class ChatPane : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             });
             if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery));
-            if (msg.Attachment is not null && attachmentAccess)
+            if (largeEmoji)
+            {
+                meta.HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                contentStack.Children.Add(body);
+                contentStack.Children.Add(meta);
+            }
+            else if (msg.Attachment is not null && attachmentAccess)
             {
                 contentStack.Children.Add(body);
                 contentStack.Children.Add(meta);
@@ -1281,14 +1290,15 @@ internal sealed partial class ChatPane : UserControl
         var bubble = new Border
         {
             Child = contentStack,
-            Background = msg.IsOwn ? OutgoingBrush : IncomingBrush,
-            BorderBrush = isSearchMatch ? MatchBorder : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
+            Background = largeEmoji ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush,
+            BorderBrush = largeEmoji ? Brushes.Transparent : isSearchMatch ? MatchBorder : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
             BorderThickness = new Thickness(isSearchMatch ? 1.5 : 1),
             CornerRadius = radius,
-            Padding = new Thickness(11, 6),
+            Padding = largeEmoji ? new Thickness(6, 3) : new Thickness(11, 6),
             MaxWidth = maxBubbleWidth,
             HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
         };
+        if (largeEmoji) bubble.Classes.Add("emoji-only");
 
         AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
 
@@ -1309,7 +1319,15 @@ internal sealed partial class ChatPane : UserControl
             menu.Items.Add(item);
         }
 
-        if (!msg.IsWithdrawn)
+        if (msg.IsPendingSend)
+        {
+            if (msg.Delivery == MessageDeliveryState.Failed)
+                AddAction("Retry send", Icons.Send, () => RetryPendingSendRequested?.Invoke(current!, msg),
+                    () => !workspaceBusy && IsCurrentMessage(msg));
+            AddAction("Cancel send", Icons.Close, () => CancelPendingSendRequested?.Invoke(current!, msg),
+                () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+        }
+        else if (!msg.IsWithdrawn)
         {
             if (!OperatingSystem.IsAndroid())
             {
@@ -1390,12 +1408,15 @@ internal sealed partial class ChatPane : UserControl
                 }, Avalonia.Interactivity.RoutingStrategies.Bubble);
             }
         }
-        if (localWorkspace)
+        if (localWorkspace && !msg.IsPendingSend)
             AddAction("Select messages", Icons.Select, () => ToggleMessageSelection(msg));
         AddAction("Info", Icons.Info, () => ToggleMessageInfo(msg), () => IsCurrentMessage(msg));
-        if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
-        AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
-            () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+        if (!msg.IsPendingSend)
+        {
+            if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
+            AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
+                () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+        }
         if (OperatingSystem.IsAndroid()) BindTouchMessageActions(bubble, msg, touchActions);
         else bubble.ContextMenu = menu;
 
@@ -1472,15 +1493,15 @@ internal sealed partial class ChatPane : UserControl
 
 
     private bool CanReact(MessageEntry message) =>
-        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn &&
+        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn && !message.IsPendingSend &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
-        !workspaceBusy && IsMessagingEnabled() && message.IsOwn && !message.IsWithdrawn &&
+        !workspaceBusy && IsMessagingEnabled() && message.IsOwn && !message.IsWithdrawn && !message.IsPendingSend &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanForwardMessage(MessageEntry message) =>
-        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn &&
+        !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn && !message.IsPendingSend &&
         (message.Attachment is null || CanUseAttachments()) &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
@@ -1545,6 +1566,41 @@ internal sealed partial class ChatPane : UserControl
         choices.Children.Add(more);
         picker.Content = choices;
         picker.ShowAt(anchor);
+    }
+
+    private const int MaxLargeEmojiCount = 3;
+
+    // A message made only of one to three emoji reads as a large emoji block, not a bubble.
+    // Replies, attachments and text mixed with emoji keep the normal bubble.
+    private static bool IsEmojiOnly(MessageEntry msg, out int emojiCount)
+    {
+        emojiCount = 0;
+        if (msg.IsWithdrawn || msg.Attachment is not null || !string.IsNullOrWhiteSpace(msg.ReplyPreview)) return false;
+        string body = msg.Body.Trim();
+        if (body.Length == 0) return false;
+        foreach (var (part, emoji) in MediaPicker.TextRuns(body))
+        {
+            if (string.IsNullOrWhiteSpace(part)) continue;
+            if (!emoji) return false;
+            emojiCount++;
+            if (emojiCount > MaxLargeEmojiCount) return false;
+        }
+        return emojiCount is > 0 and <= MaxLargeEmojiCount;
+    }
+
+    private TextBlock CreateLargeEmojiText(string text, int count)
+    {
+        double scale = Math.Clamp(textScale, 1.0, 1.3);
+        double size = (count switch { 1 => 46d, 2 => 38d, _ => 32d }) * scale;
+        return new TextBlock
+        {
+            Text = text,
+            FontFamily = MediaPicker.EmojiFont,
+            FontSize = size,
+            LineHeight = size * 1.18,
+            Foreground = PrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        };
     }
 
     private TextBlock CreateMessageText(string text)
@@ -1695,7 +1751,7 @@ internal sealed partial class ChatPane : UserControl
     {
         MessageDetails? info = null;
         bool readFailed = false;
-        if (MessageDetailsReader is { } reader && current is { } chat)
+        if (!msg.IsPendingSend && MessageDetailsReader is { } reader && current is { } chat)
         {
             try { info = reader(chat.Id, msg.Id); }
             catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
@@ -1711,7 +1767,7 @@ internal sealed partial class ChatPane : UserControl
                 FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
             });
         }
-        else if (MessageDetailsReader is not null && info is null)
+        else if (!msg.IsPendingSend && MessageDetailsReader is not null && info is null)
         {
             lines.Children.Add(new TextBlock
             {
@@ -1740,6 +1796,8 @@ internal sealed partial class ChatPane : UserControl
             }
             lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
             lines.Children.Add(InfoRow(msg.IsOwn ? "Sent" : "Received", time, PrimaryBrush));
+            if (msg.IsPendingSend && !string.IsNullOrWhiteSpace(msg.DeliveryNote))
+                lines.Children.Add(InfoRow("Details", msg.DeliveryNote!, SecondaryBrush));
             if (info is { IsWithdrawn: false, EditedAt: { } edited })
                 lines.Children.Add(InfoRow("Edited", LocalMessageTime(edited), SecondaryBrush));
             else if (info is null && msg.IsEdited && !msg.IsWithdrawn)
@@ -1996,10 +2054,27 @@ internal sealed partial class ChatPane : UserControl
         };
         if (glyph is Viewbox)
         {
-            // Stroke icons are raw visuals. Name the drawn glyph so screen readers announce
-            // the delivery state alongside the check, clock or error mark.
-            AutomationProperties.SetName(glyph, DeliveryLabel(true, state));
-            AutomationProperties.SetAccessibilityView(glyph, AccessibilityView.Content);
+            // Stroke icons are raw visuals and get no UI Automation peer on their own.
+            // Wrap the glyph in a peer-backed Label so screen readers announce the state.
+            string label = DeliveryLabel(true, state);
+            AutomationProperties.SetName(glyph, label);
+            var host = new Label
+            {
+                Content = glyph,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Focusable = false,
+                IsHitTestVisible = false,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(host, label);
+            AutomationProperties.SetAccessibilityView(host, AccessibilityView.Content);
+            return host;
         }
         return glyph;
     }
@@ -2035,10 +2110,12 @@ internal sealed partial class ChatPane : UserControl
         bool match = IsMatch(msg);
         bool active = match && msg.Id == ActiveMatchId();
         bool selected = selectedMessages.Contains(msg.Id) || ReferenceEquals(bubble, touchActionTarget);
-        bubble.Background = selected ? SelectedMessageBrush : msg.IsOwn ? OutgoingBrush : IncomingBrush;
-        bubble.BorderBrush = selected || active || bubble.IsFocused &&
-            (selectedMessages.Count > 0 || ReferenceEquals(bubble, keyboardFocusedBubble))
-            ? PrimaryBrush : match ? MatchBorder : msg.IsOwn ? OutgoingBorder : IncomingBorder;
+        bool emojiOnly = bubble.Classes.Contains("emoji-only");
+        bool highlighted = selected || active || bubble.IsFocused &&
+            (selectedMessages.Count > 0 || ReferenceEquals(bubble, keyboardFocusedBubble));
+        bubble.Background = selected ? SelectedMessageBrush : emojiOnly ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush;
+        bubble.BorderBrush = highlighted ? PrimaryBrush : match ? MatchBorder :
+            emojiOnly ? Brushes.Transparent : msg.IsOwn ? OutgoingBorder : IncomingBorder;
         // A search result must not alter row measurement or the current scroll anchor.
         bubble.BorderThickness = new Thickness(1);
     }

@@ -117,6 +117,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     public event Action<string,string,string,string>? SendReactionRequested;
+    internal event Action<string, string?, string>? CancelPendingSendRequested;
+    internal event Action<string, string?, string>? RetryPendingSendRequested;
     internal event Action<string, IReadOnlyList<IStorageFile>, IDisposable?>? AttachmentFilesSelected;
     internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
     internal event Action<string>? AttachmentPickerRequested;
@@ -808,6 +810,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.SearchTargetRequested += ShowHistoryTarget;
         chatPane.EditMessageRequested += ShowMessageEdit;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
+        chatPane.CancelPendingSendRequested += (chat, msg) => CancelPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
+        chatPane.RetryPendingSendRequested += (chat, msg) => RetryPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
 
         inspectorPane.CloseRequested += CloseProfile;
         inspectorPane.OpenMessageRequested += friendId =>
