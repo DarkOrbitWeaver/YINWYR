@@ -1240,6 +1240,44 @@ internal sealed partial class ChatPane : UserControl
 
         if (!msg.IsWithdrawn)
         {
+            if (!OperatingSystem.IsAndroid())
+            {
+                var quickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                (string Glyph, string Name)[] quickReactions =
+                    [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
+                foreach (var (glyph, name) in quickReactions)
+                {
+                    var react = new Button
+                    {
+                        Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 20 },
+                        MinWidth = 40, MinHeight = 40, Padding = new Thickness(0),
+                        HorizontalContentAlignment = HorizontalAlignment.Center,
+                        VerticalContentAlignment = VerticalAlignment.Center
+                    };
+                    react.Classes.Add("picker-category");
+                    if (glyph == msg.OwnReaction) react.Classes.Add("active");
+                    AutomationProperties.SetName(react, glyph == msg.OwnReaction ? $"Remove {name} reaction" : name);
+                    react.Click += (_, _) =>
+                    {
+                        menu.Close();
+                        if (CanReact(msg) && current is { } chat)
+                            ReactionRequested?.Invoke(chat, msg.Id, glyph == msg.OwnReaction ? "" : glyph);
+                    };
+                    quickRow.Children.Add(react);
+                }
+                var moreReactions = new Button { Content = "More", MinHeight = 40 };
+                moreReactions.Click += (_, _) =>
+                {
+                    menu.Close();
+                    OpenReactionPicker(bubble, msg);
+                };
+                quickRow.Children.Add(moreReactions);
+                var quickItem = new MenuItem { Header = quickRow };
+                menu.Opening += (_, _) => quickItem.IsVisible = CanReact(msg);
+                menu.Items.Add(quickItem);
+                menu.Items.Add(new Separator());
+            }
+
             AddAction("Reply", Icons.Reply, () => SelectReply(msg));
             if (msg.Attachment is null)
                 AddAction("Copy", Icons.Copy, () => CopyMessageRequested?.Invoke(msg), () => IsCurrentMessage(msg));
@@ -1283,48 +1321,88 @@ internal sealed partial class ChatPane : UserControl
 
     private Control WithReactionButton(Border bubble, MessageEntry message)
     {
-        var react = IconActionButton(Icons.Smile, "React to message", 16);
-        react.MinWidth = react.Width = 40;
-        react.MinHeight = react.Height = 40;
-        react.Margin = new Thickness(8, 0);
-        if (!reducedMotion) react.Transitions = new Transitions
+        // The bar floats above the bubble corner with negative margins, so hover
+        // reveals it without reserving layout space or moving the bubble.
+        var affordance = new Border
         {
-            new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
+            Background = Palette.Panel,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(2),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = message.IsOwn ? new Thickness(0, -48, -104, 0) : new Thickness(-104, -48, 0, 0),
+            Opacity = 0,
+            IsHitTestVisible = false
         };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         bool hovering = false;
+        bool focused = false;
         void UpdateAffordance()
         {
             bool eligible = CanReact(message);
-            bool visible = eligible && (hovering || react.IsFocused);
-            react.Focusable = eligible;
-            react.Opacity = visible ? 1 : 0;
-            react.IsHitTestVisible = visible;
+            bool visible = eligible && (hovering || focused);
+            affordance.Opacity = visible ? 1 : 0;
+            affordance.IsHitTestVisible = visible;
+            foreach (var button in buttons.Children.OfType<Button>()) button.Focusable = eligible;
         }
-        react.Click += (_, _) => OpenReactionPicker(bubble, message);
-        react.GotFocus += (_, _) => UpdateAffordance();
-        react.LostFocus += (_, _) => UpdateAffordance();
+        Button ReactionButton(string glyph, string name)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock
+                {
+                    Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 19,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                },
+                MinWidth = 36, MinHeight = 36, Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            button.Classes.Add("picker-category");
+            if (glyph == message.OwnReaction) button.Classes.Add("active");
+            AutomationProperties.SetName(button, glyph == message.OwnReaction ? $"Remove {name} reaction" : name);
+            button.Click += (_, _) =>
+            {
+                if (CanReact(message) && current is { } chat)
+                    ReactionRequested?.Invoke(chat, message.Id, glyph == message.OwnReaction ? "" : glyph);
+            };
+            button.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
+            button.LostFocus += (_, _) => { focused = false; UpdateAffordance(); };
+            return button;
+        }
+        buttons.Children.Add(ReactionButton("❤️", "Heart"));
+        buttons.Children.Add(ReactionButton("👍", "Thumbs up"));
+        var more = IconActionButton(Icons.Smile, "React to message", 17);
+        more.MinWidth = more.Width = 36;
+        more.MinHeight = more.Height = 36;
+        more.Click += (_, _) => OpenReactionPicker(bubble, message);
+        more.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
+        more.LostFocus += (_, _) => { focused = false; UpdateAffordance(); };
+        buttons.Children.Add(more);
+        affordance.Child = buttons;
+        if (!reducedMotion) affordance.Transitions = new Transitions
+        {
+            new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
+        };
         var panel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = bubble.HorizontalAlignment
         };
-        if (message.IsOwn) panel.Children.Add(react);
-        panel.Children.Add(bubble);
-        if (!message.IsOwn) panel.Children.Add(react);
+        if (message.IsOwn) { panel.Children.Add(affordance); panel.Children.Add(bubble); }
+        else { panel.Children.Add(bubble); panel.Children.Add(affordance); }
         panel.PointerEntered += (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Mouse) return;
             hovering = true;
             UpdateAffordance();
         };
-        panel.PointerExited += (_, _) =>
-        {
-            hovering = false;
-            UpdateAffordance();
-        };
+        panel.PointerExited += (_, _) => { hovering = false; UpdateAffordance(); };
         UpdateAffordance();
         return panel;
     }
+
 
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn &&

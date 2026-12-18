@@ -526,7 +526,7 @@ internal static class Program
         {
             Body = i % 3 == 0 ? "The notes are ready. I’ll send the rest tomorrow." : "That works for me.",
             Timestamp = $"12:{30 + i:D2}"
-        }).ToArray(), LastPreview = "That works for me.", LastTime = "12:45" };
+        }).ToArray(), LastPreview = "That works for me.", LastTime = "12:45", PeerAccountId = new string('a', 64) };
         var snapshot = WorkspaceSnapshot.Empty with
         {
             AccountHandle = "fixture",
@@ -541,12 +541,26 @@ internal static class Program
         };
         var shell = new AppShellView(snapshot);
         window.SetView(shell);
+        shell.SetPreviewMessagingAccess(true);
         shell.SelectConversation("mira");
         await SettleAsync(window);
         shell.WriteDraft("A draft that stays with this chat.");
         await SettleAsync(window);
         Require(shell.ChatVisible && shell.ListVisible, "Desktop split view.");
         Capture(window, captures, "desktop-chat.png");
+        var quickReact = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => AutomationProperties.GetName(b) == "Thumbs up");
+        Require(quickReact is not null, "Desktop messages expose a quick-reaction action.");
+        quickReact!.Focus();
+        await SettleAsync(window);
+        var affordance = quickReact.Parent?.Parent as Border;
+        Require(affordance is not null && affordance.Opacity > 0.5,
+            "Focusing a quick reaction reveals the floating reaction bar.");
+        Capture(window, captures, "desktop-reaction-bar.png");
+        shell.GetVisualDescendants().OfType<TextBox>().First(t => t.Text == "A draft that stays with this chat.").Focus();
+        await SettleAsync(window);
+        shell.SetPreviewMessagingAccess(false);
+
         shell.OpenContactDetails();
         await SettleAsync(window);
         var inspector = shell.GetVisualDescendants().OfType<ContactInspectorView>().Single();
