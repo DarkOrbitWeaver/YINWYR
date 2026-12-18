@@ -150,6 +150,7 @@ public sealed partial class AppShellView
             TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
         });
         if (info.Kind == AttachmentKind.Text || info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
+            info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable ||
             info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers ||
             AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(info))
         {
@@ -157,6 +158,7 @@ public sealed partial class AppShellView
             {
                 AttachmentKind.Text => "Preview text",
                 AttachmentKind.Voice => "Play voice note",
+                AttachmentKind.Audio => "Play audio",
                 AttachmentKind.Sticker => "View sticker",
                 _ => "View image"
             } };

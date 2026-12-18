@@ -85,6 +85,7 @@ public sealed partial class AccountHost : UserControl
         IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null,
         INotificationPresenter? notifications = null, IBackgroundDelivery? backgroundDelivery = null,
         Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null,
+        IMediaPlaybackHost? mediaPlaybackHost = null,
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null
 #if DEBUG
         , DebugHooks? debugHooks = null
@@ -102,6 +103,7 @@ public sealed partial class AccountHost : UserControl
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
+        this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
         this.debugHooks = debugHooks;
@@ -661,6 +663,8 @@ public sealed partial class AccountHost : UserControl
         Store().SetSignedOut(false);
         shell = AppShellView.OpenLocalWorkspace(vault);
         shell.SetPlatformMotionPreference(platformReducedMotion);
+        shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
+        WireMediaEvents(shell);
         WireCallEvents(shell);
         shell.LockRequested += RequestLock;
         shell.SignOutRequested += RequestSignOut;
@@ -1040,6 +1044,7 @@ public sealed partial class AccountHost : UserControl
 
     private async Task<bool> DisposeWorkspaceAsync()
     {
+        await StopMediaPlaybackAsync().ConfigureAwait(false);
         await EnsureCallShutdownAsync(notifyServer: true).ConfigureAwait(false);
         notifications?.ClearAll();
         pinLocked = false;
@@ -1063,6 +1068,7 @@ public sealed partial class AccountHost : UserControl
         {
             if (closingShell is not null)
             {
+                UnwireMediaEvents(closingShell);
                 UnwireCallEvents(closingShell);
                 closingShell.LockRequested -= RequestLock;
                 closingShell.SignOutRequested -= RequestSignOut;

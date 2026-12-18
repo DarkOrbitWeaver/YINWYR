@@ -341,6 +341,7 @@ public sealed partial class AccountHost
         {
             var info = await lifecycle!.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
             if (info.Kind != AttachmentKind.Text && !(info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages) &&
+                !(info.Kind == AttachmentKind.Audio && mediaPlaybackHost is not null) &&
                 !(info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers) &&
                 !(info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes && voiceAudio is not null))
                 throw new InvalidOperationException("The attachment preview is unavailable.");
@@ -351,6 +352,11 @@ public sealed partial class AccountHost
                 if (info.Kind == AttachmentKind.Voice)
                 {
                     await ReviewVoiceNoteAsync(bytes, ct);
+                    return;
+                }
+                if (info.Kind == AttachmentKind.Audio)
+                {
+                    await StartAudioPlaybackAsync(info, bytes, ct);
                     return;
                 }
                 if (info.Kind is AttachmentKind.Image or AttachmentKind.Sticker)

@@ -75,6 +75,7 @@ internal static class Program
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
         await ExerciseCallSurfaceAsync(window, captures);
+        await ExerciseMediaBarAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
@@ -958,6 +959,38 @@ internal static class Program
         pane.ClearPrivateText();
     }
 
+    private static async Task ExerciseMediaBarAsync(MainWindow window, string? captures)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+        var shell = PreviewWorkspace.Create();
+        shell.SetMediaPlaybackAvailable(true);
+        window.SetView(shell);
+        await SettleAsync(window);
+        int toggles = 0, closes = 0;
+        shell.MediaTogglePlaybackRequested += () => toggles++;
+        shell.MediaCloseRequested += () => closes++;
+        shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3));
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
+        await SettleAsync(window);
+        Require(shell.MediaBarVisible, "The now-playing bar appears for audio.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Playing") &&
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 3:00"),
+            "The now-playing bar exposes title, state and elapsed/duration text.");
+        Capture(window, captures, "now-playing-bar.png");
+        var pause = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Pause audio");
+        var close = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close audio player");
+        pause.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        close.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(toggles == 1 && closes == 1, "Now-playing controls raise playback actions.");
+        shell.SetCallMuted(false);
+        shell.HideMediaBar();
+        Require(!shell.MediaBarVisible, "Closing the player hides the now-playing bar.");
+        shell.SetMediaPlaybackAvailable(false);
+        shell.ShowMediaBar("Should hide", TimeSpan.FromSeconds(10));
+        Require(!shell.MediaBarVisible, "Unavailable playback hides the now-playing bar.");
+    }
     private static async Task ExerciseLazyHistoryAsync(MainWindow window, string? captures)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-lazy-");

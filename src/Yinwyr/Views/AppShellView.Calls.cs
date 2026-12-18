@@ -11,6 +11,11 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private readonly StackPanel topOverlayStack = new()
+    {
+        Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(16, 12, 16, 0)
+    };
     private readonly Border callBanner = new();
     private readonly TextBlock callTitle = new();
     private readonly TextBlock callStatus = new();
@@ -85,7 +90,7 @@ public sealed partial class AppShellView
         callBanner.BorderThickness = new Thickness(1);
         callBanner.CornerRadius = new CornerRadius(14);
         callBanner.Padding = new Thickness(10, 8, 8, 8);
-        callBanner.Margin = new Thickness(16, 12, 16, 0);
+        callBanner.Margin = new Thickness(0);
         callBanner.MaxWidth = 500;
         callBanner.HorizontalAlignment = HorizontalAlignment.Center;
         callBanner.VerticalAlignment = VerticalAlignment.Top;

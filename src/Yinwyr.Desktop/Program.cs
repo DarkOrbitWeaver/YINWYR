@@ -79,6 +79,7 @@ internal static class Program
                         new WindowsVoiceNoteAudio(),
                         notifications: notifications,
                         deviceKeyProtector: () => deviceKeyProtector,
+                        mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
@@ -90,6 +91,7 @@ internal static class Program
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
+                    mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                     callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()));
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());

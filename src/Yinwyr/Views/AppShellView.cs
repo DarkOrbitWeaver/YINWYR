@@ -740,10 +740,13 @@ public sealed partial class AppShellView : UserControl
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
 
         InitializeCallBanner();
+        InitializeMediaBar();
+        topOverlayStack.Children.Add(callBanner);
+        topOverlayStack.Children.Add(mediaBar);
         rootOverlayGrid.Children.Add(shellGrid);
         rootOverlayGrid.Children.Add(profileScrim);
         rootOverlayGrid.Children.Add(sharedScrim);
-        rootOverlayGrid.Children.Add(callBanner);
+        rootOverlayGrid.Children.Add(topOverlayStack);
         rootOverlayGrid.Children.Add(sheetScrim);
         Content = rootOverlayGrid;
 

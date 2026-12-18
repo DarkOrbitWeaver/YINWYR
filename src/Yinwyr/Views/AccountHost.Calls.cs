@@ -214,6 +214,7 @@ public sealed partial class AccountHost
             _ = owner.LeaveCallAsync(call.CallId);
             return;
         }
+        _ = StopMediaPlaybackAsync();
         activeCall = media;
         activeCallChatId = call.ChatId;
         activeCallStateHandler = next => Dispatcher.UIThread.Post(() => OnCallStateChanged(media, next));
