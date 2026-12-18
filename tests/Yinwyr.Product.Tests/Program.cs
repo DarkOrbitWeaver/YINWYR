@@ -473,6 +473,8 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == $"Remove {name}");
         Require(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.X <
             RemoveTile("song.wav").TranslatePoint(default, pane)!.Value.X, "The compact strip preserves send order.");
+        Require(pane.GetVisualDescendants().OfType<TextBox>().Count(b => (AutomationProperties.GetName(b) ?? "").StartsWith("Caption for ", StringComparison.Ordinal)) == 1,
+            "Desktop tray shows one clean caption field for the selected file.");
         Capture(window, captures, "compact-attachment-tray.png");
         AttachmentDraft? removed = null;
         pane.AttachmentRemoveRequested += (_, file) => removed = file;
@@ -537,7 +539,7 @@ internal static class Program
                 new DeviceEntry("three", "Another device", false, false, "10 December", "Yesterday", true)
             ],
             Conversations = [sample, other],
-            Friends = [new FriendEntry("mira", "Mira", "mira", "M", FriendTrustState.Verified, "fixture", null, true)]
+            Friends = [new FriendEntry(sample.ContactId, "Mira", "mira", "M", FriendTrustState.Verified, "fixture", null, true)]
         };
         var shell = new AppShellView(snapshot);
         window.SetView(shell);
@@ -548,15 +550,31 @@ internal static class Program
         await SettleAsync(window);
         Require(shell.ChatVisible && shell.ListVisible, "Desktop split view.");
         Capture(window, captures, "desktop-chat.png");
-        var quickReact = shell.GetVisualDescendants().OfType<Button>()
-            .FirstOrDefault(b => AutomationProperties.GetName(b) == "Thumbs up");
-        Require(quickReact is not null, "Desktop messages expose a quick-reaction action.");
-        quickReact!.Focus();
+        string lastMessageId = sample.Messages[^1].Id;
+        var sampleBubble = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == lastMessageId);
+        Require(!sampleBubble.ContextMenu!.Items.OfType<MenuItem>().Any(m => Equals(m.Header, "React")),
+            "Desktop context menu does not duplicate a React item.");
+        var quickReact = ((Visual)sampleBubble.Parent!).GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "React to message");
+        Require(quickReact.Opacity == 0, "Hover trigger stays hidden until hover or focus.");
+        quickReact.Focus();
         await SettleAsync(window);
-        var affordance = quickReact.Parent?.Parent as Border;
-        Require(affordance is not null && affordance.Opacity > 0.5,
-            "Focusing a quick reaction reveals the floating reaction bar.");
+        Require(quickReact.Opacity > 0.5,
+            "Focusing the hover trigger reveals the reaction button.");
         Capture(window, captures, "desktop-reaction-bar.png");
+        sampleBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Info"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        Require(!shell.SheetVisible && shell.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Hide message info"),
+            "Message info expands inline below the message without a modal window.");
+        Capture(window, captures, "desktop-message-info.png");
+        shell.Back();
+        await SettleAsync(window);
+        Require(!shell.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Hide message info"),
+            "Back collapses inline message info.");
         shell.GetVisualDescendants().OfType<TextBox>().First(t => t.Text == "A draft that stays with this chat.").Focus();
         await SettleAsync(window);
         shell.SetPreviewMessagingAccess(false);
@@ -567,6 +585,8 @@ internal static class Program
         Require(shell.InspectorVisible && shell.ChatVisible, "The profile overlays the mounted conversation.");
         Require(inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Identity verified"),
             "The profile shows the current verified identity state.");
+        Require(!inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Not in your contacts"),
+            "Verified contacts in the friend list do not show an unknown-contact warning.");
         Capture(window, captures, "desktop-contact-clean.png");
         shell.Back();
         shell.Navigate(AppRoute.Settings);

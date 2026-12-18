@@ -22,6 +22,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded)
     {
+        Background = Palette.Canvas;
         width = decoded.Width;
         height = decoded.Height;
         bitmap = AttachmentBitmap.Create(decoded);

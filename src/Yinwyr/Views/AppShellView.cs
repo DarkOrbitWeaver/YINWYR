@@ -216,7 +216,7 @@ public sealed partial class AppShellView : UserControl
             else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
         }
         if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
-        RefreshOpenMessageDetails();
+
         RefreshList();
         ProjectLayout();
     }
@@ -257,6 +257,7 @@ public sealed partial class AppShellView : UserControl
         shell.inspectorPane.SetLocalWorkspace();
         shell.settingsPane.SetLocalWorkspace();
         shell.chatPane.SetDraftPersistence(true);
+        shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         shell.ProjectLayout();
         return shell;
@@ -290,6 +291,7 @@ public sealed partial class AppShellView : UserControl
             searchBox.Text = "";
             sheetTitle.Text = "";
             LoadSnapshot(WorkspaceSnapshot.Empty);
+            chatPane.MessageDetailsReader = null;
             chatPane.ClearPrivateText();
             inspectorPane.ClearPrivateText();
             settingsPane.ClearPrivateText();
@@ -437,7 +439,7 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(16, 16, 16, 10)
         };
         listHeaderGrid.Children.Add(listHeading);
-        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Children = { savedMessagesButton, addFriendButton, lockNowTopButton } };
+        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { savedMessagesButton, addFriendButton, lockNowTopButton } };
         Grid.SetColumn(headerActionHost, 1);
         listHeaderGrid.Children.Add(headerActionHost);
 
@@ -751,7 +753,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.ArchiveToggled += c => ToggleArchive(c.Id);
         chatPane.DeleteChatRequested += c => ConfirmDeleteChat(c);
         chatPane.CopyMessageRequested += msg => ConfirmCopyMessage(msg);
-        chatPane.MessageDetailsRequested += msg => ShowMessageDetailsSheet(msg);
+
         chatPane.DeleteMessageRequested += msg => ConfirmDeleteMessage(msg);
         chatPane.DeleteMessagesRequested += ConfirmDeleteMessages;
         chatPane.ReviewLinksRequested += ShowLinkReview;
@@ -1009,7 +1011,7 @@ public sealed partial class AppShellView : UserControl
             ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
 
         selectedFriendId = friend.Id;
-        inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id));
+        inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id), fromChat: true);
         OpenProfile();
     }
 
@@ -1090,7 +1092,7 @@ public sealed partial class AppShellView : UserControl
     {
         chatPane.ClearTouchActionTarget();
         sheetMotion?.Cancel();
-        ClearOpenMessageDetails();
+
         sheetScrim.IsVisible = false;
         workspaceGrid.IsEnabled = !inspectorOpen;
         bottomBarContainer.IsEnabled = !inspectorOpen;
@@ -1900,7 +1902,7 @@ public sealed partial class AppShellView : UserControl
         var conv = conversations.FirstOrDefault(c => c.Id == id);
         if (conv is null || selectedFriendId != conv.ContactId) return;
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId);
-        if (friend is not null) inspectorPane.ShowContact(friend, conv);
+        if (friend is not null) inspectorPane.ShowContact(friend, conv, fromChat: true);
     }
 
     private void ConfirmDeleteChat(ConversationEntry c)
@@ -2454,7 +2456,7 @@ public sealed partial class AppShellView : UserControl
     {
         if (!sheetScrim.IsVisible)
             sheetOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
-        ClearOpenMessageDetails();
+
         sheetTitle.Text = title;
         sheetTitle.IsVisible = title.Length > 0;
         sheetCard.Height = double.NaN;

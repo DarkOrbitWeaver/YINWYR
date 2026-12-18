@@ -69,6 +69,13 @@ internal static class Icons
     public const string Storage = "M4.5 6.5C4.5 5.4 7.86 4.5 12 4.5C16.14 4.5 19.5 5.4 19.5 6.5V17.5C19.5 18.6 16.14 19.5 12 19.5C7.86 19.5 4.5 18.6 4.5 17.5Z M4.5 10.5C4.5 11.6 7.86 12.5 12 12.5C16.14 12.5 19.5 11.6 19.5 10.5 M4.5 14.5C4.5 15.6 7.86 16.5 12 16.5C16.14 16.5 19.5 15.6 19.5 14.5";
     public const string Key = "M14 10A4 4 0 1 1 8.34 13.66L4 18V20H6.5V18.5H8V17H9.5L10.34 16.16A4 4 0 0 1 14 10Z";
     public const string User = "M5 19.5V18C5 15.79 6.79 14 9 14H15C17.21 14 19 15.79 19 18V19.5 M12 11A3.5 3.5 0 1 0 12 4A3.5 3.5 0 1 0 12 11Z";
+    public const string Paw = "M8 9A1.5 1.5 0 1 0 8 6A1.5 1.5 0 1 0 8 9Z M12 7.5A1.5 1.5 0 1 0 12 4.5A1.5 1.5 0 1 0 12 7.5Z M16 9A1.5 1.5 0 1 0 16 6A1.5 1.5 0 1 0 16 9Z M6.5 16.5C6.5 13.5 9 11.5 12 11.5C15 11.5 17.5 13.5 17.5 16.5C17.5 18.2 15.8 19 14 18.5C12.7 18.1 11.3 18.1 10 18.5C8.2 19 6.5 18.2 6.5 16.5Z";
+    public const string Cup = "M5 9H16V14.5A4.5 4.5 0 0 1 11.5 19H9.5A4.5 4.5 0 0 1 5 14.5Z M16 10.5H18A2 2 0 0 1 18 14.5H16 M8 5V6.5 M12 4.5V6.5";
+    public const string Ball = "M12 20A8 8 0 1 0 12 4A8 8 0 1 0 12 20Z M12 4C9.5 7.5 9.5 16.5 12 20 M12 4C14.5 7.5 14.5 16.5 12 20 M4.5 12H19.5";
+    public const string Car = "M4.5 13.5L6.5 8.5H17.5L19.5 13.5V17.5H17.5V16H6.5V17.5H4.5Z M7.5 13.5H7.51 M16.5 13.5H16.51";
+    public const string Bulb = "M9 17.5H15 M10 20H14 M8.5 14.5C7 13.3 6.5 11.5 6.5 10A5.5 5.5 0 1 1 17.5 10C17.5 11.5 17 13.3 15.5 14.5L15 16H9Z";
+    public const string Heart = "M12 19.5C12 19.5 4.5 14.5 4.5 9.5A4 4 0 0 1 12 7.2A4 4 0 0 1 19.5 9.5C19.5 14.5 12 19.5 12 19.5Z";
+    public const string Flag = "M6 4.5V20 M6 5H17.5L15 9L17.5 13H6";
 
     public static Control Stroke(string data, double size = 18, IBrush? stroke = null, double thickness = 1.75)
     {

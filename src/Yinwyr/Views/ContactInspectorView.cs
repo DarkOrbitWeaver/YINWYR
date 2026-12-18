@@ -27,6 +27,7 @@ internal sealed class ContactInspectorView : UserControl
     private readonly Button backButton;
     private readonly TextBlock headerTitle;
     private bool localWorkspace; private bool knownContact = true;
+    private bool openedFromChat;
     private bool serviceAuthenticated;
     private FriendEntry? currentFriend;
     private ConversationEntry? currentChat;
@@ -83,9 +84,9 @@ internal sealed class ContactInspectorView : UserControl
 
         body = new StackPanel
         {
-            Spacing = 16,
+            Spacing = 12,
             MaxWidth = 480,
-            Margin = new Thickness(20, 28, 20, 24)
+            Margin = new Thickness(20, 20, 20, 24)
         };
 
         var scroll = new ScrollViewer
@@ -111,7 +112,7 @@ internal sealed class ContactInspectorView : UserControl
     {
         if (serviceAuthenticated == authenticated) return;
         serviceAuthenticated = authenticated;
-        if (currentFriend is { } friend) ShowContact(friend, currentChat, knownContact);
+        if (currentFriend is { } friend) ShowContact(friend, currentChat, knownContact, openedFromChat);
     }
 
     internal void ClearPrivateText()
@@ -121,9 +122,9 @@ internal sealed class ContactInspectorView : UserControl
         body.Children.Clear();
     }
 
-    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool known = true)
+    public void ShowContact(FriendEntry friend, ConversationEntry? chat, bool known = true, bool fromChat = false)
     {
-        currentFriend = friend; knownContact = known;
+        currentFriend = friend; knownContact = known; openedFromChat = fromChat;
         currentChat = chat;
         headerTitle.Text = "Contact details";
         backButton.Content = Icons.Stroke(Icons.Close, 16, SecondaryBrush);
@@ -134,9 +135,9 @@ internal sealed class ContactInspectorView : UserControl
 
         var avatar = new Border
         {
-            Width = 64,
-            Height = 64,
-            CornerRadius = new CornerRadius(32),
+            Width = 56,
+            Height = 56,
+            CornerRadius = new CornerRadius(28),
             Background = Palette.NestedSurface,
             BorderBrush = Palette.NestedBorder,
             BorderThickness = new Thickness(1),
@@ -144,7 +145,7 @@ internal sealed class ContactInspectorView : UserControl
             Child = new TextBlock
             {
                 Text = friend.Initial,
-                FontSize = 24,
+                FontSize = 22,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = PrimaryBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -198,8 +199,8 @@ internal sealed class ContactInspectorView : UserControl
                 Text = $"Profile name · {profileName}", Foreground = SecondaryBrush,
                 HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
             });
-        if (!localWorkspace || chat is not null ||
-            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified)
+        if (!fromChat && (!localWorkspace || chat is not null ||
+            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
             body.Children.Add(messageBtn);
 
         if (!knownContact)
@@ -219,8 +220,8 @@ internal sealed class ContactInspectorView : UserControl
 
         if (chat is not null)
         {
-            var chatControls = new StackPanel { Spacing = 8 };
-            chatControls.Children.Add(new Border { Height = 1, Background = DividerBrush });
+            var chatControls = new StackPanel { Spacing = 4 };
+            chatControls.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 0, 0, 4) });
             chatControls.Children.Add(ActionRow(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin, () => PinToggled?.Invoke(chat.Id)));
             chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
             chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
@@ -234,14 +235,15 @@ internal sealed class ContactInspectorView : UserControl
 
         if (!localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust != FriendTrustState.Blocked)
         {
-            var safetyActions = new StackPanel { Spacing = 8 };
-            safetyActions.Children.Add(new Border { Height = 1, Background = DividerBrush });
+            var safetyActions = new StackPanel { Spacing = 4 };
+            safetyActions.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 0, 0, 4) });
             if (!localWorkspace && knownContact) safetyActions.Children.Add(ActionRow("Remove friend", Icons.UserMinus, () => RemoveFriendRequested?.Invoke(friend.Id)));
             safetyActions.Children.Add(ActionRow(
                 friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
                 Icons.ShieldAlert,
                 () => BlockRequested?.Invoke(friend.Id),
-                enabled: friend.Trust != FriendTrustState.Blocked));
+                enabled: friend.Trust != FriendTrustState.Blocked,
+                destructive: friend.Trust != FriendTrustState.Blocked));
             body.Children.Add(safetyActions);
         }
     }
@@ -330,20 +332,22 @@ internal sealed class ContactInspectorView : UserControl
         };
     }
 
-    private static Button ActionRow(string label, string iconData, Action onClick, bool enabled = true)
+    private static Button ActionRow(string label, string iconData, Action onClick, bool enabled = true, bool destructive = false)
     {
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 10,
-            Margin = new Thickness(12, 9)
+            Margin = new Thickness(12, 7)
         };
-        row.Children.Add(Icons.Stroke(iconData, 16, enabled ? SecondaryBrush : MutedBrush));
+        var iconBrush = !enabled ? MutedBrush : destructive ? Palette.ErrorText : SecondaryBrush;
+        var textBrush = !enabled ? MutedBrush : destructive ? Palette.ErrorText : PrimaryBrush;
+        row.Children.Add(Icons.Stroke(iconData, 16, iconBrush));
         var text = new TextBlock
         {
             Text = label,
             FontSize = 13.5,
-            Foreground = enabled ? PrimaryBrush : MutedBrush,
+            Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center
         };
         Grid.SetColumn(text, 1);
@@ -354,7 +358,7 @@ internal sealed class ContactInspectorView : UserControl
             Content = row,
             IsEnabled = enabled,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            MinHeight = 44
+            MinHeight = 40
         };
         btn.Classes.Add("list-row");
         AutomationProperties.SetName(btn, label);

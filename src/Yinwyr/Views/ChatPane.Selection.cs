@@ -26,7 +26,7 @@ internal sealed partial class ChatPane
             if (!workspaceBusy && current is { } chat && selectedMessages.Count > 0)
                 DeleteMessagesRequested?.Invoke(chat, selectedMessages.ToArray());
         };
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(cancel);
         actions.Children.Add(deleteSelection);
         var row = new StackPanel { Spacing = 6, Children = { selectionCount, actions } };

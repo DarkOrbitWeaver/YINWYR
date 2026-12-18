@@ -78,7 +78,7 @@ internal static class PreviewWorkspace
             AccountHandle = "preview",
             AccountDisplayName = "Layout preview",
             Conversations = chats,
-            Friends = chats.Select(c => new FriendEntry(c.Id, c.DisplayName, c.Handle, c.Initial,
+            Friends = chats.Select(c => new FriendEntry(c.ContactId, c.DisplayName, c.Handle, c.Initial,
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
         });
         shell.SetPreviewMessagingAccess(true);
@@ -112,5 +112,5 @@ internal static class PreviewWorkspace
 
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
         new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
-            false, false, false, FriendTrustState.Verified, null, messages, PeerAccountId: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+            false, false, false, FriendTrustState.Verified, null, messages, PeerAccountId: Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(id)).ToLowerInvariant().PadRight(64, '0'));
 }

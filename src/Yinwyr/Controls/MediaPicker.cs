@@ -24,11 +24,12 @@ internal sealed class MediaPicker : UserControl
     private readonly double cellSize;
     private readonly double categorySize;
     private readonly bool docked;
-    private readonly StackPanel browse = new() { Spacing = 4 };
+    private readonly StackPanel browse = new() { Spacing = 6 };
+    private readonly TextBlock sectionTitle = new() { FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = Views.Palette.Secondary };
     private readonly TextBlock notice = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox search = new() { PlaceholderText = "Search emoji" };
     private readonly List<Emoji> recent = new();
-    private readonly Button[] categoryButtons;
+    private readonly (Button Button, Border Indicator)[] categoryButtons;
     private int selectedCategory;
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
@@ -40,63 +41,88 @@ internal sealed class MediaPicker : UserControl
     internal event Action? StickersRequested;
     internal event Action? SearchModeChanged;
     internal bool IsSearching => touchSearch?.IsVisible == true;
-    private static readonly (string Name, string Key, string Icon)[] Categories =
+    private static readonly (string Name, string Section, string Key, string Icon)[] Categories =
     [
-        ("Recent", "#recent", "◷"), ("Smileys", "smileys-emotion", "😀"), ("People", "people-body", "👍"),
-        ("Animals & nature", "animals-nature", "🐺"), ("Food & drink", "food-drink", "🍓"),
-        ("Travel & places", "travel-places", "🚗"), ("Activities", "activities", "⚽"),
-        ("Objects", "objects", "💡"), ("Symbols", "symbols", "❤️"), ("Flags", "flags", "🏁"),
-        ("OpenMoji extras", "extras-openmoji", "✨"), ("Unicode extras", "extras-unicode", "☆"),
-        ("Components", "component", "🎨"), ("All emoji", "", "⋯")
+        ("Recent", "Recent", "#recent", Icons.Clock),
+        ("Smileys", "Smileys & Emotion", "smileys-emotion", Icons.Smile),
+        ("People", "People & Body", "people-body", Icons.User),
+        ("Animals & nature", "Animals & Nature", "animals-nature", Icons.Paw),
+        ("Food & drink", "Food & Drink", "food-drink", Icons.Cup),
+        ("Activities", "Activities", "activities", Icons.Ball),
+        ("Travel & places", "Travel & Places", "travel-places", Icons.Car),
+        ("Objects", "Objects", "objects", Icons.Bulb),
+        ("Symbols", "Symbols", "symbols", Icons.Heart),
+        ("Flags", "Flags", "flags", Icons.Flag),
+        ("All emoji", "All emoji", "", Icons.Grid)
     ];
 
     internal MediaPicker(Action<string> insert, double availableWidth, bool docked = false)
     {
         this.insert = insert;
         this.docked = docked;
-        cellSize = docked ? 44 : 48;
-        categorySize = docked ? cellSize : Math.Clamp(Math.Floor(availableWidth / Categories.Length), 32, 40);
+        cellSize = docked ? 44 : 42;
+        double innerWidth = Math.Max(cellSize, availableWidth - (docked ? 8 : 34));
+        categorySize = docked ? 42 : Math.Clamp(Math.Floor(innerWidth / Categories.Length), 32, 40);
         columns = ColumnCount(availableWidth);
-        Width = Math.Max(cellSize, availableWidth);
-        search.Classes.Add("login");
+        Width = Math.Max(cellSize + 24, availableWidth);
+        Background = Views.Palette.Panel;
+        Padding = docked ? new Thickness(4, 2) : new Thickness(12, 10);
+        search.Classes.Add("obsidian-inner");
+        search.Classes.Add("emoji-search");
         AutomationProperties.SetName(search, "Search emoji");
-        var categories = new StackPanel { Orientation = Orientation.Horizontal };
+        var categories = new StackPanel { Orientation = Orientation.Horizontal, Spacing = docked ? 2 : 0 };
         categoryButtons = Categories.Select((category, i) =>
         {
+            var icon = Icons.Stroke(category.Icon, docked ? 19 : 18, Views.Palette.Secondary);
+            var indicator = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                Background = Brushes.Transparent,
+                Margin = new Thickness(6, 0)
+            };
+            var content = new Grid
+            {
+                RowDefinitions = new RowDefinitions("*,Auto"),
+                Children = { icon, indicator }
+            };
+            Grid.SetRow(indicator, 1);
             var button = new Button
             {
-                Content = new TextBlock { Text = category.Icon, FontFamily = EmojiFont, FontSize = categorySize >= 40 ? 21 : 18 },
-                MinWidth = categorySize, Height = categorySize, Padding = new Thickness(0),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center
+                Content = content,
+                MinWidth = categorySize, Width = docked ? categorySize : Math.Floor(innerWidth / Categories.Length),
+                Height = categorySize, Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch
             };
-            button.Classes.Add("picker-category");
+            button.Classes.Add("picker-tab");
             if (OperatingSystem.IsAndroid()) button.Classes.Add("touch-emoji");
             AutomationProperties.SetName(button, category.Name);
             if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(button, category.Name);
             button.Click += (_, _) => SelectCategory(i);
             categories.Children.Add(button);
-            return button;
+            return (button, indicator);
         }).ToArray();
         selectedCategory = 1;
-        categoryButtons[1].Classes.Add("active");
+        ApplyCategorySelection();
         rows = new ItemsControl
         {
+            Margin = docked ? default : new Thickness(0, 0, 10, 0),
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
             ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true)
         };
         scroll = new ScrollViewer
         {
-            Height = 232, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Height = 240, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
             BringIntoViewOnFocusChange = !OperatingSystem.IsAndroid(),
             IsScrollChainingEnabled = false, Content = rows
         };
         search.TextChanged += (_, _) => Filter();
-        notice.Foreground = new SolidColorBrush(Color.Parse("#E6CF9E"));
+        notice.Foreground = Views.Palette.WarningText;
         var categoryStrip = new ScrollViewer
         {
-            Content = categories, HorizontalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
+            Content = categories, HorizontalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, IsScrollChainingEnabled = false
         };
         if (docked)
@@ -109,8 +135,27 @@ internal sealed class MediaPicker : UserControl
         }
         else
         {
-            browse.Children.Add(search);
+            var searchInner = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                ColumnSpacing = 8,
+                Margin = new Thickness(12, 0, 10, 0),
+                Children = { Icons.Stroke(Icons.Search, 15, Views.Palette.Muted), search }
+            };
+            Grid.SetColumn(search, 1);
+            var searchBarFrame = new Border
+            {
+                Background = Views.Palette.Inset,
+                BorderBrush = Views.Palette.Stroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(18),
+                Height = 36,
+                Margin = new Thickness(0, 2, 0, 2),
+                Child = searchInner
+            };
             browse.Children.Add(categoryStrip);
+            browse.Children.Add(searchBarFrame);
+            browse.Children.Add(sectionTitle);
         }
         browse.Children.Add(scroll);
         if (AccountAvailability.CanUseStickers)
@@ -142,7 +187,13 @@ internal sealed class MediaPicker : UserControl
 
     internal void SetViewport(double width, double height)
     {
-        Width = Math.Max(cellSize, width);
+        Width = Math.Max(cellSize + 24, width);
+        double innerWidth = Math.Max(cellSize, width - (docked ? 8 : 34));
+        if (!docked)
+        {
+            double tabWidth = Math.Floor(innerWidth / Categories.Length);
+            foreach (var (button, _) in categoryButtons) button.Width = tabWidth;
+        }
         int next = ColumnCount(width);
         if (columns != next)
         {
@@ -150,13 +201,17 @@ internal sealed class MediaPicker : UserControl
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double headerHeight = docked ? 48 : 58 + categorySize;
+        double headerHeight = docked ? 48 : 88 + categorySize;
         double gridHeight = height - headerHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
-        scroll.Height = Math.Clamp(gridHeight, cellSize, 336);
+        scroll.Height = Math.Clamp(gridHeight, cellSize, 320);
     }
 
-    private int ColumnCount(double width) => Math.Clamp((int)(width / cellSize), 1, 20);
+    private int ColumnCount(double width)
+    {
+        double usable = Math.Max(cellSize, width - (docked ? 8 : 34));
+        return Math.Clamp((int)(usable / cellSize), 1, 14);
+    }
 
     private static Button TouchPickerButton(string icon, string name)
     {
@@ -203,7 +258,11 @@ internal sealed class MediaPicker : UserControl
     private Button CreateSearchResultButton()
     {
         var button = TouchPickerButton(Icons.Smile, "Emoji");
-        var glyph = new TextBlock { FontFamily = EmojiFont, FontSize = 25 };
+        var glyph = new TextBlock
+        {
+            FontFamily = EmojiFont, FontSize = 25,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
         button.Content = glyph;
         button.Focusable = false;
         button.DataContextChanged += (_, _) =>
@@ -238,14 +297,23 @@ internal sealed class MediaPicker : UserControl
         return true;
     }
 
+    private void ApplyCategorySelection()
+    {
+        for (int i = 0; i < categoryButtons.Length; i++)
+        {
+            bool active = i == selectedCategory;
+            var (button, indicator) = categoryButtons[i];
+            button.Classes.Set("active", active);
+            indicator.Background = active ? Views.Palette.Primary : Brushes.Transparent;
+            if (button.Content is Grid grid && grid.Children[0] is Viewbox vb && vb.Child is Avalonia.Controls.Shapes.Path path)
+                path.Stroke = active ? Views.Palette.Primary : Views.Palette.Secondary;
+        }
+    }
+
     private void SelectCategory(int index)
     {
         selectedCategory = index;
-        for (int i = 0; i < categoryButtons.Length; i++)
-        {
-            if (i == index) categoryButtons[i].Classes.Add("active");
-            else categoryButtons[i].Classes.Remove("active");
-        }
+        ApplyCategorySelection();
         if (string.IsNullOrEmpty(search.Text)) Filter();
         else search.Text = "";
     }
@@ -254,6 +322,7 @@ internal sealed class MediaPicker : UserControl
     {
         string query = search.Text?.Trim() ?? "";
         string group = Categories[selectedCategory].Key;
+        sectionTitle.Text = query.Length > 0 ? "Search results" : Categories[selectedCategory].Section;
         // A search spans every category, including variants and OpenMoji extras.
         var matches = Catalog.Value.Where(e => query.Length > 0
             ? e.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Keywords.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Glyph == query
@@ -281,7 +350,11 @@ internal sealed class MediaPicker : UserControl
         for (int i = 0; i < columns; i++)
         {
             int index = i;
-            var glyph = new TextBlock { FontFamily = EmojiFont, FontSize = docked ? 25 : 28 };
+            var glyph = new TextBlock
+            {
+                FontFamily = EmojiFont, FontSize = docked ? 25 : 24,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
             var button = new Button
             {
                 Content = glyph, Focusable = !OperatingSystem.IsAndroid(),

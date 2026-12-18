@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
@@ -113,6 +114,8 @@ internal sealed partial class ChatPane : UserControl
     private Flyout? reactionDetails;
     private bool localWorkspace;
     private bool rebuildingTimeline;
+    private string? expandedInfoMessageId;
+    internal Func<string, string, MessageDetails?>? MessageDetailsReader;
 
     public event Action? BackRequested;
     public event Action? DetailsRequested;
@@ -125,7 +128,6 @@ internal sealed partial class ChatPane : UserControl
     public event Action<ConversationEntry>? ArchiveToggled;
     public event Action<ConversationEntry>? DeleteChatRequested;
     public event Action<MessageEntry>? CopyMessageRequested;
-    public event Action<MessageEntry>? MessageDetailsRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
     internal event Action<ConversationEntry, IReadOnlyList<string>>? DeleteMessagesRequested;
     internal event Action<IReadOnlyList<Uri>>? ReviewLinksRequested;
@@ -269,7 +271,7 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
-        searchToggleButton = IconActionButton(Icons.Search, "Search in chat (Ctrl+F)", 17);
+        searchToggleButton = IconActionButton(Icons.Search, "Search in chat (Ctrl+F)", 18);
         searchToggleButton.Click += (_, _) => ToggleSearch();
 
         moreButton = IconActionButton(Icons.More, "More actions", 18);
@@ -452,15 +454,15 @@ internal sealed partial class ChatPane : UserControl
             Avalonia.Interactivity.RoutingStrategies.Tunnel);
         composerBox.PastingFromClipboard += OnComposerPaste;
 
-        emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 19);
-        emojiButton.MinWidth = emojiButton.MinHeight = 44;
+        emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 18);
+        if (!OperatingSystem.IsAndroid()) emojiButton.Width = emojiButton.Height = 38;
         var emojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedLeft };
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            double width = Math.Min(640, Bounds.Width - 28);
+            double width = Math.Min(480, Math.Max(280, Bounds.Width - 28));
             mediaPicker ??= CreateMediaPicker(width);
-            mediaPicker.SetViewport(width, Math.Min(444, Bounds.Height * 0.74));
+            mediaPicker.SetViewport(width, Math.Min(420, Bounds.Height * 0.72));
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
         };
@@ -487,10 +489,10 @@ internal sealed partial class ChatPane : UserControl
 
         sendButton = new Button
         {
-            Width = OperatingSystem.IsAndroid() ? 44 : 40,
-            Height = OperatingSystem.IsAndroid() ? 44 : 40,
+            Width = OperatingSystem.IsAndroid() ? 44 : 38,
+            Height = OperatingSystem.IsAndroid() ? 44 : 38,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 10),
             IsEnabled = false,
             Content = Icons.Stroke(Icons.Send, 16, MutedBrush),
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -500,7 +502,8 @@ internal sealed partial class ChatPane : UserControl
         AutomationProperties.SetName(sendButton, "Send");
         ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
-        voiceButton = IconActionButton(Icons.Mic, "Record voice note", 19);
+        voiceButton = IconActionButton(Icons.Mic, "Record voice note", 18);
+        if (!OperatingSystem.IsAndroid()) voiceButton.Width = voiceButton.Height = 38;
         voiceButton.IsVisible = false;
         voiceButton.Click += (_, _) =>
         {
@@ -536,8 +539,8 @@ internal sealed partial class ChatPane : UserControl
             Background = InsetBrush,
             BorderBrush = OperatingSystem.IsAndroid() ? Brushes.Transparent : StrokeBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 12),
-            Padding = OperatingSystem.IsAndroid() ? new Thickness(5, 3) : new Thickness(8, 6),
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 14),
+            Padding = OperatingSystem.IsAndroid() ? new Thickness(5, 3) : new Thickness(6, 5),
             Child = composerInnerGrid
         };
         SetReducedMotion(false);
@@ -671,6 +674,7 @@ internal sealed partial class ChatPane : UserControl
             CloseMobileAttachmentReview();
             ClosePicker();
             ResetHistorySearch();
+            expandedInfoMessageId = null;
             attachmentProgress = null;
             transferFileName = null;
         }
@@ -812,6 +816,14 @@ internal sealed partial class ChatPane : UserControl
             ClosePicker();
             return true;
         }
+        if (expandedInfoMessageId is not null)
+        {
+            var position = CaptureHistoryPosition();
+            expandedInfoMessageId = null;
+            RebuildTimeline(preserveMatch: true);
+            RestoreHistoryPosition(position);
+            return true;
+        }
         if (!searchBar.IsVisible) return false;
         CloseSearch();
         return true;
@@ -901,7 +913,7 @@ internal sealed partial class ChatPane : UserControl
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
         bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
-        HistoryPage? Page = null);
+        HistoryPage? Page = null, bool ShowInfo = false);
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
@@ -933,7 +945,7 @@ internal sealed partial class ChatPane : UserControl
                     next.Author == msg.Author && next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
                 rows.Add(new TimelineRow(msg, newDate, firstUnread, joinedAbove, joinedBelow,
                     !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
-                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0));
+                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id));
             }
             if (current.HasNewerMessages) rows.Add(new TimelineRow(null, Page: HistoryPage.Newer));
         }
@@ -942,6 +954,9 @@ internal sealed partial class ChatPane : UserControl
         messageIndices.Clear();
         for (int i = 0; i < rows.Count; i++)
             if (rows[i].Message is { } message) messageIndices[message.Id] = i;
+
+        if (expandedInfoMessageId is not null && !messageIndices.ContainsKey(expandedInfoMessageId))
+            expandedInfoMessageId = null;
 
         if (replaceAll || timelineRows.Count == 0 || rows.Count == 0)
         {
@@ -1017,12 +1032,25 @@ internal sealed partial class ChatPane : UserControl
         };
         Control message = !OperatingSystem.IsAndroid() && !msg.IsWithdrawn ? WithReactionButton(bubble, msg) : bubble;
         var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { message } };
-        if (!msg.IsWithdrawn && msg.Reactions is { Count: > 0 })
+        bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
+        if (hasReactions || row.ShowInfo)
         {
-            messageRow.RowDefinitions = new RowDefinitions("Auto,Auto");
-            var badge = CreateReactionSummary(msg);
-            Grid.SetRow(badge, 1);
-            messageRow.Children.Add(badge);
+            var rowDefs = new RowDefinitions("Auto");
+            if (hasReactions)
+            {
+                rowDefs.Add(new RowDefinition(GridLength.Auto));
+                var badge = CreateReactionSummary(msg);
+                Grid.SetRow(badge, 1);
+                messageRow.Children.Add(badge);
+            }
+            if (row.ShowInfo)
+            {
+                rowDefs.Add(new RowDefinition(GridLength.Auto));
+                var info = CreateMessageInfoCard(msg);
+                Grid.SetRow(info, hasReactions ? 2 : 1);
+                messageRow.Children.Add(info);
+            }
+            messageRow.RowDefinitions = rowDefs;
         }
         if (!msg.IsWithdrawn) AttachReplySwipe(messageRow, bubble, msg);
         panel.Children.Add(messageRow);
@@ -1221,7 +1249,6 @@ internal sealed partial class ChatPane : UserControl
         };
 
         AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
-        ToolTip.SetTip(bubble, $"{msg.Timestamp} \u00B7 {DeliveryLabel(msg)}");
 
         var menu = new ContextMenu();
         var touchActions = new List<TouchAction>();
@@ -1232,7 +1259,9 @@ internal sealed partial class ChatPane : UserControl
                 touchActions.Add(new TouchAction(label, icon, run, available, destructive));
                 return;
             }
-            var item = new MenuItem { Header = label, Icon = Icons.Stroke(icon, 17, SecondaryBrush) };
+            var iconBrush = destructive ? Palette.ErrorText : SecondaryBrush;
+            var item = new MenuItem { Header = label, Icon = Icons.Stroke(icon, 17, iconBrush) };
+            if (destructive) item.Classes.Add("danger");
             item.Click += (_, _) => { if (available?.Invoke() != false) run(); };
             if (available is not null) menu.Opening += (_, _) => item.IsVisible = available();
             menu.Items.Add(item);
@@ -1247,35 +1276,49 @@ internal sealed partial class ChatPane : UserControl
                     [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
                 foreach (var (glyph, name) in quickReactions)
                 {
+                    bool own = glyph == msg.OwnReaction;
                     var react = new Button
                     {
-                        Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 20 },
-                        MinWidth = 40, MinHeight = 40, Padding = new Thickness(0),
+                        Content = new TextBlock
+                        {
+                            Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 18,
+                            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                        },
+                        Width = 36, Height = 36, MinWidth = 36, MinHeight = 36, Padding = new Thickness(0),
                         HorizontalContentAlignment = HorizontalAlignment.Center,
                         VerticalContentAlignment = VerticalAlignment.Center
                     };
                     react.Classes.Add("picker-category");
-                    if (glyph == msg.OwnReaction) react.Classes.Add("active");
-                    AutomationProperties.SetName(react, glyph == msg.OwnReaction ? $"Remove {name} reaction" : name);
+                    if (own) react.Classes.Add("active");
+                    AutomationProperties.SetName(react, own ? $"Remove {name} reaction" : name);
                     react.Click += (_, _) =>
                     {
                         menu.Close();
                         if (CanReact(msg) && current is { } chat)
-                            ReactionRequested?.Invoke(chat, msg.Id, glyph == msg.OwnReaction ? "" : glyph);
+                            ReactionRequested?.Invoke(chat, msg.Id, own ? "" : glyph);
                     };
                     quickRow.Children.Add(react);
                 }
-                var moreReactions = new Button { Content = "More", MinHeight = 40 };
+                var moreReactions = IconActionButton(Icons.Plus, "More reactions", 16);
+                moreReactions.Width = moreReactions.Height = 36;
+                moreReactions.MinWidth = moreReactions.MinHeight = 36;
                 moreReactions.Click += (_, _) =>
                 {
                     menu.Close();
-                    OpenReactionPicker(bubble, msg);
+                    OpenReactionPicker(bubble, msg, fullCatalog: true);
                 };
                 quickRow.Children.Add(moreReactions);
-                var quickItem = new MenuItem { Header = quickRow };
-                menu.Opening += (_, _) => quickItem.IsVisible = CanReact(msg);
+                var quickItem = new MenuItem { Header = quickRow, Focusable = false };
+                quickItem.Classes.Add("quick-react-host");
+                var quickSeparator = new Separator();
+                menu.Opening += (_, _) =>
+                {
+                    bool canReact = CanReact(msg);
+                    quickItem.IsVisible = canReact;
+                    quickSeparator.IsVisible = canReact;
+                };
                 menu.Items.Add(quickItem);
-                menu.Items.Add(new Separator());
+                menu.Items.Add(quickSeparator);
             }
 
             AddAction("Reply", Icons.Reply, () => SelectReply(msg));
@@ -1288,8 +1331,6 @@ internal sealed partial class ChatPane : UserControl
                 AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
                     () => CanChangeOwnMessage(msg), destructive: true);
             }
-            if (!OperatingSystem.IsAndroid())
-                AddAction("React", Icons.Smile, () => OpenReactionPicker(bubble, msg), () => CanReact(msg));
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Reply, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.CanSave && localWorkspace)
@@ -1309,7 +1350,7 @@ internal sealed partial class ChatPane : UserControl
         }
         if (localWorkspace)
             AddAction("Select messages", Icons.CheckDouble, () => ToggleMessageSelection(msg));
-        AddAction("Info", Icons.Info, () => MessageDetailsRequested?.Invoke(msg), () => IsCurrentMessage(msg));
+        AddAction("Info", Icons.Info, () => ToggleMessageInfo(msg), () => IsCurrentMessage(msg));
         if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
         AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
             () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
@@ -1321,77 +1362,50 @@ internal sealed partial class ChatPane : UserControl
 
     private Control WithReactionButton(Border bubble, MessageEntry message)
     {
-        // The bar floats above the bubble corner with negative margins, so hover
-        // reveals it without reserving layout space or moving the bubble.
-        var affordance = new Border
+        // Place one quiet trigger beside the bubble with negative gutter margin so
+        // hover/focus never shifts layout or overlaps neighboring messages.
+        var react = IconActionButton(Icons.Smile, "React to message", 16);
+        react.Width = react.Height = 32;
+        react.MinWidth = react.MinHeight = 32;
+        react.CornerRadius = new CornerRadius(16);
+        react.Background = Palette.Panel;
+        react.BorderBrush = DividerBrush;
+        react.BorderThickness = new Thickness(1);
+        react.VerticalAlignment = VerticalAlignment.Center;
+        react.HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        react.Margin = message.IsOwn ? new Thickness(-38, 0, 0, 0) : new Thickness(0, 0, -38, 0);
+        react.Opacity = 0;
+        react.IsHitTestVisible = false;
+        if (!reducedMotion) react.Transitions = new Transitions
         {
-            Background = Palette.Panel,
-            BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(2),
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = message.IsOwn ? new Thickness(0, -48, -104, 0) : new Thickness(-104, -48, 0, 0),
-            Opacity = 0,
-            IsHitTestVisible = false
+            new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
         };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+
         bool hovering = false;
         bool focused = false;
         void UpdateAffordance()
         {
             bool eligible = CanReact(message);
-            bool visible = eligible && (hovering || focused);
-            affordance.Opacity = visible ? 1 : 0;
-            affordance.IsHitTestVisible = visible;
-            foreach (var button in buttons.Children.OfType<Button>()) button.Focusable = eligible;
+            bool visible = eligible && (hovering || focused || reactionPicker is { IsOpen: true } picker && ReferenceEquals(picker.Target, react));
+            react.Focusable = eligible;
+            react.Opacity = visible ? 1 : 0;
+            react.IsHitTestVisible = visible;
         }
-        Button ReactionButton(string glyph, string name)
+
+        react.Click += (_, _) =>
         {
-            var button = new Button
-            {
-                Content = new TextBlock
-                {
-                    Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 19,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                },
-                MinWidth = 36, MinHeight = 36, Padding = new Thickness(0),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center
-            };
-            button.Classes.Add("picker-category");
-            if (glyph == message.OwnReaction) button.Classes.Add("active");
-            AutomationProperties.SetName(button, glyph == message.OwnReaction ? $"Remove {name} reaction" : name);
-            button.Click += (_, _) =>
-            {
-                if (CanReact(message) && current is { } chat)
-                    ReactionRequested?.Invoke(chat, message.Id, glyph == message.OwnReaction ? "" : glyph);
-            };
-            button.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
-            button.LostFocus += (_, _) => { focused = false; UpdateAffordance(); };
-            return button;
-        }
-        buttons.Children.Add(ReactionButton("❤️", "Heart"));
-        buttons.Children.Add(ReactionButton("👍", "Thumbs up"));
-        var more = IconActionButton(Icons.Smile, "React to message", 17);
-        more.MinWidth = more.Width = 36;
-        more.MinHeight = more.Height = 36;
-        more.Click += (_, _) => OpenReactionPicker(bubble, message);
-        more.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
-        more.LostFocus += (_, _) => { focused = false; UpdateAffordance(); };
-        buttons.Children.Add(more);
-        affordance.Child = buttons;
-        if (!reducedMotion) affordance.Transitions = new Transitions
-        {
-            new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false) }
+            OpenReactionPicker(react, message);
+            UpdateAffordance();
         };
-        var panel = new StackPanel
+        react.GotFocus += (_, _) => { focused = true; UpdateAffordance(); };
+        react.LostFocus += (_, _) => { focused = false; UpdateAffordance(); };
+
+        var panel = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = bubble.HorizontalAlignment
+            Background = Brushes.Transparent,
+            HorizontalAlignment = bubble.HorizontalAlignment,
+            Children = { bubble, react }
         };
-        if (message.IsOwn) { panel.Children.Add(affordance); panel.Children.Add(bubble); }
-        else { panel.Children.Add(bubble); panel.Children.Add(affordance); }
         panel.PointerEntered += (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Mouse) return;
@@ -1443,34 +1457,35 @@ internal sealed partial class ChatPane : UserControl
             return;
         }
 
-        var choices = new WrapPanel { MaxWidth = 324 };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         (string Glyph, string Name)[] reactions =
             [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
         foreach (var (glyph, name) in reactions)
         {
+            bool own = glyph == message.OwnReaction;
             var button = new Button
             {
-                Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 24 },
-                MinWidth = 44, MinHeight = 44,
-                HorizontalContentAlignment = HorizontalAlignment.Center
+                Content = new TextBlock
+                {
+                    Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 20,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                },
+                Width = 38, Height = 38, MinWidth = 38, MinHeight = 38, Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
             };
             button.Classes.Add("picker-category");
-            if (glyph == message.OwnReaction) button.Classes.Add("active");
-            AutomationProperties.SetName(button, glyph == message.OwnReaction ? $"Remove {name} reaction" : name);
+            if (own) button.Classes.Add("active");
+            AutomationProperties.SetName(button, own ? $"Remove {name} reaction" : name);
             button.Click += (_, _) => Choose(glyph);
             choices.Children.Add(button);
         }
-        var more = new Button { Content = "More", MinHeight = 44 };
-        more.Click += (_, _) => picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 324));
+        var more = IconActionButton(Icons.Plus, "More reactions", 17);
+        more.Width = more.Height = 38;
+        more.MinWidth = more.MinHeight = 38;
+        more.Click += (_, _) => picker.Content = new MediaPicker(Choose, Math.Clamp(Bounds.Width - 40, 240, 440));
         choices.Children.Add(more);
-        var content = new StackPanel { Children = { choices } };
-        if (message.OwnReaction is not null)
-        {
-            var remove = new Button { Content = "Remove reaction", MinHeight = 44 };
-            remove.Click += (_, _) => Choose(message.OwnReaction);
-            content.Children.Add(remove);
-        }
-        picker.Content = content;
+        picker.Content = choices;
         picker.ShowAt(anchor);
     }
 
@@ -1501,35 +1516,35 @@ internal sealed partial class ChatPane : UserControl
         var counts = reactions.GroupBy(r => r, StringComparer.Ordinal)
             .Select(g => (Glyph: g.Key, Count: g.Count(), Own: g.Key == message.OwnReaction))
             .OrderByDescending(g => g.Own).ThenByDescending(g => g.Count).ToArray();
-        var summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        var summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         foreach (var reaction in counts.Take(counts.Length > 3 ? 2 : 3))
         {
-            summary.Children.Add(new Border
+            summary.Children.Add(new TextBlock
             {
-                Child = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 12,
-                    Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center },
-                Background = !OperatingSystem.IsAndroid() && reaction.Own ? StrokeBrush : null, CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(2, 0)
+                Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 14,
+                Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
             });
         }
         if (reactions.Count > 1)
-            summary.Children.Add(new TextBlock { Text = reactions.Count.ToString(), FontSize = 10.5,
-                Foreground = PrimaryBrush, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            summary.Children.Add(new TextBlock { Text = reactions.Count.ToString(), FontSize = 11.5,
+                FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center });
 
+        bool hasOwn = message.OwnReaction is not null;
         var pill = new Border
         {
-            Padding = new Thickness(3, 0), CornerRadius = new CornerRadius(10), Height = 19,
-            Background = InsetBrush, BorderBrush = message.OwnReaction is null ? StrokeBrush : Palette.StrongBorder,
+            Padding = new Thickness(7, 0), CornerRadius = new CornerRadius(12), Height = 24,
+            Background = hasOwn ? Palette.Selected : InsetBrush,
+            BorderBrush = hasOwn ? Palette.StrongBorder : StrokeBrush,
             BorderThickness = new Thickness(1), Child = summary
         };
         bool touch = OperatingSystem.IsAndroid();
         var badge = new Button
         {
-            Content = pill, Height = touch ? 48 : 22, MinWidth = touch ? 48 : 24,
+            Content = pill, Height = touch ? 44 : 24, MinWidth = touch ? 44 : 26,
             HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             HorizontalContentAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Bottom, Padding = new Thickness(0),
-            Margin = new Thickness(7, touch ? -27 : -3, 7, 0), Tag = message.Id
+            Margin = new Thickness(8, touch ? -22 : -5, 8, 2), Tag = message.Id
         };
         badge.Classes.Add("link");
         badge.Classes.Add("reaction-badge");
@@ -1591,6 +1606,138 @@ internal sealed partial class ChatPane : UserControl
         badge.DetachedFromVisualTree += (_, _) => flyout.Hide();
         badge.Flyout = flyout;
         return badge;
+    }
+
+    private void ToggleMessageInfo(MessageEntry msg)
+    {
+        if (!IsCurrentMessage(msg)) return;
+        expandedInfoMessageId = expandedInfoMessageId == msg.Id ? null : msg.Id;
+        var position = CaptureHistoryPosition();
+        RebuildTimeline(preserveMatch: true);
+        RestoreHistoryPosition(position);
+        if (expandedInfoMessageId == msg.Id)
+        {
+            string targetId = msg.Id;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (expandedInfoMessageId == targetId && messageIndices.TryGetValue(targetId, out int index))
+                    timelineHost.ContainerFromIndex(index)?.BringIntoView();
+            }, DispatcherPriority.Loaded);
+        }
+    }
+
+    private Control CreateMessageInfoCard(MessageEntry msg)
+    {
+        MessageDetails? info = null;
+        bool readFailed = false;
+        if (MessageDetailsReader is { } reader && current is { } chat)
+        {
+            try { info = reader(chat.Id, msg.Id); }
+            catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            { readFailed = true; }
+        }
+
+        var lines = new StackPanel { Spacing = 5 };
+        if (readFailed)
+        {
+            lines.Children.Add(new TextBlock
+            {
+                Text = "Couldn’t verify this message.",
+                FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else if (MessageDetailsReader is not null && info is null)
+        {
+            lines.Children.Add(new TextBlock
+            {
+                Text = "This message is no longer available on this device.",
+                FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else
+        {
+            string status = info is not null
+                ? (info.IsWithdrawn ? "Withdrawn" : DeliveryLabel(info.IsOwn, info.Delivery))
+                : (msg.IsWithdrawn ? "Withdrawn" : DeliveryLabel(msg));
+            string time = info is not null ? LocalMessageTime(info.CreatedAt) : $"{msg.DateGroup}, {msg.Timestamp}";
+            static Grid InfoRow(string label, string value, IBrush valueBrush)
+            {
+                var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 14 };
+                grid.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center });
+                var val = new TextBlock
+                {
+                    Text = value, FontSize = 12, FontWeight = FontWeight.Medium, Foreground = valueBrush,
+                    HorizontalAlignment = HorizontalAlignment.Right, TextWrapping = TextWrapping.Wrap
+                };
+                Grid.SetColumn(val, 1);
+                grid.Children.Add(val);
+                return grid;
+            }
+            lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
+            lines.Children.Add(InfoRow(msg.IsOwn ? "Sent" : "Received", time, PrimaryBrush));
+            if (info is { IsWithdrawn: false, EditedAt: { } edited })
+                lines.Children.Add(InfoRow("Edited", LocalMessageTime(edited), SecondaryBrush));
+            else if (info is null && msg.IsEdited && !msg.IsWithdrawn)
+                lines.Children.Add(InfoRow("Edited", "Yes", SecondaryBrush));
+            if (info?.ExpiresAt is { } expires)
+                lines.Children.Add(InfoRow("Expires", LocalMessageTime(expires), SecondaryBrush));
+            if (info is { CanSave: true } && !workspaceBusy && current is { } ownerChat)
+            {
+                var save = new Button
+                {
+                    Content = info.IsSaved ? "Remove from saved" : "Save on this device",
+                    FontSize = 12, Padding = new Thickness(0, 2), MinHeight = 24,
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                save.Classes.Add("link");
+                save.Click += (_, _) =>
+                {
+                    if (!workspaceBusy && IsCurrentMessage(msg))
+                        SaveMessageRequested?.Invoke(ownerChat, msg with { CanSave = true, IsSaved = info.IsSaved }, !info.IsSaved);
+                };
+                lines.Children.Add(save);
+            }
+        }
+
+        var close = IconActionButton(Icons.Close, "Hide message info", 12);
+        close.Width = close.Height = 24;
+        close.MinWidth = close.MinHeight = 24;
+        close.VerticalAlignment = VerticalAlignment.Center;
+        close.Click += (_, _) =>
+        {
+            if (expandedInfoMessageId == msg.Id) ToggleMessageInfo(msg);
+        };
+
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        headerRow.Children.Add(new TextBlock
+        {
+            Text = "Message info", FontSize = 11.5, FontWeight = FontWeight.SemiBold,
+            Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(close, 1);
+        headerRow.Children.Add(close);
+
+        var layout = new StackPanel { Spacing = 6, Children = { headerRow, new Border { Height = 1, Background = DividerBrush }, lines } };
+
+        return new Border
+        {
+            Background = PanelBrush,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 8),
+            Margin = new Thickness(0, 4, 0, 2),
+            MinWidth = 220,
+            MaxWidth = maxBubbleWidth,
+            HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Child = layout
+        };
+    }
+
+    private static string LocalMessageTime(long seconds)
+    {
+        try { return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("f", CultureInfo.CurrentCulture); }
+        catch (ArgumentOutOfRangeException) { return "Time unavailable"; }
     }
 
     // Short text and time share a line. Wrapped text retains the full bubble width.
@@ -1892,7 +2039,7 @@ internal sealed partial class ChatPane : UserControl
                 Children = { icon, new TextBlock { Text = countLabel.ToString(), Foreground = ink, FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center } }
             };
-            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 44 : 52 : countLabel == 0 ? 40 : 48;
+            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 44 : 52 : countLabel == 0 ? 38 : 48;
         }
     }
 
@@ -2127,6 +2274,7 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        expandedInfoMessageId = null;
         SetVoiceComposer(null);
         ClearMessageSelection();
         CloseMenus();

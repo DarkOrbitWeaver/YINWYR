@@ -25,17 +25,20 @@ internal sealed partial class ChatPane
     private readonly ContentControl attachmentIcon = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly Button attachmentRemove = new();
     private readonly Button attachmentReview = new();
-    private readonly Button attachmentEditor = new() { Content = "Show in text field" };
     private readonly Grid specialAttachmentTile = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
-    private readonly WrapPanel desktopFileTiles = new() { ItemWidth = 116, ItemHeight = 154 };
+    private readonly StackPanel desktopFileTiles = new() { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly Border desktopStageHost = new() { IsVisible = false };
+    private readonly Border desktopCaptionHost = new() { IsVisible = false };
+    private Guid? selectedTrayFileId;
     private readonly Dictionary<Guid, Button> pasteInsertButtons = [];
     private readonly Dictionary<Guid, string> pendingCaptions = [];
     private TextBox? focusedCaptionBox;
     private readonly ScrollViewer fileTray = new()
     {
-        IsVisible = false, MaxHeight = 240,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
     };
     private readonly TextBlock fileTransferStatus = new() { Foreground = SecondaryBrush, FontSize = 12 };
     private readonly ProgressBar fileTransferProgress = new() { Height = 3, Minimum = 0, Maximum = 100, IsVisible = false };
@@ -110,14 +113,9 @@ internal sealed partial class ChatPane
         attachmentExcerpt.TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis;
         attachmentExcerpt.IsVisible = false;
         attachmentRemove.Content = "Remove";
+        attachmentRemove.Classes.Add("secondary");
         attachmentReview.Content = "Review recording";
-        attachmentEditor.Classes.Add("link");
-        attachmentEditor.Click += (_, _) =>
-        {
-            if (SpecialAttachment is not { IsTextDraft: true } draft) return;
-            composerBox.Focus();
-            composerBox.CaretIndex = composerBox.Text?.Length ?? 0;
-        };
+        attachmentReview.Classes.Add("secondary");
         attachmentReview.HorizontalAlignment = HorizontalAlignment.Left;
         attachmentReview.Click += (_, _) =>
         {
@@ -147,13 +145,14 @@ internal sealed partial class ChatPane
         {
             if (CanUseAttachments() && current is { } chat) ShowMobileAttachmentReview(chat.Id);
         };
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(attachmentEditor);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(attachmentReview);
         actions.Children.Add(attachmentRemove);
-        var grid = new StackPanel { Spacing = 3 };
+        var grid = new StackPanel { Spacing = 8 };
         grid.Children.Add(specialAttachmentTile);
         grid.Children.Add(mobileFileSummary);
+        grid.Children.Add(desktopStageHost);
+        grid.Children.Add(desktopCaptionHost);
         grid.Children.Add(fileTray);
         grid.Children.Add(fileTransferStatus);
         grid.Children.Add(fileTransferProgress);
@@ -195,7 +194,15 @@ internal sealed partial class ChatPane
         attachmentBar.IsVisible = attachmentAccess && messagingAccess && files.Count > 0;
         if (dropOverlay is not null && !CanAddFiles()) dropOverlay.IsVisible = false;
         specialAttachmentTile.IsVisible = draft is not null;
-        fileTray.IsVisible = !OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
+        bool showDesktopStage = !OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
+        fileTray.IsVisible = showDesktopStage;
+        if (!showDesktopStage)
+        {
+            desktopStageHost.IsVisible = false;
+            desktopStageHost.Child = null;
+            desktopCaptionHost.IsVisible = false;
+            desktopCaptionHost.Child = null;
+        }
         mobileFileSummary.IsVisible = OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
         mobileFileSummary.IsEnabled = CanUseAttachments();
         RefreshFileTray();
@@ -234,7 +241,7 @@ internal sealed partial class ChatPane
         if (draft is null)
         {
             attachmentTitle.Text = attachmentStatus.Text = attachmentExcerpt.Text = "";
-            attachmentEditor.IsVisible = attachmentReview.IsVisible = false;
+            attachmentReview.IsVisible = false;
             UpdateComposerSurface();
             return;
         }
@@ -245,9 +252,6 @@ internal sealed partial class ChatPane
         attachmentStatus.Text = progressText ?? (changed ? "Text changed · Review again"
             : draft.IsTextDraft ? $"Text file · {AttachmentPresentation.Size(draft.Info.Size)}"
             : AttachmentPresentation.Size(draft.Info.Size));
-        attachmentEditor.IsVisible = false;
-        attachmentEditor.IsEnabled = !workspaceBusy;
-        attachmentEditor.Content = "Show in text field";
         attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
             draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
@@ -295,20 +299,62 @@ internal sealed partial class ChatPane
             return;
         }
         desktopFileTiles.IsEnabled = CanUseAttachments();
-        if (chat?.Id != renderedTrayChat) fileFocusAfterRemoval = null;
+        if (chat?.Id != renderedTrayChat)
+        {
+            fileFocusAfterRemoval = null;
+            selectedTrayFileId = null;
+        }
         RestoreAttachmentFocus(files);
-        if (!thumbnailChanged && files.SequenceEqual(renderedFiles)) return;
-        double offset = fileTray.Offset.Y;
+        if (files.Count == 0)
+        {
+            renderedFiles = files;
+            renderedTrayChat = chat?.Id;
+            desktopFileTiles.Children.Clear();
+            pasteInsertButtons.Clear();
+            desktopStageHost.IsVisible = false;
+            desktopStageHost.Child = null;
+            desktopCaptionHost.IsVisible = false;
+            desktopCaptionHost.Child = null;
+            return;
+        }
+        if (selectedTrayFileId is null || files.All(d => d.Id != selectedTrayFileId))
+            selectedTrayFileId = files[0].Id;
+
+        if (!thumbnailChanged && chat?.Id == renderedTrayChat && files.SequenceEqual(renderedFiles)) return;
+
+        var selected = files.First(d => d.Id == selectedTrayFileId);
+        pasteInsertButtons.Clear();
+        RefreshDesktopStage(chat!, files, selected);
+        RefreshDesktopCaptionField(chat, files);
+
+        double offset = fileTray.Offset.X;
         if (chat?.Id != renderedTrayChat) offset = 0;
         renderedFiles = files;
         renderedTrayChat = chat?.Id;
         desktopFileTiles.Children.Clear();
-        pasteInsertButtons.Clear();
-        foreach (var draft in files) desktopFileTiles.Children.Add(CreateDesktopFileTile(chat!, draft));
+        foreach (var draft in files)
+            desktopFileTiles.Children.Add(CreateDesktopFileTile(chat!, draft, selected.Id == draft.Id));
+        if (CanAddFiles())
+        {
+            var addTile = new Button
+            {
+                Width = 52, Height = 52, Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Background = InsetBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+                Content = Icons.Stroke(Icons.Plus, 18, SecondaryBrush),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            addTile.Classes.Add("secondary");
+            AutomationProperties.SetName(addTile, "Add more files");
+            ToolTip.SetTip(addTile, "Add files");
+            addTile.Click += async (_, _) => await PickAttachmentAsync();
+            desktopFileTiles.Children.Add(addTile);
+        }
         if (offset == 0) fileTray.Offset = default;
         else Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            if (ReferenceEquals(renderedFiles, files)) fileTray.Offset = new Vector(0, offset);
+            if (ReferenceEquals(renderedFiles, files)) fileTray.Offset = new Vector(offset, 0);
         }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
@@ -359,25 +405,165 @@ internal sealed partial class ChatPane
         return result;
     }
 
-    private Control CreateCaptionBox(ConversationEntry chat, AttachmentDraft draft, bool touch = false)
+    private void RefreshDesktopStage(ConversationEntry chat, IReadOnlyList<AttachmentDraft> files, AttachmentDraft selected)
+    {
+        if (!fileTray.IsVisible)
+        {
+            desktopStageHost.IsVisible = false;
+            desktopStageHost.Child = null;
+            return;
+        }
+
+        int index = 0;
+        for (int i = 0; i < files.Count; i++)
+            if (files[i].Id == selected.Id) { index = i; break; }
+
+        double previewHeight = Bounds.Height > 0 ? Math.Clamp(Bounds.Height * 0.22, 92, 188) : 164;
+        string displayName = selected.IsPastedText ? "Pasted text" : selected.Info.Name;
+        string meta = files.Count > 1
+            ? $"{index + 1} of {files.Count} · {displayName} · {AttachmentPresentation.Size(selected.Info.Size)}"
+            : $"{displayName} · {AttachmentPresentation.Size(selected.Info.Size)}";
+
+        var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        topRow.Children.Add(new TextBlock
+        {
+            Text = meta, FontSize = 12, Foreground = SecondaryBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        });
+        var stageActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (selected.IsPastedText)
+        {
+            var insert = new Button
+            {
+                Content = "Show in text field", FontSize = 12, Padding = new Thickness(6, 2),
+                MinHeight = 26, IsVisible = CanInsertPastedText(selected)
+            };
+            insert.Classes.Add("link");
+            WirePasteInsert(insert, chat, selected);
+            stageActions.Children.Add(insert);
+        }
+        bool image = AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(selected.Info);
+        if (image || selected.Info.Kind == AttachmentKind.Text && !selected.IsPastedText)
+        {
+            var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 12, Padding = new Thickness(6, 2), MinHeight = 26 };
+            previewBtn.Classes.Add("link");
+            previewBtn.Click += (_, _) =>
+            {
+                if (!CanUseAttachments() || current?.Id != chat.Id || !current.StagedFiles.Contains(selected)) return;
+                if (image) ImageDraftReviewRequested?.Invoke(current, selected);
+                else TextDraftPreviewRequested?.Invoke(current, selected);
+            };
+            stageActions.Children.Add(previewBtn);
+        }
+        Grid.SetColumn(stageActions, 1);
+        topRow.Children.Add(stageActions);
+
+        Control artwork;
+        if (fileThumbnails.TryGetValue(selected.Id, out var thumbnail))
+        {
+            artwork = new Image
+            {
+                Source = thumbnail,
+                Stretch = Stretch.Uniform,
+                MaxHeight = previewHeight,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        else
+        {
+            artwork = new StackPanel
+            {
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    Icons.Stroke(AttachmentPresentation.Icon(selected.Info.Kind), 34, SecondaryBrush),
+                    new TextBlock
+                    {
+                        Text = displayName, FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 360
+                    },
+                    new TextBlock
+                    {
+                        Text = AttachmentPresentation.Size(selected.Info.Size), FontSize = 12, Foreground = SecondaryBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    }
+                }
+            };
+        }
+
+        var previewFrame = new Border
+        {
+            Background = Palette.DeepSurface,
+            BorderBrush = DividerBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Height = previewHeight,
+            MaxWidth = 520,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ClipToBounds = true,
+            Padding = fileThumbnails.ContainsKey(selected.Id) ? new Thickness(0) : new Thickness(16),
+            Child = artwork
+        };
+
+        desktopStageHost.Child = new StackPanel
+        {
+            Spacing = 6,
+            MaxWidth = 520,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children = { topRow, previewFrame }
+        };
+        desktopStageHost.IsVisible = true;
+    }
+
+    private void RefreshDesktopCaptionField(ConversationEntry? chat, IReadOnlyList<AttachmentDraft> files)
+    {
+        if (!fileTray.IsVisible || chat is null || selectedTrayFileId is not { } selectedId ||
+            files.FirstOrDefault(d => d.Id == selectedId && CanCaption(d)) is not { } selected)
+        {
+            desktopCaptionHost.IsVisible = false;
+            desktopCaptionHost.Child = null;
+            return;
+        }
+        string placeholder = files.Count(CanCaption) > 1 ? $"Add a caption for {selected.Info.Name}" : "Add a caption";
+        desktopCaptionHost.Child = CreateCaptionBox(chat, selected, placeholder: placeholder);
+        desktopCaptionHost.IsVisible = true;
+    }
+
+    private Control CreateCaptionBox(ConversationEntry chat, AttachmentDraft draft, bool touch = false, string? placeholder = null)
     {
         string initial = pendingCaptions.TryGetValue(draft.Id, out string? pending) ? pending : draft.Info.Caption ?? "";
         var box = new TextBox
         {
             Text = initial,
-            PlaceholderText = "Add a caption",
-            FontSize = touch ? 14 : 12,
-            MinHeight = touch ? 48 : 24,
-            Padding = touch ? new Thickness(10, 8) : new Thickness(6, 3),
+            PlaceholderText = placeholder ?? "Add a caption",
+            FontSize = touch ? 14 : 13,
+            MinHeight = touch ? 48 : 34,
+            Padding = touch ? new Thickness(10, 8) : new Thickness(10, 6),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-        // No obsidian-inner class here: its template style makes the field transparent, and a caption box needs a visible edge.
             IsEnabled = CanUseAttachments()
         };
         box.Classes.Add("obsidian-inner");
         AutomationProperties.SetName(box, $"Caption for {draft.Info.Name}");
-        box.TextChanged += (_, _) => pendingCaptions[draft.Id] = box.Text ?? "";
+        var clear = IconActionButton(Icons.Close, "Clear caption", 13);
+        clear.Width = clear.Height = 28;
+        clear.MinWidth = clear.MinHeight = 28;
+        clear.IsVisible = !string.IsNullOrEmpty(initial);
+        clear.Click += (_, _) =>
+        {
+            box.Text = "";
+            pendingCaptions[draft.Id] = "";
+            AttachmentCaptionRequested?.Invoke(chat, draft, null);
+        };
+        box.TextChanged += (_, _) =>
+        {
+            pendingCaptions[draft.Id] = box.Text ?? "";
+            clear.IsVisible = !string.IsNullOrEmpty(box.Text);
+        };
         box.GotFocus += (_, _) => focusedCaptionBox = box;
         bool committed = false;
         bool Commit()
@@ -407,14 +593,24 @@ internal sealed partial class ChatPane
             e.Handled = true;
             if (commit() && !OperatingSystem.IsAndroid()) composerBox.Focus();
         };
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 4,
+            Margin = new Thickness(4, 0),
+            Children = { box, clear }
+        };
+        Grid.SetColumn(clear, 1);
         return new Border
         {
             Background = InsetBrush,
-            BorderBrush = MutedBrush,
+            BorderBrush = StrokeBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Margin = new Thickness(0, 3, 0, 0),
-            Child = box
+            CornerRadius = new CornerRadius(touch ? 10 : 18),
+            MaxWidth = touch ? double.PositiveInfinity : 520,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 2, 0, 2),
+            Child = row
         };
     }
 
@@ -424,81 +620,61 @@ internal sealed partial class ChatPane
         return true;
     }
 
-    private Control CreateDesktopFileTile(ConversationEntry chat, AttachmentDraft draft)
+    private Control CreateDesktopFileTile(ConversationEntry chat, AttachmentDraft draft, bool selected)
     {
-        var visual = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto") };
         Control artwork = fileThumbnails.TryGetValue(draft.Id, out var thumbnail)
             ? new Image { Source = thumbnail, Stretch = Stretch.UniformToFill }
-            : Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 28, SecondaryBrush);
-        var previewArea = new Border { Height = 66, CornerRadius = new CornerRadius(7), ClipToBounds = true,
-            Background = InsetBrush, Child = artwork };
+            : Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 20, SecondaryBrush);
         if (artwork is not Image)
+        {
             artwork.HorizontalAlignment = HorizontalAlignment.Center;
-        bool image = AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(draft.Info);
-        if (image || draft.Info.Kind == AttachmentKind.Text)
-        {
-            var open = new Button { Content = previewArea, Padding = new Thickness(0),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Stretch };
-            open.Classes.Add("link");
-            AutomationProperties.SetName(open, $"Preview {draft.Info.Name}");
-            open.Click += (_, _) =>
-            {
-                if (CanUseAttachments() && current?.Id == chat.Id && current.StagedFiles.Contains(draft))
-                {
-                    if (image) ImageDraftReviewRequested?.Invoke(current, draft);
-                    else TextDraftPreviewRequested?.Invoke(current, draft);
-                }
-            };
-            visual.Children.Add(open);
+            artwork.VerticalAlignment = VerticalAlignment.Center;
         }
-        else visual.Children.Add(previewArea);
 
-        string fileName = draft.IsPastedText ? "Pasted text" : draft.Info.Name;
-        string extension = Path.GetExtension(fileName);
-        bool split = extension.Length is > 1 and <= 9 && fileName.Length > extension.Length;
-        var stem = new TextBlock { Text = split ? fileName[..^extension.Length] : fileName, FontSize = 12,
-            Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis };
-        var name = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left,
-            Children = { stem } };
-        if (split)
+        var tileBtn = new Button
         {
-            var suffix = new TextBlock { Text = extension, FontSize = 12, Foreground = PrimaryBrush };
-            Grid.SetColumn(suffix, 1);
-            name.Children.Add(suffix);
-        }
-        ToolTip.SetTip(name, draft.Info.Name);
-        Grid.SetRow(name, 1);
-        visual.Children.Add(name);
-        Control footer;
-        if (draft.IsPastedText)
-        {
-            var insert = new Button { Content = "Show in text field", FontSize = 11, Padding = new Thickness(0),
-                MinHeight = 20, IsVisible = CanInsertPastedText(draft), HorizontalAlignment = HorizontalAlignment.Left };
-            insert.Classes.Add("link");
-            WirePasteInsert(insert, chat, draft);
-            footer = insert;
-        }
-        else footer = new TextBlock { Text = AttachmentPresentation.Size(draft.Info.Size), FontSize = 11, Foreground = SecondaryBrush };
-        Grid.SetRow(footer, 3);
-        if (CanCaption(draft))
-        {
-            var caption = CreateCaptionBox(chat, draft);
-            Grid.SetRow(caption, 2);
-            visual.Children.Add(caption);
-        }
-        visual.Children.Add(footer);
+            Width = 52, Height = 52, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            Background = Palette.DarkSurface,
+            BorderBrush = selected ? PrimaryBrush : StrokeBrush,
+            BorderThickness = new Thickness(selected ? 2 : 1),
+            ClipToBounds = true,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Content = artwork
+        };
+        tileBtn.Classes.Add("link");
+        AutomationProperties.SetName(tileBtn, draft.IsPastedText ? "Pasted text" : draft.Info.Name);
+        ToolTip.SetTip(tileBtn, $"{(draft.IsPastedText ? "Pasted text" : draft.Info.Name)} · {AttachmentPresentation.Size(draft.Info.Size)}");
+        tileBtn.Click += (_, _) => SelectDesktopTrayFile(chat, draft);
 
-        var remove = IconActionButton(Icons.Close, $"Remove {draft.Info.Name}", 12);
+        var remove = IconActionButton(Icons.Close, $"Remove {draft.Info.Name}", 10);
         remove.Tag = draft.Id;
-        remove.Width = remove.Height = 24;
-        remove.Background = InsetBrush;
+        remove.Width = remove.Height = 18;
+        remove.MinWidth = remove.MinHeight = 18;
+        remove.CornerRadius = new CornerRadius(9);
+        remove.Background = Palette.Panel;
+        remove.BorderBrush = StrokeBrush;
+        remove.BorderThickness = new Thickness(1);
         remove.HorizontalAlignment = HorizontalAlignment.Right;
         remove.VerticalAlignment = VerticalAlignment.Top;
+        remove.Margin = new Thickness(0, -3, -3, 0);
         remove.Click += (_, _) => RemoveFileTile(chat, draft, remove);
-        var card = new Grid { Children = { visual, remove } };
-        return new Border { Background = Palette.DarkSurface, CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(4), Margin = new Thickness(3), Child = card };
+
+        return new Grid
+        {
+            Width = 54, Height = 54,
+            Margin = new Thickness(0, 3, 0, 0),
+            Children = { tileBtn, remove }
+        };
+    }
+
+    private void SelectDesktopTrayFile(ConversationEntry chat, AttachmentDraft draft)
+    {
+        if (selectedTrayFileId == draft.Id) return;
+        CommitFocusedCaption();
+        selectedTrayFileId = draft.Id;
+        RefreshFileTray(thumbnailChanged: true);
     }
 
     private void RemoveFileTile(ConversationEntry chat, AttachmentDraft draft, Button remove)
