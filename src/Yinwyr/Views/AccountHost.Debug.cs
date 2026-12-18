@@ -1,5 +1,5 @@
 #if DEBUG
-using Avalonia.Threading;
+using System.Diagnostics;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;
@@ -18,26 +18,32 @@ public sealed partial class AccountHost
     internal void DebugStartEnroll(string handle, string displayName) =>
         Begin(ct => EnrollAsync(handle, displayName, ct));
 
-    internal Task DebugSyncAndRefreshAsync()
+    internal async Task<bool> DebugSyncAndRefreshAsync(CancellationToken ct)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages) return Task.CompletedTask;
-        return DebugSyncCoreAsync();
-    }
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages ||
+            lifecycle is not { } service || service.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ||
+            shell is not { } workspace || vault is not { } store)
+            return false;
 
-    private async Task DebugSyncCoreAsync()
-    {
-        if (shell is null || vault is null || lifecycle is null) return;
-        var peers = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
+        var peers = store.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
             .Where(c => !c.IsArchived && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
             .Select(c => Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray();
         int received = 0;
         foreach (var peer in peers)
         {
-            try { received += await lifecycle.ReceiveDirectMessagesAsync(peer); }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+            ct.ThrowIfCancellationRequested();
+            if (!CanUseWorkspace() || !ReferenceEquals(lifecycle, service)) break;
+            try { received += await service.ReceiveDirectMessagesAsync(peer, ct); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException)
+            {
+                Trace.WriteLine($"Local Worker refresh failed ({ex.GetType().Name}).");
+                break;
+            }
         }
-        if (received > 0 && shell is not null)
-            await Dispatcher.UIThread.InvokeAsync(() => shell.RefreshLocalWorkspaceAsync());
+        ct.ThrowIfCancellationRequested();
+        if (received > 0 && CanUseWorkspace() && ReferenceEquals(shell, workspace))
+            await workspace.RefreshLocalWorkspaceAsync();
+        return received > 0;
     }
 }
 #endif

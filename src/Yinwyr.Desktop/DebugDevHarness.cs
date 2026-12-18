@@ -1,19 +1,11 @@
 #if DEBUG
-using System.Buffers.Binary;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Yinwyr.Core;
 using Yinwyr.Core.Crypto;
-using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
-using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
 using Yinwyr.Views;
@@ -32,15 +24,11 @@ internal sealed record DevLaunchOptions(
 
 internal static class DebugDevHarness
 {
-    internal static readonly Uri ServiceOrigin = new("https://yinwyr.test");
-    private static readonly Uri WitnessOrigin = new("https://witness.test");
-    private const string RpId = "yinwyr.test";
-
     public static DevLaunchOptions ParseArgs(string[] args)
     {
         bool dev = string.Equals(Environment.GetEnvironmentVariable("YINWYR_DEV"), "1", StringComparison.Ordinal);
         string profile = Environment.GetEnvironmentVariable("YINWYR_DEV_PROFILE") ?? "demo";
-        string endpointText = Environment.GetEnvironmentVariable("YINWYR_DEV_ENDPOINT") ?? "http://127.0.0.1:8787";
+        string endpointText = Environment.GetEnvironmentVariable("YINWYR_DEV_ENDPOINT") ?? LocalWorkerProfile.LoopbackEndpoint.AbsoluteUri;
         string? auditDir = null;
         bool seedDemo = false;
         bool seedOnly = false;
@@ -74,74 +62,27 @@ internal static class DebugDevHarness
         return new DevLaunchOptions(dev, ResolveDevRoot(), endpoint, profile, seedDemo, seedOnly, autoUnlock, auditDir);
     }
 
-    public static string ProfileAccountDirectory(DevLaunchOptions options) =>
-        Path.Combine(options.DevRoot, "profiles", options.Profile, "account");
+    internal static LocalWorkerProfile OpenProfile(DevLaunchOptions options)
+    {
+        var (seed, publicKey) = LoadOrCreateWitnessKeys(options.DevRoot);
+        return new LocalWorkerProfile(Path.Combine(options.DevRoot, "profiles", options.Profile), options.Endpoint, seed, publicKey);
+    }
 
     public static AccountHost.DebugHooks CreateHooks(
         DevLaunchOptions options,
+        LocalWorkerProfile profile,
         MainWindow window,
         Func<AccountHost?> getHost)
     {
-        string profileDir = Path.Combine(options.DevRoot, "profiles", options.Profile);
-        Directory.CreateDirectory(profileDir);
-        var (witnessSeed, witnessPub) = LoadOrCreateWitnessKeys(options.DevRoot);
-        DispatcherTimer? syncTimer = null;
-        bool autoUnlockAttempted = false;
+        if (options.AuditCaptureDir is not { } captureDir)
+            return profile.CreateHooks(getHost, options.AutoUnlock);
         bool auditStarted = false;
-
-        void StartAutoSync(AccountHost host)
+        return profile.CreateHooks(getHost, options.AutoUnlock, (host, shell) =>
         {
-            if (syncTimer is not null) return;
-            syncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
-            bool inFlight = false;
-            syncTimer.Tick += async (_, _) =>
-            {
-                if (inFlight || host.DebugShell is null) return;
-                inFlight = true;
-                try { await host.DebugSyncAndRefreshAsync(); }
-                finally { inFlight = false; }
-            };
-            syncTimer.Start();
-        }
-
-        return new AccountHost.DebugHooks
-        {
-            CreateWireHandler = () => new LoopbackWireHandler(options.Endpoint),
-            CreateWitness = () =>
-            {
-                var directory = new YinwyrWireClient(ServiceOrigin, new LoopbackWireHandler(options.Endpoint));
-                return new HttpFreshnessWitness(WitnessOrigin, witnessPub, handler: new LocalWitnessHandler(directory, witnessSeed, disposeDirectory: true));
-            },
-            OverrideProtector = _ => new DevFileVaultProtector(Path.Combine(profileDir, "protector.key")),
-            AutoConfirmRecovery = true,
-            OnEntryShown = host =>
-            {
-                syncTimer?.Stop();
-                syncTimer = null;
-                if (!options.AutoUnlock || autoUnlockAttempted) return;
-                if (host.DebugHasVault)
-                {
-                    autoUnlockAttempted = true;
-                    Dispatcher.UIThread.Post(() => host.DebugStartOpen());
-                }
-            },
-            OnWorkspaceOpened = (shell, _, _) =>
-            {
-                var host = getHost();
-                if (host is not null && options.AuditCaptureDir is null) StartAutoSync(host);
-                if (options.AuditCaptureDir is { } captureDir && !auditStarted && host is not null)
-                {
-                    auditStarted = true;
-                    _ = RunLiveAuditAsync(options, captureDir, window, host, shell);
-                }
-            }
-        };
-    }
-
-    public static IAccountPasskeys CreatePasskeys(DevLaunchOptions options)
-    {
-        string profileDir = Path.Combine(options.DevRoot, "profiles", options.Profile);
-        return new DevPasskeys(Path.Combine(profileDir, "passkey.json"));
+            if (auditStarted) return;
+            auditStarted = true;
+            _ = RunLiveAuditAsync(options, captureDir, window, host, shell);
+        });
     }
 
     internal static void WriteLog(string devRoot, string line)
@@ -366,30 +307,31 @@ internal static class DebugDevHarness
         CancellationToken ct)
     {
         string profileDir = Path.Combine(devRoot, "profiles", profileName);
-        string accountDir = Path.Combine(profileDir, "account");
+        var profile = new LocalWorkerProfile(profileDir, endpoint, witnessSeed, witnessPub);
+        string accountDir = profile.AccountDirectory;
         Directory.CreateDirectory(accountDir);
 
-        var passkeys = new DevPasskeys(Path.Combine(profileDir, "passkey.json"));
-        var vaultProtector = new DevFileVaultProtector(Path.Combine(profileDir, "protector.key"));
-        var adminProtector = new DevFileVaultProtector(Path.Combine(profileDir, "protector.key"));
+        var passkeys = profile.CreatePasskeys();
+        var vaultProtector = profile.CreateProtector();
+        var adminProtector = profile.CreateProtector();
         var store = new ProtectedVault(accountDir, vaultProtector);
 
-        var wire = new YinwyrWireClient(ServiceOrigin, handler: new LoopbackWireHandler(endpoint));
-        var witnessDirectory = new YinwyrWireClient(ServiceOrigin, handler: new LoopbackWireHandler(endpoint));
-        var witness = new HttpFreshnessWitness(WitnessOrigin, witnessPub, handler: new LocalWitnessHandler(witnessDirectory, witnessSeed, disposeDirectory: true));
+        var wire = new YinwyrWireClient(LocalWorkerProfile.ServiceOrigin, handler: profile.CreateWireHandler());
+        var witness = profile.CreateWitness();
+        string serviceOrigin = LocalWorkerProfile.ServiceOrigin.GetLeftPart(UriPartial.Authority);
 
         EncryptedVault vault;
         AccountLifecycle lifecycle;
         if (store.Presence == VaultPresence.Absent)
         {
             vault = await store.CreateAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, passkeys, ServiceOrigin.GetLeftPart(UriPartial.Authority), witness);
-            await lifecycle.RegisterAsync(handle, displayName, "Desktop Dev", adminProtector, (_, _) => Task.FromResult(true), ct);
+            lifecycle = new AccountLifecycle(vault, wire, passkeys, serviceOrigin, witness);
+            await lifecycle.RegisterAsync(handle, displayName, "Local test device", adminProtector, (_, _) => Task.FromResult(true), ct);
         }
         else
         {
             vault = await store.OpenAsync(ct);
-            lifecycle = new AccountLifecycle(vault, wire, passkeys, ServiceOrigin.GetLeftPart(UriPartial.Authority), witness);
+            lifecycle = new AccountLifecycle(vault, wire, passkeys, serviceOrigin, witness);
             await lifecycle.ConnectAsync(explicitSignIn: true, ct: ct);
         }
 
@@ -433,12 +375,7 @@ internal static class DebugDevHarness
     {
         Directory.CreateDirectory(devRoot);
         string path = Path.Combine(devRoot, "witness.key");
-        if (File.Exists(path))
-        {
-            string[] lines = File.ReadAllLines(path);
-            if (lines.Length != 2) throw new InvalidDataException("Invalid witness key file.");
-            return (Convert.FromBase64String(lines[0]), Convert.FromBase64String(lines[1]));
-        }
+        if (File.Exists(path)) return LocalWorkerProfile.ReadWitnessKeys(path);
 
         var (seed, pub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
         File.WriteAllLines(path, [Convert.ToBase64String(seed), Convert.ToBase64String(pub)]);
@@ -497,198 +434,6 @@ internal static class DebugDevHarness
         public byte[] AccountId => Chain.AccountId;
         public byte[] Fingerprint { get; } = RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
         public void Dispose() => Lifecycle.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    }
-
-    // Local test vaults use a file key in place of platform key protection.
-    private sealed class DevFileVaultProtector(string keyPath) : IVaultKeyProtector
-    {
-        public PlatformQualificationReport ProbeQualification() =>
-            new(KeyProtectionKind.ExternalSecret, false, false, "Debug-only local file protector", true);
-
-        public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            byte[] kek = LoadOrCreateKey();
-            try
-            {
-                byte[] output = new byte[12 + 16 + secretKey.Length];
-                RandomNumberGenerator.Fill(output.AsSpan(0, 12));
-                using var aes = new AesGcm(kek, 16);
-                aes.Encrypt(output.AsSpan(0, 12), secretKey, output.AsSpan(12 + 16), output.AsSpan(12, 16), purposeContext);
-                return Task.FromResult(output);
-            }
-            finally { CryptographicOperations.ZeroMemory(kek); }
-        }
-
-        public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (wrappedBlob.Length < 29) throw new CryptographicException("Invalid dev key envelope.");
-            byte[] kek = LoadOrCreateKey();
-            try
-            {
-                byte[] plain = new byte[wrappedBlob.Length - 28];
-                using var aes = new AesGcm(kek, 16);
-                aes.Decrypt(wrappedBlob.AsSpan(0, 12), wrappedBlob.AsSpan(28), wrappedBlob.AsSpan(12, 16), plain, purposeContext);
-                return Task.FromResult(plain);
-            }
-            finally { CryptographicOperations.ZeroMemory(kek); }
-        }
-
-        private byte[] LoadOrCreateKey()
-        {
-            if (File.Exists(keyPath))
-            {
-                byte[] bytes = Convert.FromBase64String(File.ReadAllText(keyPath).Trim());
-                if (bytes.Length == 32) return bytes;
-            }
-            Directory.CreateDirectory(Path.GetDirectoryName(keyPath)!);
-            byte[] generated = RandomNumberGenerator.GetBytes(32);
-            File.WriteAllText(keyPath, Convert.ToBase64String(generated));
-            return generated;
-        }
-    }
-
-    // Each test profile keeps its own software passkey on disk.
-    private sealed class DevPasskeys(string path) : IAccountPasskeys
-    {
-        public Task<PasskeyCreation> CreateAsync(string rpId, byte[] accountId, string handle, byte[] challenge, CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (rpId != RpId) throw new InvalidOperationException("Unexpected RP ID.");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            byte[] credId = RandomNumberGenerator.GetBytes(32);
-            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            File.WriteAllLines(path, [
-                Convert.ToBase64String(credId),
-                Convert.ToBase64String(key.ExportPkcs8PrivateKey())
-            ]);
-
-            var p = key.ExportParameters(false);
-            byte[] raw = [4, .. p.Q.X!, .. p.Q.Y!];
-            using var cose = new CborCanonicalWriter();
-            cose.WriteMapHeader(5);
-            cose.WriteInt(1); cose.WriteInt(2); cose.WriteInt(3); cose.WriteInt(-7);
-            cose.WriteInt(-1); cose.WriteInt(1); cose.WriteInt(-2); cose.WriteBytes(p.Q.X!);
-            cose.WriteInt(-3); cose.WriteBytes(p.Q.Y!);
-
-            byte[] prefix = new byte[55];
-            AuthData(creation: true).CopyTo(prefix, 0);
-            BinaryPrimitives.WriteUInt16BigEndian(prefix.AsSpan(53), (ushort)credId.Length);
-            byte[] auth = [.. prefix, .. credId, .. cose.ToArray()];
-            using var att = new CborCanonicalWriter();
-            using var empty = new CborCanonicalWriter(); empty.WriteMapHeader(0);
-            att.WriteCanonicalMap([
-                (CborCanonicalWriter.EncodeText("fmt"), CborCanonicalWriter.EncodeText("none")),
-                (CborCanonicalWriter.EncodeText("authData"), CborCanonicalWriter.EncodeBytes(auth)),
-                (CborCanonicalWriter.EncodeText("attStmt"), empty.ToArray())
-            ]);
-            return Task.FromResult(new PasskeyCreation(credId, raw, att.ToArray(), ClientData("webauthn.create", challenge)));
-        }
-
-        public Task<PasskeyAssertion> AssertAsync(string rpId, byte[] credentialId, byte[] challenge, CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (rpId != RpId) throw new InvalidOperationException("Unexpected RP ID.");
-            string[] lines = File.ReadAllLines(path);
-            if (lines.Length != 2) throw new InvalidOperationException("Missing dev passkey.");
-            if (!Convert.FromBase64String(lines[0]).SequenceEqual(credentialId))
-                throw new InvalidOperationException("Passkey credential mismatch.");
-            using var key = ECDsa.Create();
-            key.ImportPkcs8PrivateKey(Convert.FromBase64String(lines[1]), out _);
-            byte[] auth = AuthData(creation: false);
-            byte[] data = ClientData("webauthn.get", challenge);
-            byte[] signed = [.. auth, .. SHA256.HashData(data)];
-            byte[] sig = key.SignData(signed, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
-            return Task.FromResult(new PasskeyAssertion(credentialId, auth, data, sig));
-        }
-
-        private static byte[] AuthData(bool creation)
-        {
-            byte[] auth = new byte[37];
-            SHA256.HashData(Encoding.UTF8.GetBytes(RpId)).CopyTo(auth, 0);
-            auth[32] = creation ? (byte)0x45 : (byte)0x05;
-            return auth;
-        }
-
-        private static byte[] ClientData(string type, byte[] challenge)
-        {
-            using var output = new MemoryStream();
-            using (var w = new Utf8JsonWriter(output))
-            {
-                w.WriteStartObject();
-                w.WriteString("type", type);
-                w.WriteString("challenge", Convert.ToBase64String(challenge).TrimEnd('=').Replace('+', '-').Replace('/', '_'));
-                w.WriteString("origin", "https://" + RpId);
-                w.WriteEndObject();
-            }
-            return output.ToArray();
-        }
-    }
-
-    // Send local Worker requests directly so a system proxy cannot see them.
-    private sealed class LoopbackWireHandler(Uri endpoint) : DelegatingHandler(
-        new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        {
-            if (request.RequestUri?.GetLeftPart(UriPartial.Authority) != ServiceOrigin.GetLeftPart(UriPartial.Authority) || !endpoint.IsLoopback)
-                throw new InvalidOperationException("Dev request escaped configured loopback endpoint.");
-            request.RequestUri = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + request.RequestUri.PathAndQuery);
-            return base.SendAsync(request, ct);
-        }
-    }
-
-    // This test witness signs the same local Worker's view for the client.
-    private sealed class LocalWitnessHandler(YinwyrWireClient directory, byte[] signingSeed, bool disposeDirectory) : HttpMessageHandler
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        {
-            if (request.RequestUri?.AbsoluteUri != "https://witness.test/v1/witness/head")
-                throw new InvalidOperationException("Unexpected witness request.");
-            byte[] body = await request.Content!.ReadAsByteArrayAsync(ct);
-            var r = new CborCanonicalReader(body);
-            if (r.ReadMapHeader(3) != 3 || r.ReadInt32() != 1) throw new InvalidDataException();
-            byte[] account = r.ReadBytes(32).ToArray();
-            if (r.ReadInt32() != 2) throw new InvalidDataException();
-            byte[] expectedHead = r.ReadBytes(48).ToArray();
-            if (r.ReadInt32() != 3) throw new InvalidDataException();
-            byte[] nonce = r.ReadBytes(16).ToArray();
-            r.EnsureConsumed();
-
-            var chain = ControlChainState.ReplayLog(await directory.LookupControlLogAsync(account, null, ct));
-            if (!chain.HeadDigest.SequenceEqual(expectedHead))
-                return new HttpResponseMessage(HttpStatusCode.Conflict);
-
-            var commitment = new WitnessHeadCommitment(account, chain.RecoveryGeneration, chain.Sequence, chain.HeadDigest,
-                chain.DeletionFloor, null, nonce, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), []);
-            byte[] sig = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, signingSeed,
-                FreshnessEvaluator.EncodeWitnessCommitmentBody(commitment));
-            using var w = new CborCanonicalWriter();
-            w.WriteCanonicalMap([
-                (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(account)),
-                (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeUInt(chain.RecoveryGeneration)),
-                (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeUInt(chain.Sequence)),
-                (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(chain.HeadDigest)),
-                (CborCanonicalWriter.EncodeInt(5), CborCanonicalWriter.EncodeUInt(chain.DeletionFloor)),
-                (CborCanonicalWriter.EncodeInt(7), CborCanonicalWriter.EncodeBytes(nonce)),
-                (CborCanonicalWriter.EncodeInt(8), CborCanonicalWriter.EncodeInt(commitment.WitnessTimestampUnixSeconds)),
-                (CborCanonicalWriter.EncodeInt(9), CborCanonicalWriter.EncodeBytes(sig))
-            ]);
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(w.ToArray())
-                {
-                    Headers = { ContentType = new MediaTypeHeaderValue("application/cbor") }
-                }
-            };
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && disposeDirectory) directory.Dispose();
-            base.Dispose(disposing);
-        }
     }
 }
 #endif

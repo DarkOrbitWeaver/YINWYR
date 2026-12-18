@@ -60,10 +60,14 @@ public class MainActivity : AvaloniaMainActivity
         configureMobile = login =>
         {
             bool captureProtected = Window?.Attributes?.Flags.HasFlag(WindowManagerFlags.Secure) == true;
+#if DEBUG && YINWYR_LOCAL_WORKER
+            host = CreateLocalWorkerHost(login, captureProtected);
+#else
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
                 AccountServiceConfiguration.Origin, () => AndroidPasskeys.TryCreate(this),
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
                 captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris);
+#endif
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
             {
@@ -78,6 +82,26 @@ public class MainActivity : AvaloniaMainActivity
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
+
+#if DEBUG && YINWYR_LOCAL_WORKER
+    private AccountHost CreateLocalWorkerHost(LoginView login, bool captureProtected)
+    {
+        string directory = Path.Combine(FilesDir!.AbsolutePath, "local-worker");
+        string witnessFile = Path.Combine(directory, "witness.key");
+        LocalWorkerProfile? profile = null;
+        if (File.Exists(witnessFile))
+        {
+            var (seed, publicKey) = LocalWorkerProfile.ReadWitnessKeys(witnessFile);
+            profile = new LocalWorkerProfile(directory, LocalWorkerProfile.LoopbackEndpoint, seed, publicKey);
+        }
+
+        AccountAvailability.SetDebugOverride(profile is not null);
+        return new AccountHost(login, Path.Combine(directory, "account"),
+            profile is null ? null : LocalWorkerProfile.ServiceOrigin, () => profile?.CreatePasskeys(),
+            _ => null, captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
+            debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
+    }
+#endif
 
     private IReadOnlyList<System.Uri> ReadClipboardFileUris()
     {

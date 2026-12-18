@@ -51,6 +51,7 @@ public sealed partial class AccountHost : UserControl
         public Func<HttpMessageHandler>? CreateWireHandler { get; init; }
         public Func<HttpFreshnessWitness?>? CreateWitness { get; init; }
         public Func<string, IVaultKeyProtector?>? OverrideProtector { get; init; }
+        public bool AllowImportedTestVault { get; init; }
         public bool AutoConfirmRecovery { get; init; }
         public Action<AccountHost>? OnEntryShown { get; init; }
         public Action<AppShellView, AccountLifecycle?, EncryptedVault>? OnWorkspaceOpened { get; init; }
@@ -122,8 +123,17 @@ public sealed partial class AccountHost : UserControl
         ct => RequestSecretAsync(purpose, ct), hardware(purpose),
         (secret, ct) => ConfirmSecretAsync(purpose, secret, ct));
 
-    private ProtectedVault Store() => new(directory, Protector("vault"));
-    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().IsProtectionQualified;
+    private ProtectedVault Store()
+    {
+        var protector = Protector("vault");
+#if DEBUG
+        if (debugHooks is { AllowImportedTestVault: true })
+            return ProtectedVault.ForImportedLocalTest(directory, protector);
+#endif
+        return new ProtectedVault(directory, protector);
+    }
+
+    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanOpenExisting;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
         passkeys() is not null &&
 #if DEBUG

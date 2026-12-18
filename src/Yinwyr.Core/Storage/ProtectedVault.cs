@@ -11,6 +11,12 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     private const int HeaderLength = 17;
     private const int MaxWrappedKeyLength = 8192;
     private readonly string root = Path.GetFullPath(directory);
+#if DEBUG
+    private bool importedLocalTest;
+
+    public static ProtectedVault ForImportedLocalTest(string directory, IVaultKeyProtector protector) =>
+        new(directory, protector) { importedLocalTest = true };
+#endif
 
     private string DescriptorPath => Path.Combine(root, "vault.key");
 
@@ -42,6 +48,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         }
     }
     public bool IsProtectionQualified => protector.ProbeQualification().CanProtectKeys;
+    public bool CanOpenExisting => CanUseProtector(protector.ProbeQualification(), openingExisting: true);
 
     public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default)
     {
@@ -107,7 +114,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     public async Task<EncryptedVault> OpenAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        RequireQualifiedProtector();
+        RequireQualifiedProtector(openingExisting: true);
         if (!Directory.Exists(root)) throw new InvalidDataException("Local vault is missing.");
         using var guard = AcquireLifecycleLock();
         byte[] descriptor = ReadDescriptor();
@@ -136,7 +143,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     public async Task VerifyUnlockAsync(EncryptedVault active, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        RequireQualifiedProtector();
+        RequireQualifiedProtector(openingExisting: true);
         using var guard = AcquireLifecycleLock();
         byte[] descriptor = ReadDescriptor();
         byte[] id = descriptor.AsSpan(1, 16).ToArray();
@@ -171,10 +178,18 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
 
     private static byte[] Context(ReadOnlySpan<byte> id) => [.. "yinwyr-vault-v1"u8, .. id];
 
-    private void RequireQualifiedProtector()
+    private bool CanUseProtector(PlatformQualificationReport report, bool openingExisting)
     {
-        var report = protector.ProbeQualification();
-        if (!report.CanProtectKeys)
+#if DEBUG
+        if (importedLocalTest && openingExisting && report.ProtectionKind == KeyProtectionKind.SoftwareTestOnly)
+            return true;
+#endif
+        return report.CanProtectKeys;
+    }
+
+    private void RequireQualifiedProtector(bool openingExisting = false)
+    {
+        if (!CanUseProtector(protector.ProbeQualification(), openingExisting))
             throw new CryptographicException("Qualified vault key protection is unavailable.");
     }
 }

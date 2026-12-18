@@ -64,16 +64,17 @@ internal static class Program
 #if DEBUG
                 if (dev.Enabled)
                 {
-                    string directory = DebugDevHarness.ProfileAccountDirectory(dev);
+                    var profile = DebugDevHarness.OpenProfile(dev);
+                    string directory = profile.AccountDirectory;
                     host = new AccountHost(
                         login,
                         directory,
-                        DebugDevHarness.ServiceOrigin,
-                        () => DebugDevHarness.CreatePasskeys(dev),
+                        LocalWorkerProfile.ServiceOrigin,
+                        profile.CreatePasskeys,
                         _ => null,
                         true,
                         new WindowsVoiceNoteAudio(),
-                        debugHooks: DebugDevHarness.CreateHooks(dev, window, () => host));
+                        debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
                     return;

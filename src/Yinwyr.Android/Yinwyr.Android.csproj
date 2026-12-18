@@ -15,6 +15,18 @@
     <ApplicationId>com.darkorbitweaver.yinwyr.capture</ApplicationId>
     <ApplicationTitle>YINWYR (Dev capture)</ApplicationTitle>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">
+    <ApplicationId>com.darkorbitweaver.yinwyr.localworker</ApplicationId>
+    <ApplicationTitle>YINWYR Local Worker</ApplicationTitle>
+    <DefineConstants>$(DefineConstants);YINWYR_LOCAL_WORKER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">
+    <AndroidResource Include="LocalWorker/network_security_config.xml" Link="Resources/xml/local_worker_network_security_config.xml" />
+  </ItemGroup>
+  <Target Name="ValidateLocalWorkerBuild" BeforeTargets="PrepareForBuild" Condition="'$(YinwyrLocalWorker)' == 'true'">
+    <Error Condition="'$(Configuration)' != 'Debug' or '$(ApplicationId)' != 'com.darkorbitweaver.yinwyr.localworker'"
+           Text="YinwyrLocalWorker requires Debug and the isolated local-worker package ID." />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" />
     <PackageReference Include="Xamarin.AndroidX.Credentials" />

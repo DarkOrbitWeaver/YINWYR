@@ -109,6 +109,12 @@ public sealed class ProtectedVaultTests
         protector.Authorized = true;
         protector.Level = KeyProtectionKind.SoftwareTestOnly;
         await Assert.ThrowsAsync<CryptographicException>(() => store.CreateAsync());
+#if DEBUG
+        var imported = ProtectedVault.ForImportedLocalTest(root, protector);
+        Assert.False(imported.IsProtectionQualified);
+        Assert.True(imported.CanOpenExisting);
+        await Assert.ThrowsAsync<CryptographicException>(() => imported.CreateAsync());
+#endif
         protector.Level = KeyProtectionKind.ExternalSecret;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.CreateAsync(new CancellationToken(true)));
         Assert.False(Directory.Exists(root));
