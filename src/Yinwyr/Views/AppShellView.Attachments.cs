@@ -70,6 +70,17 @@ public sealed partial class AppShellView
         ShowAttachmentActions(chatId, message.Id, info);
     }
 
+    // Chat bubbles only decode bytes already verified and cached in the vault. No transport call.
+    private static async Task<byte[]?> ReadCachedAttachmentImageAsync(EncryptedVault vault, string chatId, string eventId,
+        CancellationToken ct)
+    {
+        if (!AccountAvailability.CanPreviewImages || chatId.Length != 64) return null;
+        byte[] group;
+        try { group = Convert.FromHexString(chatId); }
+        catch (FormatException) { return null; }
+        return await Task.Run(() => vault.OpenCachedImageAttachment(chatId, eventId, group, ct), ct).ConfigureAwait(false);
+    }
+
     private bool ShowAttachmentAlbum(string chatId, string eventId)
     {
         if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy ||

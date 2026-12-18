@@ -5,35 +5,74 @@ namespace Yinwyr.Core.Storage;
 public sealed partial class EncryptedVault
 {
     private const int MessageWindowSize = 150;
+    // Keeps a resident range bounded even after many lazy-load pages.
+    private const int MaxMessageRangeSize = 2000;
 
-    private static string MessageWindowSelection(MessageCursor? cursor, bool before, bool inclusive)
+    private sealed record MessageSelection(string Sql, Action<SqliteCommand> Bind);
+
+    private static MessageSelection WindowSelection(string chatId, MessageCursor? cursor, bool before, bool inclusive, int limit)
     {
         string boundary = cursor is null ? "" : $"AND (e.created_at,e.logical_seq,e.event_id) {(before ? "<" : ">")}" +
             (inclusive ? "=" : "") + " ($time,$sequence,$event) ";
         string order = cursor is null || before ? "DESC" : "ASC";
-        return $"""
+        string sql = $"""
             WITH selected AS (
                 SELECT e.event_id FROM events e WHERE e.chat_id=$cid AND e.is_deleted_local=0
                     AND e.event_type NOT IN ('receipt','control') {boundary}
                 ORDER BY e.created_at {order},e.logical_seq {order},e.event_id {order} LIMIT $limit
             )
             """ + " ";
+        return new MessageSelection(sql, cmd =>
+        {
+            cmd.Parameters.AddWithValue("$cid", chatId);
+            cmd.Parameters.AddWithValue("$limit", limit);
+            if (cursor is null) return;
+            cmd.Parameters.AddWithValue("$time", cursor.CreatedAt);
+            cmd.Parameters.AddWithValue("$sequence", cursor.LogicalSequence);
+            cmd.Parameters.AddWithValue("$event", cursor.EventId);
+        });
     }
 
-    private static void BindMessageWindow(SqliteCommand cmd, string chatId, MessageCursor? cursor, int limit)
+    private static MessageSelection RangeSelection(string chatId, MessageCursor oldest, MessageCursor newest, int limit)
     {
-        cmd.Parameters.AddWithValue("$cid", chatId);
-        cmd.Parameters.AddWithValue("$limit", limit);
-        if (cursor is null) return;
-        cmd.Parameters.AddWithValue("$time", cursor.CreatedAt);
-        cmd.Parameters.AddWithValue("$sequence", cursor.LogicalSequence);
-        cmd.Parameters.AddWithValue("$event", cursor.EventId);
+        string sql = """
+            WITH selected AS (
+                SELECT e.event_id FROM events e WHERE e.chat_id=$cid AND e.is_deleted_local=0
+                    AND e.event_type NOT IN ('receipt','control')
+                    AND (e.created_at,e.logical_seq,e.event_id) >= ($ftime,$fseq,$fevent)
+                    AND (e.created_at,e.logical_seq,e.event_id) <= ($ttime,$tseq,$tevent)
+                ORDER BY e.created_at ASC,e.logical_seq ASC,e.event_id ASC LIMIT $limit
+            )
+            """;
+        return new MessageSelection(sql, cmd =>
+        {
+            cmd.Parameters.AddWithValue("$cid", chatId);
+            cmd.Parameters.AddWithValue("$limit", limit);
+            cmd.Parameters.AddWithValue("$ftime", oldest.CreatedAt);
+            cmd.Parameters.AddWithValue("$fseq", oldest.LogicalSequence);
+            cmd.Parameters.AddWithValue("$fevent", oldest.EventId);
+            cmd.Parameters.AddWithValue("$ttime", newest.CreatedAt);
+            cmd.Parameters.AddWithValue("$tseq", newest.LogicalSequence);
+            cmd.Parameters.AddWithValue("$tevent", newest.EventId);
+        });
+    }
+
+    private static int CompareCursor(MessageCursor left, MessageCursor right)
+    {
+        int compare = left.CreatedAt.CompareTo(right.CreatedAt);
+        if (compare != 0) return compare;
+        compare = left.LogicalSequence.CompareTo(right.LogicalSequence);
+        return compare != 0 ? compare : string.CompareOrdinal(left.EventId, right.EventId);
     }
 
     private static MessageWindow LoadMessageWindow(SqliteConnection conn, string chatId, string ownName, string peerName,
-        byte[]? ownAccountId, MessageCursor? cursor = null, bool before = true, bool inclusive = false, int limit = MessageWindowSize)
+        byte[]? ownAccountId, MessageCursor? cursor = null, bool before = true, bool inclusive = false, int limit = MessageWindowSize) =>
+        LoadMessageSelection(conn, chatId, ownName, peerName, ownAccountId, WindowSelection(chatId, cursor, before, inclusive, limit));
+
+    private static MessageWindow LoadMessageSelection(SqliteConnection conn, string chatId, string ownName, string peerName,
+        byte[]? ownAccountId, MessageSelection selection)
     {
-        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, cursor, before, inclusive, limit);
+        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, selection);
         if (messages.Count == 0) return new MessageWindow(messages, false, false);
         var first = messages[0].Cursor!;
         var last = messages[^1].Cursor!;
@@ -56,6 +95,20 @@ public sealed partial class EncryptedVault
         return new MessageWindow(messages, reader.GetBoolean(0), reader.GetBoolean(1));
     }
 
+    private static (string OwnName, string PeerName, byte[]? OwnAccountId)? ReadConversationHeader(SqliteConnection conn, string chatId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT COALESCE(a.display_name,'You'),a.account_id,COALESCE(n.alias,p.display_name,substr(hex(c.peer_account_id),1,8))
+            FROM conversations c LEFT JOIN account_meta a ON a.id=1 LEFT JOIN contacts p ON p.account_id=c.peer_account_id
+                LEFT JOIN contact_aliases n ON n.account_id=c.peer_account_id
+            WHERE c.chat_id=$chat AND c.is_hidden_local=0;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return null;
+        return (reader.GetString(0), reader.GetString(2), reader.IsDBNull(1) ? null : (byte[])reader[1]);
+    }
     private static int CountUnreadMessages(SqliteConnection conn, string chatId, SqliteTransaction? tx = null)
     {
         using var cmd = conn.CreateCommand();
@@ -78,25 +131,25 @@ public sealed partial class EncryptedVault
         return reader.Read() ? new MessageCursor(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)) : null;
     });
 
-    public MessageWindow? ReadConversationWindow(string chatId, MessageCursor? cursor, bool before = true, bool inclusive = false) =>
+    public MessageWindow? ReadConversationWindow(string chatId, MessageCursor? cursor, bool before = true, bool inclusive = false,
+        int limit = MessageWindowSize) =>
         RunRead(conn =>
         {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT COALESCE(a.display_name,'You'),a.account_id,COALESCE(n.alias,p.display_name,substr(hex(c.peer_account_id),1,8))
-                FROM conversations c LEFT JOIN account_meta a ON a.id=1 LEFT JOIN contacts p ON p.account_id=c.peer_account_id
-                    LEFT JOIN contact_aliases n ON n.account_id=c.peer_account_id
-                WHERE c.chat_id=$chat AND c.is_hidden_local=0;
-                """;
-            cmd.Parameters.AddWithValue("$chat", chatId);
-            using var reader = cmd.ExecuteReader();
-            if (!reader.Read()) return null;
-            string ownName = reader.GetString(0), peerName = reader.GetString(2);
-            byte[]? ownId = reader.IsDBNull(1) ? null : (byte[])reader[1];
-            reader.Close();
-            return LoadMessageWindow(conn, chatId, ownName, peerName, ownId, cursor, before, inclusive);
+            if (ReadConversationHeader(conn, chatId) is not { } header) return null;
+            return LoadMessageWindow(conn, chatId, header.OwnName, header.PeerName, header.OwnAccountId,
+                cursor, before, inclusive, Math.Clamp(limit, 1, MaxMessageRangeSize));
         });
 
+    // Reloads the messages already loaded into an open chat so lazy-loaded pages keep
+    // their state after a send, reaction or sync refresh without dropping the window.
+    public MessageWindow? ReadConversationRange(string chatId, MessageCursor oldest, MessageCursor newest) =>
+        RunRead(conn =>
+        {
+            if (ReadConversationHeader(conn, chatId) is not { } header) return null;
+            if (CompareCursor(oldest, newest) > 0) return new MessageWindow([], false, false);
+            return LoadMessageSelection(conn, chatId, header.OwnName, header.PeerName, header.OwnAccountId,
+                RangeSelection(chatId, oldest, newest, MaxMessageRangeSize));
+        });
     public MessageCursor? ReadMessageCursor(string chatId, string eventId) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

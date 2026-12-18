@@ -193,14 +193,46 @@ public sealed partial class AppShellView : UserControl
         if(closed || session is null || vault is null) return;
         if(!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
         if(closed || !ReferenceEquals(session,draftSession)) return;
-        if(selectedConversationId is not null)
-            scrolls[selectedConversationId]=chatPane.CaptureHistoryPosition();
+        string? selectedBefore = selectedConversationId;
+        ChatPane.HistoryPosition? readingPosition = null;
+        ConversationEntry? residentConversation = null;
+        if (selectedBefore is not null)
+        {
+            readingPosition = chatPane.CaptureHistoryPosition();
+            scrolls[selectedBefore] = readingPosition;
+            residentConversation = conversations.FirstOrDefault(c => c.Id == selectedBefore);
+        }
         var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true,summariesOnly:true,activeChatId:selectedConversationId);
         if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
         snapshot=next;
         readInCurrentWindow.Clear();
         conversations.Clear();conversations.AddRange(next.Conversations);
-        if (selectedConversationId is { } selectedId && historyAnchors.ContainsKey(selectedId)) RestoreHistoryWindow(selectedId);
+        if (selectedBefore is not null && readingPosition is { FollowLatest: false } &&
+            residentConversation is { Messages.Count: > 0 } &&
+            residentConversation.Messages[0].Cursor is { } oldestCursor &&
+            residentConversation.Messages[^1].Cursor is { } newestCursor)
+        {
+            // Keep lazy-loaded pages resident while the user is reading history. The
+            // snapshot carries only the latest page, so refreshing it would drop the range.
+            int selectedIndex = conversations.FindIndex(c => c.Id == selectedBefore);
+            if (selectedIndex >= 0)
+            {
+                try
+                {
+                    if (vault.ReadConversationRange(selectedBefore, oldestCursor, newestCursor) is { } preserved)
+                        conversations[selectedIndex] = conversations[selectedIndex] with
+                        {
+                            Messages = preserved.Messages,
+                            HasOlderMessages = preserved.HasOlder,
+                            HasNewerMessages = preserved.HasNewer
+                        };
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Could not refresh the loaded history window.");
+                }
+            }
+        }
         friends.Clear();friends.AddRange(next.Friends);
         requests.Clear();requests.AddRange(next.FriendRequests);
         drafts.Clear();
@@ -258,6 +290,7 @@ public sealed partial class AppShellView : UserControl
         shell.settingsPane.SetLocalWorkspace();
         shell.chatPane.SetDraftPersistence(true);
         shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
+        shell.chatPane.CachedImageReader = (chatId, eventId, ct) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, ct);
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         shell.ProjectLayout();
         return shell;
@@ -271,7 +304,7 @@ public sealed partial class AppShellView : UserControl
         IsVisible = false;
         closed = true;
         CancelHistorySearch();
-        historyAnchors.Clear();
+
         localVault = null;
         draftSession = null;
         var pending = preferenceWrite;
@@ -755,7 +788,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.ReviewLinksRequested += ShowLinkReview;
         chatPane.ForwardMessageRequested += ShowForwardMessage;
         chatPane.SaveMessageRequested += SetMessageSaved;
-        chatPane.HistoryPageRequested += ShowHistoryPage;
+        chatPane.HistoryPageRequested += LoadHistoryPage;
         chatPane.TimelineViewportChanged += QueueVisibleRead;
         Window? readWindow = null;
         void WindowActivated(object? sender, EventArgs args) => QueueVisibleRead();
@@ -1162,6 +1195,7 @@ public sealed partial class AppShellView : UserControl
 
         string draft = drafts.GetValueOrDefault(conv.Id, "");
         var scroll = scrolls.GetValueOrDefault(conv.Id);
+        if (scroll is { MessageId: { } savedId } && !conv.Messages.Any(m => m.Id == savedId)) scroll = null;
         if (firstUnread is not null)
             scroll = new ChatPane.HistoryPosition(firstUnread.EventId, 32, false, default);
         chatPane.LoadConversation(conv, draft, scroll, Compact);

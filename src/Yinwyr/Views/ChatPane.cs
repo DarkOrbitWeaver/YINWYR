@@ -457,7 +457,12 @@ internal sealed partial class ChatPane : UserControl
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = timelineColumn
         };
-        historyScroll.ScrollChanged += (_, _) => TimelineViewportChanged?.Invoke();
+        historyScroll.ScrollChanged += (_, _) =>
+        {
+            TimelineViewportChanged?.Invoke();
+            RequestHistoryNearEdge();
+        };
+        BindHistoryOverscroll();
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
@@ -707,6 +712,7 @@ internal sealed partial class ChatPane : UserControl
             firstUnreadMessageId = null;
             CloseMobileAttachmentReview();
             ClosePicker();
+            ResetHistoryPaging();
             ResetHistorySearch();
             expandedInfoMessageId = null;
             attachmentProgress = null;
@@ -1023,11 +1029,13 @@ internal sealed partial class ChatPane : UserControl
         {
             var button = new Button
             {
-                Content = page == HistoryPage.Older ? "Load earlier messages" : "Load newer messages",
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12)
             };
             button.Classes.Add("secondary");
             button.Click += (_, _) => RequestHistoryPage(page);
+            if (page == HistoryPage.Older) olderPageButton = button;
+            else newerPageButton = button;
+            ApplyHistoryPageButton(button, page);
             return button;
         }
         if (row.Message is not { } msg)
@@ -2370,6 +2378,7 @@ internal sealed partial class ChatPane : UserControl
         SetVoiceComposer(null);
         ClearMessageSelection();
         CloseMenus();
+        ResetHistoryPaging();
         current = null;
         reviewedId = null;
         reviewedText = null;

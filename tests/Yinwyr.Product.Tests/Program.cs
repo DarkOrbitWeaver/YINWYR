@@ -4,6 +4,7 @@ using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
@@ -13,6 +14,7 @@ using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
 using Yinwyr.Controls;
 using Yinwyr.Views;
 
@@ -68,6 +70,8 @@ internal static class Program
     {
         await ExerciseEntryAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
+        await ExerciseLazyHistoryAsync(window, captures);
+        await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
@@ -857,6 +861,199 @@ internal static class Program
             pane.LoadConversation(chat, "", null, false);
             await SettleAsync(window);
         }
+        pane.ClearPrivateText();
+    }
+
+    private static async Task ExerciseLazyHistoryAsync(MainWindow window, string? captures)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-lazy-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] otherPeer = RandomNumberGenerator.GetBytes(32);
+        EncryptedVault? vault = null;
+        AppShellView? shell = null;
+        try
+        {
+            vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
+            vault.EnsureConversation(new StoredConversation("other", otherPeer, new byte[32], false, false, false, 2));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<300)
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    SELECT printf('m%04d',n),'chat',$peer,$device,n,'text','History '||printf('%04d',n),5,1700000000+n*60,0 FROM numbers;
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('o1','other',$otherPeer,$device,1,'text','Other chat',4,1700000000,0);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$otherPeer", otherPeer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+
+            window.Width = 1120;
+            window.Height = 740;
+            shell = AppShellView.OpenLocalWorkspace(vault);
+            window.SetView(shell);
+            await SettleAsync(window);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+
+            var pane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+            var list = pane.GetVisualDescendants().OfType<ItemsControl>()
+                .Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
+            var scroll = list.GetVisualAncestors().OfType<ScrollViewer>().First();
+            Require(list.ItemCount == 151, $"Latest page plus the older-page action expected, found {list.ItemCount} rows.");
+
+            scroll.Offset = new Vector(scroll.Offset.X, 0);
+            await SettleAsync(window);
+            await SettleAsync(window);
+            Require(list.ItemCount == 300, $"Scrolling to the top should merge the older page, found {list.ItemCount} rows.");
+            var anchorBubble = pane.GetVisualDescendants().OfType<Border>()
+                .SingleOrDefault(b => b.Tag is MessageEntry m && m.Id == "m0151");
+            Require(anchorBubble is not null, "The old top message stays resident after older messages merge above it.");
+            var anchorY = anchorBubble!.TranslatePoint(default, scroll)!.Value.Y;
+            Require(anchorY >= -anchorBubble!.Bounds.Height && anchorY <= scroll.Viewport.Height,
+                $"The old top message stays near the viewport after paging (y={anchorY:F1}).");
+            scroll.Offset = new Vector(scroll.Offset.X, Math.Max(0, scroll.Offset.Y + anchorY));
+            await SettleAsync(window);
+            var anchor = pane.CaptureHistoryPosition();
+            Require(anchor.MessageId == "m0151" && Math.Abs(anchor.Top) <= 8,
+                $"Reading position should settle on the same message at the top, got {anchor.MessageId ?? "none"} at {anchor.Top:F1}.");
+            Capture(window, captures, "history-lazy-loaded.png");
+
+            shell.SelectConversation("other");
+            await SettleAsync(window);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            var restored = pane.CaptureHistoryPosition();
+            Require(restored.MessageId == "m0151", $"Returning to the chat should restore the reading anchor, got {restored.MessageId ?? "none"}.");
+            Require(list.ItemCount == 152, $"The restored window holds 150 messages around the anchor plus two page actions, found {list.ItemCount} rows.");
+
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('m0301','chat',$peer,$device,301,'text','History 0301',5,1700000000+301*60,0);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            await shell.RefreshLocalWorkspaceAsync();
+            await SettleAsync(window);
+            Require(pane.CaptureHistoryPosition().MessageId == "m0151",
+                "Refreshing while reading history must keep the reading anchor.");
+            Require(list.ItemCount == 152,
+                $"Refreshing while reading history must keep the loaded range, found {list.ItemCount} rows.");
+
+            scroll.Offset = new Vector(scroll.Offset.X, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
+            await SettleAsync(window);
+            await SettleAsync(window);
+            Require(list.ItemCount == 227,
+                $"Scrolling to the bottom should merge the newer page, found {list.ItemCount} rows.");
+            Require(pane.CaptureHistoryPosition().FollowLatest,
+                "Loading the newest page follows the latest message.");
+
+            scroll.Offset = new Vector(scroll.Offset.X, 0);
+            await SettleAsync(window);
+            await SettleAsync(window);
+            Require(list.ItemCount == 301,
+                $"Loading the rest of the older pages should reach the start, found {list.ItemCount} rows.");
+
+            await shell.CloseLocalWorkspaceAsync();
+            shell = null;
+        }
+        finally
+        {
+            if (shell is not null) await shell.CloseLocalWorkspaceAsync();
+            vault?.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory.FullName)) directory.Delete(true);
+        }
+
+        var messages = Enumerable.Range(0, 3).Select(i => new MessageEntry($"pull-{i}", "Mira", $"Pull check {i}", "12:30",
+            false, false, MessageDeliveryState.Delivered)).ToArray();
+        var pullPane = new ChatPane();
+        pullPane.SetLocalWorkspace();
+        window.SetView(pullPane);
+        await SettleAsync(window);
+        pullPane.LoadConversation(MakeChat("mira", "Mira", messages), "", null, false);
+        await SettleAsync(window);
+        var pullList = pullPane.GetVisualDescendants().OfType<ItemsControl>().Single(c => c.ItemsPanelRoot is VirtualizingStackPanel);
+        var pullScroll = pullList.GetVisualAncestors().OfType<ScrollViewer>().First();
+        var origin = pullScroll.TranslatePoint(new Point(80, 80), window)!.Value;
+        var pointer = new Pointer(211, PointerType.Touch, true);
+        TouchPress(pullScroll, window, pointer, origin);
+        TouchMove(pullScroll, window, pointer, origin + new Vector(0, 70));
+        Require(pullList.RenderTransform is TranslateTransform { Y: > 1 },
+            "Pulling down at the top translates the timeline for the overscroll cue.");
+        Require(pullScroll.Offset.Y <= 0.5, "The overscroll pull keeps the timeline at its top offset.");
+        TouchRelease(pullScroll, window, pointer, origin + new Vector(0, 70));
+        await Task.Delay(260);
+        window.UpdateLayout();
+        Require(pullList.RenderTransform is not TranslateTransform { Y: > 1 },
+            "Releasing the overscroll pull settles the timeline back.");
+        pullPane.ClearPrivateText();
+    }
+
+    private static async Task ExerciseAttachmentPreviewsAsync(MainWindow window, string? captures)
+    {
+        using var image = new SKBitmap(480, 300);
+        using var canvas = new SKCanvas(image);
+        canvas.Clear(new SKColor(0x21, 0x27, 0x2E));
+        using var paint = new SKPaint { Color = new SKColor(0xC8, 0xCF, 0xD8), IsAntialias = true };
+        canvas.DrawCircle(240, 150, 74, paint);
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+
+        var chat = MakeChat("mira", "Mira", [
+            new MessageEntry("img", "Mira", "Sunset", "12:30", false, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("sunset.png", AttachmentKind.Image, png.Length, "Sunset from the pier")),
+            new MessageEntry("doc", "You", "Plan", "12:31", true, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("roadmap.pdf", AttachmentKind.File, 120000)),
+            new MessageEntry("vid", "Mira", "", "12:32", false, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("walk.mov", AttachmentKind.Video, 4200000))
+        ]);
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        pane.CachedImageReader = (chatId, eventId, ct) => Task.FromResult<byte[]?>(eventId == "img" ? png : null);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+        await Task.Delay(200);
+        await SettleAsync(window);
+
+        var imageButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open sunset.png");
+        Require(imageButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
+            "A cached verified image attachment shows a thumbnail in the chat bubble.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Sunset from the pier") &&
+            pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == $"Photo · {AttachmentPresentation.Size(png.Length)}"),
+            "Image previews keep the caption and show a photo metadata line.");
+        var fileButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open roadmap.pdf");
+        Require(fileButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "roadmap.pdf") &&
+            fileButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("File ·", StringComparison.Ordinal) == true),
+            "Non-image attachments use the file tile with kind and size.");
+        Require(!fileButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
+            "Non-image attachments never render an image preview.");
+        var videoButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open walk.mov");
+        Require(videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · 4 MiB"),
+            "Video attachments show their kind and size.");
+        Capture(window, captures, "attachment-bubbles.png");
         pane.ClearPrivateText();
     }
 

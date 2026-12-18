@@ -1166,14 +1166,13 @@ public sealed partial class EncryptedVault
         string chatId,
         string ownName,
         string peerName,
-        byte[]? ownAccountId, MessageCursor? cursor, bool before, bool inclusive, int limit)
+        byte[]? ownAccountId, MessageSelection selection)
     {
-        string selection = MessageWindowSelection(cursor, before, inclusive);
         var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var ownReactions = new Dictionary<string, string>(StringComparer.Ordinal);
         using (var reactCmd = conn.CreateCommand())
         {
-            reactCmd.CommandText = selection + """
+            reactCmd.CommandText = selection.Sql + """
                 SELECT er.event_id, er.reaction_text, er.author_account_id
                 FROM event_reactions er
                 JOIN selected s ON s.event_id=er.event_id
@@ -1181,7 +1180,7 @@ public sealed partial class EncryptedVault
                 WHERE e.is_withdrawn = 0 AND er.reaction_text <> ''
                 ORDER BY er.updated_at ASC;
                 """;
-            BindMessageWindow(reactCmd, chatId, cursor, limit);
+            selection.Bind(reactCmd);
             using var rr = reactCmd.ExecuteReader();
             while (rr.Read())
             {
@@ -1200,7 +1199,7 @@ public sealed partial class EncryptedVault
 
         var listOut = new List<MessageEntry>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = selection + """
+        cmd.CommandText = selection.Sql + """
             SELECT e.*,
                    p.author_account_id AS reply_author,
                    p.body_text AS reply_body,
@@ -1216,7 +1215,7 @@ public sealed partial class EncryptedVault
             LEFT JOIN message_edit_drafts d ON d.event_id=e.event_id AND d.chat_id=e.chat_id
             ORDER BY e.created_at ASC, e.logical_seq ASC, e.event_id ASC;
             """;
-        BindMessageWindow(cmd, chatId, cursor, limit);
+        selection.Bind(cmd);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {

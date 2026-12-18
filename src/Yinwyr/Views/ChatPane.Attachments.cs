@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
@@ -45,6 +46,7 @@ internal sealed partial class ChatPane
     private readonly TextBlock fileDraftNotice = new() { Foreground = SecondaryBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private IReadOnlyList<AttachmentDraft> renderedFiles = [];
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
+    internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
     private string? renderedTrayChat;
     private (Guid Removed, Guid? Next)? fileFocusAfterRemoval;
     private Border? dropOverlay;
@@ -83,24 +85,146 @@ internal sealed partial class ChatPane
     private AttachmentDraft? SpecialAttachment =>
         current?.StagedFiles is [var draft] && !draft.IsRegularFile ? draft : null;
 
+    private static string AttachmentKindLabel(AttachmentKind kind) => kind switch
+    {
+        AttachmentKind.Image => "Photo",
+        AttachmentKind.Video => "Video",
+        AttachmentKind.Audio => "Audio",
+        AttachmentKind.Voice => "Voice note",
+        AttachmentKind.Sticker => "Sticker",
+        AttachmentKind.Text => "Text file",
+        _ => "File"
+    };
+
     private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info)
     {
+        bool image = info.Kind == AttachmentKind.Image;
+        string kindLabel = AttachmentKindLabel(info.Kind);
+        string sizeLabel = AttachmentPresentation.Size(info.Size);
+        string? caption = info.Caption;
+        if (string.IsNullOrWhiteSpace(caption) && message.Album is { } album)
+            caption = $"Album · {album.Index + 1} of {album.Count}";
+        caption = string.IsNullOrWhiteSpace(caption) ? null : caption;
+
+        var content = new StackPanel { Spacing = 6 };
+        Border? artwork = null;
+        if (image)
+        {
+            artwork = new Border
+            {
+                MinWidth = 200, MinHeight = 124, MaxWidth = 240, MaxHeight = 200,
+                CornerRadius = new CornerRadius(10), Background = Palette.DeepSurface,
+                ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Left,
+                Child = new StackPanel
+                {
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Spacing = 5,
+                    Children =
+                    {
+                        Icons.Stroke(Icons.Image, 26, SecondaryBrush),
+                        new TextBlock { Text = $"{kindLabel} · {sizeLabel}", FontSize = 12, Foreground = SecondaryBrush }
+                    }
+                }
+            };
+            content.Children.Add(artwork);
+        }
+
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        details.Children.Add(new TextBlock
+        {
+            Text = caption ?? info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
+            FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 2, TextWrapping = TextWrapping.Wrap
+        });
+        string meta = image || caption is null
+            ? $"{kindLabel} · {sizeLabel}"
+            : $"{info.Name} · {sizeLabel}";
+        details.Children.Add(new TextBlock
+        {
+            Text = meta, Foreground = SecondaryBrush, FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+        });
+
+        if (image)
+        {
+            content.Children.Add(details);
+        }
+        else
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
+            row.Children.Add(new Border
+            {
+                Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Background = Palette.DarkSurface,
+                Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 20, SecondaryBrush)
+            });
+            Grid.SetColumn(details, 1);
+            row.Children.Add(details);
+            content.Children.Add(row);
+        }
+
         var button = new Button
         {
-            Content = AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush,
-                info.Caption ?? (message.Album is { } album ? $"Album · {album.Index + 1} of {album.Count}" : null)),
-            HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8),
-            MinWidth = 130
+            Content = content, HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(2), MinWidth = 0
         };
+        button.Classes.Add("link");
         button.Click += (_, _) =>
         {
             if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
                 AttachmentOpenRequested?.Invoke(current.Id, message);
         };
         AutomationProperties.SetName(button, $"Open {info.Name}");
+
+        if (image && artwork is not null && CachedImageReader is not null && current is { } chat &&
+            AttachmentPresentation.IsPreviewableImage(info))
+        {
+            var cancellation = new CancellationTokenSource();
+            WriteableBitmap? loaded = null;
+            button.DetachedFromVisualTree += (_, _) =>
+            {
+                cancellation.Cancel();
+                cancellation.Dispose();
+                if (loaded is not null)
+                {
+                    artwork.Child = null;
+                    AttachmentBitmap.ClearAndDispose(loaded);
+                    loaded = null;
+                }
+            };
+            _ = LoadBubbleThumbnailAsync(chat.Id, message.Id, artwork, cancellation.Token, bitmap => loaded = bitmap);
+        }
         return button;
     }
 
+    private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
+        Action<WriteableBitmap> loaded)
+    {
+        if (CachedImageReader is not { } read) return;
+        byte[]? bytes = null;
+        try
+        {
+            bytes = await read(chatId, eventId, ct);
+            if (bytes is null || ct.IsCancellationRequested) return;
+            byte[] copy = bytes;
+            using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(copy, ct), ct);
+            ct.ThrowIfCancellationRequested();
+            var bitmap = AttachmentBitmap.Create(decoded);
+            if (ct.IsCancellationRequested)
+            {
+                AttachmentBitmap.ClearAndDispose(bitmap);
+                return;
+            }
+            frame.Child = new Image { Source = bitmap, Stretch = Stretch.Uniform, MaxWidth = 240, MaxHeight = 200 };
+            loaded(bitmap);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException or IOException) { }
+        finally
+        {
+            if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
     private Border BuildAttachmentBar()
     {
         attachmentTitle.FontWeight = Avalonia.Media.FontWeight.SemiBold;

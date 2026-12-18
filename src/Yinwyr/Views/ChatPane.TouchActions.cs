@@ -78,9 +78,11 @@ internal sealed partial class ChatPane
                 bool own = glyph == message.OwnReaction;
                 var choice = new Button
                 {
-                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 26 },
-                    MinHeight = 52, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Center
+                    Content = new TextBlock { Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 28 },
+                    Height = 44, MinHeight = 44, Padding = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center
                 };
                 choice.Classes.Add("picker-category");
                 choice.Classes.Add("touch-emoji");
@@ -96,7 +98,11 @@ internal sealed partial class ChatPane
             }
             var more = IconActionButton(Icons.Plus, "More reactions", 18);
             more.Width = double.NaN;
+            more.Height = 44;
             more.HorizontalAlignment = HorizontalAlignment.Stretch;
+            more.VerticalAlignment = VerticalAlignment.Stretch;
+            more.HorizontalContentAlignment = HorizontalAlignment.Center;
+            more.VerticalContentAlignment = VerticalAlignment.Center;
             more.Click += (_, _) =>
             {
                 TouchActionsClosed?.Invoke();
@@ -105,10 +111,10 @@ internal sealed partial class ChatPane
             reactions.Children.Add(more);
             body.Children.Add(new Border
             {
-                Background = new SolidColorBrush(Color.Parse("#262626")),
-                CornerRadius = new CornerRadius(28),
-                Padding = new Thickness(6),
-                Margin = new Thickness(0, 0, 0, 12),
+                Background = Palette.Outgoing,
+                CornerRadius = new CornerRadius(22),
+                Padding = new Thickness(4),
+                Margin = new Thickness(0, 0, 0, 8),
                 Child = reactions
             });
         }
