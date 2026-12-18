@@ -45,10 +45,27 @@ public sealed partial class AccountHost : UserControl
     private bool stopped;
     private bool stopping;
     private bool platformReducedMotion;
+#if DEBUG
+    public sealed class DebugHooks
+    {
+        public Func<HttpMessageHandler>? CreateWireHandler { get; init; }
+        public Func<HttpFreshnessWitness?>? CreateWitness { get; init; }
+        public Func<string, IVaultKeyProtector?>? OverrideProtector { get; init; }
+        public bool AutoConfirmRecovery { get; init; }
+        public Action<AccountHost>? OnEntryShown { get; init; }
+        public Action<AppShellView, AccountLifecycle?, EncryptedVault>? OnWorkspaceOpened { get; init; }
+    }
+
+    private readonly DebugHooks? debugHooks;
+#endif
 
     public AccountHost(LoginView login, string directory, Uri? origin,
         Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
-        IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null)
+        IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null
+#if DEBUG
+        , DebugHooks? debugHooks = null
+#endif
+        )
     {
         this.login = login;
         this.directory = directory;
@@ -58,6 +75,9 @@ public sealed partial class AccountHost : UserControl
         this.platformReady = platformReady;
         this.voiceAudio = voiceAudio;
         this.readAndroidClipboardUris = readAndroidClipboardUris;
+#if DEBUG
+        this.debugHooks = debugHooks;
+#endif
 
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -94,14 +114,24 @@ public sealed partial class AccountHost : UserControl
 
     private void Touch() => lastInput = Environment.TickCount64;
 
-    private IVaultKeyProtector Protector(string purpose) => new ExternalSecretVaultKeyProtector(
+    private IVaultKeyProtector Protector(string purpose) =>
+#if DEBUG
+        debugHooks?.OverrideProtector?.Invoke(purpose) ??
+#endif
+        new ExternalSecretVaultKeyProtector(
         ct => RequestSecretAsync(purpose, ct), hardware(purpose),
         (secret, ct) => ConfirmSecretAsync(purpose, secret, ct));
 
     private ProtectedVault Store() => new(directory, Protector("vault"));
     private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().IsProtectionQualified;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
-        passkeys() is not null && AccountServiceConfiguration.HasWitnessConfiguration && Store().IsProtectionQualified && Protector("administrator").ProbeQualification().CanProtectKeys;
+        passkeys() is not null &&
+#if DEBUG
+        (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
+#else
+        AccountServiceConfiguration.HasWitnessConfiguration &&
+#endif
+        Store().IsProtectionQualified && Protector("administrator").ProbeQualification().CanProtectKeys;
 
     private void ShowEntry(string? message = null)
     {
@@ -119,6 +149,9 @@ public sealed partial class AccountHost : UserControl
             }));
             locked.UnlockRequested += () => Begin(OpenAsync);
             Content = locked;
+#if DEBUG
+            debugHooks?.OnEntryShown?.Invoke(this);
+#endif
             return;
         }
 
@@ -126,6 +159,9 @@ public sealed partial class AccountHost : UserControl
         login.SetAvailability(false, false, canEnroll, message ??
             (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
         Content = login;
+#if DEBUG
+        debugHooks?.OnEntryShown?.Invoke(this);
+#endif
     }
 
     public void ShowWelcomeOnce(string root, bool reducedMotion)
@@ -264,12 +300,21 @@ public sealed partial class AccountHost : UserControl
     {
         var authenticator = passkeys();
         if (origin is null || authenticator is null) return null;
-        var verifier=AccountServiceConfiguration.CreateWitness();
+        var verifier =
+#if DEBUG
+            debugHooks?.CreateWitness?.Invoke() ?? AccountServiceConfiguration.CreateWitness();
+#else
+            AccountServiceConfiguration.CreateWitness();
+#endif
         if (verifier is null) return null;
         YinwyrWireClient? wire=null;
         try
         {
+#if DEBUG
+            wire = new YinwyrWireClient(origin, debugHooks?.CreateWireHandler?.Invoke());
+#else
             wire=new YinwyrWireClient(origin);
+#endif
             return new AccountLifecycle(opened,wire,authenticator,origin.GetLeftPart(UriPartial.Authority),verifier);
         }
         catch { wire?.Dispose(); verifier.Dispose(); throw; }
@@ -327,6 +372,9 @@ public sealed partial class AccountHost : UserControl
         shell.SendReactionRequested += RequestSendReaction;
         shell.RefreshMessagesRequested += RequestRefreshMessages;
         shell.BlockContactRequested += ShowBlockContact;
+#if DEBUG
+        Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
+#endif
         UpdateServiceAccess();
         Content = shell;
         Touch();
@@ -538,6 +586,9 @@ public sealed partial class AccountHost : UserControl
 
     private async Task<bool> ConfirmRecoveryAsync(string record, CancellationToken ct)
     {
+#if DEBUG
+        if (debugHooks?.AutoConfirmRecovery == true) return true;
+#endif
         await PromptAsync("Save your recovery key",
             "Keep this separate from your other keys. It restores your account, not lost local chats.",
             record, text => SameRecord(text, record) ? "confirmed" : null, ct);

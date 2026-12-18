@@ -1362,8 +1362,7 @@ internal sealed partial class ChatPane : UserControl
 
     private Control WithReactionButton(Border bubble, MessageEntry message)
     {
-        // Place one quiet trigger beside the bubble with negative gutter margin so
-        // hover/focus never shifts layout or overlaps neighboring messages.
+        // negative gutter margin keeps this hover trigger out of layout flow
         var react = IconActionButton(Icons.Smile, "React to message", 16);
         react.Width = react.Height = 32;
         react.MinWidth = react.MinHeight = 32;
@@ -1521,7 +1520,9 @@ internal sealed partial class ChatPane : UserControl
         {
             summary.Children.Add(new TextBlock
             {
-                Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 14,
+                Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 15,
+                MinWidth = 20, TextAlignment = TextAlignment.Center,
+                Padding = new Thickness(0, 1, 0, 0),
                 Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
             });
         }
@@ -1532,7 +1533,7 @@ internal sealed partial class ChatPane : UserControl
         bool hasOwn = message.OwnReaction is not null;
         var pill = new Border
         {
-            Padding = new Thickness(7, 0), CornerRadius = new CornerRadius(12), Height = 24,
+            Padding = new Thickness(8, 2), CornerRadius = new CornerRadius(13), MinHeight = 26,
             Background = hasOwn ? Palette.Selected : InsetBrush,
             BorderBrush = hasOwn ? Palette.StrongBorder : StrokeBrush,
             BorderThickness = new Thickness(1), Child = summary
@@ -1540,11 +1541,11 @@ internal sealed partial class ChatPane : UserControl
         bool touch = OperatingSystem.IsAndroid();
         var badge = new Button
         {
-            Content = pill, Height = touch ? 44 : 24, MinWidth = touch ? 44 : 26,
+            Content = pill, MinHeight = touch ? 44 : 26, MinWidth = touch ? 44 : 28,
             HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             HorizontalContentAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Bottom, Padding = new Thickness(0),
-            Margin = new Thickness(8, touch ? -22 : -5, 8, 2), Tag = message.Id
+            Margin = new Thickness(8, touch ? -20 : -4, 8, 2), Tag = message.Id
         };
         badge.Classes.Add("link");
         badge.Classes.Add("reaction-badge");
@@ -1608,6 +1609,7 @@ internal sealed partial class ChatPane : UserControl
         return badge;
     }
 
+    // expand message details inline below the bubble instead of another modal window
     private void ToggleMessageInfo(MessageEntry msg)
     {
         if (!IsCurrentMessage(msg)) return;
@@ -1683,10 +1685,28 @@ internal sealed partial class ChatPane : UserControl
                 lines.Children.Add(InfoRow("Expires", LocalMessageTime(expires), SecondaryBrush));
             if (info is { CanSave: true } && !workspaceBusy && current is { } ownerChat)
             {
+                var saveContent = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children =
+                    {
+                        Icons.Stroke(Icons.Pin, 13, SecondaryBrush),
+                        new TextBlock
+                        {
+                            Text = info.IsSaved ? "Saved on this device" : "Save on this device",
+                            FontSize = 12,
+                            Foreground = PrimaryBrush,
+                            VerticalAlignment = VerticalAlignment.Center
+                        }
+                    }
+                };
                 var save = new Button
                 {
-                    Content = info.IsSaved ? "Remove from saved" : "Save on this device",
-                    FontSize = 12, Padding = new Thickness(0, 2), MinHeight = 24,
+                    Content = saveContent,
+                    Padding = new Thickness(6, 4),
+                    Margin = new Thickness(-6, 0, 0, 0),
+                    MinHeight = 28,
                     HorizontalAlignment = HorizontalAlignment.Left
                 };
                 save.Classes.Add("link");
@@ -1695,6 +1715,7 @@ internal sealed partial class ChatPane : UserControl
                     if (!workspaceBusy && IsCurrentMessage(msg))
                         SaveMessageRequested?.Invoke(ownerChat, msg with { CanSave = true, IsSaved = info.IsSaved }, !info.IsSaved);
                 };
+                lines.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 2, 0, 2) });
                 lines.Children.Add(save);
             }
         }

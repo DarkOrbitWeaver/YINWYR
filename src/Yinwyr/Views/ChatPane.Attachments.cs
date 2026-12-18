@@ -445,8 +445,8 @@ internal sealed partial class ChatPane
         bool image = AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(selected.Info);
         if (image || selected.Info.Kind == AttachmentKind.Text && !selected.IsPastedText)
         {
-            var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 12, Padding = new Thickness(6, 2), MinHeight = 26 };
-            previewBtn.Classes.Add("link");
+            var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 11.5, Padding = new Thickness(10, 4), MinHeight = 26 };
+            previewBtn.Classes.Add("secondary");
             previewBtn.Click += (_, _) =>
             {
                 if (!CanUseAttachments() || current?.Id != chat.Id || !current.StagedFiles.Contains(selected)) return;
@@ -494,26 +494,29 @@ internal sealed partial class ChatPane
             };
         }
 
+        bool hasThumb = fileThumbnails.ContainsKey(selected.Id);
         var previewFrame = new Border
         {
-            Background = Palette.DeepSurface,
-            BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(1),
+            Background = hasThumb ? Brushes.Transparent : Palette.DeepSurface,
+            BorderBrush = hasThumb ? Brushes.Transparent : DividerBrush,
+            BorderThickness = new Thickness(hasThumb ? 0 : 1),
             CornerRadius = new CornerRadius(10),
-            Height = previewHeight,
+            MaxHeight = previewHeight,
+            Height = hasThumb ? double.NaN : previewHeight,
+            MinWidth = hasThumb ? 0 : 280,
             MaxWidth = 520,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Center,
             ClipToBounds = true,
-            Padding = fileThumbnails.ContainsKey(selected.Id) ? new Thickness(0) : new Thickness(16),
+            Padding = hasThumb ? new Thickness(0) : new Thickness(16),
             Child = artwork
         };
 
         desktopStageHost.Child = new StackPanel
         {
-            Spacing = 6,
+            Spacing = 8,
             MaxWidth = 520,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Children = { topRow, previewFrame }
+            Children = { previewFrame, topRow }
         };
         desktopStageHost.IsVisible = true;
     }
@@ -593,14 +596,41 @@ internal sealed partial class ChatPane
             e.Handled = true;
             if (commit() && !OperatingSystem.IsAndroid()) composerBox.Focus();
         };
+        var captionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        captionActions.Children.Add(clear);
+        if (!touch)
+        {
+            var emoji = IconActionButton(Icons.Smile, "Add emoji to caption", 15);
+            emoji.Width = emoji.Height = 28;
+            emoji.MinWidth = emoji.MinHeight = 28;
+            emoji.IsEnabled = CanUseAttachments();
+            var captionEmojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedRight };
+            captionEmojiFlyout.Opening += (_, _) =>
+            {
+                captionEmojiFlyout.Content = new MediaPicker(glyph =>
+                {
+                    int caret = Math.Clamp(box.CaretIndex, 0, (box.Text ?? "").Length);
+                    string cur = box.Text ?? "";
+                    box.Text = cur.Insert(caret, glyph);
+                    box.CaretIndex = caret + glyph.Length;
+                    pendingCaptions[draft.Id] = box.Text;
+                    box.Focus();
+                    captionEmojiFlyout.Hide();
+                }, 352);
+            };
+            captionEmojiFlyout.Closing += (_, _) => captionEmojiFlyout.Content = null;
+            emoji.Flyout = captionEmojiFlyout;
+            captionActions.Children.Add(emoji);
+        }
+
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             ColumnSpacing = 4,
-            Margin = new Thickness(4, 0),
-            Children = { box, clear }
+            Margin = new Thickness(6, 0, 4, 0),
+            Children = { box, captionActions }
         };
-        Grid.SetColumn(clear, 1);
+        Grid.SetColumn(captionActions, 1);
         return new Border
         {
             Background = InsetBrush,
@@ -637,7 +667,7 @@ internal sealed partial class ChatPane
             CornerRadius = new CornerRadius(8),
             Background = Palette.DarkSurface,
             BorderBrush = selected ? PrimaryBrush : StrokeBrush,
-            BorderThickness = new Thickness(selected ? 2 : 1),
+            BorderThickness = new Thickness(2),
             ClipToBounds = true,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
@@ -653,20 +683,35 @@ internal sealed partial class ChatPane
         remove.Width = remove.Height = 18;
         remove.MinWidth = remove.MinHeight = 18;
         remove.CornerRadius = new CornerRadius(9);
-        remove.Background = Palette.Panel;
+        remove.Background = Brush.Parse("#D8141414");
         remove.BorderBrush = StrokeBrush;
         remove.BorderThickness = new Thickness(1);
         remove.HorizontalAlignment = HorizontalAlignment.Right;
         remove.VerticalAlignment = VerticalAlignment.Top;
-        remove.Margin = new Thickness(0, -3, -3, 0);
+        remove.Margin = new Thickness(0, 3, 3, 0);
+        // hide with opacity instead of IsVisible so keyboard focus and UI tests still find non-selected tile buttons
+        remove.Opacity = selected ? 1 : 0;
+        remove.IsHitTestVisible = selected;
         remove.Click += (_, _) => RemoveFileTile(chat, draft, remove);
 
-        return new Grid
+        var tileHost = new Grid
         {
-            Width = 54, Height = 54,
-            Margin = new Thickness(0, 3, 0, 0),
+            Width = 52, Height = 52,
             Children = { tileBtn, remove }
         };
+        if (!selected)
+        {
+            void UpdateRemove(bool show)
+            {
+                remove.Opacity = show ? 1 : 0;
+                remove.IsHitTestVisible = show;
+            }
+            tileHost.PointerEntered += (_, _) => UpdateRemove(true);
+            tileHost.PointerExited += (_, _) => UpdateRemove(remove.IsFocused || remove.IsPointerOver);
+            remove.GotFocus += (_, _) => UpdateRemove(true);
+            remove.LostFocus += (_, _) => UpdateRemove(tileHost.IsPointerOver);
+        }
+        return tileHost;
     }
 
     private void SelectDesktopTrayFile(ConversationEntry chat, AttachmentDraft draft)

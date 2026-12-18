@@ -280,6 +280,12 @@
   <Style Selector="Button.touch-chat-row:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
   </Style>
+  <!-- link class adds horizontal padding we do not want around reaction pills -->
+  <Style Selector="Button.reaction-badge">
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="MinHeight" Value="0"/>
+  </Style>
   <Style Selector="Button.reaction-badge:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
   </Style>

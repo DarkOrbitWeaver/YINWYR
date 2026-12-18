@@ -10,11 +10,34 @@ internal static class Program
     public static void Main(string[] args)
     {
         if (OperatingSystem.IsWindows()) WindowsWindowSecurity.ApplyProcessHardening();
+
+#if DEBUG
+        var dev = DebugDevHarness.ParseArgs(args);
+        if (dev.Enabled)
+        {
+            try
+            {
+                AccountAvailability.SetDebugOverride(true);
+                if (dev.SeedDemo)
+                    DebugDevHarness.SeedDemoNetworkAsync(dev).GetAwaiter().GetResult();
+                if (dev.SeedOnly)
+                    return;
+            }
+            catch (Exception ex)
+            {
+                DebugDevHarness.WriteLog(dev.DevRoot, "FATAL Main init: " + ex);
+                throw;
+            }
+        }
+#endif
+
         App.ConfigureDesktop = (window, login) =>
         {
             if (!OperatingSystem.IsWindows()) return;
 #if DEBUG && YINWYR_DEBUG_CAPTURE
             window.Title = "YINWYR (Dev capture)";
+#elif DEBUG
+            if (dev.Enabled) window.Title = $"YINWYR — {dev.Profile} (Local Dev)";
 #endif
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
@@ -22,19 +45,41 @@ internal static class Program
             window.Opened += (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;
-#if DEBUG && YINWYR_DEBUG_CAPTURE
-                bool captureProtected = false;
+#if DEBUG
+                bool captureProtected = dev.Enabled
+#if YINWYR_DEBUG_CAPTURE
+                    || true
+#endif
+                    ? false : WindowsWindowSecurity.TrySetCaptureExclusion(window);
 #else
                 bool captureProtected = WindowsWindowSecurity.TrySetCaptureExclusion(window);
 #endif
                 bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) _ = host.LockAsync(); });
-                string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
-                host = new AccountHost(login, directory, AccountServiceConfiguration.Origin,
+#if DEBUG
+                if (dev.Enabled)
+                {
+                    string directory = DebugDevHarness.ProfileAccountDirectory(dev);
+                    host = new AccountHost(
+                        login,
+                        directory,
+                        DebugDevHarness.ServiceOrigin,
+                        () => DebugDevHarness.CreatePasskeys(dev),
+                        _ => null,
+                        true,
+                        new WindowsVoiceNoteAudio(),
+                        debugHooks: DebugDevHarness.CreateHooks(dev, window, () => host));
+                    window.SetView(host);
+                    host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
+                    return;
+                }
+#endif
+                string productionDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
+                host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     () => OperatingSystem.IsWindows() && WindowsPasskeys.PlatformAvailable && window.TryGetPlatformHandle() is { } handle
                         ? new WindowsPasskeys(handle.Handle) : null,
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio());
                 window.SetView(host);
-                host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, !WindowsWindowSecurity.AnimationsEnabled());
+                host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
             window.Closing += async (_, e) =>
             {
@@ -51,5 +96,4 @@ internal static class Program
             .UsePlatformDetect()
             .StartWithClassicDesktopLifetime(args);
     }
-
 }

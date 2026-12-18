@@ -912,6 +912,7 @@ public sealed partial class AppShellView : UserControl
         viewingArchived = false;
         compactDetailOpen = false;
         inspectorOpen = false;
+        selectedFriendId = null;
         updatingSearch = true;
         searchBox.Text = "";
         clearSearchButton.IsVisible = false;
@@ -1032,6 +1033,7 @@ public sealed partial class AppShellView : UserControl
         if (!inspectorOpen) return;
         inspectorOpen = false;
         ProjectLayout();
+        if (route != AppRoute.Friends) selectedFriendId = null;
         var opener = profileOpener;
         profileOpener = null;
         if (opener is not null) Dispatcher.UIThread.Post(() => opener.Focus());

@@ -11,5 +11,6 @@
     <AvaloniaResource Include="Assets/**" />
     <InternalsVisibleTo Include="Yinwyr.Product.Tests" />
     <InternalsVisibleTo Include="Yinwyr.Product.Android" />
+    <InternalsVisibleTo Include="Yinwyr.Desktop" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 </Project>

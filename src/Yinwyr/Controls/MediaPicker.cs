@@ -160,10 +160,46 @@ internal sealed class MediaPicker : UserControl
         browse.Children.Add(scroll);
         if (AccountAvailability.CanUseStickers)
         {
-            var stickers = new Button { Content = "Stickers", MinHeight = 44 };
-            stickers.Classes.Add("secondary");
+            var footer = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            var emojiTab = new Button
+            {
+                Content = Icons.Stroke(Icons.Smile, 16, Views.Palette.Primary),
+                MinHeight = 32,
+                Padding = new Thickness(14, 4),
+                CornerRadius = new CornerRadius(14),
+                IsHitTestVisible = false
+            };
+            emojiTab.Classes.Add("picker-category");
+            emojiTab.Classes.Add("active");
+            var stickers = new Button
+            {
+                Content = "Stickers",
+                FontSize = 12.5,
+                MinHeight = 32,
+                Padding = new Thickness(14, 4),
+                CornerRadius = new CornerRadius(14)
+            };
+            stickers.Classes.Add("picker-category");
             stickers.Click += (_, _) => StickersRequested?.Invoke();
-            browse.Children.Insert(0, stickers);
+            footer.Children.Add(emojiTab);
+            footer.Children.Add(stickers);
+            var pill = new Border
+            {
+                Background = Views.Palette.Inset,
+                BorderBrush = Views.Palette.Divider,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(3),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0),
+                Child = footer
+            };
+            browse.Children.Add(pill);
         }
         var layout = new StackPanel { Spacing = 4, Children = { browse, notice } };
         if (docked) layout.Children.Insert(1, BuildTouchSearch());

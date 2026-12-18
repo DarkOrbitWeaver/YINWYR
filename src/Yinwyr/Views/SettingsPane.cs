@@ -209,24 +209,76 @@ internal sealed class SettingsPane : UserControl
     private void BuildAccount()
     {
         bool hasIdentity = !string.IsNullOrWhiteSpace(snapshot.AccountHandle);
-        body.Children.Add(new TextBlock
+        string displayName = hasIdentity
+            ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName)
+            : "No account";
+        if (!hasIdentity)
         {
-            Text = hasIdentity ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName) : "No account",
-            FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
-            TextWrapping = TextWrapping.Wrap
-        });
-        if (hasIdentity)
-        {
-            body.Children.Add(new TextBlock { Text = $"@{snapshot.AccountHandle}", Foreground = SecondaryBrush });
-            if (!localWorkspace)
-                body.Children.Add(ActionButton("Edit profile preview", BuildProfilePreview));
-            if (serviceAvailable && !serviceAuthenticated)
-                body.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
-            if (localWorkspace)
-                body.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
-            body.Children.Add(SettingLabel("Recovery key"));
-            body.Children.Add(Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history."));
+            body.Children.Add(new TextBlock
+            {
+                Text = displayName,
+                FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            });
+            return;
         }
+
+        string initials = Initials(displayName, snapshot.AccountHandle);
+        var avatar = new Border
+        {
+            Width = 54, Height = 54, CornerRadius = new CornerRadius(27),
+            Background = Palette.NestedSurface, BorderBrush = Palette.NestedBorder,
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = initials, FontSize = 20, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        var identityStack = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = displayName, FontSize = 20, FontWeight = FontWeight.SemiBold,
+                    Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
+                },
+                new TextBlock { Text = $"@{snapshot.AccountHandle}", FontSize = 13.5, Foreground = SecondaryBrush }
+            }
+        };
+        var identityRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 14,
+            Children = { avatar, identityStack }
+        };
+        Grid.SetColumn(identityStack, 1);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        if (!localWorkspace)
+            actions.Children.Add(ActionButton("Edit profile preview", BuildProfilePreview));
+        if (serviceAvailable && !serviceAuthenticated)
+            actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
+        if (localWorkspace)
+            actions.Children.Add(ActionButton("Sign out and lock", () => SignOutRequested?.Invoke()));
+
+        body.Children.Add(identityRow);
+        if (actions.Children.Count > 0) body.Children.Add(actions);
+        body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 4) });
+        body.Children.Add(SettingLabel("Recovery key"));
+        body.Children.Add(Note("Keep your recovery key somewhere safe. It restores your account, not lost chat history."));
+    }
+
+    private static string Initials(string displayName, string handle)
+    {
+        string source = !string.IsNullOrWhiteSpace(displayName) ? displayName : handle;
+        var parts = source.Split([' ', '_', '-'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2)
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+        return source.Length > 0 ? char.ToUpperInvariant(source[0]).ToString() : "?";
     }
 
     private void BuildProfilePreview()
@@ -259,9 +311,15 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(ActionButton("Close preview", Rebuild));
     }
 
-    private static Button ActionButton(string text, Action action)
+    private Button ActionButton(string text, Action action)
     {
-        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+        var button = new Button
+        {
+            Content = text,
+            HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+            MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 180,
+            MinHeight = 40
+        };
         button.Classes.Add("secondary");
         button.Click += (_, _) => action();
         return button;

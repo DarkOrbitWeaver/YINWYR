@@ -338,11 +338,11 @@ internal sealed class ContactInspectorView : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 10,
-            Margin = new Thickness(12, 7)
+            Margin = new Thickness(4, 7)
         };
         var iconBrush = !enabled ? MutedBrush : destructive ? Palette.ErrorText : SecondaryBrush;
         var textBrush = !enabled ? MutedBrush : destructive ? Palette.ErrorText : PrimaryBrush;
-        row.Children.Add(Icons.Stroke(iconData, 16, iconBrush));
+        row.Children.Add(Icons.Stroke(iconData, 18, iconBrush));
         var text = new TextBlock
         {
             Text = label,
