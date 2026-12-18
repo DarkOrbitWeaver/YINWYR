@@ -148,7 +148,12 @@ public sealed partial class AppShellView : UserControl
     private bool workspaceBusy;
 
     // Synthetic preview hosts only; production hosts never call this.
-    internal void SetPreviewMessagingAccess(bool enabled) => chatPane.SetPreviewMessagingAccess(enabled);
+    internal void SetPreviewMessagingAccess(bool enabled)
+    {
+        previewMessagingAccess = enabled;
+        chatPane.SetPreviewMessagingAccess(enabled);
+        settingsPane.SetNotificationsAvailable(enabled || AccountAvailability.CanSendMessages);
+    }
 
     public void SetServiceAccess(bool available, bool authenticated)
     {
@@ -274,12 +279,18 @@ public sealed partial class AppShellView : UserControl
     public bool SheetVisible => sheetScrim.IsVisible;
     public string Draft => chatPane.CurrentDraft;
     public IReadOnlyList<string> VisibleNames { get; private set; } = [];
+    internal bool NotificationsEnabled { get; private set; }
+    internal bool NotificationSoundEnabled { get; private set; }
+    internal string? SelectedConversationId => selectedConversationId;
+    internal string ConversationDisplayName(string chatId) =>
+        conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
 
     private DraftSession? draftSession;
     private EncryptedVault? localVault;
     private Task<bool>? preferenceWrite;
     private TaskCompletionSource<bool>? appearanceWrite;
     private AppearancePreferences? pendingAppearance;
+    private bool previewMessagingAccess;
     private bool closed;
 
     public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
@@ -294,6 +305,8 @@ public sealed partial class AppShellView : UserControl
         shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
         shell.chatPane.CachedImageReader = (chatId, eventId, ct) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, ct);
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
+        var notifications = vault.ReadNotificationPreferences();
+        shell.SetNotificationSettings(notifications.Enabled, notifications.Sound);
         shell.ProjectLayout();
         return shell;
     }
@@ -322,6 +335,9 @@ public sealed partial class AppShellView : UserControl
         }
         finally
         {
+            NotificationsEnabled = false;
+            NotificationSoundEnabled = false;
+            previewMessagingAccess = false;
             CloseSheet();
             searchBox.Text = "";
             sheetTitle.Text = "";
@@ -835,6 +851,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.RepairOwnerGroupRequested += () => RepairOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.PreferencesChanged += ApplyAppearance;
+        settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
+        settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
 
@@ -907,6 +925,30 @@ public sealed partial class AppShellView : UserControl
             write.TrySetResult(saved);
         }
         if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
+    }
+
+    internal void SetNotificationSettings(bool enabled, bool sound)
+    {
+        NotificationsEnabled = enabled;
+        NotificationSoundEnabled = sound;
+        settingsPane.SetNotifications(enabled, sound);
+    }
+
+    private void ApplyNotificationSettings(bool enabled, bool sound)
+    {
+        if (closed) return;
+        bool previousEnabled = NotificationsEnabled;
+        bool previousSound = NotificationSoundEnabled;
+        SetNotificationSettings(enabled, sound);
+        if (route == AppRoute.Settings) RefreshList();
+        if (localVault is not { } vault) return;
+        try { vault.SaveNotificationPreferences(new NotificationPreferences(enabled, sound)); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            SetNotificationSettings(previousEnabled, previousSound);
+            if (route == AppRoute.Settings) RefreshList();
+            ShowLocalError("Could not save notification settings.");
+        }
     }
 
     internal void SetPlatformMotionPreference(bool reduced)
@@ -1498,7 +1540,7 @@ public sealed partial class AppShellView : UserControl
 
     private void BuildSettingsList()
     {
-        var sections = new (SettingsSection Section, string Icon, string Subtitle)[]
+        var sections = new List<(SettingsSection Section, string Icon, string Subtitle)>
         {
             (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
             (SettingsSection.Privacy, Icons.ShieldCheck, ""),
@@ -1507,6 +1549,9 @@ public sealed partial class AppShellView : UserControl
             (SettingsSection.Storage, Icons.Storage, ""),
             (SettingsSection.About, Icons.Info, "")
         };
+        if (settingsPane.NotificationsAvailable)
+            sections.Insert(3, (SettingsSection.Notifications, Icons.Bell,
+                !NotificationsEnabled ? "Off" : NotificationSoundEnabled ? "On \u00B7 sound on" : "On"));
 
         foreach (var (section, icon, subtitle) in sections)
         {

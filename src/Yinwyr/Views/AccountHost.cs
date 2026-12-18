@@ -31,6 +31,7 @@ public sealed partial class AccountHost : UserControl
     private readonly bool platformReady;
     private readonly IVoiceNoteAudio? voiceAudio;
     private readonly Func<IReadOnlyList<Uri>>? readAndroidClipboardUris;
+    private readonly INotificationPresenter? notifications;
     private VoiceRecordingGesture? activeVoiceGesture;
     private bool attachmentPreviewActive;
     private readonly LockGenerationFence fence = new();
@@ -66,7 +67,8 @@ public sealed partial class AccountHost : UserControl
 
     public AccountHost(LoginView login, string directory, Uri? origin,
         Func<IAccountPasskeys?> passkeys, Func<string, IVaultKeyProtector?> hardware, bool platformReady,
-        IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null
+        IVoiceNoteAudio? voiceAudio = null, Func<IReadOnlyList<Uri>>? readAndroidClipboardUris = null,
+        INotificationPresenter? notifications = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -80,6 +82,7 @@ public sealed partial class AccountHost : UserControl
         this.platformReady = platformReady;
         this.voiceAudio = voiceAudio;
         this.readAndroidClipboardUris = readAndroidClipboardUris;
+        this.notifications = notifications;
 #if DEBUG
         this.debugHooks = debugHooks;
 #endif
@@ -426,8 +429,8 @@ public sealed partial class AccountHost : UserControl
                     }
                     await owner.ListenForInboxWakeAsync(async token =>
                     {
-                        bool changed = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
-                        if (changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner));
+                        InboxSyncResult result = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
+                        if (result.Changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
                     }, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -455,13 +458,42 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
-    private void RefreshAfterInboxSync(AccountLifecycle owner)
+    private void RefreshAfterInboxSync(AccountLifecycle owner, InboxSyncResult result)
     {
         if (!CanUseWorkspace() || !ReferenceEquals(lifecycle, owner) || operation is not null || locking is not null) return;
+        var window = TopLevel.GetTopLevel(this) as Window;
+        bool focused = window?.IsActive == true;
+        string? selected = shell?.SelectedConversationId;
+        if (shell is { NotificationsEnabled: true } workspace && notifications is not null && result.Received.Count > 0)
+        {
+            bool sound = workspace.NotificationSoundEnabled;
+            foreach (var chat in result.Received)
+            {
+                if (chat.Count <= 0 || chat.IsMuted) continue;
+                if (focused && workspace.CurrentRoute == AppRoute.Messages && selected == chat.ChatId) continue;
+                string chatId = chat.ChatId;
+                notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, sound,
+                    () => OpenFromNotification(owner, chatId));
+                sound = false;
+            }
+        }
         BeginWorkspace(async _ =>
         {
             if (shell is not null) await shell.RefreshLocalWorkspaceAsync();
         }, markActivity: false);
+    }
+
+    private void OpenFromNotification(AccountLifecycle owner, string chatId)
+    {
+        if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner) || shell is not { } workspace) return;
+        if (TopLevel.GetTopLevel(this) is Window window)
+        {
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Show();
+            window.Activate();
+        }
+        try { workspace.SelectConversation(chatId); }
+        catch (ArgumentException) { }
     }
 
     public bool TryNavigateBack()
@@ -542,6 +574,7 @@ public sealed partial class AccountHost : UserControl
     public Task LockAsync()
     {
         ClearPendingDocumentSelection();
+        notifications?.ClearAll();
         if (locking is not null) return locking;
         if (stopped) return Task.CompletedTask;
         idleTimer.Stop();
@@ -588,6 +621,7 @@ public sealed partial class AccountHost : UserControl
 
     private async Task<bool> DisposeWorkspaceAsync()
     {
+        notifications?.ClearAll();
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;

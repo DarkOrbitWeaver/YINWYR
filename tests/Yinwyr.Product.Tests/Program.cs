@@ -7,6 +7,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Input.Raw;
 using Avalonia.VisualTree;
 using SkiaSharp;
@@ -74,6 +75,7 @@ internal static class Program
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
         await ExercisePendingSendsAsync(window, captures);
+        await ExerciseNotificationsAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
@@ -1160,6 +1162,72 @@ internal static class Program
             "Failed pending message info shows the failure reason.");
         Capture(window, captures, "pending-sends.png");
         pane.ClearPrivateText();
+    }
+    private static async Task ExerciseNotificationsAsync(MainWindow window, string? captures)
+    {
+        var shell = PreviewWorkspace.Create();
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(shell);
+        await SettleAsync(window);
+        shell.Navigate(AppRoute.Settings);
+        await SettleAsync(window);
+        shell.SelectSettings(SettingsSection.Notifications);
+        await SettleAsync(window);
+        var toggles = shell.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
+        var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
+        var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Notification sound");
+        Require(!enable.IsChecked == true && !sound.IsChecked == true, "Notifications default to off.");
+        Require(sound.IsEnabled == false, "Sound is inactive while notifications are off.");
+        enable.IsChecked = true;
+        await SettleAsync(window);
+        Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
+        sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification sound");
+        Require(sound.IsEnabled, "Sound can be toggled once notifications are on.");
+        sound.IsChecked = true;
+        await SettleAsync(window);
+        Require(shell.NotificationSoundEnabled, "The sound preference is independent.");
+        var notes = shell.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToArray();
+        Require(notes.Any(t => t.Contains("never message text", StringComparison.Ordinal)) &&
+            notes.Any(t => t.Contains("stop when YINWYR locks", StringComparison.Ordinal)),
+            "Notification settings explain content privacy and lock cleanup.");
+        Capture(window, captures, "settings-notifications.png");
+
+        var toast = new NotificationToastView("Mira", 3);
+        bool clicked = false;
+        toast.Clicked += () => clicked = true;
+        var frame = new Border
+        {
+            Width = 380, Height = 110, Background = Palette.Canvas, Child = toast,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        toast.Width = 360;
+        toast.Height = 86;
+        window.SetView(frame);
+        await SettleAsync(window);
+        Require(toast.Sender == "Mira" && toast.Summary == "3 new messages",
+            "Toast describes only the sender and count.");
+        Require(toast.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Mira") &&
+            toast.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3 new messages"),
+            "Toast renders the sender and count.");
+        var toastButton = toast.GetVisualDescendants().OfType<Button>().Single();
+        Require(AutomationProperties.GetName(toastButton) == "Mira: 3 new messages",
+            "Toast button has an accessible name.");
+        toastButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(clicked, "Clicking the toast activates its callback.");
+        Capture(window, captures, "notification-toast.png");
+
+        byte[] wav = NotificationChime.CreateWav();
+        Require(wav.Length > 44 && wav[0] == (byte)'R' && wav[1] == (byte)'I' && wav[8] == (byte)'W' && wav[9] == (byte)'A',
+            "Notification chime is a valid WAV image.");
+        int peak = 0;
+        for (int i = 44; i + 1 < wav.Length; i += 2)
+            peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(wav, i)));
+        Require(peak > 100 && peak <= (int)(short.MaxValue * 0.06), $"Chime peak {peak} stays quiet.");
+        int samples = (wav.Length - 44) / 2;
+        Require(samples is > 6000 and < 12000, $"Chime duration is {samples} samples.");
+        window.SetView(PreviewWorkspace.Create());
+        await SettleAsync(window);
     }
     private static async Task ExerciseVoiceNoteAsync(MainWindow window, string? captures)
     {

@@ -120,4 +120,27 @@ public sealed class MessageHistoryTests
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
-}
+    [Fact]
+    public void NotificationPreferencesDefaultOffAndRoundTripLocally()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-notify-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string path = Path.Combine(directory.FullName, "vault.db");
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.Equal(new NotificationPreferences(false, false), vault.ReadNotificationPreferences());
+                vault.SaveNotificationPreferences(new NotificationPreferences(true, true));
+                Assert.Equal(new NotificationPreferences(true, true), vault.ReadNotificationPreferences());
+                vault.SaveNotificationPreferences(new NotificationPreferences(true, false));
+            }
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+                Assert.Equal(new NotificationPreferences(true, false), vault.ReadNotificationPreferences());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }}

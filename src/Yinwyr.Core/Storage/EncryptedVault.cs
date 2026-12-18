@@ -219,6 +219,12 @@ public sealed partial class EncryptedVault : IDisposable
                 reduce_motion INTEGER NOT NULL CHECK (reduce_motion IN (0, 1))
             );
 
+            CREATE TABLE IF NOT EXISTS local_notifications (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL,
+                sound INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS account_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 account_id BLOB NOT NULL,

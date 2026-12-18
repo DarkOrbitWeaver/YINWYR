@@ -37,6 +37,7 @@ internal static class Program
         }
 #endif
 
+        var notifications = new WindowsNotificationPresenter();
         App.ConfigureDesktop = (window, login) =>
         {
             if (!OperatingSystem.IsWindows()) return;
@@ -74,6 +75,7 @@ internal static class Program
                         _ => null,
                         true,
                         new WindowsVoiceNoteAudio(),
+                        notifications: notifications,
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -84,7 +86,8 @@ internal static class Program
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     () => OperatingSystem.IsWindows() && WindowsPasskeys.PlatformAvailable && window.TryGetPlatformHandle() is { } handle
                         ? new WindowsPasskeys(handle.Handle) : null,
-                    _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio());
+                    _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
+                    notifications: notifications);
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
@@ -106,6 +109,7 @@ internal static class Program
         if (OperatingSystem.IsWindows())
             app.With(new Win32PlatformOptions { OverlayPopups = true });
         int exitCode = app.StartWithClassicDesktopLifetime(args);
+        notifications.Dispose();
 #if DEBUG
         if (dev.AuditCaptureDir is { } resultDir && !File.Exists(Path.Combine(resultDir, "audit-ok.txt")))
             return 1;

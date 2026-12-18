@@ -31,10 +31,31 @@ internal sealed class SettingsPane : UserControl
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool reduceMotion;
+    private bool notificationEnabled;
+    private bool notificationSound;
+    private bool notificationsAvailable;
     private bool serviceAvailable;
     private bool localWorkspace;
 
     internal void SetLocalWorkspace() => localWorkspace = true;
+    internal bool NotificationsEnabled => notificationEnabled;
+    internal bool NotificationSoundEnabled => notificationSound;
+    internal bool NotificationsAvailable => notificationsAvailable;
+
+    internal void SetNotifications(bool enabled, bool sound)
+    {
+        if (notificationEnabled == enabled && notificationSound == sound) return;
+        notificationEnabled = enabled;
+        notificationSound = sound;
+        if (currentSection == SettingsSection.Notifications) Rebuild();
+    }
+
+    internal void SetNotificationsAvailable(bool available)
+    {
+        if (notificationsAvailable == available) return;
+        notificationsAvailable = available;
+        if (currentSection == SettingsSection.Notifications) Rebuild();
+    }
     private bool serviceAuthenticated;
     private LocalStorageUsage? storageUsage;
 
@@ -57,6 +78,7 @@ internal sealed class SettingsPane : UserControl
     public event Action? BackRequested;
     public event Action? LockRequested;
     public event Action<double, bool, bool>? PreferencesChanged;
+    internal event Action<bool, bool>? NotificationSettingsChanged;
     public event Action? ClearDownloadsRequested;
 
     internal void SetStorageUsage(LocalStorageUsage? usage)
@@ -155,6 +177,7 @@ internal sealed class SettingsPane : UserControl
         snapshot = WorkspaceSnapshot.Empty;
         storageUsage = null;
         localWorkspace = false;
+        notificationEnabled = notificationSound = notificationsAvailable = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
     }
@@ -442,7 +465,40 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildNotifications()
     {
-        body.Children.Add(KeyValueRow("Notifications", "Off"));
+        if (!notificationsAvailable)
+        {
+            body.Children.Add(KeyValueRow("Notifications", "Unavailable"));
+            body.Children.Add(Note("Notifications become available with secure message delivery."));
+            return;
+        }
+        if (OperatingSystem.IsAndroid())
+        {
+            body.Children.Add(KeyValueRow("Notifications", "Unavailable"));
+            body.Children.Add(Note("Background alerts need a separate wake path on Android. Open YINWYR to check for messages."));
+            return;
+        }
+
+        var enable = new ToggleSwitch { IsChecked = notificationEnabled, OnContent = "", OffContent = "" };
+        AutomationProperties.SetName(enable, "Notifications");
+        var sound = new ToggleSwitch
+        {
+            IsChecked = notificationSound, OnContent = "", OffContent = "", IsEnabled = notificationEnabled
+        };
+        AutomationProperties.SetName(sound, "Notification sound");
+        enable.IsCheckedChanged += (_, _) =>
+        {
+            bool on = enable.IsChecked == true;
+            sound.IsEnabled = on;
+            NotificationSettingsChanged?.Invoke(on, notificationSound);
+        };
+        sound.IsCheckedChanged += (_, _) =>
+            NotificationSettingsChanged?.Invoke(notificationEnabled, sound.IsChecked == true);
+
+        body.Children.Add(SettingRow("Notifications", enable));
+        body.Children.Add(SettingRow("Notification sound", sound));
+        body.Children.Add(Note("Shows the sender name and \"New message\", never message text."));
+        body.Children.Add(Note("Alerts stop when YINWYR locks and only arrive while YINWYR is open on this device."));
+        body.Children.Add(Note("The sound is a short, quiet chime. You can turn it off independently."));
     }
 
     private void BuildAppearance()
