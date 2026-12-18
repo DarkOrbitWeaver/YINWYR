@@ -57,14 +57,20 @@ public sealed class MessagingEngine
         string? replyToEventId,
         long nowUnixSeconds,
         CancellationToken ct = default,
-        bool queueOnly = false)
+        bool queueOnly = false,
+        string? existingEventId = null,
+        long? eventCreatedAtUnixSeconds = null,
+        long? eventLogicalSequence = null)
     {
         if (string.IsNullOrWhiteSpace(bodyText))
             throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
 
         return await EnqueueAppEventAsync(
             chatId, groupId, peerAccountId, ownChain, peerChain, ownProof, peerProof,
-            ApplicationEventKind.TextMessage, bodyText, replyToEventId, nowUnixSeconds, ct, queueOnly).ConfigureAwait(false);
+            ApplicationEventKind.TextMessage, bodyText, replyToEventId, nowUnixSeconds, ct, queueOnly,
+            existingEventId: existingEventId,
+            eventCreatedAtUnixSeconds: eventCreatedAtUnixSeconds,
+            eventLogicalSequence: eventLogicalSequence).ConfigureAwait(false);
     }
 
     internal Task<SendOutcome> EnqueueForwardedTextAsync(string chatId, byte[] groupId, byte[] peerAccountId,
@@ -292,7 +298,10 @@ public sealed class MessagingEngine
         string? matchingDraft = null,
         MessageRevision? expectedRevision = null,
         ForwardSource? forwardSource = null,
-        ForwardAttachmentSource? forwardAttachmentSource = null)
+        ForwardAttachmentSource? forwardAttachmentSource = null,
+        string? existingEventId = null,
+        long? eventCreatedAtUnixSeconds = null,
+        long? eventLogicalSequence = null)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -353,8 +362,11 @@ public sealed class MessagingEngine
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, "MLS generation exhausted; advance the epoch.");
             }
 
-            eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            long logicalSeq = nowUnixSeconds;
+            eventId = existingEventId ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            if (eventId.Length != 32 || !eventId.All(Uri.IsHexDigit))
+                throw new ArgumentException("Invalid pending event ID.", nameof(existingEventId));
+            long eventCreatedAt = eventCreatedAtUnixSeconds ?? nowUnixSeconds;
+            long logicalSeq = eventLogicalSequence ?? nowUnixSeconds;
             MessageRevision? editRevision = null;
             if (kind == ApplicationEventKind.EditMessage && targetEventId is not null)
             {
@@ -381,7 +393,7 @@ public sealed class MessagingEngine
                 kind,
                 bodyText,
                 targetEventId,
-                nowUnixSeconds,
+                eventCreatedAt,
                 ExpiresAtUnixSeconds: null,
                 BinaryPayload: attachmentManifest);
 
@@ -438,7 +450,7 @@ public sealed class MessagingEngine
                     label,
                     targetEventId,
                     MessageDeliveryState.Queued,
-                    nowUnixSeconds,
+                    eventCreatedAt,
                     ExpiresAtUnixSeconds: null,
                     IsUnread: false,
                     IsDeletedLocal: false);

@@ -321,6 +321,13 @@ public sealed partial class EncryptedVault
                 EnsureConversationInternal(conn, tx, conversation);
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
+                using (var pending = conn.CreateCommand())
+                {
+                    pending.Transaction = tx;
+                    pending.CommandText = "DELETE FROM pending_text_sends WHERE event_id = $eid;";
+                    pending.Parameters.AddWithValue("$eid", chatEvent.EventId);
+                    pending.ExecuteNonQuery();
+                }
                 RevealConversationInTx(conn, tx, chatEvent.ChatId);
                 localMutation?.Invoke(conn, tx);
 

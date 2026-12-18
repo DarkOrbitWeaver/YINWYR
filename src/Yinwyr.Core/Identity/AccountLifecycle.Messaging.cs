@@ -42,10 +42,22 @@ public sealed partial class AccountLifecycle
         byte[] peerId=peerAccountId.ToArray();
         return RunAsync(async token=>
         {
-            var (gid,own,peer)=await PrepareDirectSendAsync(peerId,expectedChatId,token).ConfigureAwait(false);
-            return await new MessagingEngine(vault,wire).EnqueueAndSendTextAsync(Convert.ToHexString(gid),gid,
-                peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            try
+            {
+                var (gid,own,peer)=await PrepareDirectSendAsync(peerId,expectedChatId,token).ConfigureAwait(false);
+                return await new MessagingEngine(vault,wire).EnqueueAndSendTextAsync(Convert.ToHexString(gid),gid,
+                    peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,now,token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))
+            {
+                // Fresh proofs need a witness round trip, so an offline send stays an encrypted
+                // local intent and is sealed by the next online sync pass. Other failures surface.
+                if (vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now) is { } queued)
+                    return queued;
+                throw;
+            }
         },ct);
     }
 
@@ -109,7 +121,7 @@ public sealed partial class AccountLifecycle
         {
             RequireServiceSession();
             var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            var (received,_)=await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
+            var (received,_,_)=await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             return received;
         },ct);
     }
@@ -133,8 +145,8 @@ public sealed partial class AccountLifecycle
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var (received,pending)=await ReceiveFromPeerCoreAsync(own,peer,token).ConfigureAwait(false);
-                    if(received>0||pending>0) changed=true;
+                    var (received,pending,sealedPending)=await ReceiveFromPeerCoreAsync(own,peer,token).ConfigureAwait(false);
+                    if(received>0||pending>0||sealedPending) changed=true;
                 }
                 catch(Exception ex) when(ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
                     InvalidOperationException or InvalidDataException or CryptographicException)
@@ -146,7 +158,7 @@ public sealed partial class AccountLifecycle
             return changed;
         },ct);
 
-    private async Task<(int Received,int Pending)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
+    private async Task<(int Received,int Pending,bool PendingSealed)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
     {
         var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
         EnsureContactProofs(own,peer);
@@ -155,8 +167,34 @@ public sealed partial class AccountLifecycle
         var engine=new MessagingEngine(vault,wire);
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
         EnsureContactProofs(own,peer);
-        int pending=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
-        return (count,pending);
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string gidHex=Convert.ToHexString(gid);
+        bool sealedPending=false;
+        foreach(var intent in vault.LoadPendingTextSends(chatId:gidHex,peerAccountId:peerId,includeFailed:false))
+        {
+            token.ThrowIfCancellationRequested();
+            var outcome=await engine.EnqueueAndSendTextAsync(intent.ChatId,gid,peerId,own.Chain,peer.Chain,
+                own.Freshness,peer.Freshness,intent.Body,intent.ReplyToId,now,token,
+                existingEventId:intent.EventId,eventCreatedAtUnixSeconds:intent.CreatedAtUnixSeconds,
+                eventLogicalSequence:intent.LogicalSequence).ConfigureAwait(false);
+            if(outcome.EventId.Length>0)
+                sealedPending=true;
+            else if(outcome.State==MessageDeliveryState.Failed)
+            {
+                // Fail closed on a permanent authority or membership rejection; retry after review.
+                vault.UpdatePendingTextSendState(intent.ChatId,intent.EventId,MessageDeliveryState.Failed,
+                    outcome.ErrorMessage??"Couldn’t send.");
+                sealedPending=true;
+            }
+        }
+        int pendingOutbox=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
+            now,token).ConfigureAwait(false);
+        return (count,pendingOutbox,sealedPending);
     }
+
+    public Task<bool> CancelPendingTextSendAsync(string chatId,string eventId,CancellationToken ct=default) =>
+        RunAsync(token=>Task.FromResult(vault.CancelPendingTextSend(chatId,eventId)),ct);
+
+    public Task<bool> RetryPendingTextSendAsync(string chatId,string eventId,CancellationToken ct=default) =>
+        RunAsync(token=>Task.FromResult(vault.RetryPendingTextSend(chatId,eventId)),ct);
 }

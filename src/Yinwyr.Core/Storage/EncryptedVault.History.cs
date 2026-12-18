@@ -73,28 +73,44 @@ public sealed partial class EncryptedVault
         byte[]? ownAccountId, MessageSelection selection)
     {
         var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, selection);
-        if (messages.Count == 0) return new MessageWindow(messages, false, false);
-        var first = messages[0].Cursor!;
-        var last = messages[^1].Cursor!;
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT EXISTS(SELECT 1 FROM events WHERE chat_id=$chat AND is_deleted_local=0 AND event_type NOT IN ('receipt','control')
-                AND (created_at,logical_seq,event_id)<($ft,$fs,$fi)),
-                EXISTS(SELECT 1 FROM events WHERE chat_id=$chat AND is_deleted_local=0 AND event_type NOT IN ('receipt','control')
-                AND (created_at,logical_seq,event_id)>($lt,$ls,$li));
-            """;
-        cmd.Parameters.AddWithValue("$chat", chatId);
-        cmd.Parameters.AddWithValue("$ft", first.CreatedAt);
-        cmd.Parameters.AddWithValue("$fs", first.LogicalSequence);
-        cmd.Parameters.AddWithValue("$fi", first.EventId);
-        cmd.Parameters.AddWithValue("$lt", last.CreatedAt);
-        cmd.Parameters.AddWithValue("$ls", last.LogicalSequence);
-        cmd.Parameters.AddWithValue("$li", last.EventId);
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidOperationException("Couldn’t read message history.");
-        return new MessageWindow(messages, reader.GetBoolean(0), reader.GetBoolean(1));
+        bool hasOlder = false, hasNewer = false;
+        if (messages.Count > 0)
+        {
+            var first = messages[0].Cursor!;
+            var last = messages[^1].Cursor!;
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT EXISTS(SELECT 1 FROM events WHERE chat_id=$chat AND is_deleted_local=0 AND event_type NOT IN ('receipt','control')
+                    AND (created_at,logical_seq,event_id)<($ft,$fs,$fi)),
+                    EXISTS(SELECT 1 FROM events WHERE chat_id=$chat AND is_deleted_local=0 AND event_type NOT IN ('receipt','control')
+                    AND (created_at,logical_seq,event_id)>($lt,$ls,$li));
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$ft", first.CreatedAt);
+            cmd.Parameters.AddWithValue("$fs", first.LogicalSequence);
+            cmd.Parameters.AddWithValue("$fi", first.EventId);
+            cmd.Parameters.AddWithValue("$lt", last.CreatedAt);
+            cmd.Parameters.AddWithValue("$ls", last.LogicalSequence);
+            cmd.Parameters.AddWithValue("$li", last.EventId);
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read()) throw new InvalidOperationException("Couldn’t read message history.");
+            hasOlder = reader.GetBoolean(0);
+            hasNewer = reader.GetBoolean(1);
+        }
+        // Queued local text belongs at the newest edge of whichever window reaches it.
+        if (!hasNewer)
+        {
+            var pending = LoadPendingTextSendEntriesInTx(conn, chatId, ownName, peerName, ownAccountId);
+            if (pending.Count > 0)
+            {
+                var known = messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+                messages.AddRange(pending.Where(m => known.Add(m.Id)));
+                if (messages.Count > 1)
+                    messages.Sort((left, right) => CompareCursor(left.Cursor!, right.Cursor!));
+            }
+        }
+        return new MessageWindow(messages, hasOlder, hasNewer);
     }
-
     private static (string OwnName, string PeerName, byte[]? OwnAccountId)? ReadConversationHeader(SqliteConnection conn, string chatId)
     {
         using var cmd = conn.CreateCommand();

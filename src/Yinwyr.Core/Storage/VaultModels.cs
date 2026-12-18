@@ -1,4 +1,4 @@
-﻿using Yinwyr.Core.Identity;
+using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Storage;
 
@@ -72,6 +72,17 @@ public sealed record StoredOutboxAttempt(
     string Status,
     long CreatedAtUnixSeconds,
     bool IsSibling = false);
+
+public sealed record StoredPendingTextSend(
+    string EventId,
+    string ChatId,
+    byte[] PeerAccountId,
+    string Body,
+    string? ReplyToId,
+    long CreatedAtUnixSeconds,
+    long LogicalSequence,
+    MessageDeliveryState Delivery,
+    string? Reason);
 
 public sealed record StoredSyncState(
     byte[] AccountId,

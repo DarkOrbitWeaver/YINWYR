@@ -577,6 +577,19 @@ public sealed partial class EncryptedVault : IDisposable
                 status TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS pending_text_sends (
+                event_id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                peer_account_id BLOB NOT NULL,
+                body_text TEXT NOT NULL,
+                reply_to_id TEXT NULL,
+                created_at INTEGER NOT NULL,
+                logical_seq INTEGER NOT NULL,
+                delivery_state INTEGER NOT NULL,
+                reason TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_text_chat ON pending_text_sends(chat_id, created_at, logical_seq, event_id);
+
             CREATE TABLE IF NOT EXISTS delivery_dedup (
                 delivery_id_hex TEXT PRIMARY KEY,
                 group_id_hex TEXT NOT NULL,
