@@ -756,6 +756,32 @@ public sealed class EncryptedVaultAndMessagingTests
                 Assert.Empty(alice.GetPendingOutboxAttempts());
                 Assert.Equal(MessageDeliveryState.Delivered, alice.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
                     .Single(m => m.Body == "First message across crash boundary").Delivery);
+
+                // Deliberately sending the same text twice is two messages. Only a replay of
+                // the same delivery ID is collapsed.
+                var firstSame = await receiver.EnqueueAndSendTextAsync("chat-bob", groupId, bobAcct.AccountId,
+                    aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, 1_700_000_034),
+                    IdentityAndFreshnessTests.SignedProof(bobChain, 1_700_000_034), "Same text on purpose", null, 1_700_000_034);
+                var secondSame = await receiver.EnqueueAndSendTextAsync("chat-bob", groupId, bobAcct.AccountId,
+                    aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, 1_700_000_035),
+                    IdentityAndFreshnessTests.SignedProof(bobChain, 1_700_000_035), "Same text on purpose", null, 1_700_000_035);
+                Assert.NotEmpty(firstSame.EventId);
+                Assert.NotEmpty(secondSame.EventId);
+                Assert.NotEqual(firstSame.EventId, secondSame.EventId);
+                Assert.NotEqual(MessageDeliveryState.Failed, firstSame.State);
+                Assert.NotEqual(MessageDeliveryState.Failed, secondSame.State);
+            }
+            using (var bobVault = EncryptedVault.OpenOrCreate(bobPath, bobKey))
+            {
+                var bobReceiver = new MessagingEngine(bobVault, relay);
+                int receivedSame = await bobReceiver.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain,
+                    IdentityAndFreshnessTests.SignedProof(bobChain, 1_700_000_036),
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, 1_700_000_036), 0, 1_700_000_036);
+                Assert.Equal(2, receivedSame);
+                var sameBodies = bobVault.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages
+                    .Where(m => m.Body == "Same text on purpose").ToArray();
+                Assert.Equal(2, sameBodies.Length);
+                Assert.NotEqual(sameBodies[0].Id, sameBodies[1].Id);
             }
         }
         finally

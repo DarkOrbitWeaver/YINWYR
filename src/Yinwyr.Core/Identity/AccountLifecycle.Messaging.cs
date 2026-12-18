@@ -109,16 +109,54 @@ public sealed partial class AccountLifecycle
         {
             RequireServiceSession();
             var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
-            EnsureContactProofs(own,peer);
-            byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
-            int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
-            var engine=new MessagingEngine(vault,wire);
-            // Delivery receipts and pending outbound attempts use the same verified per-device grants.
-            EnsureContactProofs(own,peer);
-            await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
-            return count;
+            var (received,_)=await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
+            return received;
         },ct);
+    }
+
+    // One own-directory refresh per wake pass. Each peer still gets its own
+    // directory proof, epoch reconciliation, receive drain and outbox retry.
+    public Task<bool> SyncDirectInboxesAsync(CancellationToken ct=default) =>
+        RunAsync(async token=>
+        {
+            RequireServiceSession();
+            var peers=vault.BuildWorkspaceSnapshot(false,false,summariesOnly:true).Conversations
+                .Where(c=>c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
+                .Select(c=>Convert.FromHexString(c.PeerAccountId!))
+                .DistinctBy(Convert.ToHexString)
+                .ToArray();
+            if (peers.Length==0) return false;
+            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            bool changed=false;
+            foreach(var peer in peers)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var (received,pending)=await ReceiveFromPeerCoreAsync(own,peer,token).ConfigureAwait(false);
+                    if(received>0||pending>0) changed=true;
+                }
+                catch(Exception ex) when(ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
+                    InvalidOperationException or InvalidDataException or CryptographicException)
+                {
+                    // One unhealthy conversation must not block the other chats in this pass.
+                    System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
+                }
+            }
+            return changed;
+        },ct);
+
+    private async Task<(int Received,int Pending)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
+    {
+        var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
+        EnsureContactProofs(own,peer);
+        byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
+        int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
+        var engine=new MessagingEngine(vault,wire);
+        // Delivery receipts and pending outbound attempts use the same verified per-device grants.
+        EnsureContactProofs(own,peer);
+        int pending=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),token).ConfigureAwait(false);
+        return (count,pending);
     }
 }

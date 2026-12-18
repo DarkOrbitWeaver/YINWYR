@@ -20,10 +20,10 @@ public sealed partial class AccountHost
     private bool CanUseContacts()=>CanUseWorkspace() && AccountAvailability.CanInviteContacts &&
         lifecycle!.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
+    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null, bool markActivity = true)
     {
         if(!CanUseWorkspace()) { cleanup?.Invoke(); return; }
-        Touch();
+        if (markActivity) Touch();
         ClearLinkPage();
         var cancellation=new CancellationTokenSource();
         operationCancellation=cancellation;

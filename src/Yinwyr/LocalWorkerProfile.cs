@@ -49,53 +49,7 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
         Func<AccountHost?> getHost, bool autoUnlock, Action<AccountHost, AppShellView>? runAudit = null,
         bool allowImportedTestVault = false)
     {
-        Task? wakeTask = null;
-        CancellationTokenSource? wakeCancellation = null;
         bool autoUnlockAttempted = false;
-
-        void StopWakeChannel()
-        {
-            var cancellation = wakeCancellation;
-            wakeCancellation = null;
-            cancellation?.Cancel();
-        }
-
-        void StartWakeChannel(AccountHost host)
-        {
-            StopWakeChannel();
-            wakeCancellation = new CancellationTokenSource();
-            wakeTask = RunWakeChannelAsync(host, wakeTask, wakeCancellation);
-        }
-
-        async Task RunWakeChannelAsync(AccountHost host, Task? previous, CancellationTokenSource cancellation)
-        {
-            var ct = cancellation.Token;
-            try
-            {
-                if (previous is not null) await previous;
-                int retrySeconds = 2;
-                while (!ct.IsCancellationRequested)
-                {
-                    long started = Environment.TickCount64;
-                    try { await host.DebugListenForInboxAsync(ct); }
-                    catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
-                        InvalidOperationException or InvalidDataException or OperationCanceledException or CryptographicException)
-                    {
-                        if (!ct.IsCancellationRequested)
-                            Trace.WriteLine($"Local Worker wake channel disconnected ({ex.GetType().Name}).");
-                    }
-                    if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
-                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
-                    retrySeconds = Math.Min(30, retrySeconds * 2);
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            finally
-            {
-                if (ReferenceEquals(wakeCancellation, cancellation)) wakeCancellation = null;
-                cancellation.Dispose();
-            }
-        }
 
         return new AccountHost.DebugHooks
         {
@@ -106,26 +60,16 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
             AutoConfirmRecovery = true,
             OnEntryShown = host =>
             {
-                StopWakeChannel();
                 if (!autoUnlock || autoUnlockAttempted || !host.DebugHasVault) return;
                 autoUnlockAttempted = true;
                 Dispatcher.UIThread.Post(host.DebugStartOpen);
             },
             OnWorkspaceOpened = (shell, _, _) =>
             {
-                if (getHost() is not { } host) return;
-                if (runAudit is not null)
-                {
-                    runAudit(host, shell);
-                    return;
-                }
-                shell.AttachedToVisualTree += (_, _) => StartWakeChannel(host);
-                shell.DetachedFromVisualTree += (_, _) => StopWakeChannel();
-                StartWakeChannel(host);
+                if (getHost() is { } host && runAudit is not null) runAudit(host, shell);
             }
         };
     }
-
     // Local test vaults use a file key in place of platform key protection.
     private sealed class DevFileVaultProtector(string keyPath) : IVaultKeyProtector
     {

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Automation;
@@ -38,6 +40,8 @@ public sealed partial class AccountHost : UserControl
     private Task? operation;
     private Task? locking;
     private Task? sessionExpiry;
+    private CancellationTokenSource? inboxSyncCancellation;
+    private Task? inboxSyncTask;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -389,6 +393,73 @@ public sealed partial class AccountHost : UserControl
         Content = shell;
         Touch();
         idleTimer.Start();
+        StartInboxSync();
+    }
+
+    private void StartInboxSync()
+    {
+        if (!AccountAvailability.CanSendMessages || lifecycle is null || shell is null) return;
+        if (inboxSyncTask is { IsCompleted: false }) return;
+        var cancellation = new CancellationTokenSource();
+        inboxSyncCancellation = cancellation;
+        inboxSyncTask = RunInboxSyncAsync(lifecycle, cancellation);
+    }
+
+    private async Task RunInboxSyncAsync(AccountLifecycle owner, CancellationTokenSource cancellation)
+    {
+        var ct = cancellation.Token;
+        int retrySeconds = 2;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                long started = Environment.TickCount64;
+                try
+                {
+                    if (!AccountAvailability.CanSendMessages ||
+                        owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    await owner.ListenForInboxWakeAsync(async token =>
+                    {
+                        bool changed = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
+                        if (changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner));
+                    }, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
+                    InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
+                {
+                    if (!ct.IsCancellationRequested)
+                        Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
+                }
+                if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
+                await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
+                retrySeconds = Math.Min(30, retrySeconds * 2);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(inboxSyncCancellation, cancellation))
+            {
+                inboxSyncCancellation = null;
+                inboxSyncTask = null;
+                cancellation.Dispose();
+            }
+        }
+    }
+
+    private void RefreshAfterInboxSync(AccountLifecycle owner)
+    {
+        if (!CanUseWorkspace() || !ReferenceEquals(lifecycle, owner) || operation is not null || locking is not null) return;
+        BeginWorkspace(async _ =>
+        {
+            if (shell is not null) await shell.RefreshLocalWorkspaceAsync();
+        }, markActivity: false);
     }
 
     public bool TryNavigateBack()
@@ -430,6 +501,7 @@ public sealed partial class AccountHost : UserControl
             ct.ThrowIfCancellationRequested();
             UpdateServiceAccess();
             Content = shell;
+            StartInboxSync();
         });
     }
 
@@ -516,6 +588,9 @@ public sealed partial class AccountHost : UserControl
     {
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
+        var closingSyncCancellation = inboxSyncCancellation;
+        var closingSyncTask = inboxSyncTask;
+        closingSyncCancellation?.Cancel();
         var closingShell = shell;
         var closingLifecycle = lifecycle;
         var closingVault = vault;
@@ -570,6 +645,12 @@ public sealed partial class AccountHost : UserControl
         }
         finally
         {
+            if (closingSyncTask is not null)
+            {
+                try { await closingSyncTask; }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Trace.TraceWarning($"Inbox sync stopped with {ex.GetType().Name}."); }
+            }
             if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
             else closingVault?.Dispose();
         }
