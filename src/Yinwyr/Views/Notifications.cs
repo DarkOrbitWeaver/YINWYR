@@ -1,11 +1,16 @@
 using System.Text;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Yinwyr.Controls;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -20,7 +25,7 @@ public static class CallNotificationActions
 
 public interface INotificationPresenter
 {
-    void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open);
+    void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null);
     void ShowCall(string chatId, string? caller, bool playSound, Action open);
     void ClearCall();
     void ClearAll();
@@ -35,6 +40,30 @@ public interface IBackgroundDelivery
     Task<bool> RequestNotificationPermissionAsync(CancellationToken ct);
     void OpenNotificationSettings();
     void UpdateBackgroundDelivery(bool sessionActive, bool notificationsEnabled, bool keepSyncingWhenLocked);
+}
+
+public static class NotificationText
+{
+    public static string Clean(string? text, int maxLength = 180)
+    {
+        if (string.IsNullOrWhiteSpace(text) || maxLength <= 0) return "";
+        var result = new StringBuilder(Math.Min(text.Length, maxLength));
+        bool previousWasSpace = false;
+        foreach (char raw in text.Trim())
+        {
+            char value = char.IsControl(raw) ? ' ' : raw;
+            bool space = char.IsWhiteSpace(value);
+            if (space && previousWasSpace) continue;
+            if (result.Length >= maxLength)
+            {
+                result.Append('…');
+                break;
+            }
+            result.Append(space ? ' ' : value);
+            previousWasSpace = space;
+        }
+        return result.ToString().Trim();
+    }
 }
 
 public static class NotificationChime
@@ -94,15 +123,23 @@ public sealed class NotificationToastView : UserControl
 {
     internal string Sender { get; }
     internal string Summary { get; }
+    internal string? Preview { get; }
+    internal TextBox? ReplyBox { get; }
     internal event Action? Clicked;
+    internal event Action<string>? ReplySubmitted;
+    internal event Action? ReplyFocusRequested;
 
-    public NotificationToastView(string? sender, int count, bool incomingCall = false)
+    public NotificationToastView(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
     {
-        Sender = string.IsNullOrWhiteSpace(sender) ? "YINWYR" : sender;
+        bool generic = string.IsNullOrWhiteSpace(sender);
+        Sender = generic ? "YINWYR" : sender!;
+        string cleaned = NotificationText.Clean(preview);
+        Preview = cleaned.Length == 0 ? null : cleaned;
         if (incomingCall) Summary = "Incoming call";
-        else if (string.IsNullOrWhiteSpace(sender) || count <= 0) Summary = "New message";
-        else if (count == 1) Summary = "New message";
-        else Summary = $"{count} new messages";
+        else if (generic || count <= 0) Summary = "New message";
+        else if (Preview is not null) Summary = Preview;
+        else Summary = count == 1 ? "New message" : $"{count} new messages";
+
         var icon = Icons.Stroke(incomingCall ? Icons.Phone : Icons.Bell, 18, Palette.Primary);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         icon.VerticalAlignment = VerticalAlignment.Center;
@@ -112,45 +149,127 @@ public sealed class NotificationToastView : UserControl
             BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center, Child = icon
         };
-        var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var topLine = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        topLine.Children.Add(new TextBlock
         {
             Text = Sender, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, VerticalAlignment = VerticalAlignment.Center
         });
-        text.Children.Add(new TextBlock { Text = Summary, FontSize = 12.5, Foreground = Palette.Secondary });
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-        grid.Children.Add(badge);
-        Grid.SetColumn(text, 1);
-        grid.Children.Add(text);
-
-        var button = new Button
+        if (!incomingCall && count > 1 && !generic)
         {
-            Content = grid, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            var countBadge = new Border
+            {
+                Background = Palette.Selected, CornerRadius = new CornerRadius(999), MinWidth = 20, Height = 20,
+                Padding = new Thickness(6, 0), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = count.ToString(), FontSize = 11, FontWeight = FontWeight.Bold, Foreground = Palette.Primary,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            Grid.SetColumn(countBadge, 1);
+            topLine.Children.Add(countBadge);
+        }
+        text.Children.Add(topLine);
+        text.Children.Add(new TextBlock
+        {
+            Text = Summary, FontSize = 12.5, Foreground = Palette.Secondary,
+            TextWrapping = Preview is not null ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = Preview is not null ? 2 : 1
+        });
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
+        header.Children.Add(badge);
+        Grid.SetColumn(text, 1);
+        header.Children.Add(text);
+        var openButton = new Button
+        {
+            Content = header, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             Padding = new Thickness(12, 10), HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Center, Focusable = false
+            VerticalContentAlignment = VerticalAlignment.Center
         };
-        button.Classes.Add("link");
-        button.Click += (_, _) => Clicked?.Invoke();
-        AutomationProperties.SetName(button, string.IsNullOrWhiteSpace(sender) ? Summary : $"{Sender}: {Summary}");
+        openButton.Classes.Add("link");
+        openButton.Click += (_, _) => Clicked?.Invoke();
+        AutomationProperties.SetName(openButton, generic ? Summary : $"{Sender}: {Summary}");
+
+        Control content = openButton;
+        bool hasReply = showReply && !incomingCall && !generic;
+        if (hasReply)
+        {
+            var replyBox = new TextBox
+            {
+                PlaceholderText = "Reply", MaxLength = AuthenticatedAppEvent.MaxBodyUtf8Bytes,
+                IsUndoEnabled = false, MinHeight = 32, Height = 32, FontSize = 12.5,
+                Padding = new Thickness(10, 5), Margin = new Thickness(10, 0, 10, 10),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            replyBox.Classes.Add("login");
+            TextInputOptions.SetShowSuggestions(replyBox, false);
+            TextInputOptions.SetAutoCapitalization(replyBox, false);
+            replyBox.GotFocus += (_, _) => ReplyFocusRequested?.Invoke();
+            replyBox.PointerPressed += (_, _) => ReplyFocusRequested?.Invoke();
+            var send = new Button
+            {
+                Width = 32, Height = 32, MinWidth = 32, MinHeight = 32, Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(16), IsEnabled = false,
+                Content = Icons.Stroke(Icons.Send, 15, Palette.Canvas),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 10, 10)
+            };
+            send.Classes.Add("primary");
+            AutomationProperties.SetName(send, "Send reply");
+            replyBox.TextChanged += (_, _) => send.IsEnabled = !string.IsNullOrWhiteSpace(replyBox.Text);
+            void SubmitReply()
+            {
+                string value = replyBox.Text?.Trim() ?? "";
+                if (value.Length == 0) return;
+                ReplySubmitted?.Invoke(value);
+                replyBox.Text = "";
+            }
+            send.Click += (_, _) => SubmitReply();
+            replyBox.KeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Enter) return;
+                SubmitReply();
+                e.Handled = true;
+            };
+            var replyRow = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                Margin = new Thickness(0, 0, 0, 0),
+                Children = { replyBox, send }
+            };
+            Grid.SetColumn(send, 1);
+            var stack = new StackPanel { Children = { openButton, replyRow } };
+            content = stack;
+            ReplyBox = replyBox;
+        }
 
         Content = new Border
         {
             Background = Palette.Panel, BorderBrush = Palette.StrongBorder, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = button
+            CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = content
         };
-        AutomationProperties.SetName(this, string.IsNullOrWhiteSpace(sender) ? Summary : $"{Sender}: {Summary}");
+        AutomationProperties.SetName(this, generic ? Summary : $"{Sender}: {Summary}");
     }
+
+    internal void FocusReply() => ReplyBox?.Focus();
 }
 
 public sealed class NotificationToastWindow : Window
 {
-    private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly DispatcherTimer dismiss = new();
+    private readonly NotificationToastView view;
+    private bool placed;
+    private bool closing;
+    private PixelPoint lastPosition;
     public event Action? OpenRequested;
+    public event Action<string>? ReplyRequested;
     public bool IsCall { get; }
 
-    public NotificationToastWindow(string? sender, int count, bool incomingCall = false)
+    public NotificationToastWindow(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
     {
         IsCall = incomingCall;
         WindowDecorations = WindowDecorations.None;
@@ -159,26 +278,122 @@ public sealed class NotificationToastWindow : Window
         Topmost = true;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
-        Width = 360;
-        Height = 86;
+        Width = 380;
+        bool hasReply = showReply && !incomingCall && !string.IsNullOrWhiteSpace(sender);
+        bool hasPreview = !string.IsNullOrWhiteSpace(NotificationText.Clean(preview));
+        Height = hasReply ? (hasPreview ? 124 : 98) : 84;
         Background = Brushes.Transparent;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Title = "YINWYR notification";
-        var view = new NotificationToastView(sender, count, incomingCall);
-        view.Clicked += () => { OpenRequested?.Invoke(); Close(); };
+        view = new NotificationToastView(sender, count, incomingCall, preview, hasReply);
+        view.Clicked += () =>
+        {
+            OpenRequested?.Invoke();
+            CloseNow();
+        };
+        view.ReplySubmitted += text =>
+        {
+            ReplyRequested?.Invoke(text);
+            CloseNow();
+        };
+        view.ReplyFocusRequested += () =>
+        {
+            if (!IsActive) Activate();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (view.ReplyBox is { IsFocused: false } box) box.Focus();
+            });
+        };
         Content = view;
-        dismiss.Tick += (_, _) => { dismiss.Stop(); Close(); };
-        Opened += (_, _) => dismiss.Start();
-        Closed += (_, _) => dismiss.Stop();
+        dismiss.Interval = incomingCall ? TimeSpan.FromSeconds(10) : TimeSpan.FromSeconds(6);
+        dismiss.Tick += (_, _) => DismissAnimated();
+        Opened += (_, _) => { lastPosition = Position; dismiss.Start(); };
+        Closed += (_, _) => { dismiss.Stop(); closing = true; };
     }
 
-    public void Place(PixelRect area, double scaling, int stackIndex)
+    public void Place(PixelRect area, double scaling, int stackIndex, bool animate = true)
     {
         int pixelWidth = (int)Math.Ceiling(Width * scaling);
         int pixelHeight = (int)Math.Ceiling(Height * scaling);
         int margin = (int)Math.Ceiling(16 * scaling);
         int gap = (int)Math.Ceiling(8 * scaling);
-        Position = new PixelPoint(area.Right - pixelWidth - margin,
+        var target = new PixelPoint(area.Right - pixelWidth - margin,
             area.Bottom - pixelHeight - margin - stackIndex * (pixelHeight + gap));
+        if (!placed)
+        {
+            Position = target;
+            lastPosition = target;
+            placed = true;
+            if (!animate || Height <= 0) return;
+            var enter = new TranslateTransform { Y = 10 };
+            view.RenderTransform = enter;
+            view.Opacity = 0;
+            view.Transitions = MotionTransitions();
+            Dispatcher.UIThread.Post(async () =>
+            {
+                await Task.Delay(16);
+                enter.Y = 0;
+                view.Opacity = 1;
+            }, DispatcherPriority.Render);
+            return;
+        }
+        if (Position == target) return;
+        double shift = (lastPosition.Y - target.Y) / Math.Max(0.1, scaling);
+        Position = target;
+        lastPosition = target;
+        if (!animate || Math.Abs(shift) < 0.5 || closing) return;
+        var slide = new TranslateTransform { Y = shift };
+        view.RenderTransform = slide;
+        view.Opacity = 1;
+        view.Transitions = new Transitions
+        {
+            new DoubleTransition
+            {
+                Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(180),
+                Easing = new CubicEaseOut()
+            }
+        };
+        Dispatcher.UIThread.Post(async () =>
+        {
+            await Task.Delay(16);
+            slide.Y = 0;
+        }, DispatcherPriority.Render);
     }
+
+    public async void DismissAnimated()
+    {
+        if (closing) return;
+        closing = true;
+        dismiss.Stop();
+        var exit = new TranslateTransform();
+        view.RenderTransform = exit;
+        view.Transitions = MotionTransitions();
+        await Task.Delay(16);
+        view.Opacity = 0;
+        exit.Y = 8;
+        await Task.Delay(180);
+        if (IsVisible) Close();
+    }
+
+    private void CloseNow()
+    {
+        if (closing) return;
+        closing = true;
+        dismiss.Stop();
+        Close();
+    }
+
+    private static Transitions MotionTransitions() =>
+    [
+        new DoubleTransition
+        {
+            Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(180),
+            Easing = new CubicEaseOut()
+        },
+        new DoubleTransition
+        {
+            Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(180),
+            Easing = new CubicEaseOut()
+        }
+    ];
 }

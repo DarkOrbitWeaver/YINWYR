@@ -660,7 +660,6 @@ public sealed partial class AccountHost : UserControl
         shell.SignInRequested += RequestSignIn;
         shell.LinkDeviceRequested += ShowApproveDeviceLink;
         shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
-        shell.RepairOwnerGroupRequested += RequestRepairOwnerGroup;
         shell.RevokeDeviceRequested += ShowRevokeDevice;
         shell.ConnectContactRequested += ShowConnectContact;
         shell.SetupContactRequested += ShowContactSetup;
@@ -802,7 +801,7 @@ public sealed partial class AccountHost : UserControl
             {
                 // A locked screen never shows who wrote or how many messages arrived.
                 if (result.Received.Any(chat => chat.Count > 0 && !chat.IsMuted))
-                    notifications.ShowMessage("", null, 0, sound, () => OpenFromNotification(owner, null));
+                    notifications.ShowMessage("", null, 0, null, sound, () => OpenFromNotification(owner, null));
             }
             else
             {
@@ -811,8 +810,11 @@ public sealed partial class AccountHost : UserControl
                     if (chat.Count <= 0 || chat.IsMuted) continue;
                     if (focused && workspace.CurrentRoute == AppRoute.Messages && selected == chat.ChatId) continue;
                     string chatId = chat.ChatId;
-                    notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, sound,
-                        () => OpenFromNotification(owner, chatId));
+                    string? peerId = workspace.ConversationPeerAccountId(chatId);
+                    string? preview = workspace.NotificationShowPreview ? chat.Preview : null;
+                    Action<string>? reply = peerId is null ? null : text => RequestSendText(peerId, chatId, text, null);
+                    notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, preview, sound,
+                        () => OpenFromNotification(owner, chatId), reply);
                     sound = false;
                 }
             }
@@ -1066,7 +1068,6 @@ public sealed partial class AccountHost : UserControl
                 closingShell.SignInRequested -= RequestSignIn;
                 closingShell.LinkDeviceRequested -= ShowApproveDeviceLink;
                 closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
-                closingShell.RepairOwnerGroupRequested -= RequestRepairOwnerGroup;
                 closingShell.RevokeDeviceRequested -= ShowRevokeDevice;
                 closingShell.ConnectContactRequested -= ShowConnectContact;
                 closingShell.SetupContactRequested -= ShowContactSetup;

@@ -57,7 +57,7 @@ public sealed record MessageWindow(IReadOnlyList<MessageEntry> Messages, bool Ha
 
 public sealed record MessageSearchResults(IReadOnlyList<MessageCursor> Matches, bool Truncated);
 
-public sealed record InboxSyncChat(string ChatId, int Count, bool IsMuted);
+public sealed record InboxSyncChat(string ChatId, int Count, bool IsMuted, string Preview = "");
 
 public sealed record InboxSyncResult(bool Changed, IReadOnlyList<InboxSyncChat> Received);
 

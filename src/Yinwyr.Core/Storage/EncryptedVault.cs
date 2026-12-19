@@ -222,7 +222,8 @@ public sealed partial class EncryptedVault : IDisposable
             CREATE TABLE IF NOT EXISTS local_notifications (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL,
-                sound INTEGER NOT NULL
+                sound INTEGER NOT NULL,
+                show_previews INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS local_privacy (
@@ -756,6 +757,8 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "account_enrollment", "password_iterations", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "local_privacy", "screen_protection",
                 "INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))");
+            EnsureColumn(conn, tx, "local_notifications", "show_previews",
+                "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             using (var dropLegacyAuth = conn.CreateCommand())
             {
                 dropLegacyAuth.Transaction = tx;

@@ -117,7 +117,6 @@ public sealed partial class AppShellView : UserControl
     public event Action? SignOutRequested;
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
-    public event Action? RepairOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
@@ -300,6 +299,7 @@ public sealed partial class AppShellView : UserControl
     public IReadOnlyList<string> VisibleNames { get; private set; } = [];
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
+    internal bool NotificationShowPreview { get; private set; } = true;
     internal AppLockMode PrivacyMode => privacyMode;
     internal bool ProtectScreenContent => privacyProtectScreens;
     internal string? SelectedConversationId => selectedConversationId;
@@ -308,6 +308,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action<bool>? ScreenProtectionRequested;
     internal string ConversationDisplayName(string chatId) =>
         conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
+    internal string? ConversationPeerAccountId(string chatId) =>
+        conversations.FirstOrDefault(c => c.Id == chatId)?.PeerAccountId;
 
     private DraftSession? draftSession;
     private EncryptedVault? localVault;
@@ -340,7 +342,7 @@ public sealed partial class AppShellView : UserControl
         shell.chatPane.CachedAudioReader = (chatId, eventId, ct) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, ct);
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         var notifications = vault.ReadNotificationPreferences();
-        shell.SetNotificationSettings(notifications.Enabled, notifications.Sound);
+        shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
         var privacy = vault.ReadPrivacyPreferences();
         shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true, privacy.ProtectScreenContent);
         shell.ProjectLayout();
@@ -373,6 +375,7 @@ public sealed partial class AppShellView : UserControl
         {
             NotificationsEnabled = false;
             NotificationSoundEnabled = false;
+            NotificationShowPreview = true;
             privacyMode = AppLockMode.Normal;
             privacyHasPin = privacyConfigurable = false;
             previewMessagingAccess = false;
@@ -903,7 +906,6 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SignOutRequested += () => SignOutRequested?.Invoke();
         settingsPane.LinkDeviceRequested += () => LinkDeviceRequested?.Invoke();
         settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
-        settingsPane.RepairOwnerGroupRequested += () => RepairOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
@@ -1004,11 +1006,12 @@ public sealed partial class AppShellView : UserControl
         lockNowTopButton.IsVisible = appLockEnabled && route == AppRoute.Settings && !railContainer.IsVisible;
     }
 
-    internal void SetNotificationSettings(bool enabled, bool sound)
+    internal void SetNotificationSettings(bool enabled, bool sound, bool showPreview)
     {
         NotificationsEnabled = enabled;
         NotificationSoundEnabled = sound;
-        settingsPane.SetNotifications(enabled, sound);
+        NotificationShowPreview = showPreview;
+        settingsPane.SetNotifications(enabled, sound, showPreview);
     }
 
     internal void SetNotificationPermissionState(bool required, bool granted)
@@ -1018,11 +1021,12 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetNotificationPermissionState(required, granted);
     }
 
-    private async void ApplyNotificationSettings(bool enabled, bool sound)
+    private async void ApplyNotificationSettings(bool enabled, bool sound, bool showPreview)
     {
         if (closed) return;
         bool previousEnabled = NotificationsEnabled;
         bool previousSound = NotificationSoundEnabled;
+        bool previousPreview = NotificationShowPreview;
         if (enabled && !previousEnabled && notificationPermissionRequired && !notificationPermissionGranted &&
             RequestNotificationPermission is not null)
         {
@@ -1036,24 +1040,24 @@ public sealed partial class AppShellView : UserControl
             SetNotificationPermissionState(notificationPermissionRequired, granted);
             if (!granted)
             {
-                SetNotificationSettings(previousEnabled, previousSound);
+                SetNotificationSettings(previousEnabled, previousSound, previousPreview);
                 if (route == AppRoute.Settings) RefreshList();
                 ShowLocalError("Notifications need Android permission. Open system settings to allow them.");
                 NotificationSettingsChanged?.Invoke();
                 return;
             }
         }
-        SetNotificationSettings(enabled, sound);
+        SetNotificationSettings(enabled, sound, showPreview);
         if (route == AppRoute.Settings) RefreshList();
         if (localVault is not { } vault)
         {
             NotificationSettingsChanged?.Invoke();
             return;
         }
-        try { vault.SaveNotificationPreferences(new NotificationPreferences(enabled, sound)); }
+        try { vault.SaveNotificationPreferences(new NotificationPreferences(enabled, sound, showPreview)); }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
-            SetNotificationSettings(previousEnabled, previousSound);
+            SetNotificationSettings(previousEnabled, previousSound, previousPreview);
             if (route == AppRoute.Settings) RefreshList();
             ShowLocalError("Could not save notification settings.");
         }

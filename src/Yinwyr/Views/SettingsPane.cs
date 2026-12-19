@@ -33,6 +33,7 @@ internal sealed class SettingsPane : UserControl
     private bool reduceMotion;
     private bool notificationEnabled;
     private bool notificationSound;
+    private bool notificationShowPreview = true;
     private bool notificationsAvailable;
     private bool notificationPermissionRequired;
     private bool notificationPermissionGranted = true;
@@ -46,12 +47,14 @@ internal sealed class SettingsPane : UserControl
     internal void SetLocalWorkspace() => localWorkspace = true;
     internal bool NotificationsEnabled => notificationEnabled;
     internal bool NotificationSoundEnabled => notificationSound;
+    internal bool NotificationShowPreview => notificationShowPreview;
     internal bool NotificationsAvailable => notificationsAvailable;
 
-    internal void SetNotifications(bool enabled, bool sound)
+    internal void SetNotifications(bool enabled, bool sound, bool showPreview)
     {
         notificationEnabled = enabled;
         notificationSound = sound;
+        notificationShowPreview = showPreview;
         if (currentSection == SettingsSection.Notifications) Rebuild();
     }
 
@@ -96,7 +99,6 @@ internal sealed class SettingsPane : UserControl
     public event Action? SignOutRequested;
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
-    public event Action? RepairOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
 
     public event Action? BackRequested;
@@ -105,7 +107,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
     public event Action<double, bool, bool>? PreferencesChanged;
-    internal event Action<bool, bool>? NotificationSettingsChanged;
+    internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
 
@@ -206,6 +208,7 @@ internal sealed class SettingsPane : UserControl
         storageUsage = null;
         localWorkspace = false;
         notificationEnabled = notificationSound = notificationsAvailable = false;
+        notificationShowPreview = true;
         notificationPermissionRequired = false;
         notificationPermissionGranted = true;
         privacyMode = AppLockMode.Normal;
@@ -316,9 +319,6 @@ internal sealed class SettingsPane : UserControl
         if (localWorkspace)
             actions.Children.Add(ActionButton("Sign out", () => SignOutRequested?.Invoke()));
         if (actions.Children.Count > 0) body.Children.Add(actions);
-
-        // A plain row: an expander that only reveals "it can't be shown" is a dead control.
-        body.Children.Add(KeyValueRow("Recovery key", "Shown once at sign-up"));
     }
 
     private static string Initials(string displayName, string handle)
@@ -467,10 +467,6 @@ internal sealed class SettingsPane : UserControl
                 join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
                 list.Children.Add(join);
             }
-            var repair=new Button{Content="Reconnect devices"};
-            repair.Classes.Add("secondary");
-            repair.Click+=(_,_)=>RepairOwnerGroupRequested?.Invoke();
-            list.Children.Add(new Expander { Header = "Troubleshooting", Content = repair });
         }
 
         body.Children.Add(list);
@@ -496,20 +492,30 @@ internal sealed class SettingsPane : UserControl
             IsChecked = notificationSound, OnContent = "", OffContent = "", IsEnabled = notificationEnabled
         };
         AutomationProperties.SetName(sound, "Notification sound");
+        var previews = new ToggleSwitch
+        {
+            IsChecked = notificationShowPreview, OnContent = "", OffContent = "", IsEnabled = notificationEnabled
+        };
+        AutomationProperties.SetName(previews, "Message previews");
         enable.IsCheckedChanged += (_, _) =>
         {
             bool on = enable.IsChecked == true;
             sound.IsEnabled = on;
-            NotificationSettingsChanged?.Invoke(on, notificationSound);
+            previews.IsEnabled = on;
+            NotificationSettingsChanged?.Invoke(on, notificationSound, notificationShowPreview);
         };
         sound.IsCheckedChanged += (_, _) =>
         {
-            NotificationSettingsChanged?.Invoke(notificationEnabled, sound.IsChecked == true);
+            NotificationSettingsChanged?.Invoke(notificationEnabled, sound.IsChecked == true, notificationShowPreview);
+        };
+        previews.IsCheckedChanged += (_, _) =>
+        {
+            NotificationSettingsChanged?.Invoke(notificationEnabled, notificationSound, previews.IsChecked == true);
         };
 
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(SettingRow("Sound", sound));
-        body.Children.Add(Note("Message text is never shown."));
+        body.Children.Add(SettingRow("Message previews", previews));
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));

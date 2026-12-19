@@ -150,13 +150,16 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         manager.CreateNotificationChannel(silent);
     }
 
-    public void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open)
+    public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
     {
         if (!manager.AreNotificationsEnabled()) return;
 
         bool generic = string.IsNullOrWhiteSpace(sender) || count <= 0;
-        string title = generic ? "YINWYR" : sender!;
-        string body = generic || count <= 1 ? "New message" : $"{count} new messages";
+        string cleaned = NotificationText.Clean(preview);
+        string title = generic ? "YINWYR" : count > 1 ? $"{sender} · {count}" : sender!;
+        string body = generic ? "New message"
+            : cleaned.Length > 0 ? cleaned
+            : count <= 1 ? "New message" : $"{count} new messages";
         string channel = playSound ? QuietChannel : SilentChannel;
         int notificationId = generic ? GenericNotificationId : 2200 + StableHash(chatId);
 
@@ -178,6 +181,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
             .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
+        var bigText = new Notification.BigTextStyle();
+        bigText.BigText(body);
+        builder.SetStyle(bigText);
         manager.Notify(notificationId, builder.Build()!);
 
         lock (gate) shown.Add(notificationId);

@@ -152,7 +152,8 @@ public sealed partial class AccountLifecycle
                     {
                         changed=true;
                         var summary=summaries.FirstOrDefault(c=>c.Id==chatId);
-                        receivedChats.Add(new InboxSyncChat(chatId,received,summary?.IsMuted==true));
+                        string preview=vault.ReadLatestIncomingPreview(chatId)??"";
+                        receivedChats.Add(new InboxSyncChat(chatId,received,summary?.IsMuted==true,preview));
                     }
                     if(pending>0||sealedPending) changed=true;
                 }

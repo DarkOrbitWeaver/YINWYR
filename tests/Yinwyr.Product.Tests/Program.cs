@@ -1731,19 +1731,25 @@ internal static class Program
         var toggles = shell.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
         var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
         var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Notification sound");
+        var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Message previews");
         Require(!enable.IsChecked == true && !sound.IsChecked == true, "Notifications default to off.");
-        Require(sound.IsEnabled == false, "Sound is inactive while notifications are off.");
+        Require(sound.IsEnabled == false && previews.IsEnabled == false,
+            "Sound and previews are inactive while notifications are off.");
+        Require(previews.IsChecked == true, "Message previews are on by default when notifications are enabled.");
         enable.IsChecked = true;
         await SettleAsync(window);
         Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
         sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification sound");
-        Require(sound.IsEnabled, "Sound can be toggled once notifications are on.");
+        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
+        Require(sound.IsEnabled && previews.IsEnabled, "Sound and previews can be changed once notifications are on.");
         sound.IsChecked = true;
+        previews.IsChecked = false;
         await SettleAsync(window);
-        Require(shell.NotificationSoundEnabled, "The sound preference is independent.");
+        Require(shell.NotificationSoundEnabled && !shell.NotificationShowPreview,
+            "The sound and preview preferences are independent.");
         var notes = shell.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToArray();
-        Require(notes.Any(t => t == "Message text is never shown."),
-            "Notification settings state that message text is hidden.");
+        Require(!notes.Any(t => t.Contains("Message text is never shown", StringComparison.Ordinal)),
+            "Notification settings do not carry the old generic privacy line.");
         Capture(window, captures, "settings-notifications.png");
 
         var toast = new NotificationToastView("Mira", 3);
@@ -1768,6 +1774,21 @@ internal static class Program
             "Toast button has an accessible name.");
         toastButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(clicked, "Clicking the toast activates its callback.");
+        var previewToast = new NotificationToastView("Mira", 1, preview: "Meet me at 6", showReply: true);
+        Require(previewToast.Summary == "Meet me at 6" && previewToast.ReplyBox is not null,
+            "A message toast shows an allowed preview and offers a reply field.");
+        window.SetView(previewToast);
+        await SettleAsync(window);
+        string? replyText = null;
+        previewToast.ReplySubmitted += text => replyText = text;
+        previewToast.ReplyBox!.Text = "On my way";
+        await SettleAsync(window);
+        previewToast.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Send reply")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(replyText == "On my way", "Submitting a toast reply reports the exact text.");
+        Require(NotificationText.Clean("  line one\n\n line two  ") == "line one line two",
+            "Notification previews collapse control characters and whitespace.");
         Capture(window, captures, "notification-toast.png");
 
         byte[] wav = NotificationChime.CreateWav();

@@ -346,20 +346,6 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void RequestRepairOwnerGroup()
-    {
-        if(!CanLink()||!CanUseWorkspace())return;
-        BeginWorkspace(async ct=>
-        {
-            await lifecycle!.RepairOwnerGroupAsync(ct);
-            bool ready=await SynchronizeOwnDevicesAsync(ct);
-            ct.ThrowIfCancellationRequested();
-            shell!.RefreshAccountSummary();
-            ReturnToWorkspace();
-            if(!ready)shell.ShowOperationError("Other devices still need to connect.");
-        });
-    }
-
     private static TextBox TransferField(string name,string text,bool readOnly,int limit)
     {
         var field=new TextBox
