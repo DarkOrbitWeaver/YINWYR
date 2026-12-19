@@ -70,7 +70,17 @@ public sealed partial class AccountHost
         {
             if (!store.CanCreateDeviceUnlock)
                 throw new InvalidOperationException("PIN lock is unavailable on this device.");
-            string code = await ShowPinSetupAsync("Set PIN", "Set PIN", ct);
+            string code;
+            try
+            {
+                code = await ShowPinSetupAsync("Set PIN", "Set PIN", ct);
+            }
+            catch (OperationCanceledException)
+            {
+                var current = vault.ReadPrivacyPreferences();
+                shell.SetPrivacyState(current.LockMode, current.HasPin, store.CanCreateDeviceUnlock, current.ProtectScreenContent);
+                throw;
+            }
             vault.SetPinLock(code);
         }
         else if (target == AppLockMode.Normal)

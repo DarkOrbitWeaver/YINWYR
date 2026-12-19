@@ -1101,6 +1101,11 @@ public sealed partial class AppShellView : UserControl
         compactDetailOpen = false;
         inspectorOpen = false;
         selectedFriendId = null;
+        if (next == AppRoute.Settings && selectedSetting is null && (Bounds.Width > 0 ? Bounds.Width : 1040) >= 760)
+        {
+            selectedSetting = SettingsSection.Account;
+            settingsPane.ShowSection(selectedSetting.Value, snapshot, false, textScale, enterSends, reduceMotion);
+        }
         updatingSearch = true;
         searchBox.Text = "";
         clearSearchButton.IsVisible = false;
@@ -2858,10 +2863,11 @@ public sealed partial class AppShellView : UserControl
             detailContainer.Child = emptyDetailPane;
             (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
             {
-                AppRoute.Friends => ("Select a contact", "Choose a contact to see their details."),
-                AppRoute.Settings => ("Select a setting", "Choose a setting to view its options."),
-                _ => ("Choose a chat", "Select a conversation to read or write.")
+                AppRoute.Friends => ("Select a contact", ""),
+                AppRoute.Settings => ("Select a setting", ""),
+                _ => ("Choose a chat", "")
             };
+            emptyDetailSubtitle.IsVisible = emptyDetailSubtitle.Text.Length > 0;
         }
         else if (route == AppRoute.Messages)
         {

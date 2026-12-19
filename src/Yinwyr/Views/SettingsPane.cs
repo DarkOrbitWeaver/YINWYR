@@ -320,7 +320,7 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(new Expander
         {
             Header = "Recovery key",
-            Content = Note("Use it to reset your password or recover your account. It is not stored in YINWYR.")
+            Content = Note("Shown once at sign-up.")
         });
     }
 
@@ -357,57 +357,34 @@ internal sealed class SettingsPane : UserControl
         bool pinOn = privacyMode == AppLockMode.Pin && privacyHasPin;
         if (pinOn)
             body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
-        body.Children.Add(PrivacyToggleRow("PIN lock", "Ask for your PIN when YINWYR opens.", pinOn,
-            () => LockModeRequested?.Invoke(pinOn ? AppLockMode.Normal : AppLockMode.Pin)));
+
+        var pinToggle = new ToggleSwitch
+        {
+            IsChecked = pinOn, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
+        };
+        AutomationProperties.SetName(pinToggle, "PIN lock");
+        pinToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (!privacyConfigurable) return;
+            bool on = pinToggle.IsChecked == true;
+            if (on != pinOn) LockModeRequested?.Invoke(on ? AppLockMode.Pin : AppLockMode.Normal);
+        };
+        body.Children.Add(SettingRow("PIN lock", pinToggle));
         if (pinOn)
             body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
-        body.Children.Add(PrivacyToggleRow("Screenshot protection",
-            "Hide content from screenshots and screen recording.", privacyProtectScreens,
-            () => ScreenProtectionRequested?.Invoke(!privacyProtectScreens)));
-        if (!privacyConfigurable)
-            body.Children.Add(Note("Available after sign-in."));
-    }
 
-    private Button PrivacyToggleRow(string title, string description, bool active, Action toggle)
-    {
-        var marker = new Border
+        var screenToggle = new ToggleSwitch
         {
-            Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
-            BorderBrush = active ? PrimaryBrush : StrokeBrush, BorderThickness = new Thickness(1.5),
-            Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
-            Child = active ? new Border
-            {
-                Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = PrimaryBrush,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            } : null
+            IsChecked = privacyProtectScreens, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
         };
-        var text = new StackPanel
+        AutomationProperties.SetName(screenToggle, "Screenshot protection");
+        screenToggle.IsCheckedChanged += (_, _) =>
         {
-            Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = title, FontSize = 14.5, FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium, Foreground = PrimaryBrush },
-                new TextBlock { Text = description, FontSize = 12.5, LineHeight = 18, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap }
-            }
+            if (!privacyConfigurable) return;
+            bool on = screenToggle.IsChecked == true;
+            if (on != privacyProtectScreens) ScreenProtectionRequested?.Invoke(on);
         };
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12, Margin = new Thickness(12, 10)
-        };
-        grid.Children.Add(marker);
-        Grid.SetColumn(text, 1);
-        grid.Children.Add(text);
-
-        var button = new Button
-        {
-            Content = grid, MinHeight = 56, HorizontalAlignment = HorizontalAlignment.Stretch,
-            IsEnabled = privacyConfigurable
-        };
-        button.Classes.Add("list-row");
-        if (active) button.Classes.Add("active");
-        AutomationProperties.SetName(button, active ? $"{title}, on. {description}" : $"{title}, off. {description}");
-        button.Click += (_, _) => { if (privacyConfigurable) toggle(); };
-        return button;
+        body.Children.Add(SettingRow("Screenshot protection", screenToggle));
     }
     private void BuildDevices()
     {
@@ -505,7 +482,6 @@ internal sealed class SettingsPane : UserControl
     private void BuildCloudSync()
     {
         body.Children.Add(KeyValueRow("Cloud sync", "Off"));
-        body.Children.Add(Note("Your conversations remain on this device."));
     }
 
     private void BuildNotifications()
@@ -536,7 +512,7 @@ internal sealed class SettingsPane : UserControl
 
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(SettingRow("Sound", sound));
-        body.Children.Add(Note("Shows the sender and \"New message\", never message text. Alerts stop when YINWYR locks."));
+        body.Children.Add(Note("Message text is never shown."));
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));
@@ -587,7 +563,7 @@ internal sealed class SettingsPane : UserControl
             scaleButtons.Children.Add(btn);
         }
 
-        body.Children.Add(SettingLabel("Message text size"));
+        body.Children.Add(SettingLabel("Text size"));
         body.Children.Add(scaleButtons);
         if (!OperatingSystem.IsAndroid())
             body.Children.Add(SettingRow("Enter to send", enterToggle));
@@ -615,7 +591,7 @@ internal sealed class SettingsPane : UserControl
     {
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("Your devices hold your message keys. The relay can see network metadata such as IP and timing."));
+        body.Children.Add(Note("End-to-end encrypted. The relay can see IP and timing."));
         if (!OperatingSystem.IsAndroid())
         {
             body.Children.Add(new Expander

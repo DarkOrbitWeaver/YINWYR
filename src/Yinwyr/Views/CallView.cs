@@ -36,11 +36,7 @@ internal sealed class CallView : UserControl
         FontSize = 44, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly TextBlock headerInfo = new()
-    {
-        FontSize = 12.5, Foreground = Palette.Secondary, HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
-    };
+
     private readonly Image videoImage = new()
     {
         Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center,
@@ -83,7 +79,7 @@ internal sealed class CallView : UserControl
     private string displayName = "Call";
     private string messageStatus = "";
     private string durationText = "";
-    private string diagnostics = "";
+
     private bool muted;
     private bool deafened;
     private bool compact;
@@ -195,16 +191,8 @@ internal sealed class CallView : UserControl
             VerticalContentAlignment = VerticalAlignment.Center
         };
 
-        var header = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(16, 12, 16, 0)
-        };
+        var header = new Grid { Margin = new Thickness(16, 12, 16, 0) };
         header.Children.Add(minimizeButton);
-        Grid.SetColumn(headerInfo, 1);
-        header.Children.Add(headerInfo);
-        var headerSpacer = new Border { Width = 40 };
-        Grid.SetColumn(headerSpacer, 2);
-        header.Children.Add(headerSpacer);
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         root.Children.Add(header);
@@ -218,7 +206,6 @@ internal sealed class CallView : UserControl
 
     internal void ShowIncoming(string displayName)
     {
-        diagnostics = "";
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
         statusText.Text = "Incoming voice call";
@@ -229,12 +216,10 @@ internal sealed class CallView : UserControl
         incomingDock.IsVisible = true;
         stateText.Text = "";
         ResetVideo();
-        UpdateHeaderInfo();
     }
 
     internal void ShowActive(string displayName, CallConnectionState state)
     {
-        diagnostics = "";
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
         durationText = "";
@@ -260,13 +245,12 @@ internal sealed class CallView : UserControl
     {
         messageStatus = CallVisuals.StatusText(state);
         ApplyStatus();
-        UpdateHeaderInfo();
     }
 
     internal void SetDuration(TimeSpan elapsed)
     {
         durationText = elapsed > TimeSpan.Zero ? CallVisuals.FormatDuration(elapsed) : "";
-        UpdateHeaderInfo();
+        ApplyStatus();
     }
 
     internal void SetMuted(bool value)
@@ -390,22 +374,14 @@ internal sealed class CallView : UserControl
 
     private void ApplyStatus()
     {
-        statusText.Text = messageStatus + diagnostics;
-    }
-
-    private void UpdateHeaderInfo()
-    {
-        string status = string.IsNullOrEmpty(messageStatus) ? "" : " · " + messageStatus;
         string time = string.IsNullOrEmpty(durationText) ? "" : " · " + durationText;
-        headerInfo.Text = displayName + status + time;
+        statusText.Text = messageStatus + time;
     }
 
 #if DEBUG
-    internal void DebugSetDiagnostics(int transmitFrames, int receiveFrames, int decryptFailures)
-    {
-        diagnostics = $" tx={transmitFrames} rx={receiveFrames} fail={decryptFailures}";
-        ApplyStatus();
-    }
+    internal void DebugSetDiagnostics(int transmitFrames, int receiveFrames, int decryptFailures) =>
+        System.Diagnostics.Trace.TraceInformation(
+            $"Call diagnostics: tx={transmitFrames} rx={receiveFrames} fail={decryptFailures}");
 #endif
 
     private static StackPanel LabeledControl(Button button, TextBlock label)

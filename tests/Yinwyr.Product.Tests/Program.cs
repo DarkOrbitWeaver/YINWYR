@@ -1312,9 +1312,8 @@ internal static class Program
         await SettleAsync(window);
         Require(shell.NotificationSoundEnabled, "The sound preference is independent.");
         var notes = shell.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToArray();
-        Require(notes.Any(t => t.Contains("never message text", StringComparison.Ordinal)) &&
-            notes.Any(t => t.Contains("stop when YINWYR locks", StringComparison.Ordinal)),
-            "Notification settings explain content privacy and lock cleanup.");
+        Require(notes.Any(t => t == "Message text is never shown."),
+            "Notification settings state that message text is hidden.");
         Capture(window, captures, "settings-notifications.png");
 
         var toast = new NotificationToastView("Mira", 3);
@@ -1372,27 +1371,27 @@ internal static class Program
             "PIN mode exposes the lock action.");
 
         var buttons = shell.GetVisualDescendants().OfType<Button>().ToArray();
-        var names = buttons.Select(b => AutomationProperties.GetName(b) ?? "").ToArray();
-        Require(names.Any(n => n.StartsWith("PIN lock, on. ", StringComparison.Ordinal)), "PIN lock is visibly on.");
-        Require(!names.Any(n => n.Contains("Secure lock", StringComparison.Ordinal)), "Secure lock is gone from Privacy.");
-        Require(!names.Any(n => n.StartsWith("Normal.", StringComparison.Ordinal)), "Privacy no longer lists a separate Normal mode row.");
+        var toggles = shell.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
+        Require(toggles.Any(t => AutomationProperties.GetName(t) == "PIN lock" && t.IsChecked == true), "PIN lock toggle is on.");
+        Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("Secure lock", StringComparison.Ordinal)) &&
+                !buttons.Any(b => (b.Content as string ?? "").Contains("Secure lock", StringComparison.Ordinal)),
+            "Secure lock is gone from Privacy.");
         Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-            (t.Text ?? "").Contains("Ask for your PIN when YINWYR opens.", StringComparison.Ordinal)), "Privacy copy describes PIN lock.");
         AppLockMode? requested = null;
         shell.LockModeRequested += mode => requested = mode;
-        var pinToggle = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("PIN lock, on. ", StringComparison.Ordinal) == true);
-        pinToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var pinToggle = toggles.Single(t => AutomationProperties.GetName(t) == "PIN lock");
+        pinToggle.IsChecked = false;
         Require(requested == AppLockMode.Normal, "Turning PIN lock off requests the normal mode.");
         bool? protectionRequested = null;
         shell.ScreenProtectionRequested += enabled => protectionRequested = enabled;
-        var protectionToggle = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Screenshot protection, off. ", StringComparison.Ordinal) == true);
-        protectionToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(protectionRequested == true, "Screenshot protection defaults off and requests opt-in.");
+        var protectionToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Screenshot protection");
+        Require(protectionToggle.IsChecked != true, "Screenshot protection defaults off.");
+        protectionToggle.IsChecked = true;
+        Require(protectionRequested == true, "Enabling screenshot protection requests opt-in.");
         shell.SetPrivacyState(AppLockMode.Pin, true, true, protectScreens: true);
         await SettleAsync(window);
-        Require(shell.ProtectScreenContent && shell.GetVisualDescendants().OfType<Button>().Any(b =>
-                AutomationProperties.GetName(b)?.StartsWith("Screenshot protection, on. ", StringComparison.Ordinal) == true),
+        Require(shell.ProtectScreenContent && shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
+                AutomationProperties.GetName(t) == "Screenshot protection" && t.IsChecked == true),
             "Enabled screenshot protection is reflected in Privacy.");
         Capture(window, captures, "settings-privacy.png");
         shell.SetPrivacyState(AppLockMode.Normal, false, true);
@@ -1865,13 +1864,16 @@ internal static class Program
         shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connected);
         shell.SetCallState("mira", CallConnectionState.Connected);
         await SettleAsync(window);
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Connected"),
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text is { } connected && connected.StartsWith("Connected", StringComparison.Ordinal)),
             "Active call status is explicit.");
         await Task.Delay(1100);
         await SettleAsync(window);
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text is { } header &&
-                header.StartsWith("Mira · Connected · 0:0", StringComparison.Ordinal)),
-            "The call header shows the active call timer.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text is { } status &&
+                status.StartsWith("Connected · 0:0", StringComparison.Ordinal)),
+            "The call status under the avatar shows the active call timer.");
+        Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text is { } duplicate &&
+                duplicate.Contains("Mira · Connected", StringComparison.Ordinal)),
+            "The call view does not duplicate the caller status in the header.");
         foreach (string controlName in new[] { "Mute microphone", "Deafen", "End call" })
         {
             var control = VisibleButton(controlName);
