@@ -16,6 +16,7 @@ using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
@@ -38,6 +39,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
+    private readonly Func<string, AttachmentKind, byte[], string?>? androidGallerySave;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -88,7 +90,8 @@ public sealed partial class AccountHost : UserControl
         Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null,
         IMediaPlaybackHost? mediaPlaybackHost = null,
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
-        Func<bool, bool>? applyScreenProtection = null
+        Func<bool, bool>? applyScreenProtection = null,
+        Func<string, AttachmentKind, byte[], string?>? androidGallerySave = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -106,6 +109,7 @@ public sealed partial class AccountHost : UserControl
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
         this.applyScreenProtection = applyScreenProtection;
+        this.androidGallerySave = androidGallerySave;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
@@ -671,7 +675,6 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentClipboardImageSelected += RequestClipboardImage;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
         shell.AndroidClipboardRequested += RequestAndroidClipboardFiles;
-        shell.AttachmentExportPickerRequested += RequestAndroidExportPicker;
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceComposerStopRequested += StopVoiceForNavigation;
         shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
@@ -689,7 +692,7 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentPreviewRequested += RequestAttachmentPreview;
         shell.AttachmentGalleryRequested += RequestAttachmentGallery;
         shell.ImageDraftReviewRequested += RequestImageDraftReview;
-        shell.AttachmentExportRequested += RequestAttachmentExport;
+        shell.AttachmentDownloadRequested += RequestAttachmentDownload;
         shell.SendEditRequested += RequestMessageEdit;
         shell.WithdrawRequested += RequestMessageWithdrawal;
         shell.CancelPendingSendRequested += RequestCancelPendingSend;
@@ -1079,7 +1082,6 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentClipboardImageSelected -= RequestClipboardImage;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
                 closingShell.AndroidClipboardRequested -= RequestAndroidClipboardFiles;
-                closingShell.AttachmentExportPickerRequested -= RequestAndroidExportPicker;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceComposerStopRequested -= StopVoiceForNavigation;
                 closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
@@ -1097,7 +1099,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentPreviewRequested -= RequestAttachmentPreview;
                 closingShell.AttachmentGalleryRequested -= RequestAttachmentGallery;
                 closingShell.ImageDraftReviewRequested -= RequestImageDraftReview;
-                closingShell.AttachmentExportRequested -= RequestAttachmentExport;
+                closingShell.AttachmentDownloadRequested -= RequestAttachmentDownload;
                 closingShell.SendEditRequested -= RequestMessageEdit;
                 closingShell.WithdrawRequested -= RequestMessageWithdrawal;
                 closingShell.CancelPendingSendRequested -= RequestCancelPendingSend;

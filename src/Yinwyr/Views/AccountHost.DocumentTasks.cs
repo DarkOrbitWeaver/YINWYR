@@ -18,8 +18,6 @@ public sealed partial class AccountHost
     private void RequestAndroidAttachmentPicker(string chatId) =>
         RequestAndroidDocumentPicker(DocumentTaskKind.Attachment, chatId);
 
-    private void RequestAndroidExportPicker(string chatId, string eventId) =>
-        RequestAndroidDocumentPicker(DocumentTaskKind.Export, chatId, eventId);
 
     private void RequestAndroidDocumentPicker(DocumentTaskKind kind, string? chatId = null, string? eventId = null)
     {
@@ -29,8 +27,7 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             if (chatId is not null) shell!.GetDocumentTargetName(chatId, kind == DocumentTaskKind.Attachment ? 1 : 0);
-            if (kind == DocumentTaskKind.Export)
-                _ = await lifecycle!.GetDirectAttachmentInfoAsync(chatId!, eventId!, ct);
+
             var task = await Task.Run(() => vault!.BeginDocumentTask(kind, chatId, eventId), ct);
             // The picker owns no conversation data. Only the random task ID crosses the lock.
             ScheduleDocumentPicker(task.Id, kind, task.ExpiresAt, generation);
@@ -44,7 +41,7 @@ public sealed partial class AccountHost
     {
         if (!CanUseWorkspace() || !fence.IsStillValid(generation) || documentPickerOpen) return;
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
-        if (storage is null || (kind == DocumentTaskKind.Export ? !storage.CanSave : !storage.CanOpen))
+        if (storage is null || !storage.CanOpen)
         {
             vault!.EndDocumentTask(id);
             shell!.ShowOperationError("The system file picker is unavailable.");
@@ -56,24 +53,13 @@ public sealed partial class AccountHost
         documentPickerOpen = true;
         try
         {
-            if (kind == DocumentTaskKind.Export)
+            files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
-                {
-                    Title = "Choose where to save an unencrypted copy", SuggestedFileName = "YINWYR-export"
-                });
-                if (file is not null) files = [file];
-            }
-            else
-            {
-                files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
-                {
-                    Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" : "Attach files",
-                    AllowMultiple = kind == DocumentTaskKind.Attachment,
-                    FileTypeFilter = kind == DocumentTaskKind.Sticker
-                        ? [new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }] : null
-                });
-            }
+                Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" : "Attach files",
+                AllowMultiple = kind == DocumentTaskKind.Attachment,
+                FileTypeFilter = kind == DocumentTaskKind.Sticker
+                    ? [new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }] : null
+            });
 
             if (files.Count == 0) return;
             if (files.Count > (kind == DocumentTaskKind.Attachment ? AttachmentDraft.MaxFiles : 1))
@@ -154,13 +140,8 @@ public sealed partial class AccountHost
                     description = $"Create a local sticker from {DisplayDocumentName(selection.Files[0])}?";
                 else
                 {
-                    string chat = shell!.GetDocumentTargetName(task.ChatId!, task.Kind == DocumentTaskKind.Attachment ? selection.Files.Count : 0);
-                    if (task.Kind == DocumentTaskKind.Export)
-                    {
-                        var info = await lifecycle!.GetDirectAttachmentInfoAsync(task.ChatId!, task.EventId!, ct);
-                        description = $"Save an unencrypted copy of {info.Name} from {chat}?";
-                    }
-                    else description = selection.Files.Count == 1 ? $"Review {DisplayDocumentName(selection.Files[0])} in {chat}?"
+                    string chat = shell!.GetDocumentTargetName(task.ChatId!, selection.Files.Count);
+                    description = selection.Files.Count == 1 ? $"Review {DisplayDocumentName(selection.Files[0])} in {chat}?"
                         : $"Review {selection.Files.Count} selected files in {chat}?";
                 }
                 if (!await ConfirmDocumentSelectionAsync(description, ct)) return;
@@ -171,15 +152,7 @@ public sealed partial class AccountHost
                 if (task.Kind == DocumentTaskKind.Sticker)
                     stickerSaved = await CreateLocalStickerFromFileAsync(selection.Files[0], ct);
                 else
-                {
-                    if (task.Kind == DocumentTaskKind.Export)
-                    {
-                        shell!.GetDocumentTargetName(task.ChatId!, 0);
-                        await ExportAttachmentAsync(task.ChatId!, task.EventId!, selection.Files[0], ct);
-                    }
-                    else
-                        await StageSelectedFilesAsync(task.ChatId!, selection.Files, ct);
-                }
+                    await StageSelectedFilesAsync(task.ChatId!, selection.Files, ct);
             }
             finally
             {

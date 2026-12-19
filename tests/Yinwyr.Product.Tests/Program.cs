@@ -1718,6 +1718,14 @@ internal static class Program
         pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
         audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(openedAudio == "aud", "Tapping an audio card opens it in the player.");
+        MessageEntry? requestedDownload = null;
+        string? requestedDownloadChat = null;
+        pane.AttachmentDownloadRequested += (chatId, message) => { requestedDownloadChat = chatId; requestedDownload = message; };
+        var downloadItem = MessageBubble("doc").ContextMenu!.Items.OfType<MenuItem>()
+            .Single(i => Equals(i.Header, "Download"));
+        downloadItem.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(requestedDownload?.Id == "doc" && requestedDownloadChat == "mira",
+            "Download from a message menu targets the exact attachment message.");
         Capture(window, captures, "attachment-bubbles.png");
         var remoteChat = MakeChat("mira", "Mira", [
             new MessageEntry("remote-img", "Mira", "", "12:34", false, false, MessageDeliveryState.Delivered,
@@ -2251,7 +2259,13 @@ internal static class Program
             Color activeColor = ((ISolidColorBrush)Palette.Primary).Color;
             Require(firstThumb.BorderBrush is ISolidColorBrush firstBrush && firstBrush.Color == activeColor &&
                 secondThumb.BorderBrush is ISolidColorBrush secondBrush && secondBrush.Color.A < 32,
-                "The active gallery thumbnail has the highlighted border.");
+                "The active gallery thumbnail has the highlighted border.");            gallery.EnableDownloads();
+            var morePhoto = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "More");
+            Require(morePhoto.IsVisible && morePhoto.Flyout is MenuFlyout,
+                "The album viewer exposes its download menu when downloads are enabled.");
+            var downloadLabels = ((MenuFlyout)morePhoto.Flyout!).Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
+            Require(downloadLabels.Contains("Download") && downloadLabels.Contains("Download all"),
+                "The album download menu offers the current photo and the whole group.");
             Capture(window, captures, "album-gallery-fixture.png");
             var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo");
             Require(next.IsEnabled, "Album navigation is available on the first photo.");

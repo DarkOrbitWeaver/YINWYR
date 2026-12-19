@@ -65,7 +65,7 @@ public sealed partial class AppShellView
         return chat.DisplayName;
     }
 
-    private void ShowAttachmentActions(string chatId, MessageEntry message)
+    private void OpenChatAttachment(string chatId, MessageEntry message)
     {
         if (message.IsWithdrawn || message.Attachment is not { } info) return;
         if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
@@ -101,9 +101,32 @@ public sealed partial class AppShellView
             AttachmentGalleryRequested?.Invoke(chatId, entries, start);
             return;
         }
-        ShowAttachmentActions(chatId, message.Id, info);
+        OpenAttachmentItem(chatId, message.Id, info);
     }
 
+    // Clicking media opens its viewer; other attachments preview when a viewer exists
+    // and plain files go straight to the fixed YINWYR download folder.
+    private void OpenAttachmentItem(string chatId, string eventId, AttachmentInfo info)
+    {
+        if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
+        switch (info.Kind)
+        {
+            case AttachmentKind.Image when AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages:
+                AttachmentGalleryRequested?.Invoke(chatId, [new SharedAttachmentEntry(eventId, info, 0)], 0);
+                return;
+            case AttachmentKind.Audio when mediaPlaybackAvailable:
+                RequestAudioQueue(chatId, eventId, info);
+                return;
+            case AttachmentKind.Text:
+            case AttachmentKind.Sticker when AccountAvailability.CanUseStickers:
+            case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
+                AttachmentPreviewRequested?.Invoke(chatId, eventId);
+                return;
+            default:
+                AttachmentDownloadRequested?.Invoke(chatId, [eventId]);
+                return;
+        }
+    }
     private int audioQueueRequestVersion;
 
     private void RequestAudioQueue(string chatId, string eventId, AttachmentInfo fallback) =>
@@ -227,79 +250,6 @@ public sealed partial class AppShellView
         }
     }
 
-    private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info, Action? back = null)
-    {
-        if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy ||
-            localVault is not { } vault) return;
-        try { if (vault.ReadSharedAttachmentInfo(chatId, eventId) != info) return; }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
-        { ShowOperationError("Couldn’t verify the attachment."); return; }
-
-        var close = new Button { Content = back is null ? "Close" : "Back to album" };
-        close.Click += (_, _) => { if (back is null) CloseSheet(); else back(); };
-        var export = new Button { Content = "Save a copy" };
-        export.Click += async (_, _) =>
-        {
-            var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
-            if (storage is null || !storage.CanSave) return;
-            if (OperatingSystem.IsAndroid())
-            {
-                CloseSheet();
-                AttachmentExportPickerRequested?.Invoke(chatId, eventId);
-                return;
-            }
-            export.IsEnabled = false;
-            try
-            {
-                var destination = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
-                {
-                    Title = "Save an unencrypted copy", SuggestedFileName = info.Name
-                });
-                if (destination is null || !serviceAuthenticated || workspaceBusy) return;
-                CloseSheet();
-                AttachmentExportRequested?.Invoke(chatId, eventId, destination);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
-            {
-                CloseSheet();
-                ShowOperationError("Couldn’t open the save dialog.");
-            }
-            finally { export.IsEnabled = true; }
-        };
-        var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush));
-        body.Children.Add(new TextBlock
-        {
-            Text = "Saving creates an unencrypted copy outside the vault.",
-            TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
-        });
-        if (info.Kind == AttachmentKind.Text || info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
-            info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable ||
-            info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers ||
-            AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(info))
-        {
-            var preview = new Button { Content = info.Kind switch
-            {
-                AttachmentKind.Text => "Preview text",
-                AttachmentKind.Voice => "Play voice note",
-                AttachmentKind.Audio => "Play audio",
-                AttachmentKind.Sticker => "View sticker",
-                _ => "View image"
-            } };
-            preview.Click += (_, _) =>
-            {
-                CloseSheet();
-                if (info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages)
-                    AttachmentGalleryRequested?.Invoke(chatId, [new SharedAttachmentEntry(eventId, info, 0)], 0);
-                else if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
-                    RequestAudioQueue(chatId, eventId, info);
-                else AttachmentPreviewRequested?.Invoke(chatId, eventId);
-            };
-            ShowSheet("Attachment", body, close, preview, export);
-        }
-        else ShowSheet("Attachment", body, close, export);
-    }
-
     internal async Task ReviewAttachmentTextAsync(string name, byte[] verifiedBytes, CancellationToken ct)
     {
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -351,16 +301,5 @@ public sealed partial class AppShellView
             text.Text = "";
             if (sheetBody.Children.Contains(content)) CloseSheet();
         }
-    }
-
-    internal void ShowAttachmentSaved()
-    {
-        var close = new Button { Content = "Close" };
-        close.Click += (_, _) => CloseSheet();
-        ShowSheet("Copy saved", new TextBlock
-        {
-            Text = "The unencrypted copy is in the location you selected.",
-            TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
-        }, close);
     }
 }

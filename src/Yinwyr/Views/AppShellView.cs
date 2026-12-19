@@ -136,7 +136,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
     internal event Action<string>? AttachmentPickerRequested;
     internal event Action<string>? AndroidClipboardRequested;
-    internal event Action<string, string>? AttachmentExportPickerRequested;
+    internal event Action<string, IReadOnlyList<string>>? AttachmentDownloadRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action? VoiceComposerStopRequested;
     private Action? voiceNavigation;
@@ -165,7 +165,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string>? AttachmentPreviewRequested;
     internal event Action<string, IReadOnlyList<SharedAttachmentEntry>, int>? AttachmentGalleryRequested;
     internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
-    internal event Action<string, string, IStorageFile>? AttachmentExportRequested;
+
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAuthenticated;
@@ -870,7 +870,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentRemoveRequested += (c, draft) => AttachmentRemoveRequested?.Invoke(c.Id, draft);
         chatPane.AttachmentCaptionRequested += (c, draft, caption) => AttachmentCaptionRequested?.Invoke(c.Id, draft, caption);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
-        chatPane.AttachmentOpenRequested += ShowAttachmentActions;
+        chatPane.AttachmentOpenRequested += OpenChatAttachment;
+        chatPane.AttachmentDownloadRequested += (chatId, message) => AttachmentDownloadRequested?.Invoke(chatId, [message.Id]);
         inspectorPane.SharedItemsRequested += OpenSharedItems;
         chatPane.AttachmentError += ShowOperationError;
         chatPane.ReactionRequested += (chat, id, glyph) =>

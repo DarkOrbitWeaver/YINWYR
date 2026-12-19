@@ -89,6 +89,7 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
+    internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
     internal event Action<string>? AttachmentError;
 
     private bool CanUseAttachments() => attachmentAccess && messagingAccess && !workspaceBusy &&

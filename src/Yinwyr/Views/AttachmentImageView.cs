@@ -21,6 +21,11 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 {
     private static readonly IBrush OverlaySurface = new SolidColorBrush(Color.FromArgb(196, 16, 16, 16));
     private static readonly IBrush OverlayBorder = new SolidColorBrush(Color.FromArgb(74, 255, 255, 255));
+    // Viewer chrome always sits on the dark overlay pills, so its ink must not follow the light theme.
+    private static readonly IBrush ViewerInk = new SolidColorBrush(Color.Parse("#F5F5F5"));
+    private static readonly IBrush ViewerMuted = new SolidColorBrush(Color.Parse("#C9C9C9"));
+    private static readonly IBrush ViewerFrame = new SolidColorBrush(Color.Parse("#1F1F1F"));
+    private static readonly IBrush ViewerFrameActive = new SolidColorBrush(Color.Parse("#333333"));
     private readonly IReadOnlyList<AttachmentGalleryItem> items;
     private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
     private readonly Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader;
@@ -34,16 +39,16 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly ScrollViewer scroll;
     private readonly TextBlock titleText = new()
     {
-        FontSize = 13.5, Foreground = Palette.Primary, TextTrimming = TextTrimming.CharacterEllipsis,
+        FontSize = 13.5, Foreground = ViewerInk, TextTrimming = TextTrimming.CharacterEllipsis,
         MaxLines = 1, VerticalAlignment = VerticalAlignment.Center
     };
     private readonly TextBlock counterText = new()
     {
-        FontSize = 12.5, Foreground = Palette.Secondary, VerticalAlignment = VerticalAlignment.Center
+        FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center
     };
     private readonly TextBlock captionText = new()
     {
-        FontSize = 13.5, LineHeight = 19, Foreground = Palette.Primary,
+        FontSize = 13.5, LineHeight = 19, Foreground = ViewerInk,
         TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center
     };
     private readonly Border captionBar;
@@ -277,21 +282,21 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         moreButton = RoundButton(Icons.More, "More", () => { });
         moreButton.IsVisible = false;
         var downloadMenu = new MenuFlyout();
-        var saveItem = new MenuItem { Header = "Save", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
+        var saveItem = new MenuItem { Header = "Download", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
         saveItem.Click += (_, _) => DownloadRequested?.Invoke(index);
         downloadMenu.Items.Add(saveItem);
         if (items.Count > 1)
         {
-            var saveAll = new MenuItem { Header = "Save all", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
+            var saveAll = new MenuItem { Header = "Download all", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
             saveAll.Click += (_, _) => DownloadAllRequested?.Invoke();
             downloadMenu.Items.Add(saveAll);
         }
-        moreButton.Click += (_, _) => downloadMenu.ShowAt(moreButton);
+        moreButton.Flyout = downloadMenu;
         controlsTimer.Tick += (_, _) => SetControlsVisible(false);
 
         var separator = new TextBlock
         {
-            Text = "·", FontSize = 12.5, Foreground = Palette.Secondary, VerticalAlignment = VerticalAlignment.Center,
+            Text = "·", FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center,
             IsVisible = items.Count > 1
         };
         var titleRow = new StackPanel
@@ -350,7 +355,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 Width = 42,
                 Height = 42,
                 CornerRadius = new CornerRadius(10),
-                Background = Palette.DeepSurface,
+                Background = ViewerFrame,
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(2),
                 ClipToBounds = true,
@@ -449,7 +454,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         var button = new Button
         {
-            Content = Icons.Stroke(icon, size >= 44 ? 21 : 18, Palette.Primary),
+            Content = Icons.Stroke(icon, size >= 44 ? 21 : 18, ViewerInk),
             Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(0),
             CornerRadius = new CornerRadius(size / 2), HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -479,13 +484,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         for (int i = 0; i < thumbnailFrames.Count; i++)
         {
             bool active = i == index;
-            thumbnailFrames[i].BorderBrush = active ? Palette.Primary : Brushes.Transparent;
-            thumbnailFrames[i].Background = active ? Palette.Selected : Palette.DeepSurface;
+            thumbnailFrames[i].BorderBrush = active ? ViewerInk : Brushes.Transparent;
+            thumbnailFrames[i].Background = active ? ViewerFrameActive : ViewerFrame;
         }
         ApplyControlsVisibility();
     }
 
     internal void EnableDownloads() => moreButton.IsVisible = true;
+
+    internal void Close() => close.TrySetResult();
 
     private void SetControlsVisible(bool visible)
     {

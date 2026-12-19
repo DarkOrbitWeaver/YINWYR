@@ -1500,6 +1500,9 @@ internal sealed partial class ChatPane : UserControl
             }
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
+            if (msg.Attachment is not null)
+                AddAction("Download", Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
+                    () => attachmentAccess && !workspaceBusy && IsCurrentMessage(msg));
             if (msg.CanSave && localWorkspace)
                 AddAction(msg.IsSaved ? "Remove from Saved" : "Add to Saved", Icons.Bookmark,
                     () => SaveMessageRequested?.Invoke(current!, msg, !msg.IsSaved), () => !workspaceBusy && IsCurrentMessage(msg));

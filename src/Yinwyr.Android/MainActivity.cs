@@ -327,7 +327,8 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 isForeground: () => resumed,
                 mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
-                applyScreenProtection: SetScreenProtection);
+                applyScreenProtection: SetScreenProtection,
+                androidGallerySave: (name, kind, bytes) => AndroidMediaExport.Save(this, name, kind, bytes));
 #endif
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
@@ -367,6 +368,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
+            androidGallerySave: (name, kind, bytes) => AndroidMediaExport.Save(this, name, kind, bytes),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
 #endif
