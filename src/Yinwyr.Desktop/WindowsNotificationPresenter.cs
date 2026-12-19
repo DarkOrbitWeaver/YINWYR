@@ -52,6 +52,16 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         if (playSound) PlayChime();
     }
 
+    public void ClearCall()
+    {
+        foreach (var toast in active.ToArray())
+        {
+            if (!toast.IsCall) continue;
+            active.Remove(toast);
+            toast.Close();
+        }
+    }
+
     public void ClearAll()
     {
         StopChime();

@@ -9,10 +9,19 @@ using Yinwyr.Controls;
 
 namespace Yinwyr.Views;
 
+public static class CallNotificationActions
+{
+    public const string Accept = "yinwyr.call.accept";
+    public const string Decline = "yinwyr.call.decline";
+    public const string ToggleMute = "yinwyr.call.toggle_mute";
+    public const string End = "yinwyr.call.end";
+}
+
 public interface INotificationPresenter
 {
     void ShowMessage(string chatId, string? sender, int count, bool playSound, Action open);
     void ShowCall(string chatId, string? caller, bool playSound, Action open);
+    void ClearCall();
     void ClearAll();
 }
 
@@ -138,9 +147,11 @@ public sealed class NotificationToastWindow : Window
 {
     private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromSeconds(6) };
     public event Action? OpenRequested;
+    public bool IsCall { get; }
 
     public NotificationToastWindow(string? sender, int count, bool incomingCall = false)
     {
+        IsCall = incomingCall;
         WindowDecorations = WindowDecorations.None;
         ShowInTaskbar = false;
         ShowActivated = false;

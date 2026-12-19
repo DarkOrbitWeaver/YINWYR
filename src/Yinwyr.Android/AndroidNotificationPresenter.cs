@@ -134,9 +134,21 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
             .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
+        if (!generic && !string.IsNullOrWhiteSpace(chatId))
+        {
+            builder.AddAction(CreateCallAction(context, "Answer", CallNotificationActions.Accept, chatId, 1704, openApp: true));
+            builder.AddAction(CreateCallAction(context, "Decline", CallNotificationActions.Decline, chatId, 1705, openApp: false));
+        }
         manager.Notify(IncomingCallNotificationId, builder.Build()!);
         lock (gate) shown.Add(IncomingCallNotificationId);
     }
+
+    public void ClearCall()
+    {
+        manager.Cancel(IncomingCallNotificationId);
+        lock (gate) shown.Remove(IncomingCallNotificationId);
+    }
+
     public void ClearAll()
     {
         int[] ids;
@@ -146,6 +158,20 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             shown.Clear();
         }
         foreach (int id in ids) manager.Cancel(id);
+    }
+
+    internal static Notification.Action CreateCallAction(Context context, string title, string action,
+        string? chatId, int requestCode, bool openApp)
+    {
+        var intent = new Intent(context, openApp ? typeof(MainActivity) : typeof(AndroidCallActionReceiver));
+        intent.SetAction(action);
+        if (!string.IsNullOrWhiteSpace(chatId)) intent.PutExtra(ChatExtra, chatId);
+        PendingIntentFlags flags = PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable;
+        PendingIntent pending = openApp
+            ? PendingIntent.GetActivity(context, requestCode, intent, flags)!
+            : PendingIntent.GetBroadcast(context, requestCode, intent, flags)!;
+        var icon = global::Android.Graphics.Drawables.Icon.CreateWithResource(context, Resource.Drawable.ic_stat_yinwyr);
+        return new Notification.Action.Builder(icon, title, pending).Build()!;
     }
 
     internal static PendingIntent CreateOpenAppIntent(Context context, string? chatId)

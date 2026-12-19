@@ -26,7 +26,12 @@ internal sealed class AndroidCallAudio(MainActivity activity) : ICallAudio
     public event Action<Exception>? Failed;
 
     public bool Muted => Volatile.Read(ref muted) != 0;
-    public void SetMuted(bool value) => Volatile.Write(ref muted, value ? 1 : 0);
+    public void SetMuted(bool value)
+    {
+        Volatile.Write(ref muted, value ? 1 : 0);
+        if (Volatile.Read(ref foregroundStarted) != 0)
+            activity.UpdateCallNotificationMuted(value);
+    }
     public void EnqueuePlayback(ReadOnlySpan<short> samples) => playback.Enqueue(samples);
 
     public void ClearPlayback() => playback.Clear();
@@ -41,6 +46,7 @@ internal sealed class AndroidCallAudio(MainActivity activity) : ICallAudio
 
         await activity.StartCallForegroundServiceAsync(ct).ConfigureAwait(false);
         Interlocked.Exchange(ref foregroundStarted, 1);
+        activity.UpdateCallNotificationMuted(Muted);
         var cancellation = new CancellationTokenSource();
         stop = cancellation;
         var token = cancellation.Token;

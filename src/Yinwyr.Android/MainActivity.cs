@@ -32,6 +32,8 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private TopLevel? backRoot;
     private bool resumed;
     private string? pendingNotificationChat;
+    private string? pendingCallAction;
+    private string? pendingCallChatId;
 
     public bool RequiresNotificationPermission => OperatingSystem.IsAndroidVersionAtLeast(33);
 
@@ -203,6 +205,55 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
     }
 
+    internal void HandleCallActionFromPlatform(string action, string? chatId)
+    {
+        if (Looper.MyLooper() != Looper.MainLooper)
+        {
+            RunOnUiThread(() => HandleCallActionFromPlatform(action, chatId));
+            return;
+        }
+        if (host is not null)
+        {
+            host.HandleCallNotificationAction(action, chatId);
+            return;
+        }
+        pendingCallAction = action;
+        pendingCallChatId = chatId;
+    }
+
+    private void DeliverPendingCallAction()
+    {
+        if (pendingCallAction is not { } action || host is null) return;
+        string? chatId = pendingCallChatId;
+        pendingCallAction = null;
+        pendingCallChatId = null;
+        host.HandleCallNotificationAction(action, chatId);
+    }
+
+    internal static void OpenCallAction(Context context, string action, string? chatId)
+    {
+        var intent = new Intent(context, typeof(MainActivity));
+        intent.SetAction(action);
+        if (!string.IsNullOrEmpty(chatId)) intent.PutExtra(AndroidNotificationPresenter.ChatExtra, chatId);
+        intent.SetFlags(ActivityFlags.SingleTop);
+        context.StartActivity(intent);
+    }
+
+    internal void UpdateCallNotificationMuted(bool muted)
+    {
+        try
+        {
+            var intent = new Intent(this, typeof(AndroidCallService));
+            intent.SetAction(AndroidCallService.ActionSetMuted);
+            intent.PutExtra(AndroidCallService.MutedExtra, muted);
+            StartService(intent);
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            global::Android.Util.Log.Warn("Yinwyr", "Call notification could not update: " + ex.GetType().Name);
+        }
+    }
+
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -226,7 +277,14 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 #if !(DEBUG && YINWYR_DEBUG_CAPTURE)
         Window?.AddFlags(WindowManagerFlags.Secure);
 #endif
+        AndroidCallActions.Attach(this);
         pendingNotificationChat = TakeNotificationChat(Intent) ?? pendingNotificationChat;
+        if (AndroidCallActions.IsCallAction(Intent?.Action))
+        {
+            pendingCallAction = Intent!.Action;
+            pendingCallChatId = Intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
+            Intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
+        }
         configureMobile = login =>
         {
             notificationPresenter ??= new AndroidNotificationPresenter(this);
@@ -257,6 +315,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         App.ConfigureMobile = configureMobile;
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
+        DeliverPendingCallAction();
     }
 
 #if DEBUG && YINWYR_LOCAL_WORKER
@@ -289,6 +348,14 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         base.OnNewIntent(intent);
         if (intent is null) return;
         Intent = intent;
+        if (AndroidCallActions.IsCallAction(intent.Action))
+        {
+            string action = intent.Action!;
+            string? callChat = intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
+            intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
+            HandleCallActionFromPlatform(action, callChat);
+            return;
+        }
         string? chat = TakeNotificationChat(intent);
         if (string.IsNullOrEmpty(chat)) return;
         if (host is not null) host.OpenPendingChat(chat);
@@ -332,6 +399,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         resumed = true;
         host?.RefreshPlatformState();
         host?.RestorePinGate();
+        DeliverPendingCallAction();
     }
 
     protected override void OnPause()
@@ -349,6 +417,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnDestroy()
     {
+        AndroidCallActions.Detach(this);
         microphonePermission?.TrySetCanceled();
         microphonePermission = null;
         notificationPermission?.TrySetCanceled();

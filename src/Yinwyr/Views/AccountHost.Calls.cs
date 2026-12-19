@@ -23,6 +23,7 @@ public sealed partial class AccountHost
     private Task? callShutdown;
     private bool callBusy;
     private int pendingCallRefreshBusy;
+    private (string Action, string? ChatId)? pendingCallNotificationAction;
 
     private void WireCallEvents(AppShellView workspace)
     {
@@ -67,8 +68,18 @@ public sealed partial class AccountHost
         try
         {
             IReadOnlyList<IncomingDirectCall> calls = await owner.GetPendingDirectCallsAsync(ct).ConfigureAwait(false);
-            if (calls.Count == 0) return;
-            await Dispatcher.UIThread.InvokeAsync(() => ShowIncomingCallIfAllowed(owner, calls[0]));
+            if (calls.Count == 0)
+            {
+                pendingCallNotificationAction = null;
+                return;
+            }
+            IncomingDirectCall next = calls[0];
+            if (pendingCallNotificationAction is { ChatId: { Length: > 0 } wanted })
+            {
+                var match = calls.FirstOrDefault(call => call.ChatId == wanted);
+                if (match is not null) next = match;
+            }
+            await Dispatcher.UIThread.InvokeAsync(() => ShowIncomingCallIfAllowed(owner, next));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or IOException or CryptographicException or
@@ -99,6 +110,47 @@ public sealed partial class AccountHost
         if (locked || !visible) return;
         incomingCall = call;
         shell.ShowIncomingCall(call.ChatId, caller);
+        ApplyPendingCallAction(call);
+    }
+
+    public void HandleCallNotificationAction(string action, string? chatId)
+    {
+        if (stopped || stopping || locking is not null) return;
+        if (action == CallNotificationActions.Accept && incomingCall is { } accept &&
+            (chatId is null || accept.ChatId == chatId) && CanBeginCallSetup())
+        {
+            RequestAcceptCall(accept.ChatId);
+            return;
+        }
+        if (action == CallNotificationActions.Decline && incomingCall is { } decline &&
+            (chatId is null || decline.ChatId == chatId))
+        {
+            RequestDeclineCall(decline.ChatId);
+            return;
+        }
+        if (action == CallNotificationActions.ToggleMute)
+        {
+            if (activeCall is not null) RequestToggleCallMute();
+            return;
+        }
+        if (action == CallNotificationActions.End)
+        {
+            if (activeCall is not null) RequestHangUpCall();
+            else shell?.HideCallUi();
+            return;
+        }
+        if (action is not (CallNotificationActions.Accept or CallNotificationActions.Decline)) return;
+        pendingCallNotificationAction = (action, chatId);
+        RequestPendingCallRefresh();
+    }
+
+    private void ApplyPendingCallAction(IncomingDirectCall call)
+    {
+        if (pendingCallNotificationAction is not { } pending) return;
+        if (pending.ChatId is not null && pending.ChatId != call.ChatId) return;
+        pendingCallNotificationAction = null;
+        if (pending.Action == CallNotificationActions.Decline) RequestDeclineCall(call.ChatId);
+        else if (pending.Action == CallNotificationActions.Accept) RequestAcceptCall(call.ChatId);
     }
 
     private bool CanBeginCallSetup()
@@ -160,6 +212,7 @@ public sealed partial class AccountHost
             lifecycle is not { } owner || shell is null)
             return;
         Touch();
+        notifications?.ClearCall();
         incomingCall = null;
         var cancellation = new CancellationTokenSource();
         callSetupCancellation = cancellation;
@@ -211,6 +264,7 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or NotSupportedException)
         {
+            notifications?.ClearCall();
             shell?.HideCallUi();
             shell?.ShowOperationError("Call audio is unavailable.");
             _ = owner.LeaveCallAsync(call.CallId);
@@ -266,6 +320,7 @@ public sealed partial class AccountHost
     {
         if (incomingCall is not { } incoming || incoming.ChatId != chatId || lifecycle is not { } owner || shell is null)
             return;
+        notifications?.ClearCall();
         incomingCall = null;
         shell.HideCallUi();
         _ = DeclineCallAsync(owner, incoming);
@@ -305,6 +360,8 @@ public sealed partial class AccountHost
 
     private Task? BeginCallShutdownAsync(bool notifyServer)
     {
+        pendingCallNotificationAction = null;
+        notifications?.ClearCall();
         incomingCall = null;
         callBusy = false;
         callSetupCancellation?.Cancel();
@@ -359,6 +416,7 @@ public sealed partial class AccountHost
     private void FailCallSetup(CancellationTokenSource cancellation, Exception ex)
     {
         if (!ReferenceEquals(callSetupCancellation, cancellation)) return;
+        notifications?.ClearCall();
         shell?.HideCallUi();
         if (ex is not OperationCanceledException) shell?.ShowOperationError(CallFailureMessage(ex));
     }
