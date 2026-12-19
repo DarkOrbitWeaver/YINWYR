@@ -30,6 +30,7 @@ public sealed partial class AccountHost
         workspace.AcceptCallRequested += RequestAcceptCall;
         workspace.DeclineCallRequested += RequestDeclineCall;
         workspace.ToggleCallMuteRequested += RequestToggleCallMute;
+        workspace.ToggleCallDeafenRequested += RequestToggleCallDeafen;
         workspace.HangUpCallRequested += RequestHangUpCall;
     }
 
@@ -39,6 +40,7 @@ public sealed partial class AccountHost
         workspace.AcceptCallRequested -= RequestAcceptCall;
         workspace.DeclineCallRequested -= RequestDeclineCall;
         workspace.ToggleCallMuteRequested -= RequestToggleCallMute;
+        workspace.ToggleCallDeafenRequested -= RequestToggleCallDeafen;
         workspace.HangUpCallRequested -= RequestHangUpCall;
     }
 
@@ -209,7 +211,7 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or NotSupportedException)
         {
-            shell?.HideCallBanner();
+            shell?.HideCallUi();
             shell?.ShowOperationError("Call audio is unavailable.");
             _ = owner.LeaveCallAsync(call.CallId);
             return;
@@ -265,7 +267,7 @@ public sealed partial class AccountHost
         if (incomingCall is not { } incoming || incoming.ChatId != chatId || lifecycle is not { } owner || shell is null)
             return;
         incomingCall = null;
-        shell.HideCallBanner();
+        shell.HideCallUi();
         _ = DeclineCallAsync(owner, incoming);
     }
 
@@ -288,6 +290,13 @@ public sealed partial class AccountHost
         shell?.SetCallMuted(media.IsMuted);
     }
 
+    private void RequestToggleCallDeafen()
+    {
+        if (activeCall is not { } media) return;
+        media.SetDeafened(!media.IsDeafened);
+        shell?.SetCallDeafened(media.IsDeafened);
+    }
+
     private void RequestHangUpCall()
     {
         if (activeCall is null) return;
@@ -302,7 +311,7 @@ public sealed partial class AccountHost
         ICallMedia? media = activeCall;
         activeCall = null;
         activeCallChatId = null;
-        shell?.HideCallBanner();
+        shell?.HideCallUi();
         if (media is null) return null;
         UnsubscribeCallMedia(media);
         Task shutdown = ShutdownMediaAsync(media, notifyServer);
@@ -350,7 +359,7 @@ public sealed partial class AccountHost
     private void FailCallSetup(CancellationTokenSource cancellation, Exception ex)
     {
         if (!ReferenceEquals(callSetupCancellation, cancellation)) return;
-        shell?.HideCallBanner();
+        shell?.HideCallUi();
         if (ex is not OperationCanceledException) shell?.ShowOperationError(CallFailureMessage(ex));
     }
 

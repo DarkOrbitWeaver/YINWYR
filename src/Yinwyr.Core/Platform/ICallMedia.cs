@@ -9,10 +9,12 @@ public interface ICallMedia : IAsyncDisposable
     DirectCallSession Call { get; }
     CallConnectionState State { get; }
     bool IsMuted { get; }
+    bool IsDeafened { get; }
     event Action<CallConnectionState>? StateChanged;
     event Action<string>? Failed;
     Task StartAsync(CancellationToken ct);
     void SetMuted(bool muted);
+    void SetDeafened(bool deafened);
     Task<bool> HangUpAsync();
     Task StopAsync();
 #if DEBUG

@@ -9,8 +9,8 @@ public sealed partial class AppShellView
 
     internal void DebugUpdateCallDiagnostics(int transmitFrames, int receiveFrames, int decryptFailures)
     {
-        if (callBanner.IsVisible)
-            callStatus.Text = $"{callStatusBase} tx={transmitFrames} rx={receiveFrames} fail={decryptFailures}";
+        if (callSurface.IsVisible)
+            callSurface.DebugSetDiagnostics(transmitFrames, receiveFrames, decryptFailures);
     }
 
     internal void DebugSelectRoute(AppRoute next) => Navigate(next);

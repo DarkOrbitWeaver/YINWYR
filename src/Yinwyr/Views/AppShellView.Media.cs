@@ -11,6 +11,11 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private readonly StackPanel topOverlayStack = new()
+    {
+        Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(16, 12, 16, 0)
+    };
     private readonly Border mediaBar = new();
     private readonly TextBlock mediaTitle = new();
     private readonly TextBlock mediaStatus = new();

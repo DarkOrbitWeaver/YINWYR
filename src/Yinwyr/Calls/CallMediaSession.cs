@@ -45,6 +45,8 @@ public sealed class CallMediaSession : ICallMedia
     private int started;
     private int stopped;
     private int disposed;
+    private int muted;
+    private int deafened;
 
     public event Action<CallConnectionState>? StateChanged;
     public event Action<string>? Failed;
@@ -59,7 +61,8 @@ public sealed class CallMediaSession : ICallMedia
 
     public DirectCallSession Call => call;
     public CallConnectionState State => state;
-    public bool IsMuted => audio?.Muted == true;
+    public bool IsMuted => Volatile.Read(ref muted) != 0;
+    public bool IsDeafened => Volatile.Read(ref deafened) != 0;
     public int TransmitFrames => Volatile.Read(ref transmitFrames);
     public int ReceiveFrames => Volatile.Read(ref receiveFrames);
     public int DecryptFailures => Volatile.Read(ref decryptFailures);
@@ -69,7 +72,17 @@ public sealed class CallMediaSession : ICallMedia
     public int DebugDecryptFailures => DecryptFailures;
 #endif
 
-    public void SetMuted(bool muted) => audio?.SetMuted(muted);
+    public void SetMuted(bool value)
+    {
+        Volatile.Write(ref muted, value ? 1 : 0);
+        audio?.SetMuted(value);
+    }
+
+    public void SetDeafened(bool value)
+    {
+        Volatile.Write(ref deafened, value ? 1 : 0);
+        if (value) audio?.ClearPlayback();
+    }
 
     public async Task StartAsync(CancellationToken ct)
     {
@@ -135,6 +148,7 @@ public sealed class CallMediaSession : ICallMedia
         await WaitForConnectionAsync(peer, "publisher", ct).ConfigureAwait(false);
         outboundKey = await lifecycle.CreateOutboundCallMediaKeyAsync(call, CallTrackKind.Audio, ct).ConfigureAwait(false);
         var device = createAudio();
+        device.SetMuted(IsMuted);
         audio = device;
         device.FrameCaptured += OnCapturedFrame;
         device.Failed += OnAudioDeviceFailed;
@@ -284,8 +298,9 @@ public sealed class CallMediaSession : ICallMedia
         try
         {
             byte[] opus = key.Unprotect(frame.EncodedAudio);
-            short[] pcm = playbackEncoder.DecodeAudio(opus, opusFormat);
             Interlocked.Increment(ref receiveFrames);
+            if (IsDeafened) return;
+            short[] pcm = playbackEncoder.DecodeAudio(opus, opusFormat);
             device.EnqueuePlayback(pcm);
         }
         catch (Exception ex) when (ex is CryptographicException or InvalidDataException or InvalidOperationException)

@@ -655,9 +655,11 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions("*,Auto");
+        shellGrid.RowDefinitions = new RowDefinitions("*,Auto,Auto");
         shellGrid.Children.Add(workspaceGrid);
-        Grid.SetRow(bottomBarContainer, 1);
+        Grid.SetRow(callStrip, 1);
+        shellGrid.Children.Add(callStrip);
+        Grid.SetRow(bottomBarContainer, 2);
         shellGrid.Children.Add(bottomBarContainer);
 
         // In-window modal sheet overlay
@@ -739,15 +741,15 @@ public sealed partial class AppShellView : UserControl
         };
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
 
-        InitializeCallBanner();
+        InitializeCallUi();
         InitializeMediaBar();
-        topOverlayStack.Children.Add(callBanner);
         topOverlayStack.Children.Add(mediaBar);
         rootOverlayGrid.Children.Add(shellGrid);
         rootOverlayGrid.Children.Add(profileScrim);
         rootOverlayGrid.Children.Add(sharedScrim);
         rootOverlayGrid.Children.Add(topOverlayStack);
         rootOverlayGrid.Children.Add(sheetScrim);
+        rootOverlayGrid.Children.Add(callSurface);
         Content = rootOverlayGrid;
 
         WireEvents();
@@ -1209,6 +1211,7 @@ public sealed partial class AppShellView : UserControl
 
     public bool TryBack()
     {
+        if (callSurface.IsVisible) { MinimizeCall(); return true; }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
@@ -2778,6 +2781,7 @@ public sealed partial class AppShellView : UserControl
         if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
         if (privacyMode != AppLockMode.Normal && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
+        if (callSurface.IsVisible) return;
         if (sheetScrim.IsVisible || inspectorOpen || e.KeyModifiers != KeyModifiers.Control) return;
 
         switch (e.Key)

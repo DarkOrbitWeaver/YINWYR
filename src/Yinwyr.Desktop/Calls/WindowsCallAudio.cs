@@ -71,6 +71,8 @@ internal sealed partial class WindowsCallAudio : ICallAudio
 
     public void EnqueuePlayback(ReadOnlySpan<short> samples) => playback.Enqueue(samples);
 
+    public void ClearPlayback() => playback.Clear();
+
     private unsafe void CaptureLoop(CancellationToken ct, TaskCompletionSource<Exception?> ready)
     {
         nint device = 0;

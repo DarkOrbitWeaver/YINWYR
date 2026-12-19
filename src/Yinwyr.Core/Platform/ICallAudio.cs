@@ -9,5 +9,6 @@ public interface ICallAudio : IDisposable
     Task StartAsync(CancellationToken ct);
     void SetMuted(bool muted);
     void EnqueuePlayback(ReadOnlySpan<short> samples);
+    void ClearPlayback();
     Task StopAsync();
 }

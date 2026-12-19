@@ -29,6 +29,8 @@ internal sealed class AndroidCallAudio(MainActivity activity) : ICallAudio
     public void SetMuted(bool value) => Volatile.Write(ref muted, value ? 1 : 0);
     public void EnqueuePlayback(ReadOnlySpan<short> samples) => playback.Enqueue(samples);
 
+    public void ClearPlayback() => playback.Clear();
+
     public async Task StartAsync(CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

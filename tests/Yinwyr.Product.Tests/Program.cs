@@ -1685,56 +1685,105 @@ internal static class Program
         window.SetView(shell);
         await SettleAsync(window);
 
-        int accepted = 0, declined = 0, muted = 0, ended = 0;
+        int accepted = 0, declined = 0, muted = 0, deafened = 0, ended = 0;
         shell.AcceptCallRequested += _ => accepted++;
         shell.DeclineCallRequested += _ => declined++;
         shell.ToggleCallMuteRequested += () => muted++;
+        shell.ToggleCallDeafenRequested += () => deafened++;
         shell.HangUpCallRequested += () => ended++;
+
+        bool Shown(Control control) =>
+            control.IsVisible && control.GetVisualAncestors().OfType<Control>().All(ancestor => ancestor.IsVisible);
+        Button VisibleButton(string name) => shell.GetVisualDescendants().OfType<Button>()
+            .Single(button => Shown(button) && AutomationProperties.GetName(button) == name);
 
         shell.ShowIncomingCall("mira", "Mira");
         await SettleAsync(window);
-        Require(shell.CallBannerVisible, "Incoming call banner is visible.");
-        var incomingButtons = shell.GetVisualDescendants().OfType<Button>().ToArray();
-        var accept = incomingButtons.Single(button => AutomationProperties.GetName(button) == "Accept call");
-        var decline = incomingButtons.Single(button => AutomationProperties.GetName(button) == "Decline call");
+        Require(shell.CallSurfaceVisible && !shell.CallStripVisible, "Incoming calls open the full call surface.");
+        var accept = VisibleButton("Accept call");
+        var decline = VisibleButton("Decline call");
         Require(accept.IsVisible && decline.IsVisible, "Incoming calls expose Accept and Decline.");
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Incoming voice call"),
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Incoming voice call"),
             "Incoming call status is explicit.");
-        Capture(window, captures, "call-banner-incoming.png");
+        Capture(window, captures, "call-surface-incoming.png");
 
         accept.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         decline.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(accepted == 1 && declined == 1, "Incoming call actions raise their callbacks.");
 
+        VisibleButton("Minimize call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!shell.CallSurfaceVisible && shell.CallStripVisible, "Minimize docks the active call strip.");
+        Require(VisibleButton("Accept call").IsVisible && VisibleButton("Decline call").IsVisible,
+            "Docked incoming call keeps Accept and Decline available.");
+        Capture(window, captures, "call-strip-incoming.png");
+        VisibleButton("Return to call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.CallSurfaceVisible && !shell.CallStripVisible, "Return to call restores the full call surface.");
+
         shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connected);
         await SettleAsync(window);
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Connected"),
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Connected"),
             "Active call status is explicit.");
-        var activeButtons = shell.GetVisualDescendants().OfType<Button>().ToArray();
-        var mute = activeButtons.Single(button => AutomationProperties.GetName(button) == "Mute microphone");
-        var hangUp = activeButtons.Single(button => AutomationProperties.GetName(button) == "End call");
-        Require(mute.IsVisible && hangUp.IsVisible, "Active calls expose Mute and End call.");
+        var mute = VisibleButton("Mute microphone");
+        var deafen = VisibleButton("Deafen");
+        var hangUp = VisibleButton("End call");
+        Require(mute.IsVisible && deafen.IsVisible && hangUp.IsVisible,
+            "Active calls expose Mute, Deafen and End call.");
         mute.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        deafen.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         hangUp.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(muted == 1 && ended == 1, "Active call actions raise their callbacks.");
+        Require(muted == 1 && deafened == 1 && ended == 1, "Active call actions raise their callbacks.");
         shell.SetCallMuted(true);
-        Require(AutomationProperties.GetName(mute) == "Unmute microphone", "Muted call state is reflected in the control name.");
-        Capture(window, captures, "call-banner-connected.png");
+        shell.SetCallDeafened(true);
+        await SettleAsync(window);
+        Require(AutomationProperties.GetName(VisibleButton("Unmute microphone")) == "Unmute microphone",
+            "Muted call state is reflected in the control name.");
+        Require(AutomationProperties.GetName(VisibleButton("Undeafen")) == "Undeafen",
+            "Deafened call state is reflected in the control name.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                Shown(text) && text.Text == "Deafened · Microphone muted"),
+            "Combined mute and deafen state stays readable.");
+        Capture(window, captures, "call-surface-connected.png");
+        shell.SetCallMuted(false);
+        shell.SetCallDeafened(false);
+
+        VisibleButton("Minimize call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!shell.CallSurfaceVisible && shell.CallStripVisible, "Minimizing an active call shows the docked strip.");
+        Require(VisibleButton("Mute microphone").IsVisible && VisibleButton("Deafen").IsVisible &&
+            VisibleButton("End call").IsVisible, "The docked strip exposes the active call controls.");
+        Capture(window, captures, "call-strip-connected.png");
+        VisibleButton("Mute microphone").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        VisibleButton("Deafen").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        VisibleButton("End call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(muted == 2 && deafened == 2 && ended == 2, "Docked call controls raise their callbacks.");
+        VisibleButton("Return to call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.CallSurfaceVisible, "The docked call restores to the full surface.");
+
+        window.Width = 420;
+        window.Height = 760;
+        await SettleAsync(window);
+        Require(shell.CallSurfaceVisible && VisibleButton("End call").IsVisible,
+            "The call surface keeps its primary controls at compact width.");
+        Capture(window, captures, "call-surface-compact.png");
+        window.Width = 1120;
+        window.Height = 740;
 
         var callToast = new NotificationToastView("Mira", 0, incomingCall: true);
         Require(callToast.Summary == "Incoming call" && callToast.Sender == "Mira",
             "Call notifications identify incoming calls.");
-        shell.HideCallBanner();
+        shell.HideCallUi();
         await SettleAsync(window);
-        Require(!shell.CallBannerVisible, "Ending a call hides the banner.");
+        Require(!shell.CallSurfaceVisible && !shell.CallStripVisible, "Ending a call hides the call surface and strip.");
         shell.DebugChatPane.SetCallAccess(true);
         shell.SelectConversation("mira");
         await SettleAsync(window);
         Require(shell.GetVisualDescendants().OfType<Button>().Any(button =>
                 AutomationProperties.GetName(button) == "Voice call" && button.IsVisible),
             "Verified conversations expose the call action.");
-    }
-    private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
+    }    private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-product-fixture-" + Guid.NewGuid().ToString("N"));
         string account = Path.Combine(root, "account");
