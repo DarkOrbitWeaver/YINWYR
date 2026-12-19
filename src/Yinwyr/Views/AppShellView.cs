@@ -99,6 +99,7 @@ public sealed partial class AppShellView : UserControl
 
     private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
     private readonly List<(string Id, Button RowButton)> visibleRowButtons = [];
+    private string? listSignature;
 
     private AppRoute route = AppRoute.Messages;
     private SettingsSection? selectedSetting;
@@ -1127,9 +1128,18 @@ public sealed partial class AppShellView : UserControl
     private void AnimateRoute(AppRoute previous, AppRoute next)
     {
         bool android = OperatingSystem.IsAndroid();
+        bool fromSwipe = pendingRouteSwipeOffset is not null;
         double distance = android ? Math.Clamp(Bounds.Width * 0.16, 48, 72) : 0;
         double offset = pendingRouteSwipeOffset ?? ((int)next > (int)previous ? distance : -distance);
         pendingRouteSwipeOffset = null;
+        if (fromSwipe)
+        {
+            // The finger already moved the page; land it quickly without dimming the
+            // destination, otherwise a swipe reads as a pause before the tab opens.
+            AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible,
+                offset * 0.35, MotionPrefs.Hover(false), 1);
+            return;
+        }
         var duration = android ? MotionPrefs.TabSwap(false) : MotionPrefs.RootSwap(false);
         AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 0.68 : 0.92);
     }
@@ -1533,6 +1543,12 @@ public sealed partial class AppShellView : UserControl
 
     private void RefreshList()
     {
+        // Reactions and other in-chat updates refresh the workspace snapshot too. Rebuilding the
+        // whole sidebar when none of its rows changed flashes every avatar and preview, so compare
+        // the exact inputs first and keep the existing controls attached.
+        string signature = ListSignature();
+        if (signature == listSignature && listRows.Children.Count > 0) return;
+        listSignature = signature;
         foreach (var (_, row) in visibleRowButtons) row.ContextMenu?.Close();
         listRows.Children.Clear();
         visibleRowButtons.Clear();
@@ -1556,6 +1572,39 @@ public sealed partial class AppShellView : UserControl
 
         BuildMessagesList(term);
         if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
+    }
+
+    private string ListSignature()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(route).Append('|').Append(textScale.ToString("R")).Append('|').Append(searchBox.Text?.Trim() ?? "")
+            .Append('|').Append(viewingArchived).Append('|').Append(selectedConversationId).Append('|')
+            .Append(selectedFriendId).Append('|').Append(selectedSetting);
+        if (route == AppRoute.Settings)
+        {
+            sb.Append('|').Append(snapshot.AccountHandle).Append('|').Append(settingsPane.NotificationsAvailable)
+                .Append('|').Append(NotificationsEnabled).Append('|').Append(NotificationSoundEnabled);
+            return sb.ToString();
+        }
+        if (route == AppRoute.Friends)
+        {
+            foreach (var request in requests)
+                sb.Append("|r:").Append(request.Id).Append(':').Append(request.DisplayName).Append(':')
+                    .Append(request.Initial).Append(':').Append(request.Handle).Append(':').Append(request.IsIncoming).Append(':').Append(request.StatusText);
+            foreach (var friend in friends)
+                sb.Append("|f:").Append(friend.Id).Append(':').Append(friend.DisplayName).Append(':').Append(friend.Initial).Append(':')
+                    .Append(friend.Handle).Append(':').Append(friend.Trust).Append(':').Append(friend.HasExistingChat).Append(':').Append(friend.AddedNote);
+            return sb.ToString();
+        }
+        foreach (var chat in conversations)
+        {
+            sb.Append("|c:").Append(chat.Id).Append(':').Append(chat.DisplayName).Append(':').Append(chat.Initial).Append(':')
+                .Append(chat.Handle).Append(':').Append(chat.Trust).Append(':').Append(chat.IsPinned).Append(':')
+                .Append(chat.IsArchived).Append(':').Append(chat.IsMuted).Append(':').Append(chat.UnreadCount).Append(':')
+                .Append(chat.LastTime).Append(':').Append(chat.LastPreview).Append(':').Append(chat.StagedFiles.Count).Append(':')
+                .Append(chat.Messages.Count).Append(':').Append(drafts.GetValueOrDefault(chat.Id, "").Length);
+        }
+        return sb.ToString();
     }
 
     private void BuildMessagesList(string term)

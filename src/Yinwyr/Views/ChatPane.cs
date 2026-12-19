@@ -224,7 +224,9 @@ internal sealed partial class ChatPane : UserControl
                 TimelineViewportChanged?.Invoke();
                 if (position is null || position.FollowLatest)
                 {
-                    if (timelineRows.Count > 0)
+                    // A refresh that was already pinned to the latest message only needs to
+                    // stay at the end; forcing ScrollIntoView + UpdateLayout there visibly jolts.
+                    if (position is null && timelineRows.Count > 0)
                     {
                         timelineHost.ScrollIntoView(timelineRows.Count - 1);
                         timelineHost.UpdateLayout();
@@ -852,7 +854,7 @@ internal sealed partial class ChatPane : UserControl
 
         if (messagesChanged)
         {
-            RebuildTimeline(preserveMatch: sameChat, replaceAll: !sameChat);
+            RebuildTimeline(preserveMatch: sameChat, replaceAll: !sameChat, animateReactions: sameChat);
             RestoreHistoryPosition(savedPosition);
         }
     }
@@ -1034,13 +1036,29 @@ internal sealed partial class ChatPane : UserControl
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
         bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
-        bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null);
+        bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null,
+        bool AnimateReactions = false);
+
+    // The snapshot rebuilds list properties each time, so record equality alone would treat
+    // every message with a reaction as changed and rebuild its row. Compare the actual values.
+    private static bool SameTimelineMessage(MessageEntry? left, MessageEntry? right) =>
+        ReferenceEquals(left, right) || left is not null && right is not null &&
+        (left with { Reactions = null }) == (right with { Reactions = null }) &&
+        (left.Reactions ?? []).SequenceEqual(right.Reactions ?? [], StringComparer.Ordinal);
+
+    private static bool SameTimelineRow(TimelineRow left, TimelineRow right) =>
+        (left with { Message = null, AlbumMessages = null }) == (right with { Message = null, AlbumMessages = null }) &&
+        SameTimelineMessage(left.Message, right.Message) &&
+        (left.AlbumMessages is null && right.AlbumMessages is null ||
+         left.AlbumMessages is not null && right.AlbumMessages is not null &&
+         left.AlbumMessages.Count == right.AlbumMessages.Count &&
+         left.AlbumMessages.Zip(right.AlbumMessages).All(pair => SameTimelineMessage(pair.First, pair.Second)));
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
             .Where(b => b.Tag is MessageEntry);
 
-    private void RebuildTimeline(bool preserveMatch = false, bool replaceAll = false)
+    private void RebuildTimeline(bool preserveMatch = false, bool replaceAll = false, bool animateReactions = false)
     {
         string? previousMatch = preserveMatch ? ActiveMatchId() : null;
         CloseMenus(closeComposer: false);
@@ -1089,7 +1107,7 @@ internal sealed partial class ChatPane : UserControl
                     albumMessages is not null || !joinedBelow || msg.IsEdited || msg.IsWithdrawn ||
                     msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
                     joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id,
-                    SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages));
+                    SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages, AnimateReactions: animateReactions));
             }
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
@@ -1111,10 +1129,10 @@ internal sealed partial class ChatPane : UserControl
             // Keep unchanged containers attached so normal incoming messages don't
             // reset the stock scroll anchor or disturb a text selection.
             int prefix = 0;
-            while (prefix < timelineRows.Count && prefix < rows.Count && timelineRows[prefix] == rows[prefix]) prefix++;
+            while (prefix < timelineRows.Count && prefix < rows.Count && SameTimelineRow(timelineRows[prefix], rows[prefix])) prefix++;
             int suffix = 0;
             while (suffix < timelineRows.Count - prefix && suffix < rows.Count - prefix &&
-                timelineRows[timelineRows.Count - suffix - 1] == rows[rows.Count - suffix - 1]) suffix++;
+                SameTimelineRow(timelineRows[timelineRows.Count - suffix - 1], rows[rows.Count - suffix - 1])) suffix++;
             int oldCount = timelineRows.Count - prefix - suffix;
             int newCount = rows.Count - prefix - suffix;
             int overlap = Math.Min(oldCount, newCount);
@@ -1175,7 +1193,7 @@ internal sealed partial class ChatPane : UserControl
             if (hasReactions)
             {
                 rowDefs.Add(new RowDefinition(GridLength.Auto));
-                var badge = CreateReactionSummary(msg);
+                var badge = CreateReactionSummary(msg, row.AnimateReactions);
                 Grid.SetRow(badge, 1);
                 messageRow.Children.Add(badge);
             }
@@ -1805,7 +1823,7 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
-    private Button CreateReactionSummary(MessageEntry message)
+    private Button CreateReactionSummary(MessageEntry message, bool animate = false)
     {
         var reactions = message.Reactions!;
         var counts = reactions.GroupBy(r => r, StringComparer.Ordinal)
@@ -1835,14 +1853,37 @@ internal sealed partial class ChatPane : UserControl
             BorderThickness = new Thickness(1), Child = summary
         };
         bool touch = OperatingSystem.IsAndroid();
+        // Text bubbles let the pill hug the bottom edge. Media keeps a real gap so the
+        // reaction reads below the timestamp instead of sitting on the picture or video.
+        double gap = message.Attachment is not null ? (touch ? -6 : 3) : (touch ? -20 : -4);
         var badge = new Button
         {
             Content = pill, MinHeight = touch ? 44 : 26, MinWidth = touch ? 44 : 28,
             HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             HorizontalContentAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Bottom, Padding = new Thickness(0),
-            Margin = new Thickness(8, touch ? -20 : -4, 8, 2), Tag = message.Id
+            Margin = new Thickness(8, gap, 8, 2), Tag = message.Id
         };
+        if (animate && !reducedMotion)
+        {
+            var start = new ScaleTransform(0.82, 0.82);
+            badge.RenderTransformOrigin = new RelativePoint(message.IsOwn ? 1 : 0, 0.5, RelativeUnit.Relative);
+            badge.RenderTransform = start;
+            badge.Opacity = 0;
+            badge.Transitions = new Transitions
+            {
+                new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() },
+                new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() },
+                new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() }
+            };
+            badge.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!badge.IsAttachedToVisualTree()) return;
+                badge.Opacity = 1;
+                start.ScaleX = 1;
+                start.ScaleY = 1;
+            }, DispatcherPriority.Render);
+        }
         badge.Classes.Add("link");
         badge.Classes.Add("reaction-badge");
         AutomationProperties.SetName(badge, reactions.Count == 1 ? "1 reaction" : $"{reactions.Count} reactions");

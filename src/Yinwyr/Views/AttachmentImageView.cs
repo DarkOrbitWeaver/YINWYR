@@ -81,6 +81,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private bool fit = true;
     private int index, width, height;
     private bool disposed;
+    private readonly Dictionary<int, DecodedAttachmentImage> preloaded = [];
+    private readonly HashSet<int> prefetching = [];
+    private CancellationTokenSource? prefetchCancellation;
 
     internal event Action<int>? DownloadRequested;
     internal event Action? DownloadAllRequested;
@@ -538,34 +541,50 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         loadCancellation = cancellation;
+        bool cachedReady = preloaded.Remove(loadIndex, out var prefetched);
         bool hasVisibleFrame = image.Source is not null && image.IsVisible;
-        loadingText.Text = "Loading photo…";
-        loadingBar.IsIndeterminate = true;
-        loadingBar.Minimum = 0;
-        loadingBar.Maximum = 1;
-        loadingBar.Value = 0;
-        loadingBar.IsVisible = true;
-        loadingPanel.IsVisible = true;
-        retryButton.IsVisible = false;
-        if (hasVisibleFrame)
+        if (cachedReady)
         {
-            // Keep the current frame dimmed behind the progress until the next image is ready.
-            scroll.Opacity = 0.45;
+            // Neighbours are prefetched in the background; take the decoded frame directly
+            // instead of showing a loading pause for the swipe.
+            loadingBar.IsVisible = false;
+            loadingPanel.IsVisible = false;
+            retryButton.IsVisible = false;
         }
         else
         {
-            image.IsVisible = false;
+            loadingText.Text = "Loading photo…";
+            loadingBar.IsIndeterminate = true;
+            loadingBar.Minimum = 0;
+            loadingBar.Maximum = 1;
+            loadingBar.Value = 0;
+            loadingBar.IsVisible = true;
+            loadingPanel.IsVisible = true;
+            retryButton.IsVisible = false;
+            if (hasVisibleFrame)
+            {
+                // Keep the current frame dimmed behind the progress until the next image is ready.
+                scroll.Opacity = 0.45;
+            }
+            else
+            {
+                image.IsVisible = false;
+            }
         }
         imageReady = false;
         ApplyControlsVisibility();
         try
         {
-            var progress = new Progress<AttachmentProgress>(update =>
+            DecodedAttachmentImage? decoded = prefetched;
+            if (decoded is null)
             {
-                if (token.IsCancellationRequested || disposed) return;
-                UpdateLoadingProgress(update);
-            });
-            var decoded = await loader(loadIndex, progress, token);
+                var progress = new Progress<AttachmentProgress>(update =>
+                {
+                    if (token.IsCancellationRequested || disposed) return;
+                    UpdateLoadingProgress(update);
+                });
+                decoded = await loader(loadIndex, progress, token);
+            }
             if (token.IsCancellationRequested || disposed)
             {
                 decoded?.Dispose();
@@ -601,6 +620,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             UpdateHeader();
             SetControlsVisible(true);
             LoadThumbnailIfMissing(index);
+            PrefetchNeighbors();
             if (slideFrom != 0 && !reduceMotion)
                 await ViewMotion.EnterAsync(scroll, MotionPrefs.GalleryIn(false), x: slideFrom * 38, initialOpacity: 0.45);
             Focus();
@@ -656,8 +676,55 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         if (target < 0 || target >= items.Count || target == index || loader is null) return;
         int direction = target > index ? 1 : -1;
-        if (!reduceMotion && image.IsVisible) await AnimateOutAsync(direction);
+        // A cached neighbour is ready immediately; don't play the exit animation first.
+        bool ready = preloaded.ContainsKey(target) || !image.IsVisible || reduceMotion;
+        if (!ready) await AnimateOutAsync(direction);
         await LoadCurrentAsync(direction, target);
+    }
+
+    // Only the adjacent gallery items are fetched, and only while the viewer is open.
+    // Leaving the viewer, or moving past them, cancels or frees them.
+    private void PrefetchNeighbors()
+    {
+        if (loader is null || disposed || items.Count <= 1) return;
+        prefetchCancellation?.Cancel();
+        prefetchCancellation?.Dispose();
+        var cancellation = new CancellationTokenSource();
+        prefetchCancellation = cancellation;
+        prefetching.Clear();
+        if (preloaded.Remove(index, out var ownCached)) ownCached.Dispose();
+        foreach (int key in preloaded.Keys.Where(k => Math.Abs(k - index) > 1).ToArray())
+        {
+            preloaded[key].Dispose();
+            preloaded.Remove(key);
+        }
+        foreach (int target in new[] { index - 1, index + 1 })
+        {
+            if (target < 0 || target >= items.Count || target == index || preloaded.ContainsKey(target) || !prefetching.Add(target))
+                continue;
+            _ = PrefetchAsync(target, cancellation.Token);
+        }
+    }
+
+    private async Task PrefetchAsync(int target, CancellationToken token)
+    {
+        if (loader is null) return;
+        try
+        {
+            var decoded = await loader(target, new Progress<AttachmentProgress>(_ => { }), token);
+            if (decoded is null) return;
+            if (token.IsCancellationRequested || disposed || preloaded.ContainsKey(target))
+            {
+                decoded.Dispose();
+                return;
+            }
+            preloaded[target] = decoded;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is InvalidDataException or System.Security.Cryptography.CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException or System.Net.Http.HttpRequestException or IOException or
+            InvalidOperationException or TimeoutException) { }
+        finally { prefetching.Remove(target); }
     }
 
     private async Task AnimateOutAsync(int direction)
@@ -817,6 +884,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
         loadCancellation = null;
+        prefetchCancellation?.Cancel();
+        prefetchCancellation?.Dispose();
+        prefetchCancellation = null;
+        prefetching.Clear();
+        foreach (var pending in preloaded.Values) pending.Dispose();
+        preloaded.Clear();
         image.Source = null;
         if (bitmap is not null)
         {

@@ -214,6 +214,9 @@ internal static class Program
         media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Smileys")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
+        for (int i = 0; i < 40 && !((Control)picker.Content!).GetVisualDescendants().OfType<Button>()
+            .Any(b => AutomationProperties.GetName(b) == "Grinning face"); i++)
+            await Task.Delay(20);
         CaptureControl((Control)picker.Content!, captures, "emoji-picker.png");
         var smile = ((Control)picker.Content!).GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Grinning face");
@@ -1091,9 +1094,15 @@ internal static class Program
             new AudioPlaybackItem("three", "three.mp3", "Encore", 3_000_000)
         ], 1);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
-            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42") &&
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 3:00") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1.25×"),
-            "The now-playing bar exposes title, elapsed time and real playback speed.");
+            "The now-playing bar exposes title, elapsed/total time and real playback speed.");
+        var seekStrip = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Seek audio");
+        Require(seekStrip.Bounds.Height >= 18 && seekStrip.IsHitTestVisible,
+            "The docked bar has a tall seek target in place of the dead progress line.");
+        Require(shell.GetVisualDescendants().OfType<Image>().Any(i => AutomationProperties.GetName(i) == "Now playing artwork"),
+            "The docked bar keeps an artwork tile beside the title.");
         var chatPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
         var bar = shell.GetVisualDescendants().OfType<Border>()
             .Single(b => AutomationProperties.GetName(b) == "Audio player");
@@ -2245,10 +2254,15 @@ internal static class Program
             buttons.Single(b => AutomationProperties.GetName(b) == "Close").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await closed;
 
+            int[] galleryLoads = new int[2];
             using var gallery = new AttachmentImageView(
                 [new AttachmentGalleryItem("a", "First photo", "First caption"),
                  new AttachmentGalleryItem("b", "Second photo", "Second caption")], 0,
-                (index, progress, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)),
+                (index, progress, ct) =>
+                {
+                    Interlocked.Increment(ref galleryLoads[index]);
+                    return Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct));
+                },
                 (index, ct) =>
                 {
                     using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(encoded, ct, 64);
@@ -2263,6 +2277,9 @@ internal static class Program
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First caption") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
                 "A photo album opens with its item counter, title and caption.");
+            for (int i = 0; i < 40 && Volatile.Read(ref galleryLoads[1]) == 0; i++) await Task.Delay(20);
+            Require(Volatile.Read(ref galleryLoads[1]) > 0,
+                "The gallery prefetches the adjacent photo while the viewer is open.");
             var thumbnailButtons = gallery.GetVisualDescendants().OfType<Button>()
                 .Where(b => AutomationProperties.GetName(b)?.StartsWith("View ", StringComparison.Ordinal) == true)
                 .ToArray();
