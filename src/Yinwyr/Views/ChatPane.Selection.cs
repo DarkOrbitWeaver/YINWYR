@@ -22,16 +22,26 @@ internal sealed partial class ChatPane
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => ClearMessageSelection();
         deleteSelection = new Button { Content = "Delete for me" };
-        deleteSelection.Classes.Add("secondary");
+        deleteSelection.Classes.Add("danger");
         deleteSelection.Click += (_, _) =>
         {
             if (!workspaceBusy && current is { } chat && selectedMessages.Count > 0)
                 DeleteMessagesRequested?.Invoke(chat, selectedMessages.ToArray());
         };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        actions.Children.Add(cancel);
-        actions.Children.Add(deleteSelection);
-        var row = new StackPanel { Spacing = 6, Children = { selectionCount, actions } };
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { cancel, deleteSelection }
+        };
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 12,
+            Children = { selectionCount, actions }
+        };
+        Grid.SetColumn(actions, 1);
         selectionBar = new Border
         {
             IsVisible = false, Background = PanelBrush, Padding = new Avalonia.Thickness(16, 8), Child = row

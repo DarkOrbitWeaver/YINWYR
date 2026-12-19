@@ -12,8 +12,8 @@ namespace Yinwyr.Views;
 
 internal sealed class SharedAttachmentsView : StackPanel
 {
-    private static readonly IBrush Primary = Brush.Parse("#F5F5F5");
-    private static readonly IBrush Secondary = Brush.Parse("#AAAAAA");
+    private static readonly IBrush Primary = Palette.Primary;
+    private static readonly IBrush Secondary = Palette.Secondary;
     private const int PageSize = 50;
     private readonly Func<SharedAttachmentFilter, int, int, CancellationToken, IReadOnlyList<SharedItem>> read;
     private readonly StackPanel rows = new() { Spacing = 4 };
@@ -25,17 +25,20 @@ internal sealed class SharedAttachmentsView : StackPanel
     internal event Action<SharedAttachmentEntry>? OpenRequested;
     internal event Action<Uri>? LinkRequested;
 
-    internal SharedAttachmentsView(Func<SharedAttachmentFilter, int, int, CancellationToken, IReadOnlyList<SharedItem>> read)
+    internal SharedAttachmentsView(
+        Func<SharedAttachmentFilter, int, int, CancellationToken, IReadOnlyList<SharedItem>> read,
+        bool showHeader = true)
     {
         Spacing = 10;
         this.read = read;
-        Children.Add(new TextBlock { Text = "Shared items", Foreground = Primary, FontWeight = FontWeight.SemiBold });
+        if (showHeader)
+            Children.Add(new TextBlock { Text = "Shared items", Foreground = Primary, FontWeight = FontWeight.SemiBold });
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         SharedAttachmentFilter[] order = [SharedAttachmentFilter.All, SharedAttachmentFilter.Media,
             SharedAttachmentFilter.Files, SharedAttachmentFilter.Links, SharedAttachmentFilter.Audio];
         foreach (var filter in order)
         {
-            var button = new Button { Content = filter.ToString(), Padding = new Thickness(8, 5), MinHeight = 36 };
+            var button = new Button { Content = filter.ToString(), Padding = new Thickness(10, 5), MinHeight = 36 };
             AutomationProperties.SetName(button, $"{filter} shared items");
             button.Click += (_, _) => { selected = filter; page = 0; Render(); };
             filters.Add(filter, button);
@@ -57,7 +60,12 @@ internal sealed class SharedAttachmentsView : StackPanel
         loading?.Cancel();
         var source = new CancellationTokenSource();
         loading = source;
-        foreach (var (filter, button) in filters) button.Classes.Set("primary", filter == selected);
+        foreach (var (filter, button) in filters)
+        {
+            bool active = filter == selected;
+            button.Classes.Set("primary", active);
+            button.Classes.Set("secondary", !active);
+        }
         rows.Children.Clear();
         rows.Children.Add(new TextBlock { Text = "Loading shared items…", Foreground = Secondary });
         _ = LoadPageAsync(selected, page, source);

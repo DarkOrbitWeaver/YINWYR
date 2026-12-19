@@ -1168,7 +1168,7 @@ public sealed partial class AccountHost : UserControl
             TextWrapping = TextWrapping.Wrap,
             FontFamily = new FontFamily("monospace"),
             FontSize = 14,
-            MinHeight = 112,
+            MinHeight = 68,
             MaxHeight = 180
         };
         key.Classes.Add("login");
@@ -1475,9 +1475,12 @@ public sealed partial class AccountHost : UserControl
     {
         var label = Note(text);
         label.Foreground = Palette.Primary;
+        label.Margin = new Thickness(0, 2, 0, 0);
+        label.VerticalAlignment = VerticalAlignment.Center;
         var check = new CheckBox
         {
             Content = label, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44
         };
         AutomationProperties.SetName(check, text);

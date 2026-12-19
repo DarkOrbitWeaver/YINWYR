@@ -373,6 +373,9 @@
   <Style Selector="ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn">
     <Setter Property="Fill" Value="#080808"/>
   </Style>
+  <Style Selector="CheckBox">
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
   <Style Selector="ComboBox, ComboBoxItem, Expander">
     <Setter Property="CornerRadius" Value="7"/>
   </Style>

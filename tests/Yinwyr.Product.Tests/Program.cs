@@ -58,6 +58,8 @@ internal static class Program
         var builder = AppBuilder.Configure<App>().UsePlatformDetect();
         if (OperatingSystem.IsWindows())
             builder.With(new Win32PlatformOptions { OverlayPopups = true });
+        else if (OperatingSystem.IsLinux())
+            builder.With(new X11PlatformOptions { OverlayPopups = true });
         return builder;
     }
 
@@ -300,8 +302,15 @@ internal static class Program
         }
         IReadOnlyList<string>? selectedIds = null;
         pane.DeleteMessagesRequested += (_, ids) => selectedIds = ids;
-        pane.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me"))
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var selectionDelete = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me"));
+        var selectionText = pane.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "2 of 100 selected");
+        var selectionDeleteCenter = selectionDelete.TranslatePoint(default, pane)!.Value.Y + selectionDelete.Bounds.Height / 2;
+        var selectionTextCenter = selectionText.TranslatePoint(default, pane)!.Value.Y + selectionText.Bounds.Height / 2;
+        Require(Math.Abs(selectionDeleteCenter - selectionTextCenter) <= 12 && selectionDelete.Classes.Contains("danger"),
+            "Selection bar stays on one compact row with a distinct destructive action.");
+        selectionDelete.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(selectedIds?.Order().SequenceEqual(new[] { "edited", "withdrawn" }) == true, "Selection keeps message IDs in the current chat.");
         Require(pane.CloseTransientSearch(), "Back exits message selection.");
         Require(!pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me")),
@@ -910,6 +919,12 @@ internal static class Program
             var presenter = window.GetVisualDescendants().OfType<FlyoutPresenter>()
                 .SingleOrDefault(p => p.IsEffectivelyVisible);
             Require(presenter is not null, $"Reaction breakdown for {id} renders inside the window overlay.");
+            var presenterControl = presenter!;
+            var breakdown = presenterControl.GetVisualDescendants().OfType<StackPanel>()
+                .Single(s => Math.Abs(s.Spacing - 5) < 0.1);
+            var breakdownOrigin = breakdown.TranslatePoint(default, presenterControl)!.Value;
+            Require(breakdownOrigin.X >= 8 && breakdownOrigin.Y >= 4,
+                "Reaction breakdown has inner padding inside its flyout.");
             var badgeOrigin = badge.TranslatePoint(default, window)!.Value;
             var popup = presenter!;
             var popupOrigin = popup.TranslatePoint(default, window)!.Value;
@@ -1393,6 +1408,10 @@ internal static class Program
             audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB") &&
             ReferenceEquals(audioButton.Background, Brushes.Transparent),
             "Audio attachments use one unified bubble with title, duration and size.");
+        var audioArtwork = audioButton.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 46 && b.Height == 46 && b.Child is Grid);
+        Require(audioArtwork.GetVisualDescendants().OfType<Viewbox>().Count(v => v.IsEffectivelyVisible) == 1,
+            "Audio card shows one centered control icon without an overlapping music placeholder.");
         var playOverlay = audioButton.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Width == 46 && b.Height == 46 && b.Child is ContentControl);
         var idlePlayIcon = ((ContentControl)playOverlay.Child!).Content;
@@ -1644,6 +1663,8 @@ internal static class Program
         var input = pin.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "PIN");
         Require(!input.RevealPassword, "PIN is masked by default.");
         Require(input.FontSize >= 20 && input.MinHeight >= 52, "PIN input is large and touch-friendly.");
+        Require(input.Padding.Left >= 40 && Math.Abs(input.Padding.Left - input.Padding.Right) <= 0.5,
+            "Centered PIN input reserves equal horizontal padding for the reveal button.");
         Require(!pin.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "YINWYR is locked"), "PIN gate avoids stale lock copy.");
         Require(!pin.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Enter your PIN"), "PIN gate has no redundant title.");
         var show = pin.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Show PIN");

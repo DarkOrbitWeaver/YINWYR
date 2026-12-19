@@ -460,6 +460,7 @@ internal sealed class MediaPicker : UserControl
         {
             double size = docked ? 58 : 66;
             var image = new Image { Source = tile.Bitmap, Width = size, Height = size, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapInterpolationMode(image, BitmapInterpolationMode.HighQuality);
             stickerImages.Add(image);
             picture = image;
         }

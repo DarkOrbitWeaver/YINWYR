@@ -509,8 +509,8 @@ internal sealed partial class ChatPane
     private Control BuildAudioAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 204, 292);
-        var placeholderIcon = new ContentControl { Content = Icons.Stroke(Icons.Music, 19, PrimaryBrush) };
         var artworkImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+        RenderOptions.SetBitmapInterpolationMode(artworkImage, BitmapInterpolationMode.HighQuality);
         var playIcon = new ContentControl
         {
             Content = Icons.Stroke(Icons.Play, 19, PrimaryBrush, 2),
@@ -534,7 +534,7 @@ internal sealed partial class ChatPane
             BorderBrush = Palette.IncomingBorder,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
-            Child = new Grid { Children = { placeholderIcon, artworkImage, playOverlay } }
+            Child = new Grid { Children = { artworkImage, playOverlay } }
         };
 
         var titleText = new TextBlock
@@ -594,7 +594,7 @@ internal sealed partial class ChatPane
         stack.Children.Add(card);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         if (current is { } chat)
-            AttachCachedAudio(card, chat.Id, message.Id, artworkImage, placeholderIcon, visuals);
+            AttachCachedAudio(card, chat.Id, message.Id, artworkImage, visuals);
         return stack;
     }
 
@@ -646,7 +646,7 @@ internal sealed partial class ChatPane
     }
 
     private void AttachCachedAudio(Control owner, string chatId, string eventId, Image artworkImage,
-        ContentControl placeholderIcon, AudioCardVisuals visuals)
+        AudioCardVisuals visuals)
     {
         if (CachedAudioReader is null) return;
         CancellationTokenSource? cancellation = null;
@@ -657,13 +657,11 @@ internal sealed partial class ChatPane
             {
                 artworkImage.Source = value.Artwork;
                 artworkImage.IsVisible = true;
-                placeholderIcon.IsVisible = false;
             }
             else
             {
                 artworkImage.Source = null;
                 artworkImage.IsVisible = false;
-                placeholderIcon.IsVisible = true;
             }
             visuals.Duration = value?.Duration;
             ApplyAudioCard(eventId, visuals);

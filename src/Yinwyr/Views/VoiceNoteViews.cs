@@ -45,8 +45,8 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
     private readonly VoiceNoteCaptureBuffer buffer;
     private readonly VoiceWaveform waveform = new() { Height = 24 };
-    private readonly TextBlock elapsed = new() { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock hint = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock elapsed = new() { MinWidth = 42, Foreground = Palette.Primary, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock hint = new() { FontSize = 11, Foreground = Palette.Secondary, TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly Button pause = VoiceNoteControls.ActionButton(Icons.Pause, "Pause recording");
     private readonly Border indicator = new()
@@ -117,7 +117,7 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 {
     private readonly VoiceWaveform waveform = new() { Height = 24 };
     private readonly Button play = VoiceNoteControls.ActionButton(Icons.Play, "Play voice note");
-    private readonly TextBlock error = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TextBlock error = new() { FontSize = 12, Foreground = Palette.WarningText, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? playbackStop;
     private Task? playback;
@@ -132,7 +132,7 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
             ? VoiceNoteControls.ActionButton(Icons.Check, "Keep voice note draft", primary: true)
             : VoiceNoteControls.ActionButton(Icons.Close, "Close");
         finish.Click += (_, _) => result.TrySetResult(true);
-        var duration = new TextBlock { Text = FormatDuration(note.Duration), VerticalAlignment = VerticalAlignment.Center };
+        var duration = new TextBlock { Text = FormatDuration(note.Duration), Foreground = Palette.Primary, VerticalAlignment = VerticalAlignment.Center };
         Control first = play;
         if (draft)
         {

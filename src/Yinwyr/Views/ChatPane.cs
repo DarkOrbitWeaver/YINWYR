@@ -86,6 +86,7 @@ internal sealed partial class ChatPane : UserControl
     private DispatcherTimer? keyboardHandoff;
     private readonly Button sendButton;
     private int displayedSendCount;
+    private bool displayedReviewAction;
     private readonly Grid composerActions;
     private readonly Border composerFrame;
     private bool reducedMotion;
@@ -1717,16 +1718,37 @@ internal sealed partial class ChatPane : UserControl
         if (message.OwnReaction is { } own) AutomationProperties.SetHelpText(badge, $"You reacted {own}");
         Control BuildBreakdown(Action dismiss)
         {
-            var breakdown = new StackPanel { Spacing = 5 };
+            var breakdown = new StackPanel
+            {
+                Spacing = 5,
+                Margin = touch ? default : new Thickness(10, 6),
+                VerticalAlignment = VerticalAlignment.Center
+            };
             foreach (var reaction in counts.Take(24))
             {
-                var glyph = new TextBlock { Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 16 };
+                var glyph = new TextBlock
+                {
+                    Text = reaction.Glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 16,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
                 var count = new TextBlock { Text = reaction.Own ? $"{reaction.Count} · You · Tap to remove" : reaction.Count.ToString(),
                     VerticalAlignment = VerticalAlignment.Center };
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { glyph, count } };
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { glyph, count }
+                };
                 if (reaction.Own)
                 {
-                    var remove = new Button { Content = row, MinHeight = OperatingSystem.IsAndroid() ? 48 : 32 };
+                    var remove = new Button
+                    {
+                        Content = row,
+                        MinHeight = OperatingSystem.IsAndroid() ? 48 : 32,
+                        Padding = new Thickness(6, 4),
+                        VerticalContentAlignment = VerticalAlignment.Center
+                    };
+                    remove.Classes.Add("list-row");
                     AutomationProperties.SetName(remove, $"Tap to remove your {reaction.Glyph} reaction");
                     remove.Click += (_, _) =>
                     {
@@ -2249,12 +2271,14 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
         UpdateMobileReviewSend(canSend, label);
         int countLabel = current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
-        if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel)
+        bool reviewAction = current?.StagedFiles.Count == 1 && reviewChangedText;
+        if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction)
         {
             sendButton.IsEnabled = canSend;
             displayedSendCount = countLabel;
+            displayedReviewAction = reviewAction;
             var ink = canSend ? Palette.Canvas : MutedBrush;
-            var icon = Icons.Stroke(Icons.Send, OperatingSystem.IsAndroid() ? 20 : 16, ink);
+            var icon = Icons.Stroke(reviewAction ? Icons.Eye : Icons.Send, OperatingSystem.IsAndroid() ? 20 : 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 3,
@@ -2270,6 +2294,8 @@ internal sealed partial class ChatPane : UserControl
     {
         previewMessagingAccess = enabled;
         UpdateCallButton();
+        UpdateComposerHint();
+        UpdateSendButtonState();
     }
 
     internal void SetCallAccess(bool allowed)

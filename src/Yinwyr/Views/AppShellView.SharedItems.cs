@@ -18,8 +18,9 @@ public sealed partial class AppShellView
             !conversations.Any(chat => chat.Id == chatId)) return;
 
         sharedOpener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
-        var shared = new SharedAttachmentsView((filter, offset, count, ct) =>
-            vault.ReadSharedItems(chatId, filter, offset, count, ct));
+        var shared = new SharedAttachmentsView(
+            (filter, offset, count, ct) => vault.ReadSharedItems(chatId, filter, offset, count, ct),
+            showHeader: false);
         shared.OpenRequested += item =>
         {
             if (AttachmentPresentation.IsPreviewableImage(item.Info) && AccountAvailability.CanPreviewImages)

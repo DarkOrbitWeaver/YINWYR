@@ -29,7 +29,7 @@ internal sealed class PasswordInput : Grid
             IsUndoEnabled = false,
             FontSize = fontSize,
             MinHeight = minHeight,
-            Padding = new Thickness(14, 12, 46, 12),
+            Padding = new Thickness(centered ? 46 : 14, 12, 46, 12),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         if (centered)
