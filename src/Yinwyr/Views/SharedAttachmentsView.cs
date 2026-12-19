@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -23,6 +24,7 @@ internal sealed class SharedAttachmentsView : StackPanel
     private int page;
 
     internal event Action<SharedAttachmentEntry>? OpenRequested;
+    internal event Action<SharedAttachmentEntry>? DownloadRequested;
     internal event Action<Uri>? LinkRequested;
 
     internal SharedAttachmentsView(
@@ -133,8 +135,17 @@ internal sealed class SharedAttachmentsView : StackPanel
                     HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Margin = media is null ? new Thickness(0) : new Thickness(3)
                 };
-                AutomationProperties.SetName(button, $"Open {attachment.Info.Name}");
-                button.Click += (_, _) => OpenRequested?.Invoke(attachment);
+                if (attachment.Info.Kind == AttachmentKind.Video)
+                {
+                    AutomationProperties.SetName(button, $"Download {attachment.Info.Name}");
+                    ToolTip.SetTip(button, "Download video");
+                    button.Click += (_, _) => DownloadRequested?.Invoke(attachment);
+                }
+                else
+                {
+                    AutomationProperties.SetName(button, $"Open {attachment.Info.Name}");
+                    button.Click += (_, _) => OpenRequested?.Invoke(attachment);
+                }
             }
             else continue;
 

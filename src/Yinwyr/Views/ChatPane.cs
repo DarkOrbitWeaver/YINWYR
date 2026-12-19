@@ -784,8 +784,9 @@ internal sealed partial class ChatPane : UserControl
     public void LoadConversation(ConversationEntry entry, string draft, HistoryPosition? savedPosition, bool compact)
     {
         bool sameChat = current?.Id == entry.Id;
-        bool messagesChanged = !sameChat || !current!.Messages.SequenceEqual(entry.Messages) ||
+        bool messagesChanged = !sameChat || !SameTimelineMessages(current!.Messages, entry.Messages) ||
             current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
+        bool stagedFilesChanged = !sameChat || !current!.StagedFiles.SequenceEqual(entry.StagedFiles);
         if (!sameChat)
         {
             ResetEditState(restoreDraft: false);
@@ -799,10 +800,9 @@ internal sealed partial class ChatPane : UserControl
             transferFileName = null;
         }
         if (!sameChat) ClearMessageSelection();
-        if ((!sameChat || messagesChanged) && !IsEditingMessage) CloseMenus(closeComposer: !sameChat);
+        if (!sameChat && !IsEditingMessage) CloseMenus();
         current = entry;
         if (messagesChanged) PruneMessageSelection();
-        UpdateAttachmentBar();
         UpdateReplyBar();
         emojiButton.IsEnabled = !workspaceBusy;
         compactMode = compact;
@@ -827,7 +827,8 @@ internal sealed partial class ChatPane : UserControl
 
         UpdateStatusBanner(entry);
 
-        if (!sameChat || (!IsEditingMessage && !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal)))
+        bool draftChanged = !sameChat || !IsEditingMessage && !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal);
+        if (draftChanged)
         {
             // Undo must never restore text from a different chat or an already committed send.
             updatingComposer = true;
@@ -838,7 +839,7 @@ internal sealed partial class ChatPane : UserControl
             composerBox.IsUndoEnabled = true;
             updatingComposer = false;
         }
-        UpdateAttachmentBar();
+        if (stagedFilesChanged || draftChanged) UpdateAttachmentBar();
         UpdateSendButtonState();
 
         if (!sameChat)
@@ -1036,23 +1037,41 @@ internal sealed partial class ChatPane : UserControl
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
         bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
-        bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null,
-        bool AnimateReactions = false);
+        bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null)
+    {
+        public bool AnimateReactions { get; set; }
+    }
 
-    // The snapshot rebuilds list properties each time, so record equality alone would treat
-    // every message with a reaction as changed and rebuild its row. Compare the actual values.
-    private static bool SameTimelineMessage(MessageEntry? left, MessageEntry? right) =>
-        ReferenceEquals(left, right) || left is not null && right is not null &&
-        (left with { Reactions = null }) == (right with { Reactions = null }) &&
+    private static bool SameReactions(MessageEntry left, MessageEntry right) =>
+        left.OwnReaction == right.OwnReaction &&
         (left.Reactions ?? []).SequenceEqual(right.Reactions ?? [], StringComparer.Ordinal);
 
+    private static bool SameTimelineMessage(MessageEntry? left, MessageEntry? right)
+    {
+        if (left == right) return true;
+        if (left is null || right is null || ReferenceEquals(left.Reactions, right.Reactions)) return false;
+        return SameReactions(left, right) &&
+            (left with { Reactions = null }) == (right with { Reactions = null });
+    }
+
+    private static bool SameTimelineMessages(IReadOnlyList<MessageEntry> left, IReadOnlyList<MessageEntry> right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+            if (!SameTimelineMessage(left[i], right[i])) return false;
+        return true;
+    }
+
     private static bool SameTimelineRow(TimelineRow left, TimelineRow right) =>
-        (left with { Message = null, AlbumMessages = null }) == (right with { Message = null, AlbumMessages = null }) &&
+        left.NewDate == right.NewDate && left.FirstUnread == right.FirstUnread &&
+        left.JoinedAbove == right.JoinedAbove && left.JoinedBelow == right.JoinedBelow &&
+        left.ShowFooter == right.ShowFooter && left.TopGap == right.TopGap && left.First == right.First &&
+        left.ShowInfo == right.ShowInfo && left.SuppressedByAlbum == right.SuppressedByAlbum &&
         SameTimelineMessage(left.Message, right.Message) &&
         (left.AlbumMessages is null && right.AlbumMessages is null ||
          left.AlbumMessages is not null && right.AlbumMessages is not null &&
-         left.AlbumMessages.Count == right.AlbumMessages.Count &&
-         left.AlbumMessages.Zip(right.AlbumMessages).All(pair => SameTimelineMessage(pair.First, pair.Second)));
+         SameTimelineMessages(left.AlbumMessages, right.AlbumMessages));
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
@@ -1061,7 +1080,7 @@ internal sealed partial class ChatPane : UserControl
     private void RebuildTimeline(bool preserveMatch = false, bool replaceAll = false, bool animateReactions = false)
     {
         string? previousMatch = preserveMatch ? ActiveMatchId() : null;
-        CloseMenus(closeComposer: false);
+        if (replaceAll) CloseMenus(closeComposer: false);
         var rows = new List<TimelineRow>();
         var messages = current?.Messages;
         if (messages is { Count: > 0 })
@@ -1107,7 +1126,7 @@ internal sealed partial class ChatPane : UserControl
                     albumMessages is not null || !joinedBelow || msg.IsEdited || msg.IsWithdrawn ||
                     msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
                     joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id,
-                    SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages, AnimateReactions: animateReactions));
+                    SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages));
             }
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
@@ -1136,7 +1155,16 @@ internal sealed partial class ChatPane : UserControl
             int oldCount = timelineRows.Count - prefix - suffix;
             int newCount = rows.Count - prefix - suffix;
             int overlap = Math.Min(oldCount, newCount);
-            for (int i = 0; i < overlap; i++) timelineRows[prefix + i] = rows[prefix + i];
+            for (int i = prefix; i < prefix + overlap; i++)
+            {
+                var before = timelineRows[i];
+                var after = rows[i];
+                if (SameTimelineRow(before, after)) continue;
+                if (animateReactions && before.Message is { } previous && after.Message is { } updated &&
+                    previous.Id == updated.Id && !SameReactions(previous, updated))
+                    after.AnimateReactions = true;
+                timelineRows[i] = after;
+            }
             for (int i = overlap; i < oldCount; i++) timelineRows.RemoveAt(prefix + overlap);
             for (int i = overlap; i < newCount; i++) timelineRows.Insert(prefix + i, rows[prefix + i]);
         }
@@ -1194,6 +1222,7 @@ internal sealed partial class ChatPane : UserControl
             {
                 rowDefs.Add(new RowDefinition(GridLength.Auto));
                 var badge = CreateReactionSummary(msg, row.AnimateReactions);
+                row.AnimateReactions = false;
                 Grid.SetRow(badge, 1);
                 messageRow.Children.Add(badge);
             }
@@ -1855,7 +1884,7 @@ internal sealed partial class ChatPane : UserControl
         bool touch = OperatingSystem.IsAndroid();
         // Text bubbles let the pill hug the bottom edge. Media keeps a real gap so the
         // reaction reads below the timestamp instead of sitting on the picture or video.
-        double gap = message.Attachment is not null ? (touch ? -6 : 3) : (touch ? -20 : -4);
+        double gap = message.Attachment is not null ? (touch ? 0 : 3) : (touch ? -20 : -4);
         var badge = new Button
         {
             Content = pill, MinHeight = touch ? 44 : 26, MinWidth = touch ? 44 : 28,
@@ -1864,25 +1893,15 @@ internal sealed partial class ChatPane : UserControl
             VerticalContentAlignment = VerticalAlignment.Bottom, Padding = new Thickness(0),
             Margin = new Thickness(8, gap, 8, 2), Tag = message.Id
         };
-        if (animate && !reducedMotion)
+        if (animate)
         {
-            var start = new ScaleTransform(0.82, 0.82);
-            badge.RenderTransformOrigin = new RelativePoint(message.IsOwn ? 1 : 0, 0.5, RelativeUnit.Relative);
-            badge.RenderTransform = start;
-            badge.Opacity = 0;
-            badge.Transitions = new Transitions
+            async void Enter(object? sender, VisualTreeAttachmentEventArgs args)
             {
-                new DoubleTransition { Property = OpacityProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() },
-                new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() },
-                new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = MotionPrefs.Hover(false), Easing = new Avalonia.Animation.Easings.CubicEaseOut() }
-            };
-            badge.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
-            {
-                if (!badge.IsAttachedToVisualTree()) return;
-                badge.Opacity = 1;
-                start.ScaleX = 1;
-                start.ScaleY = 1;
-            }, DispatcherPriority.Render);
+                badge.AttachedToVisualTree -= Enter;
+                if (!reducedMotion)
+                    await ViewMotion.EnterAsync(badge, MotionPrefs.Panel(false), y: -4, initialOpacity: 0.35);
+            }
+            badge.AttachedToVisualTree += Enter;
         }
         badge.Classes.Add("link");
         badge.Classes.Add("reaction-badge");
@@ -2515,8 +2534,9 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateCallButton()
     {
-        callButton.IsVisible = callAccess && IsMessagingEnabled() && !workspaceBusy &&
+        callButton.IsVisible = callAccess && IsMessagingEnabled() &&
             current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+        callButton.IsEnabled = !workspaceBusy;
     }
 
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)

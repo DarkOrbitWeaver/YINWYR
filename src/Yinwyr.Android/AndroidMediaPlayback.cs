@@ -45,7 +45,16 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
                 throw new IOException("The audio file did not open in time.", ex);
             }
             var completed = new CompletionListener();
-            var playback = new AndroidMediaPlayback(context, player, source, preparedListener, errorListener, completed, fileName);
+            AndroidMediaPlayback playback;
+            try
+            {
+                playback = new AndroidMediaPlayback(context, player, source, preparedListener, errorListener, completed, fileName);
+            }
+            catch (Java.Lang.RuntimeException ex)
+            {
+                completed.Dispose();
+                throw new IOException("The Android media session could not open.", ex);
+            }
             player = null;
             source = null!;
             return playback;
@@ -56,6 +65,8 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             player?.Dispose();
             source?.Close();
             source?.Dispose();
+            preparedListener.Dispose();
+            errorListener.Dispose();
             throw;
         }
     }

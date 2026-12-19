@@ -392,6 +392,24 @@ public sealed partial class AccountHost
             attachmentPreviewActive = true;
             try
             {
+                var groupId = chatId.Length == 64 ? Convert.FromHexString(chatId) : null;
+                Task<DecodedAttachmentImage?> ReadCachedFrame(int itemIndex, CancellationToken token, int? thumbnailSize = null)
+                {
+                    if (groupId is null) return Task.FromResult<DecodedAttachmentImage?>(null);
+                    return Task.Run<DecodedAttachmentImage?>(() =>
+                    {
+                        byte[]? bytes = vault!.OpenCachedImageAttachment(chatId, gallery[itemIndex].EventId, groupId, token);
+                        if (bytes is null) return null;
+                        try
+                        {
+                            return thumbnailSize is { } edge
+                                ? AttachmentImageDecoder.DecodeThumbnail(bytes, token, edge)
+                                : AttachmentImageDecoder.Decode(bytes, token);
+                        }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
+                    }, token);
+                }
+
                 using var view = new AttachmentImageView(gallery, selected, async (itemIndex, progress, token) =>
                 {
                     var item = gallery[itemIndex];
@@ -404,27 +422,18 @@ public sealed partial class AccountHost
                     finally { CryptographicOperations.ZeroMemory(bytes); }
                 }, async (itemIndex, token) =>
                 {
-                    if (chatId.Length != 64) return null;
                     try
                     {
-                        byte[] groupId = Convert.FromHexString(chatId);
-                        byte[]? bytes = await Task.Run(() =>
-                            vault!.OpenCachedImageAttachment(chatId, gallery[itemIndex].EventId, groupId, token), token);
-                        if (bytes is null) return null;
-                        try
-                        {
-                            using var decoded = await Task.Run(() =>
-                                AttachmentImageDecoder.DecodeThumbnail(bytes, token, 96), token);
-                            return AttachmentBitmap.Create(decoded);
-                        }
-                        finally { CryptographicOperations.ZeroMemory(bytes); }
+                        using var decoded = await ReadCachedFrame(itemIndex, token, thumbnailSize: 96);
+                        return decoded is null ? null : AttachmentBitmap.Create(decoded);
                     }
                     catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
                         System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException)
                     {
+                        System.Diagnostics.Trace.TraceWarning("Could not load a cached gallery thumbnail.");
                         return null;
                     }
-                }, shell?.MotionReduced == true);
+                }, shell?.MotionReduced == true, (itemIndex, token) => ReadCachedFrame(itemIndex, token));
                 int? downloadIndex = null;
                 bool downloadAll = false;
                 view.EnableDownloads();

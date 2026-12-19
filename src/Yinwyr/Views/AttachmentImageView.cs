@@ -80,35 +80,38 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private double? pinchStart;
     private bool fit = true;
     private int index, width, height;
+    private int lastRequestedIndex;
     private bool disposed;
     private readonly Dictionary<int, DecodedAttachmentImage> preloaded = [];
-    private readonly HashSet<int> prefetching = [];
+    private readonly Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader;
     private CancellationTokenSource? prefetchCancellation;
 
     internal event Action<int>? DownloadRequested;
     internal event Action? DownloadAllRequested;
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded)
-        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, false) { }
+        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, false, null) { }
 
     public AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>> load)
-        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false) { }
+        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false, null) { }
 
     internal AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load,
-        Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false)
-        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion) { }
+        Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false,
+        Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader = null)
+        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
         DecodedAttachmentImage? initial, Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader,
-        bool reduceMotion)
+        bool reduceMotion, Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader)
     {
         if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one image.", nameof(galleryItems));
         items = galleryItems;
         loader = load;
         this.thumbnailLoader = thumbnailLoader;
+        this.cachedFrameLoader = cachedFrameLoader;
         this.reduceMotion = reduceMotion;
         index = Math.Clamp(startIndex, 0, items.Count - 1);
         Background = Palette.Canvas;
@@ -281,7 +284,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         };
         retryButton.Classes.Add("secondary");
         AutomationProperties.SetName(retryButton, "Retry photo");
-        retryButton.Click += (_, _) => _ = LoadCurrentAsync();
+        retryButton.Click += (_, _) => _ = LoadCurrentAsync(requestedIndex: lastRequestedIndex);
         moreButton = RoundButton(Icons.More, "More", () => { });
         moreButton.IsVisible = false;
         var downloadMenu = new MenuFlyout();
@@ -536,6 +539,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         if (loader is null || disposed) return;
         int loadIndex = requestedIndex ?? index;
+        lastRequestedIndex = loadIndex;
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
@@ -682,16 +686,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         await LoadCurrentAsync(direction, target);
     }
 
-    // Only the adjacent gallery items are fetched, and only while the viewer is open.
-    // Leaving the viewer, or moving past them, cancels or frees them.
+    // A swipe can reuse an adjacent frame from the vault. Only opening an item may fetch it.
     private void PrefetchNeighbors()
     {
-        if (loader is null || disposed || items.Count <= 1) return;
+        if (cachedFrameLoader is null || disposed || items.Count <= 1) return;
         prefetchCancellation?.Cancel();
         prefetchCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         prefetchCancellation = cancellation;
-        prefetching.Clear();
         if (preloaded.Remove(index, out var ownCached)) ownCached.Dispose();
         foreach (int key in preloaded.Keys.Where(k => Math.Abs(k - index) > 1).ToArray())
         {
@@ -700,7 +702,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
         foreach (int target in new[] { index - 1, index + 1 })
         {
-            if (target < 0 || target >= items.Count || target == index || preloaded.ContainsKey(target) || !prefetching.Add(target))
+            if (target < 0 || target >= items.Count || preloaded.ContainsKey(target))
                 continue;
             _ = PrefetchAsync(target, cancellation.Token);
         }
@@ -708,10 +710,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     private async Task PrefetchAsync(int target, CancellationToken token)
     {
-        if (loader is null) return;
+        if (cachedFrameLoader is null) return;
         try
         {
-            var decoded = await loader(target, new Progress<AttachmentProgress>(_ => { }), token);
+            var decoded = await cachedFrameLoader(target, token);
             if (decoded is null) return;
             if (token.IsCancellationRequested || disposed || preloaded.ContainsKey(target))
             {
@@ -720,11 +722,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
             preloaded[target] = decoded;
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is InvalidDataException or System.Security.Cryptography.CryptographicException or
-            Microsoft.Data.Sqlite.SqliteException or System.Net.Http.HttpRequestException or IOException or
-            InvalidOperationException or TimeoutException) { }
-        finally { prefetching.Remove(target); }
+            Microsoft.Data.Sqlite.SqliteException or IOException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not preload a cached photo.");
+        }
     }
 
     private async Task AnimateOutAsync(int direction)
@@ -887,7 +890,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         prefetchCancellation?.Cancel();
         prefetchCancellation?.Dispose();
         prefetchCancellation = null;
-        prefetching.Clear();
         foreach (var pending in preloaded.Values) pending.Dispose();
         preloaded.Clear();
         image.Source = null;

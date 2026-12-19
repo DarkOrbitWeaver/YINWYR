@@ -104,8 +104,6 @@ public sealed partial class AppShellView
         OpenAttachmentItem(chatId, message.Id, info);
     }
 
-    // Clicking media opens its viewer; other attachments preview when a viewer exists
-    // and plain files go straight to the fixed YINWYR download folder.
     private void OpenAttachmentItem(string chatId, string eventId, AttachmentInfo info)
     {
         if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
@@ -121,6 +119,8 @@ public sealed partial class AppShellView
             case AttachmentKind.Sticker when AccountAvailability.CanUseStickers:
             case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
                 AttachmentPreviewRequested?.Invoke(chatId, eventId);
+                return;
+            case AttachmentKind.Video:
                 return;
             default:
                 AttachmentDownloadRequested?.Invoke(chatId, [eventId]);

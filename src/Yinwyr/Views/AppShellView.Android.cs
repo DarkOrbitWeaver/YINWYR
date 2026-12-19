@@ -153,8 +153,11 @@ public sealed partial class AppShellView
         {
             if (pointer != e.Pointer) return;
             var delta = e.GetPosition(this) - start;
-            bool handled = captured;
-            if (!handled) return;
+            if (!captured)
+            {
+                Reset();
+                return;
+            }
             pointer = null;
             captured = false;
             e.Pointer.Capture(null);

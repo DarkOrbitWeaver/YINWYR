@@ -22,6 +22,11 @@ public sealed partial class AppShellView
             (filter, offset, count, ct) => vault.ReadSharedItems(chatId, filter, offset, count, ct),
             showHeader: false);
         shared.OpenRequested += item => OpenAttachmentItem(chatId, item.EventId, item.Info);
+        shared.DownloadRequested += item =>
+        {
+            if (!workspaceBusy && serviceAuthenticated && AccountAvailability.CanSendAttachments)
+                AttachmentDownloadRequested?.Invoke(chatId, [item.EventId]);
+        };
         shared.LinkRequested += link => ShowLinkReview([link]);
 
         var back = new Button { Content = Icons.Stroke(Icons.ChevronLeft, 18, SecondaryBrush) };

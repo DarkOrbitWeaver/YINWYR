@@ -99,7 +99,7 @@ public sealed partial class AppShellView : UserControl
 
     private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
     private readonly List<(string Id, Button RowButton)> visibleRowButtons = [];
-    private string? listSignature;
+    private ListState? visibleListState;
 
     private AppRoute route = AppRoute.Messages;
     private SettingsSection? selectedSetting;
@@ -1543,12 +1543,10 @@ public sealed partial class AppShellView : UserControl
 
     private void RefreshList()
     {
-        // Reactions and other in-chat updates refresh the workspace snapshot too. Rebuilding the
-        // whole sidebar when none of its rows changed flashes every avatar and preview, so compare
-        // the exact inputs first and keep the existing controls attached.
-        string signature = ListSignature();
-        if (signature == listSignature && listRows.Children.Count > 0) return;
-        listSignature = signature;
+        string term = route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "";
+        var listState = ReadListState(term);
+        if (visibleListState is { } previous && listState.Matches(previous)) return;
+        visibleListState = listState;
         foreach (var (_, row) in visibleRowButtons) row.ContextMenu?.Close();
         listRows.Children.Clear();
         visibleRowButtons.Clear();
@@ -1562,7 +1560,6 @@ public sealed partial class AppShellView : UserControl
             return;
         }
 
-        string term = searchBox.Text?.Trim() ?? "";
         if (route == AppRoute.Friends)
         {
             BuildFriendsList(term);
@@ -1574,38 +1571,50 @@ public sealed partial class AppShellView : UserControl
         if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
     }
 
-    private string ListSignature()
+    private sealed record ChatListEntry(string Id, string ContactId, string Name, string Handle, string Initial,
+        string? ProfileName, string Time, string Preview, int Unread, FriendTrustState Trust,
+        bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft);
+
+    private sealed record ListState(AppRoute Route, string Term, double TextScale, bool Archived, string? Selected,
+        string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends, FriendRequestEntry[] Requests,
+        bool HasFriends)
     {
-        var sb = new System.Text.StringBuilder();
-        sb.Append(route).Append('|').Append(textScale.ToString("R")).Append('|').Append(searchBox.Text?.Trim() ?? "")
-            .Append('|').Append(viewingArchived).Append('|').Append(selectedConversationId).Append('|')
-            .Append(selectedFriendId).Append('|').Append(selectedSetting);
+        public bool Matches(ListState other) =>
+            Route == other.Route && Term == other.Term && TextScale == other.TextScale && Archived == other.Archived &&
+            Selected == other.Selected && Account == other.Account && Notifications == other.Notifications &&
+            HasFriends == other.HasFriends && Chats.SequenceEqual(other.Chats) &&
+            Friends.SequenceEqual(other.Friends) && Requests.SequenceEqual(other.Requests);
+    }
+
+    private ListState ReadListState(string term)
+    {
+        bool desktop = !OperatingSystem.IsAndroid();
         if (route == AppRoute.Settings)
         {
-            sb.Append('|').Append(snapshot.AccountHandle).Append('|').Append(settingsPane.NotificationsAvailable)
-                .Append('|').Append(NotificationsEnabled).Append('|').Append(NotificationSoundEnabled);
-            return sb.ToString();
+            return new ListState(route, term, textScale, false, desktop ? selectedSetting?.ToString() : null,
+                snapshot.AccountHandle, NotificationSettingsStatus(), [], [], [], false);
         }
         if (route == AppRoute.Friends)
         {
-            foreach (var request in requests)
-                sb.Append("|r:").Append(request.Id).Append(':').Append(request.DisplayName).Append(':')
-                    .Append(request.Initial).Append(':').Append(request.Handle).Append(':').Append(request.IsIncoming).Append(':').Append(request.StatusText);
-            foreach (var friend in friends)
-                sb.Append("|f:").Append(friend.Id).Append(':').Append(friend.DisplayName).Append(':').Append(friend.Initial).Append(':')
-                    .Append(friend.Handle).Append(':').Append(friend.Trust).Append(':').Append(friend.HasExistingChat).Append(':').Append(friend.AddedNote);
-            return sb.ToString();
+            return new ListState(route, term, textScale, false, desktop ? selectedFriendId : null,
+                null, null, [], [.. friends], [.. requests], friends.Count > 0);
         }
+
+        var chats = new List<ChatListEntry>(conversations.Count);
         foreach (var chat in conversations)
         {
-            sb.Append("|c:").Append(chat.Id).Append(':').Append(chat.DisplayName).Append(':').Append(chat.Initial).Append(':')
-                .Append(chat.Handle).Append(':').Append(chat.Trust).Append(':').Append(chat.IsPinned).Append(':')
-                .Append(chat.IsArchived).Append(':').Append(chat.IsMuted).Append(':').Append(chat.UnreadCount).Append(':')
-                .Append(chat.LastTime).Append(':').Append(chat.LastPreview).Append(':').Append(chat.StagedFiles.Count).Append(':')
-                .Append(chat.Messages.Count).Append(':').Append(drafts.GetValueOrDefault(chat.Id, "").Length);
+            string draft = drafts.GetValueOrDefault(chat.Id, "");
+            bool hasDraft = draft.Length > 0 || chat.StagedFiles.Count > 0;
+            chats.Add(new ChatListEntry(chat.Id, chat.ContactId, chat.DisplayName, chat.Handle, chat.Initial,
+                chat.ProfileName, chat.LastTime, ChatRowPreview(chat, draft), chat.UnreadCount, chat.Trust,
+                chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft));
         }
-        return sb.ToString();
+        return new ListState(route, term, textScale, viewingArchived, desktop ? selectedConversationId : null,
+            null, null, [.. chats], term.Length > 0 ? [.. friends] : [], [], friends.Count > 0);
     }
+
+    private bool HasVisibleActivity(ConversationEntry chat) =>
+        chat.Messages.Count > 0 || chat.StagedFiles.Count > 0 || drafts.GetValueOrDefault(chat.Id, "").Length > 0;
 
     private void BuildMessagesList(string term)
     {
@@ -1634,9 +1643,6 @@ public sealed partial class AppShellView : UserControl
                 }));
             }
         }
-
-        bool HasVisibleActivity(ConversationEntry c) =>
-            c.Messages.Count > 0 || c.StagedFiles.Count > 0 || !string.IsNullOrEmpty(drafts.GetValueOrDefault(c.Id, ""));
 
         var matchedChats = conversations
             .Where(c => searching || (c.IsArchived == viewingArchived && HasVisibleActivity(c)))
@@ -1774,21 +1780,21 @@ public sealed partial class AppShellView : UserControl
             (SettingsSection.Storage, Icons.Storage, ""),
             (SettingsSection.About, Icons.Info, "")
         };
-        if (settingsPane.NotificationsAvailable)
-            sections.Insert(2, (SettingsSection.Notifications, Icons.Bell,
-                !NotificationsEnabled ? "Off" : NotificationSoundEnabled ? "On · sound" : "On"));
+        if (NotificationSettingsStatus() is { } status)
+            sections.Insert(2, (SettingsSection.Notifications, Icons.Bell, status));
 
         foreach (var (section, icon, subtitle) in sections)
         {
-            bool active = selectedSetting == section;
+            bool touch = OperatingSystem.IsAndroid();
+            bool active = !touch && selectedSetting == section;
             var grid = new Grid
             {
-                ColumnDefinitions = new ColumnDefinitions("3,Auto,*"),
+                ColumnDefinitions = new ColumnDefinitions(touch ? "Auto,*" : "3,Auto,*"),
                 ColumnSpacing = 12,
                 Margin = new Thickness(8, 8, 12, 8)
             };
 
-            grid.Children.Add(new Border
+            if (!touch) grid.Children.Add(new Border
             {
                 Width = 3,
                 Height = 20,
@@ -1798,7 +1804,7 @@ public sealed partial class AppShellView : UserControl
             });
 
             var iconView = Icons.Stroke(icon, 18, active ? PrimaryBrush : SecondaryBrush);
-            Grid.SetColumn(iconView, 1);
+            Grid.SetColumn(iconView, touch ? 0 : 1);
             grid.Children.Add(iconView);
 
             var textStack = new StackPanel
@@ -1811,12 +1817,13 @@ public sealed partial class AppShellView : UserControl
                     new TextBlock { Text = subtitle, IsVisible = subtitle.Length > 0, FontSize = 12, Foreground = MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis }
                 }
             };
-            Grid.SetColumn(textStack, 2);
+            Grid.SetColumn(textStack, touch ? 1 : 2);
             grid.Children.Add(textStack);
 
             var btn = new Button { Content = grid, MinHeight = 52, Margin = new Thickness(8, 1) };
             btn.Classes.Add("list-row");
             if (active) btn.Classes.Add("active");
+            if (touch) btn.Classes.Add("touch-chat-row");
             AutomationProperties.SetName(btn, subtitle.Length == 0 ? SettingsPane.SectionTitle(section) : $"{SettingsPane.SectionTitle(section)}, {subtitle}");
             btn.Click += (_, _) => SelectSettings(section);
             AttachListRowKeyboard(btn);
@@ -1824,6 +1831,13 @@ public sealed partial class AppShellView : UserControl
             listRows.Children.Add(btn);
             visibleRowButtons.Add((section.ToString(), btn));
         }
+    }
+
+    private string? NotificationSettingsStatus()
+    {
+        if (!settingsPane.NotificationsAvailable) return null;
+        if (!NotificationsEnabled) return "Off";
+        return NotificationSoundEnabled ? "On · sound" : "On";
     }
 
     private void UpdateDraftPreview(string id, string text)
@@ -2955,6 +2969,7 @@ public sealed partial class AppShellView : UserControl
         sheetCard.Margin = bottom ? new Thickness(0) : new Thickness(20);
         sheetCard.Padding = bottom ? new Thickness(10, 0, 10, 6) : new Thickness(22, 20);
         sheetCard.CornerRadius = bottom ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(14);
+        sheetScrim.Background = bottom ? Brushes.Transparent : Palette.Scrim;
         sheetBody.Children.Clear();
         sheetBody.Children.Add(body);
         sheetActions.Children.Clear();

@@ -188,7 +188,7 @@ internal sealed partial class ChatPane
             return BuildAlbumAttachment(message, info, album, caption);
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
         return BuildFileAttachment(message, info, caption, open);
     }
@@ -223,7 +223,7 @@ internal sealed partial class ChatPane
             };
             return info.Kind == AttachmentKind.Image
                 ? BuildImageAttachment(anchor, info, caption, openOne)
-                : BuildVideoAttachment(anchor, info, caption, openOne);
+                : BuildVideoAttachment(anchor, info, caption);
         }
 
         double albumWidth = Math.Clamp(maxBubbleWidth - 24, 216, 336);
@@ -307,7 +307,8 @@ internal sealed partial class ChatPane
         };
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
-        AutomationProperties.SetName(button, $"Open {info.Name}");
+        bool video = info.Kind == AttachmentKind.Video;
+        AutomationProperties.SetName(button, video ? $"Download {info.Name}" : $"Open {info.Name}");
 
         var placeholder = new ContentControl
         {
@@ -339,7 +340,7 @@ internal sealed partial class ChatPane
             Child = Icons.Stroke(Icons.Download, 12, PrimaryBrush)
         };
         content.Children.Add(downloadBadge);
-        if (info.Kind == AttachmentKind.Video)
+        if (video)
         {
             content.Children.Add(new Border
             {
@@ -351,7 +352,7 @@ internal sealed partial class ChatPane
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = Icons.Stroke(Icons.Play, 14, PrimaryBrush, 2)
+                Child = Icons.Stroke(Icons.Download, 16, PrimaryBrush)
             });
         }
         if (showMore)
@@ -374,7 +375,9 @@ internal sealed partial class ChatPane
         button.Content = content;
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (attachmentAccess && current is not null) AttachmentOpenRequested?.Invoke(current.Id, message);
+            if (!attachmentAccess || current is not { } chat) return;
+            if (video) AttachmentDownloadRequested?.Invoke(chat.Id, message);
+            else AttachmentOpenRequested?.Invoke(chat.Id, message);
         });
 
         if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
@@ -481,47 +484,32 @@ internal sealed partial class ChatPane
         Start();
     }
 
-    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption)
     {
-        double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
-        double height = Math.Clamp(width * 0.56, 122, 164);
-        var art = new Grid { ClipToBounds = true };
-        art.Children.Add(new Border
-        {
-            Width = 46,
-            Height = 46,
-            CornerRadius = new CornerRadius(23),
-            Background = Palette.Overlay,
-            BorderBrush = Palette.Stroke,
-            BorderThickness = new Thickness(1),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = Icons.Stroke(Icons.Play, 18, PrimaryBrush, 2)
-        });
-        var frame = new Border
-        {
-            Width = width,
-            Height = height,
-            CornerRadius = new CornerRadius(12),
-            Background = Palette.DeepSurface,
-            ClipToBounds = true,
-            Child = art
-        };
+        var size = AttachmentPresentation.Size(info.Size);
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        content.Children.Add(AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush, $"Video · {size}"));
+        var download = Icons.Stroke(Icons.Download, 18, SecondaryBrush);
+        Grid.SetColumn(download, 1);
+        content.Children.Add(download);
         var button = new Button
         {
-            Content = frame,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(12),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Content = content,
+            Background = InsetBrush,
+            Padding = new Thickness(10, 4),
+            CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             MinWidth = 0
         };
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
-        button.Classes.Add("media-card");
-        AutomationProperties.SetName(button, $"Open {info.Name}");
-        button.Click += (_, _) => ActivateAttachment(message, open);
+        AutomationProperties.SetName(button, $"Download {info.Name}");
+        button.Click += (_, _) => ActivateAttachment(message, () =>
+        {
+            if (attachmentAccess && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
+        });
         var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(button);
         if (caption.Length > 0)
@@ -533,7 +521,7 @@ internal sealed partial class ChatPane
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(11),
                 Padding = new Thickness(10, 6),
-                MaxWidth = width,
+                MaxWidth = maxBubbleWidth,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Child = AttachmentCaption(caption)
             });

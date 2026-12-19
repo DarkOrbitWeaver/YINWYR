@@ -53,8 +53,9 @@ public sealed partial class AppShellView
     private readonly Border mediaSeekThumb = new();
     private readonly Image mediaBarArtwork = new() { Stretch = Stretch.UniformToFill, IsVisible = false };
 
-    private Control mediaBarArtPlaceholder = new Grid();
-    private bool mediaSeekDragging;
+    private readonly ContentControl mediaBarTransportIcon = new();
+    private readonly Border mediaBarArtworkShade = new();
+    private IPointer? mediaSeekPointer;
     private bool mediaSeekHovered;
     private bool mediaSeekable;
     private double mediaSeekPreviewRatio;
@@ -89,7 +90,6 @@ public sealed partial class AppShellView
     private bool updatingMediaSeek;
     private bool mediaSeekInteracting;
     private bool updatingMediaVolume;
-    private double pendingMediaSeek;
     private double mediaRate = 1;
     private double mediaVolume = 1;
 
@@ -172,6 +172,8 @@ public sealed partial class AppShellView
         mediaSeekSurface.Height = 18;
         mediaSeekSurface.Background = Brushes.Transparent;
         mediaSeekSurface.VerticalAlignment = VerticalAlignment.Center;
+        mediaSeekSurface.Focusable = true;
+        mediaSeekSurface.IsEnabled = false;
         mediaSeekSurface.Cursor = new Cursor(StandardCursorType.Hand);
         ToolTip.SetTip(mediaSeekSurface, "Drag to seek");
         AutomationProperties.SetName(mediaSeekSurface, "Seek audio");
@@ -187,34 +189,50 @@ public sealed partial class AppShellView
         mediaSeekSurface.PointerExited += (_, _) => SetMediaSeekHover(false);
         mediaSeekSurface.PointerPressed += (_, e) =>
         {
-            if (!mediaSeekable) return;
+            if (!mediaSeekable || mediaSeekPointer is not null) return;
             if (e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(mediaSeekSurface).Properties.IsLeftButtonPressed) return;
-            mediaSeekDragging = true;
+            mediaSeekPointer = e.Pointer;
             e.Pointer.Capture(mediaSeekSurface);
             UpdateMediaSeekDrag(e.GetPosition(mediaSeekSurface).X);
             e.Handled = true;
         };
         mediaSeekSurface.PointerMoved += (_, e) =>
         {
-            if (!mediaSeekDragging) return;
+            if (e.Pointer != mediaSeekPointer) return;
             UpdateMediaSeekDrag(e.GetPosition(mediaSeekSurface).X);
             e.Handled = true;
         };
         mediaSeekSurface.PointerReleased += (_, e) =>
         {
-            if (!mediaSeekDragging) return;
+            if (e.Pointer != mediaSeekPointer) return;
             UpdateMediaSeekDrag(e.GetPosition(mediaSeekSurface).X);
-            mediaSeekDragging = false;
+            double target = mediaSeekPreviewRatio * mediaTotalSeconds;
+            mediaSeekPointer = null;
             e.Pointer.Capture(null);
-            MediaSeekRequested?.Invoke(TimeSpan.FromSeconds(mediaSeekPreviewRatio * mediaTotalSeconds));
-            if (!mediaSeekHovered) SetMediaSeekHover(false);
+            SetMediaSeekHover(mediaSeekHovered);
+            MediaSeekRequested?.Invoke(TimeSpan.FromSeconds(target));
             e.Handled = true;
         };
-        mediaSeekSurface.PointerCaptureLost += (_, _) =>
+        mediaSeekSurface.PointerCaptureLost += (_, e) =>
         {
-            if (!mediaSeekDragging) return;
-            mediaSeekDragging = false;
-            SetMediaSeekHover(false);
+            if (e.Pointer != mediaSeekPointer) return;
+            mediaSeekPointer = null;
+            ShowDockedPosition(mediaPositionShown, TimeSpan.FromSeconds(mediaTotalSeconds));
+            SetMediaSeekHover(mediaSeekHovered);
+        };
+        mediaSeekSurface.KeyDown += (_, e) =>
+        {
+            if (!mediaSeekable || mediaSeekPointer is not null ||
+                e.Key is not (Key.Left or Key.Right or Key.Home or Key.End)) return;
+            double target = e.Key switch
+            {
+                Key.Left => mediaPositionShown.TotalSeconds - 5,
+                Key.Right => mediaPositionShown.TotalSeconds + 5,
+                Key.Home => 0,
+                _ => mediaTotalSeconds
+            };
+            MediaSeekRequested?.Invoke(TimeSpan.FromSeconds(Math.Clamp(target, 0, mediaTotalSeconds)));
+            e.Handled = true;
         };
 
         var dockedVolumeIcon = Icons.Stroke(Icons.Volume, 16, SecondaryBrush);
@@ -232,35 +250,37 @@ public sealed partial class AppShellView
         };
 
         AutomationProperties.SetName(mediaBarArtwork, "Now playing artwork");
-        mediaBarArtPlaceholder = Icons.Stroke(Icons.Music, 14, SecondaryBrush);
-        var mediaBarArt = new Border
+        mediaBarTransportIcon.HorizontalAlignment = HorizontalAlignment.Center;
+        mediaBarTransportIcon.VerticalAlignment = VerticalAlignment.Center;
+        mediaBarTransportIcon.Content = Icons.Stroke(Icons.Play, 17, PrimaryBrush);
+        mediaBarArtworkShade.Background = new SolidColorBrush(Color.FromArgb(88, 0, 0, 0));
+        mediaBarArtworkShade.IsVisible = false;
+        mediaPlayPauseButton.Content = new Border
         {
-            Width = 30, Height = 30, CornerRadius = new CornerRadius(8), ClipToBounds = true,
-            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 4, 0),
-            Child = new Grid { Children = { mediaBarArtPlaceholder, mediaBarArtwork } }
+            Width = 30, Height = 30, CornerRadius = new CornerRadius(15), ClipToBounds = true,
+            Background = RaisedBrush,
+            Child = new Grid { Children = { mediaBarArtwork, mediaBarArtworkShade, mediaBarTransportIcon } }
         };
         var controls = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto"),
             ColumnSpacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                mediaPreviousButton, mediaPlayPauseButton, mediaNextButton, mediaBarArt,
+                mediaPreviousButton, mediaPlayPauseButton, mediaNextButton,
                 mediaIdentityButton, mediaTime, mediaSpeedButton, mediaRepeatButton,
                 mediaVolumeHost, mediaCloseButton
             }
         };
         Grid.SetColumn(mediaPlayPauseButton, 1);
         Grid.SetColumn(mediaNextButton, 2);
-        Grid.SetColumn(mediaBarArt, 3);
-        Grid.SetColumn(mediaIdentityButton, 4);
-        Grid.SetColumn(mediaTime, 5);
-        Grid.SetColumn(mediaSpeedButton, 6);
-        Grid.SetColumn(mediaRepeatButton, 7);
-        Grid.SetColumn(mediaVolumeHost, 8);
-        Grid.SetColumn(mediaCloseButton, 9);
+        Grid.SetColumn(mediaIdentityButton, 3);
+        Grid.SetColumn(mediaTime, 4);
+        Grid.SetColumn(mediaSpeedButton, 5);
+        Grid.SetColumn(mediaRepeatButton, 6);
+        Grid.SetColumn(mediaVolumeHost, 7);
+        Grid.SetColumn(mediaCloseButton, 8);
 
         var seekRow = new Grid { Children = { mediaProgress, mediaSeekSurface, mediaSeekThumb } };
         var docked = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
@@ -578,7 +598,6 @@ public sealed partial class AppShellView
         slider.HorizontalAlignment = HorizontalAlignment.Stretch;
         slider.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(slider, name);
-        slider.ValueChanged += (_, e) => { if (!updatingMediaSeek) pendingMediaSeek = e.NewValue; };
         slider.PointerPressed += (_, _) => mediaSeekInteracting = true;
         slider.PointerReleased += (_, _) =>
         {
@@ -614,9 +633,9 @@ public sealed partial class AppShellView
     private void UpdateMediaBarDensity(double width)
     {
         mediaVolumeHost.IsVisible = !OperatingSystem.IsAndroid() && width >= 640;
-        mediaTime.IsVisible = width >= 470;
-        mediaRepeatButton.IsVisible = width >= 330;
-        mediaSpeedButton.IsVisible = width >= 350;
+        mediaTime.IsVisible = width >= 330;
+        mediaRepeatButton.IsVisible = width >= 375;
+        mediaSpeedButton.IsVisible = width >= (OperatingSystem.IsAndroid() ? 410 : 350);
     }
 
     internal void ShowMediaBar(string title, TimeSpan duration, bool hasPrevious = false, bool hasNext = false,
@@ -674,7 +693,7 @@ public sealed partial class AppShellView
         SetMediaVolume(mediaVolume);
         mediaPlayPauseButton.IsEnabled = false;
         fullMediaPlayPauseButton.IsEnabled = false;
-        mediaPlayPauseButton.Content = Icons.Stroke(Icons.Play, 17, PrimaryBrush);
+        mediaBarTransportIcon.Content = Icons.Stroke(Icons.Play, 17, PrimaryBrush);
         fullMediaPlayPauseButton.Content = Icons.Stroke(Icons.Play, 25, CanvasBrush);
         AutomationProperties.SetName(mediaPlayPauseButton, "Play audio");
         AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player play audio");
@@ -736,7 +755,7 @@ public sealed partial class AppShellView
         ApplyMediaQueueState();
         mediaPlayPauseButton.IsEnabled = true;
         fullMediaPlayPauseButton.IsEnabled = true;
-        mediaPlayPauseButton.Content = Icons.Stroke(Icons.Refresh, 17, PrimaryBrush);
+        mediaBarTransportIcon.Content = Icons.Stroke(Icons.Refresh, 17, PrimaryBrush);
         fullMediaPlayPauseButton.Content = Icons.Stroke(Icons.Refresh, 25, CanvasBrush);
         AutomationProperties.SetName(mediaPlayPauseButton, "Retry audio");
         AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player retry audio");
@@ -765,35 +784,30 @@ public sealed partial class AppShellView
         double current = Math.Clamp(position.TotalSeconds, 0, total > 0 ? total : 1);
         updatingMediaSeek = true;
         fullMediaSeek.Maximum = Math.Max(1, total);
-        if (!mediaSeekInteracting)
-        {
-            fullMediaSeek.Value = current;
-            pendingMediaSeek = current;
-        }
+        if (!mediaSeekInteracting) fullMediaSeek.Value = current;
         updatingMediaSeek = false;
         bool seekable = total > 0;
         mediaSeekable = seekable;
+        mediaSeekSurface.IsEnabled = seekable;
         mediaTotalSeconds = total;
         mediaPositionShown = position;
         fullMediaSeek.IsEnabled = seekable;
         mediaProgress.Maximum = Math.Max(1, total);
-        mediaProgress.Value = current;
         mediaProgress.IsIndeterminate = false;
-        if (!mediaSeekDragging)
-        {
-            mediaSeekPreviewRatio = total > 0 ? current / total : 0;
-            mediaTime.Text = total > 0 ? $"{FormatMediaTime(position)} / {FormatMediaTime(duration)}" : FormatMediaTime(position);
-            PositionMediaSeekThumb(mediaSeekPreviewRatio);
-        }
+        if (mediaSeekPointer is null) ShowDockedPosition(position, duration);
         fullMediaElapsed.Text = FormatMediaTime(position);
         fullMediaDuration.Text = FormatMediaTime(duration);
         string name = playing ? "Pause audio" : "Play audio";
-        mediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 17, PrimaryBrush);
-        AutomationProperties.SetName(mediaPlayPauseButton, name);
-        ToolTip.SetTip(mediaPlayPauseButton, name);
-        fullMediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 25, CanvasBrush);
-        AutomationProperties.SetName(fullMediaPlayPauseButton, playing ? "Full player pause audio" : "Full player play audio");
-        ToolTip.SetTip(fullMediaPlayPauseButton, playing ? "Pause" : "Play");
+        if (AutomationProperties.GetName(mediaPlayPauseButton) != name)
+        {
+            string icon = playing ? Icons.Pause : Icons.Play;
+            mediaBarTransportIcon.Content = Icons.Stroke(icon, 17, mediaArtwork is null ? PrimaryBrush : Brushes.White);
+            AutomationProperties.SetName(mediaPlayPauseButton, name);
+            ToolTip.SetTip(mediaPlayPauseButton, name);
+            fullMediaPlayPauseButton.Content = Icons.Stroke(icon, 25, CanvasBrush);
+            AutomationProperties.SetName(fullMediaPlayPauseButton, playing ? "Full player pause audio" : "Full player play audio");
+            ToolTip.SetTip(fullMediaPlayPauseButton, playing ? "Pause" : "Play");
+        }
         chatPane.UpdateAudioPlayback(CurrentMediaEventId, position, duration, playing);
     }
 
@@ -1094,7 +1108,9 @@ public sealed partial class AppShellView
         mediaBarArtwork.Source = artwork;
         fullMediaArtwork.IsVisible = artwork is not null;
         mediaBarArtwork.IsVisible = artwork is not null;
-        mediaBarArtPlaceholder.IsVisible = artwork is null;
+        mediaBarArtworkShade.IsVisible = artwork is not null;
+        if (mediaBarTransportIcon.Content is Viewbox { Child: Avalonia.Controls.Shapes.Path icon })
+            icon.Stroke = artwork is null ? PrimaryBrush : Brushes.White;
         fullMediaCoverMark.IsVisible = artwork is null;
         fullMediaCoverBadge.IsVisible = artwork is null;
     }
@@ -1102,7 +1118,7 @@ public sealed partial class AppShellView
     private void SetMediaSeekHover(bool hovered)
     {
         mediaSeekHovered = hovered && mediaSeekable;
-        if (mediaSeekDragging) return;
+        if (mediaSeekPointer is not null) return;
         mediaProgress.Height = mediaSeekHovered ? 4 : 2;
         mediaSeekThumb.IsVisible = mediaSeekHovered;
         if (mediaSeekHovered) PositionMediaSeekThumb(mediaSeekPreviewRatio);
@@ -1111,12 +1127,19 @@ public sealed partial class AppShellView
     private void UpdateMediaSeekDrag(double x)
     {
         double width = Math.Max(1, mediaSeekSurface.Bounds.Width);
-        mediaSeekPreviewRatio = Math.Clamp(x / width, 0, 1);
+        double ratio = Math.Clamp(x / width, 0, 1);
         mediaProgress.Height = 4;
         mediaSeekThumb.IsVisible = true;
+        ShowDockedPosition(TimeSpan.FromSeconds(ratio * mediaTotalSeconds), TimeSpan.FromSeconds(mediaTotalSeconds));
+    }
+
+    private void ShowDockedPosition(TimeSpan position, TimeSpan duration)
+    {
+        double total = duration.TotalSeconds;
+        mediaProgress.Value = position.TotalSeconds;
+        mediaSeekPreviewRatio = total > 0 ? Math.Clamp(position.TotalSeconds / total, 0, 1) : 0;
+        mediaTime.Text = total > 0 ? $"{FormatMediaTime(position)} / {FormatMediaTime(duration)}" : FormatMediaTime(position);
         PositionMediaSeekThumb(mediaSeekPreviewRatio);
-        if (mediaTotalSeconds > 0)
-            mediaTime.Text = $"{FormatMediaTime(TimeSpan.FromSeconds(mediaSeekPreviewRatio * mediaTotalSeconds))} / {FormatMediaTime(TimeSpan.FromSeconds(mediaTotalSeconds))}";
     }
 
     private void PositionMediaSeekThumb(double ratio)
@@ -1127,10 +1150,14 @@ public sealed partial class AppShellView
 
     private void ResetMediaSeek()
     {
-        mediaSeekDragging = false;
+        var pointer = mediaSeekPointer;
+        mediaSeekPointer = null;
+        if (pointer?.Captured == mediaSeekSurface) pointer.Capture(null);
+        mediaSeekSurface.IsEnabled = false;
         mediaSeekHovered = false;
         mediaSeekable = false;
         mediaTotalSeconds = 0;
+        mediaPositionShown = TimeSpan.Zero;
         mediaSeekPreviewRatio = 0;
         mediaProgress.Height = 2;
         mediaSeekThumb.IsVisible = false;

@@ -24,7 +24,6 @@ internal sealed class AndroidPlaybackControls : IDisposable
     private readonly Context context;
     private readonly NotificationManager manager;
     private readonly MediaSession session;
-    private readonly MediaMetadata metadata;
     private readonly IAndroidPlaybackController owner;
     private readonly string title;
     private bool disposed;
@@ -36,17 +35,26 @@ internal sealed class AndroidPlaybackControls : IDisposable
         this.owner = owner;
         manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
         session = new MediaSession(context, "yinwyr-playback");
-        session.SetCallback(new SessionCallback(this));
-        session.Active = true;
-        var metadataBuilder = new MediaMetadata.Builder();
-        if (metadataBuilder is null) throw new InvalidOperationException("Media metadata is unavailable.");
-        metadataBuilder.PutString(MediaMetadata.MetadataKeyTitle, title);
-        metadataBuilder.PutString(MediaMetadata.MetadataKeyArtist, "YINWYR");
-        metadataBuilder.PutLong(MediaMetadata.MetadataKeyDuration, owner.DurationMilliseconds);
-        metadata = metadataBuilder.Build() ?? throw new InvalidOperationException("Media metadata is unavailable.");
-        session.SetMetadata(metadata);
-        Interlocked.Exchange(ref active, this);
-        Update(owner.IsPlaying, owner.PositionMilliseconds);
+        try
+        {
+            // Attachment loading completes on a worker thread. MediaSession needs a looper for callbacks.
+            using var handler = new Handler(Looper.MainLooper ?? throw new InvalidOperationException("Main looper unavailable."));
+            session.SetCallback(new SessionCallback(this), handler);
+            using var builder = new MediaMetadata.Builder();
+            builder.PutString(MediaMetadata.MetadataKeyTitle, title);
+            builder.PutLong(MediaMetadata.MetadataKeyDuration, owner.DurationMilliseconds);
+            using var metadata = builder.Build() ?? throw new InvalidOperationException("Media metadata is unavailable.");
+            session.SetMetadata(metadata);
+            session.Active = true;
+            Update(owner.IsPlaying, owner.PositionMilliseconds);
+            Interlocked.Exchange(ref active, this);
+        }
+        catch
+        {
+            session.Release();
+            session.Dispose();
+            throw;
+        }
     }
 
     public void Update(bool playing, long positionMilliseconds)
@@ -106,7 +114,6 @@ internal sealed class AndroidPlaybackControls : IDisposable
         session.Active = false;
         session.Release();
         session.Dispose();
-        metadata.Dispose();
     }
 
     private sealed class SessionCallback(AndroidPlaybackControls controls) : MediaSession.Callback

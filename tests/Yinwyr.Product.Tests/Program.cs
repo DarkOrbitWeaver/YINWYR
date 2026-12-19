@@ -265,6 +265,26 @@ internal static class Program
         Require(reactionBadge.TranslatePoint(default, pane)!.Value.Y > timestamp.TranslatePoint(default, pane)!.Value.Y,
             "The badge sits below the timestamp.");
         Capture(window, captures, "message-states.png");
+        var reacted = states with { Messages = [states.Messages[0] with
+        {
+            Reactions = ["👍", "👍", "🤍", "❤️"],
+            OwnReaction = "❤️"
+        }, states.Messages[1]] };
+        pane.LoadConversation(reacted, "", pane.CaptureHistoryPosition(), false);
+        await SettleAsync(window);
+        Require(withdrawn.IsAttachedToVisualTree(), "A reaction update keeps the neighboring bubble attached.");
+        var updatedBadge = pane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, "edited"));
+        Require(AutomationProperties.GetName(updatedBadge) == "4 reactions", "The updated reaction count renders.");
+        pane.LoadConversation(reacted with { Messages = [reacted.Messages[0] with
+        {
+            Reactions = reacted.Messages[0].Reactions!.ToArray()
+        }, reacted.Messages[1]] }, "", pane.CaptureHistoryPosition(), false);
+        await SettleAsync(window);
+        Require(updatedBadge.IsAttachedToVisualTree(), "Reading the same reactions again keeps the badge attached.");
+        pane.LoadConversation(states, "", pane.CaptureHistoryPosition(), false);
+        await SettleAsync(window);
+        editedBubble = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == "edited");
         var touchTarget = editedBubble.TranslatePoint(new Point(20, editedBubble.Bounds.Height / 2), window)!.Value;
         var verticalPointer = new Pointer(102, PointerType.Touch, true);
         TouchPress(editedBubble, window, verticalPointer, touchTarget);
@@ -1101,8 +1121,26 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "Seek audio");
         Require(seekStrip.Bounds.Height >= 18 && seekStrip.IsHitTestVisible,
             "The docked bar has a tall seek target in place of the dead progress line.");
-        Require(shell.GetVisualDescendants().OfType<Image>().Any(i => AutomationProperties.GetName(i) == "Now playing artwork"),
-            "The docked bar keeps an artwork tile beside the title.");
+        var dockedPause = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Pause audio");
+        Require(dockedPause.GetVisualDescendants().OfType<Image>().Any(i => AutomationProperties.GetName(i) == "Now playing artwork"),
+            "Cover art belongs inside the docked play control.");
+        var playGlyph = ((Control)dockedPause.Content!).GetVisualDescendants().OfType<ContentControl>().Single().Content;
+        var seekStart = seekStrip.TranslatePoint(new Point(seekStrip.Bounds.Width * 0.25, 8), window)!.Value;
+        var seekEnd = seekStrip.TranslatePoint(new Point(seekStrip.Bounds.Width * 0.75, 8), window)!.Value;
+        var seekPointer = new Pointer(104, PointerType.Touch, true);
+        TimeSpan? seeked = null;
+        shell.MediaSeekRequested += position => seeked = position;
+        TouchPress(seekStrip, window, seekPointer, seekStart);
+        TouchMove(seekStrip, window, seekPointer, seekEnd);
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(43), TimeSpan.FromMinutes(3), playing: true);
+        Require(seeked is null && shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2:15 / 3:00"),
+            "A playback tick does not interrupt the drag preview or trigger a seek.");
+        Require(ReferenceEquals(playGlyph, ((Control)dockedPause.Content!).GetVisualDescendants().OfType<ContentControl>().Single().Content),
+            "Playback ticks leave the transport icon attached.");
+        TouchRelease(seekStrip, window, seekPointer, seekEnd);
+        Require(seeked is { } position && Math.Abs(position.TotalSeconds - 135) < 0.01,
+            "Releasing the seek strip commits the previewed position.");
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
         var chatPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
         var bar = shell.GetVisualDescendants().OfType<Border>()
             .Single(b => AutomationProperties.GetName(b) == "Audio player");
@@ -1709,10 +1747,14 @@ internal static class Program
             ReferenceEquals(MessageBubble("aud").Background, Brushes.Transparent),
             "Media previews do not inherit text-bubble chrome; audio players are bare media rows.");
         var videoButton = pane.GetVisualDescendants().OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Open walk.mov");
-        Require(!videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is not null && t.Text.Contains("Video ·", StringComparison.Ordinal)) &&
-                videoButton.GetVisualDescendants().OfType<Viewbox>().Count() == 1,
-            "Video cards stay a clean play surface without embedded metadata or a duplicate video icon.");
+            .Single(b => AutomationProperties.GetName(b) == "Download walk.mov");
+        string? videoDownload = null;
+        string? attachmentOpened = null;
+        pane.AttachmentDownloadRequested += (_, message) => videoDownload = message.Id;
+        pane.AttachmentOpenRequested += (_, message) => attachmentOpened = message.Id;
+        videoButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(videoDownload == "vid" && attachmentOpened is null,
+            "The video card advertises and requests download explicitly while playback is unavailable.");
         var audioButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
         for (int i = 0; i < 30 && !audioButton.GetVisualDescendants().OfType<TextBlock>()
@@ -2255,6 +2297,7 @@ internal static class Program
             await closed;
 
             int[] galleryLoads = new int[2];
+            int[] cachedGalleryLoads = new int[2];
             using var gallery = new AttachmentImageView(
                 [new AttachmentGalleryItem("a", "First photo", "First caption"),
                  new AttachmentGalleryItem("b", "Second photo", "Second caption")], 0,
@@ -2267,6 +2310,10 @@ internal static class Program
                 {
                     using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(encoded, ct, 64);
                     return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
+                }, cachedFrameLoader: (index, ct) =>
+                {
+                    Interlocked.Increment(ref cachedGalleryLoads[index]);
+                    return Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct));
                 });
             window.SetView(gallery);
             await SettleAsync(window);
@@ -2277,9 +2324,9 @@ internal static class Program
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First caption") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
                 "A photo album opens with its item counter, title and caption.");
-            for (int i = 0; i < 40 && Volatile.Read(ref galleryLoads[1]) == 0; i++) await Task.Delay(20);
-            Require(Volatile.Read(ref galleryLoads[1]) > 0,
-                "The gallery prefetches the adjacent photo while the viewer is open.");
+            for (int i = 0; i < 40 && Volatile.Read(ref cachedGalleryLoads[1]) == 0; i++) await Task.Delay(20);
+            Require(Volatile.Read(ref cachedGalleryLoads[1]) == 1 && Volatile.Read(ref galleryLoads[1]) == 0,
+                "The gallery preloads an adjacent photo from the vault without fetching it.");
             var thumbnailButtons = gallery.GetVisualDescendants().OfType<Button>()
                 .Where(b => AutomationProperties.GetName(b)?.StartsWith("View ", StringComparison.Ordinal) == true)
                 .ToArray();
