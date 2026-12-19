@@ -190,7 +190,7 @@ internal sealed class CallView : UserControl
         var stageScroll = new ScrollViewer
         {
             Content = stageContent, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -528,30 +528,21 @@ internal sealed class CallStripView : UserControl
         identity.Children.Add(avatar);
         Grid.SetColumn(labels, 1);
         identity.Children.Add(labels);
-        Control identityHost;
-        if (topBanner)
+        identity.Margin = new Thickness(4, 2);
+        AutomationProperties.SetName(identity, "Call");
+        var identityButton = new Button
         {
-            identity.Margin = new Thickness(4, 2);
-            AutomationProperties.SetName(identity, "Call");
-            identityHost = identity;
-        }
-        else
-        {
-            var identityButton = new Button
-            {
-                Content = identity, Padding = new Thickness(4, 2),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
-                VerticalContentAlignment = VerticalAlignment.Center, MinHeight = 44
-            };
-            identityButton.Classes.Add("link");
-            AutomationProperties.SetName(identityButton, "Return to call");
-            ToolTip.SetTip(identityButton, "Return to call");
-            identityButton.Click += (_, _) => RestoreRequested?.Invoke();
-            identityHost = identityButton;
-        }
+            Content = identity, Padding = new Thickness(4, 2),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            VerticalContentAlignment = VerticalAlignment.Center, MinHeight = topBanner ? 48 : 44
+        };
+        identityButton.Classes.Add("link");
+        AutomationProperties.SetName(identityButton, "Return to call");
+        ToolTip.SetTip(identityButton, "Return to call");
+        identityButton.Click += (_, _) => RestoreRequested?.Invoke();
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-        row.Children.Add(identityHost);
+        row.Children.Add(identityButton);
         Grid.SetColumn(actions, 1);
         row.Children.Add(actions);
         var content = new Grid();

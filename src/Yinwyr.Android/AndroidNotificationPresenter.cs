@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content;
+using Android.Graphics;
 using Android.Media;
 using Android.OS;
 using Yinwyr.Views;
@@ -25,6 +26,27 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     private const int GenericNotificationId = 2100;
     private readonly Context context;
     private readonly NotificationManager manager;
+    private static Bitmap? largeIcon;
+
+    internal static Bitmap? LargeIcon(Context context)
+    {
+        if (largeIcon is not null) return largeIcon;
+        try
+        {
+            var drawable = context.GetDrawable(Resource.Drawable.ic_notif_large);
+            if (drawable is null) return null;
+            var bitmap = Bitmap.CreateBitmap(192, 192, Bitmap.Config.Argb8888!)!;
+            using var canvas = new Canvas(bitmap);
+            drawable.SetBounds(0, 0, 192, 192);
+            drawable.Draw(canvas);
+            largeIcon = bitmap;
+            return bitmap;
+        }
+        catch (Java.Lang.Exception)
+        {
+            return null;
+        }
+    }
     private readonly HashSet<int> shown = [];
     private readonly object gate = new();
     private bool incomingCallOnService;
@@ -47,7 +69,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         connection.SetSound(null, null);
         connection.EnableVibration(false);
         connection.SetShowBadge(false);
-        connection.LockscreenVisibility = NotificationVisibility.Private;
+        connection.LockscreenVisibility = NotificationVisibility.Secret;
         manager.CreateNotificationChannel(connection);
 
         // High importance is what lets Android show call and message heads-up
@@ -125,11 +147,13 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
         var publicVersion = new Notification.Builder(context, SilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(LargeIcon(context))
             .SetContentTitle("YINWYR")
             .SetContentText("New message")
             .Build()!;
         var builder = new Notification.Builder(context, channel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(LargeIcon(context))
             .SetContentTitle(title)
             .SetContentText(body)
             .SetAutoCancel(true)
@@ -180,12 +204,14 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         string channel = playSound ? CallChannel : CallSilentChannel;
         var publicVersion = new Notification.Builder(context, CallSilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(LargeIcon(context))
             .SetContentTitle("YINWYR")
             .SetContentText("Incoming call")
             .SetCategory(Notification.CategoryCall)
             .Build()!;
         var builder = new Notification.Builder(context, channel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(LargeIcon(context))
             .SetContentTitle(title)
             .SetContentText("Incoming call")
             .SetCategory(Notification.CategoryCall)

@@ -125,8 +125,6 @@ public sealed class CallMediaSession : ICallMedia
 
     public async Task<bool> HangUpAsync()
     {
-        // Local capture and the call service must stop even when the network is slow or gone.
-        await StopAsync().ConfigureAwait(false);
         bool left = true;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
@@ -144,6 +142,11 @@ public sealed class CallMediaSession : ICallMedia
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             left = false;
+        }
+        finally
+        {
+            // Local capture and the call service must stop even when the network is slow or gone.
+            await StopAsync().ConfigureAwait(false);
         }
         return left;
     }

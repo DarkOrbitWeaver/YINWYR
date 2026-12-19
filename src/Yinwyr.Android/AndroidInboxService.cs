@@ -79,11 +79,13 @@ public sealed class AndroidInboxService : Service
     {
         var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.ConnectionChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(this))
             .SetContentTitle("YINWYR")
             .SetContentText("Connected for new messages")
             .Build();
         return new Notification.Builder(this, AndroidNotificationPresenter.ConnectionChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(this))
             .SetContentTitle("YINWYR")
             .SetContentText("Connected for new messages")
             .SetOngoing(true)

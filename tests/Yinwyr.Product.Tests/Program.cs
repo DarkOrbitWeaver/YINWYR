@@ -1772,6 +1772,19 @@ internal static class Program
         Require(muted == 1 && ended == 1, "Banner active-call controls raise their callbacks.");
         Capture(window, captures, "call-banner-connected.png");
 
+        VisibleButton("Return to call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.CallSurfaceVisible && !shell.CallStripVisible,
+            "Tapping the compact call banner opens the full call view.");
+        shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connecting);
+        await SettleAsync(window);
+        Require(shell.CallSurfaceVisible && !shell.CallStripVisible,
+            "Accepting from the full call view keeps the full view open.");
+        VisibleButton("Minimize call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!shell.CallSurfaceVisible && shell.CallStripVisible,
+            "Minimizing the full call view returns to the compact banner.");
+
         var identity = shell.GetVisualDescendants().OfType<Grid>().Single(grid => AutomationProperties.GetName(grid) == "Call");
         var start = identity.TranslatePoint(new Point(identity.Bounds.Width / 2, identity.Bounds.Height / 2), window)!.Value;
         var pointer = new Pointer(401, PointerType.Touch, true);
@@ -1789,8 +1802,12 @@ internal static class Program
             "The hidden call banner still tracks call state.");
         shell.RestoreCall();
         await SettleAsync(window);
-        Require(shell.CallStripVisible && !shell.CallSurfaceVisible,
-            "Choosing the ongoing call notification restores the compact banner.");
+        Require(shell.CallSurfaceVisible && !shell.CallStripVisible,
+            "Choosing the ongoing call notification opens the full call view.");
+        Require(shell.TryBack(), "Android Back is consumed by the call view.");
+        await SettleAsync(window);
+        Require(!shell.CallSurfaceVisible && shell.CallStripVisible,
+            "Back minimizes the full call view to the banner without ending the call.");
         shell.HideCallUi();
         await SettleAsync(window);
         Require(!shell.CallStripVisible && !shell.CallSurfaceVisible,

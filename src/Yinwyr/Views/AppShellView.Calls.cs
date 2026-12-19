@@ -159,7 +159,8 @@ public sealed partial class AppShellView
 
     private void MinimizeCall()
     {
-        if (UseCompactCallBanner || !callSurface.IsVisible) return;
+        if (!callSurface.IsVisible) return;
+        callBannerHidden = false;
         callSurface.IsVisible = false;
         callStrip.IsVisible = true;
         shellGrid.IsEnabled = true;
@@ -168,15 +169,8 @@ public sealed partial class AppShellView
 
     internal void RestoreCall()
     {
-        if (UseCompactCallBanner)
-        {
-            if (callChatId is null) return;
-            callBannerHidden = false;
-            callStrip.IsVisible = true;
-            return;
-        }
-        if (!callStrip.IsVisible) return;
-        callStrip.IsVisible = false;
+        if (callChatId is null) return;
+        callBannerHidden = false;
         ShowCallSurface();
     }
 
@@ -191,7 +185,7 @@ public sealed partial class AppShellView
     {
         if (UseCompactCallBanner)
         {
-            callSurface.IsVisible = false;
+            if (callSurface.IsVisible) return;
             callStrip.IsVisible = !callBannerHidden;
             shellGrid.IsEnabled = true;
             return;
