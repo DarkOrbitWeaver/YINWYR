@@ -112,6 +112,7 @@ public sealed partial class AppShellView : UserControl
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool reduceMotion;
+    private string theme = UiTheme.Obsidian;
     private bool platformReducedMotion;
     private CancellationTokenSource? routeMotion;
     private double? pendingRouteSwipeOffset;
@@ -292,7 +293,7 @@ public sealed partial class AppShellView : UserControl
         var next=localVault.BuildWorkspaceSnapshot(snapshot.IsOnline,snapshot.HasMissingProof,summariesOnly:true);
         snapshot=snapshot with { AccountHandle=next.AccountHandle,AccountDisplayName=next.AccountDisplayName,Devices=next.Devices };
         if(route==AppRoute.Settings && selectedSetting is { } section)
-            settingsPane.ShowSection(section,snapshot,Compact,textScale,enterSends,reduceMotion);
+            settingsPane.ShowSection(section,snapshot,Compact,textScale,enterSends,reduceMotion,theme);
     }
 
     public bool Compact { get; private set; }
@@ -337,6 +338,7 @@ public sealed partial class AppShellView : UserControl
     public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
     {
         var appearance = vault.ReadAppearance();
+        UiTheme.Apply(appearance.Theme);
         var (session, state) = DraftSession.Open(vault);
         var shell = new AppShellView(state) { draftSession = session, localVault = vault };
         shell.chatPane.SetLocalWorkspace();
@@ -346,7 +348,7 @@ public sealed partial class AppShellView : UserControl
         shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
         shell.chatPane.CachedImageReader = (chatId, eventId, ct) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, ct);
         shell.chatPane.CachedAudioReader = (chatId, eventId, ct) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, ct);
-        shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
+        shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
         var notifications = vault.ReadNotificationPreferences();
         shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
         var privacy = vault.ReadPrivacyPreferences();
@@ -978,24 +980,29 @@ public sealed partial class AppShellView : UserControl
         ProjectLayout();
     }
 
-    public void SetPreferences(double scale, bool enterToSend, bool motion)
+    public void SetPreferences(double scale, bool enterToSend, bool motion, string? nextTheme = null)
     {
         textScale = scale;
         enterSends = enterToSend;
         reduceMotion = motion;
+        if (nextTheme is not null)
+        {
+            theme = UiTheme.Normalize(nextTheme);
+            UiTheme.Apply(theme);
+        }
         chatPane.ApplyPreferences(scale, enterToSend);
         UpdateMotionPreference();
         RefreshList();
         if (this.IsAttachedToVisualTree()) UiTextScale.Apply(this, scale);
     }
 
-    private async void ApplyAppearance(double scale, bool enterToSend, bool motion)
+    private async void ApplyAppearance(double scale, bool enterToSend, bool motion, string nextTheme)
     {
         if (closed) return;
-        SetPreferences(scale, enterToSend, motion);
+        SetPreferences(scale, enterToSend, motion, nextTheme);
         if (localVault is not { } vault) return;
 
-        pendingAppearance = new AppearancePreferences((int)Math.Round(scale * 100), enterToSend, motion);
+        pendingAppearance = new AppearancePreferences((int)Math.Round(scale * 100), enterToSend, motion, UiTheme.Normalize(nextTheme));
         if (appearanceWrite is not null) return;
         var write = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         appearanceWrite = write;
@@ -1157,7 +1164,7 @@ public sealed partial class AppShellView : UserControl
         if (next == AppRoute.Settings && selectedSetting is null && (Bounds.Width > 0 ? Bounds.Width : 1040) >= 760)
         {
             selectedSetting = SettingsSection.Account;
-            settingsPane.ShowSection(selectedSetting.Value, snapshot, false, textScale, enterSends, reduceMotion);
+            settingsPane.ShowSection(selectedSetting.Value, snapshot, false, textScale, enterSends, reduceMotion, theme);
         }
         updatingSearch = true;
         searchBox.Text = "";
@@ -1244,7 +1251,7 @@ public sealed partial class AppShellView : UserControl
         selectedSetting = section;
         compactDetailOpen = true;
         if (section == SettingsSection.Storage) RefreshStorageUsage();
-        settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion);
+        settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion, theme);
         RefreshList();
         ProjectLayout();
     }

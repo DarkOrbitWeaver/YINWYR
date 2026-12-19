@@ -335,8 +335,8 @@ internal sealed class MediaPicker : UserControl
     {
         var button = new Button
         {
-            Width = docked ? 44 : 34, Height = docked ? 44 : 34, Padding = new Thickness(0),
-            Content = Icons.Stroke(icon, docked ? 19 : 16, Views.Palette.Primary),
+            Width = docked ? 46 : 38, Height = docked ? 46 : 38, Padding = new Thickness(0),
+            Content = Icons.Stroke(icon, docked ? 20 : 18, Views.Palette.Primary),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(9)
@@ -352,8 +352,8 @@ internal sealed class MediaPicker : UserControl
     {
         var button = new Button
         {
-            Width = docked ? 34 : 28, Height = docked ? 34 : 28, Padding = new Thickness(0),
-            Content = Icons.Stroke(icon, docked ? 16 : 14, destructive ? Views.Palette.ErrorText : Views.Palette.Secondary),
+            Width = docked ? 36 : 30, Height = docked ? 36 : 30, Padding = new Thickness(0),
+            Content = Icons.Stroke(icon, docked ? 17 : 15, destructive ? Views.Palette.ErrorText : Views.Palette.Secondary),
             HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(8)
         };

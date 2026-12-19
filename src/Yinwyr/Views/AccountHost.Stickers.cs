@@ -23,8 +23,10 @@ public sealed partial class AccountHost
             }
             BeginWorkspace(async ct =>
             {
-                try { await CreateLocalStickerAsync(ct); }
+                bool saved = false;
+                try { saved = await CreateLocalStickerAsync(ct); }
                 finally { ShowShellContent(); }
+                if (saved) shell?.ShowOperationError("Sticker saved.");
             });
             return;
         }
@@ -72,7 +74,7 @@ public sealed partial class AccountHost
         }
     }
 
-    private async Task CreateLocalStickerAsync(CancellationToken ct)
+    private async Task<bool> CreateLocalStickerAsync(CancellationToken ct)
     {
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage is null || !storage.CanOpen) throw new InvalidOperationException("The file picker is unavailable.");
@@ -84,12 +86,12 @@ public sealed partial class AccountHost
         }).WaitAsync(ct);
         try
         {
-            if (files.Count == 1) await CreateLocalStickerFromFileAsync(files[0], ct);
+            return files.Count == 1 && await CreateLocalStickerFromFileAsync(files[0], ct);
         }
         finally { foreach (var file in files) file.Dispose(); }
     }
 
-    private async Task CreateLocalStickerFromFileAsync(IStorageFile file, CancellationToken ct)
+    private async Task<bool> CreateLocalStickerFromFileAsync(IStorageFile file, CancellationToken ct)
     {
         await using var source = await file.OpenReadAsync();
         byte[] input = await ReadStickerSourceAsync(source, ct);
@@ -101,9 +103,10 @@ public sealed partial class AccountHost
             using var review = new StickerCreationView(png, SuggestedStickerName(file.Name));
             Content = review;
             string? name = await review.WaitForNameAsync(ct);
-            if (name is null) return;
+            if (name is null) return false;
             ct.ThrowIfCancellationRequested();
             await Task.Run(() => vault!.SaveLocalSticker(name, png), ct);
+            return true;
         }
         finally
         {

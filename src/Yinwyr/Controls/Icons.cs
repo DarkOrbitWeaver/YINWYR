@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yinwyr.Views;
 using PathShape = Avalonia.Controls.Shapes.Path;
 
 namespace Yinwyr.Controls;
@@ -97,7 +98,7 @@ internal static class Icons
         var path = new PathShape
         {
             Data = Geometry.Parse(data),
-            Stroke = stroke ?? Brushes.White,
+            Stroke = stroke ?? Palette.Primary,
             StrokeThickness = thickness,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,

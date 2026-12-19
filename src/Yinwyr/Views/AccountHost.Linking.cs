@@ -15,6 +15,7 @@ public sealed partial class AccountHost
     private const string RequestPrefix="YW-LINK-REQUEST-2:";
     private const string ReturnPrefix="YW-LINK-RETURN-2:";
     private const string OwnerWelcomePrefix="YW-OWNER-WELCOME-2:";
+    private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
 
     private bool CanLink() => platformReady && AccountAvailability.CanLinkDevices && origin is not null &&
 #if DEBUG
@@ -156,69 +157,86 @@ public sealed partial class AccountHost
     private void ShowPendingDeviceLink(byte[] request)
     {
         ClearLinkPage();
-        var outgoing=TransferField("Link request",RequestPrefix+Convert.ToBase64String(request),readOnly:true,100_000);
-        var incoming=TransferField("Approval code","",readOnly:false,8192);
-        var confirmed=ConfirmCheck("I received this exact approval from my device through a channel I already trust.");
-        var error=ErrorNote();
-        var finish=Primary("Link device");
-        var resume=Link("Retry approval");
-        var lockNow=Link("Lock");
-        finish.Click+=(_,_) =>
+        var outgoing = TransferField("Link request", RequestPrefix + Convert.ToBase64String(request), true, 100_000);
+        var incoming = TransferField("Link code from your trusted device", "", false, 260_000);
+        var confirmed = ConfirmCheck("I received this link code directly from my trusted device.");
+        var error = ErrorNote();
+        var finish = Primary("Finish linking");
+        var resume = Link("Retry approval");
+        finish.Click += (_, _) =>
         {
-            if(confirmed.IsChecked!=true){error.Text="Confirm where the approval came from.";return;}
-            byte[]? approval=ParseTransfer(incoming.Text,ReturnPrefix,4096);
-            if(approval is null){error.Text="Enter the full approval code.";return;}
-            Begin(ct=>FinishDeviceLinkAsync(approval,ct));
+            if (confirmed.IsChecked != true) { error.Text = "Confirm where the link code came from."; return; }
+            if (!UnpackTransfer(incoming.Text, DeviceReplyPrefix, ReturnPrefix, 4096, out var approval,
+                    OwnerWelcomePrefix, 128 * 1024, out var welcome))
+            {
+                error.Text = "Enter the complete link code.";
+                incoming.Focus();
+                return;
+            }
+            Begin(ct => FinishDeviceLinkAsync(approval, welcome, ct));
         };
-        resume.Click+=(_,_)=>Begin(ct=>FinishDeviceLinkAsync(null,ct));
-        lockNow.Click+=(_,_)=>_=LockAsync();
-        clearLinkPage=()=>{outgoing.Text=incoming.Text="";confirmed.IsChecked=false;};
-        Content=Page("Approve this device",
-            "Send this request privately to your trusted device. It expires in two minutes; an already approved request can still be recovered.",
-            outgoing,Note("Approval code from your trusted device"),incoming,confirmed,error,finish,resume,lockNow);
+        resume.Click += (_, _) => Begin(ct => FinishDeviceLinkAsync(null, null, ct));
+        var lockNow = Link("Lock");
+        lockNow.Click += (_, _) => _ = LockAsync();
+        clearLinkPage = () => { outgoing.Text = incoming.Text = ""; confirmed.IsChecked = false; };
+        Content = Page("Link this device",
+            "Send this request to a device you already use. Paste the link code it gives you here.",
+            outgoing, Note("Link code from your trusted device"), incoming, confirmed, error, finish, resume, lockNow);
         Touch();
     }
 
-    private async Task FinishDeviceLinkAsync(byte[]? approval, CancellationToken ct)
+    private async Task FinishDeviceLinkAsync(byte[]? approval, byte[]? welcome, CancellationToken ct)
     {
         if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking is unavailable.");
-        await lifecycle.CompleteDeviceLinkAsync(approval, ct);
-        ct.ThrowIfCancellationRequested();
-        Store().SetSignedOut(false);
-        await OpenWorkspaceAsync(ct);
+        try
+        {
+            await lifecycle.CompleteDeviceLinkAsync(approval, ct);
+            ct.ThrowIfCancellationRequested();
+            if (welcome is not null)
+            {
+                await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, ct);
+                ct.ThrowIfCancellationRequested();
+            }
+            Store().SetSignedOut(false);
+            await OpenWorkspaceAsync(ct);
+        }
+        finally
+        {
+            if (approval is not null) CryptographicOperations.ZeroMemory(approval);
+            if (welcome is not null) CryptographicOperations.ZeroMemory(welcome);
+        }
     }
 
     private void ShowApproveDeviceLink()
     {
-        if(!CanLink() || shell is null || lifecycle is null || vault is null ||
+        if (!CanLink() || shell is null || lifecycle is null || vault is null ||
             stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
-        var chain=ControlChainState.ReplayLog(vault.LoadControlLog());
-        var id=TransferField("Account ID",Convert.ToHexString(chain.AccountId).ToLowerInvariant(),true,64);
-        var input=TransferField("Link request","",false,100_000);
-        var error=ErrorNote();
-        var review=Primary("Review request");
-        var back=Link("Back");
-        clearLinkPage=()=>{id.Text=input.Text="";};
-        review.Click+=(_,_) =>
+        var chain = ControlChainState.ReplayLog(vault.LoadControlLog());
+        var input = TransferField("Link request from the new device", "", false, 100_000);
+        var error = ErrorNote();
+        var review = Primary("Review request");
+        var back = Link("Back");
+        clearLinkPage = () => input.Text = "";
+        review.Click += (_, _) =>
         {
-            byte[]? request=ParseTransfer(input.Text,RequestPrefix,70_000);
-            if(request is null){error.Text="Paste the complete request.";return;}
+            byte[]? request = ParseTransfer(input.Text, RequestPrefix, 70_000);
+            if (request is null) { error.Text = "Paste the complete link request."; return; }
             string description;
             try
             {
-                var parsed=PairingCeremony.DecodeLinkRequest(request,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                if(!parsed.AccountId.AsSpan().SequenceEqual(chain.AccountId)){error.Text="This request targets another account.";return;}
-                description=$"Device: {parsed.DeviceLabel}. Confirm that this is the exact request you received directly from the new device.";
+                var parsed = PairingCeremony.DecodeLinkRequest(request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                if (!parsed.AccountId.AsSpan().SequenceEqual(chain.AccountId)) { error.Text = "This request targets another account."; return; }
+                description = $"Device: {parsed.DeviceLabel}. Confirm that this is the exact request from the new device.";
             }
-            catch(InvalidDataException)
+            catch (InvalidDataException)
             {
-                description="This request is no longer live or is invalid. Only an exact, previously signed approval can be recovered; no new approval will be issued for an expired request.";
+                description = "This request is no longer live or is invalid. Only an exact, previously signed approval can be recovered; no new approval will be issued for an expired request.";
             }
-            ShowLinkConfirmation(request,description);
+            ShowLinkConfirmation(request, description);
         };
-        back.Click+=(_,_)=>{ClearLinkPage();ShowShellContent();};
-        Content=Page("Link a device","Enter this account ID on your new device, then paste its request from a channel you already trust.",id,input,error,review,back);
+        back.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
+        Content = Page("Link a device", "Paste the link request shown on the new device.", input, error, review, back);
         Touch();
     }
 
@@ -234,12 +252,16 @@ public sealed partial class AccountHost
         approve.Click+=(_,_) =>
         {
             if(check.IsChecked!=true){error.Text="Check the request on your new device first.";return;}
-            Begin(async ct=>
+            Begin(async ct =>
             {
-                if(!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
-                var result=await lifecycle.ApproveDeviceRequestAsync(request,AdminProtector(),ct);
+                if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
+                var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
                 ct.ThrowIfCancellationRequested();
-                ShowApprovalReturn(result.ApprovalReturn,request);
+                byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
+                ct.ThrowIfCancellationRequested();
+                string packed = PackTransfer(DeviceReplyPrefix, ReturnPrefix, result.ApprovalReturn, OwnerWelcomePrefix, welcome);
+                CryptographicOperations.ZeroMemory(welcome);
+                ShowApprovalReturn(packed);
             });
         };
         back.Click+=(_,_)=>ShowApproveDeviceLink();
@@ -275,44 +297,21 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void ShowApprovalReturn(byte[] approval,byte[] request)
+    private void ShowApprovalReturn(string replyCode)
     {
         ClearLinkPage();
-        var output=TransferField("Approval code",ReturnPrefix+Convert.ToBase64String(approval),true,8192);
-        var done=Primary("Done");
-        var welcome=Primary("Continue linking");
-        welcome.Click+=(_,_)=>BeginWorkspace(async ct=>
-        {
-            byte[] record=await lifecycle!.CreateOwnerGroupWelcomeAsync(request,AdminProtector(),ct);
-            ct.ThrowIfCancellationRequested();
-            ShowOwnerWelcome(record);
-        });
-        clearLinkPage=()=>output.Text="";
-        done.Click+=(_,_) =>
+        var output = TransferField("Link code", replyCode, true, 260_000);
+        var done = Primary("Done");
+        clearLinkPage = () => output.Text = "";
+        done.Click += (_, _) =>
         {
             ClearLinkPage();
             shell?.RefreshAccountSummary();
             UpdateServiceAccess();
             ShowShellContent();
         };
-        Content=Page("Approval recorded","Send this approval code directly to the new device. Then continue linking; approval alone does not give it access to chats or history.",output,welcome,done);
-        Touch();
-    }
-
-    private void ShowOwnerWelcome(byte[] record)
-    {
-        ClearLinkPage();
-        var output=TransferField("Device connection code",OwnerWelcomePrefix+Convert.ToBase64String(record),true,180_000);
-        var done=Primary("Done");
-        clearLinkPage=()=>output.Text="";
-        done.Click+=(_,_)=>BeginWorkspace(async ct=>
-        {
-            bool ready=await SynchronizeOwnDevicesAsync(ct);
-            ct.ThrowIfCancellationRequested();
-            ReturnToWorkspace();
-            if(!ready)shell!.ShowOperationError("Other devices still need to connect.");
-        });
-        Content=Page("Finish linking","Send this code privately to your linked device. It does not restore previous chats.",output,done);
+        Content = Page("Link code ready", "Send this code to the new device. It links the device and opens your account there.",
+            output, done);
         Touch();
     }
 

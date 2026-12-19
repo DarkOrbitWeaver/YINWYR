@@ -142,6 +142,7 @@ public sealed partial class AccountHost
         attachmentPreviewActive = true;
         BeginWorkspace(async ct =>
         {
+            bool stickerSaved = false;
             try
             {
                 var task = await Task.Run(() => vault!.ReadDocumentTask(selection.Id, selection.Kind), ct)
@@ -168,7 +169,7 @@ public sealed partial class AccountHost
                 _ = vault!.ReadDocumentTask(selection.Id, selection.Kind)
                     ?? throw new InvalidOperationException("The file selection expired.");
                 if (task.Kind == DocumentTaskKind.Sticker)
-                    await CreateLocalStickerFromFileAsync(selection.Files[0], ct);
+                    stickerSaved = await CreateLocalStickerFromFileAsync(selection.Files[0], ct);
                 else
                 {
                     if (task.Kind == DocumentTaskKind.Export)
@@ -185,6 +186,7 @@ public sealed partial class AccountHost
                 vault?.EndDocumentTask(selection.Id);
                 ShowShellContent();
             }
+            if (stickerSaved) shell?.ShowOperationError("Sticker saved.");
         }, () => DisposeDocumentFiles(selection.Files));
     }
 

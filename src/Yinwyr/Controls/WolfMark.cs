@@ -1,7 +1,8 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Yinwyr.Views;
 using PathShape = Avalonia.Controls.Shapes.Path;
 
 namespace Yinwyr.Controls;
@@ -18,7 +19,7 @@ public sealed class WolfMark : UserControl
     private static readonly Geometry WolfGeometry = BuildWolfGeometry();
 
     public static readonly StyledProperty<IBrush> MarkBrushProperty =
-        AvaloniaProperty.Register<WolfMark, IBrush>(nameof(MarkBrush), new SolidColorBrush(Color.Parse("#F5F5F5")));
+        AvaloniaProperty.Register<WolfMark, IBrush>(nameof(MarkBrush), Palette.Primary);
 
     public static readonly StyledProperty<bool> ShowBadgeProperty =
         AvaloniaProperty.Register<WolfMark, bool>(nameof(ShowBadge), false);
@@ -132,8 +133,8 @@ public sealed class WolfMark : UserControl
     {
         if (ShowBadge)
         {
-            badge.Background = new SolidColorBrush(Color.Parse("#0D0D0D"));
-            badge.BorderBrush = new SolidColorBrush(Color.Parse("#2B2B2B"));
+            badge.Background = Palette.Inset;
+            badge.BorderBrush = Palette.Stroke;
             badge.BorderThickness = new Thickness(1);
             badge.CornerRadius = new CornerRadius(5);
             badge.Padding = new Thickness(2);

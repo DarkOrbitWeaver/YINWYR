@@ -91,6 +91,7 @@ internal static class Program
         await ExercisePrivacyAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
+        await ExerciseThemeAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
         await SettleAsync(window);
@@ -2654,7 +2655,82 @@ internal static class Program
         Require(shell.GetVisualDescendants().OfType<Button>().Any(button =>
                 AutomationProperties.GetName(button) == "Voice call" && button.IsVisible),
             "Verified conversations expose the call action.");
-    }    private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
+    }
+
+    private static async Task ExerciseThemeAsync(MainWindow window, string? captures)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-theme-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        EncryptedVault? vault = null;
+        AppShellView? shell = null;
+        try
+        {
+            vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
+            window.Width = 1120;
+            window.Height = 740;
+            shell = AppShellView.OpenLocalWorkspace(vault);
+            window.SetView(shell);
+            await SettleAsync(window);
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Appearance);
+            await SettleAsync(window);
+            var pane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            Require(UiTheme.Current == UiTheme.Obsidian, "Appearance starts on the dark theme.");
+            Require(((ISolidColorBrush)pane.Background!).Color == Color.Parse("#080808"),
+                "The default theme paints the dark canvas.");
+            pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Snow theme")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(UiTheme.Current == UiTheme.Snow, "Choosing Snow switches the live theme.");
+            Require(((ISolidColorBrush)pane.Background!).Color == Color.Parse("#F7F7F5"),
+                "Snow repaints the canvas brush, not just the stored preference.");
+            var primary = pane.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary"));
+            Require(((ISolidColorBrush)primary.Background!).Color == Color.Parse("#1A1A19"),
+                "Style-level primary brushes follow the Snow theme.");
+            for (int i = 0; i < 60 && vault.ReadAppearance().Theme != UiTheme.Snow; i++) await Task.Delay(50);
+            Require(vault.ReadAppearance().Theme == UiTheme.Snow, "The Snow choice is saved to the vault.");
+            Capture(window, captures, "settings-snow-theme.png");
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            var chat = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+            Require(((ISolidColorBrush)chat.Background!).Color == Color.Parse("#F7F7F5"),
+                "The chat canvas repaints with the Snow theme.");
+            Capture(window, captures, "chat-snow-theme.png");
+            await shell.CloseLocalWorkspaceAsync();
+            shell = null;
+
+            UiTheme.Apply(UiTheme.Obsidian);
+            shell = AppShellView.OpenLocalWorkspace(vault);
+            window.SetView(shell);
+            await SettleAsync(window);
+            Require(UiTheme.Current == UiTheme.Snow, "Reopening the workspace restores the saved Snow theme.");
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Appearance);
+            await SettleAsync(window);
+            pane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Dark theme")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(UiTheme.Current == UiTheme.Obsidian, "Switching back to Dark restores the dark palette.");
+            for (int i = 0; i < 60 && vault.ReadAppearance().Theme != UiTheme.Obsidian; i++) await Task.Delay(50);
+            Require(vault.ReadAppearance().Theme == UiTheme.Obsidian, "The Dark choice is saved to the vault.");
+            await shell.CloseLocalWorkspaceAsync();
+            shell = null;
+        }
+        finally
+        {
+            UiTheme.Apply(UiTheme.Obsidian);
+            if (shell is not null) await shell.CloseLocalWorkspaceAsync();
+            vault?.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(peer);
+            if (Directory.Exists(directory.FullName)) directory.Delete(true);
+        }
+    }
+
+    private static async Task ExerciseEntryAsync(MainWindow window, string? captures)
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-product-fixture-" + Guid.NewGuid().ToString("N"));
         string account = Path.Combine(root, "account");

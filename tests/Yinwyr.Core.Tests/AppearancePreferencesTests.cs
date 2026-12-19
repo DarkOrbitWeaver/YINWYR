@@ -25,12 +25,13 @@ public sealed class AppearancePreferencesTests
                 });
             }
 
-            var chosen = new AppearancePreferences(130, false, true);
+            var chosen = new AppearancePreferences(130, false, true, "snow");
             using (var migrated = EncryptedVault.OpenExisting(path, key))
             {
-                Assert.Equal(new AppearancePreferences(100, true, false), migrated.ReadAppearance());
+                Assert.Equal(new AppearancePreferences(100, true, false, "dark"), migrated.ReadAppearance());
                 migrated.SaveAppearance(chosen);
                 Assert.Throws<ArgumentOutOfRangeException>(() => migrated.SaveAppearance(chosen with { TextPercent = 600 }));
+                Assert.Throws<ArgumentOutOfRangeException>(() => migrated.SaveAppearance(chosen with { Theme = "neon" }));
             }
             using var reopened = EncryptedVault.OpenExisting(path, key);
             Assert.Equal(chosen, reopened.ReadAppearance());

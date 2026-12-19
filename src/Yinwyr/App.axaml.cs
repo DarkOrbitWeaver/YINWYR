@@ -49,6 +49,7 @@ public sealed partial class App : Application
             single.MainView = new LoginView();
         }
 
+        UiTheme.Apply(UiTheme.Obsidian);
         base.OnFrameworkInitializationCompleted();
     }
 }

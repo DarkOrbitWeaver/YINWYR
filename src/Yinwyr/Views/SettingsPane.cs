@@ -32,6 +32,7 @@ internal sealed class SettingsPane : UserControl
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool reduceMotion;
+    private string theme = UiTheme.Obsidian;
     private bool notificationEnabled;
     private bool notificationSound;
     private bool notificationShowPreview = true;
@@ -107,7 +108,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
-    public event Action<double, bool, bool>? PreferencesChanged;
+    public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
@@ -191,13 +192,15 @@ internal sealed class SettingsPane : UserControl
         bool compact,
         double currentTextScale,
         bool currentEnterSends,
-        bool currentReduceMotion)
+        bool currentReduceMotion,
+        string currentTheme)
     {
         currentSection = section;
         snapshot = workspace;
         textScale = currentTextScale;
         enterSends = currentEnterSends;
         reduceMotion = currentReduceMotion;
+        theme = UiTheme.Normalize(currentTheme);
 
         backButton.IsVisible = compact;
         headerTitle.Text = SectionTitle(section);
@@ -527,6 +530,14 @@ internal sealed class SettingsPane : UserControl
     }
     private void BuildAppearance()
     {
+        var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        themeRow.Children.Add(ThemePreset("Dark", UiTheme.Obsidian, theme == UiTheme.Obsidian,
+            "#080808", "#111111", "#262626", "#F5F5F5", "#333333"));
+        themeRow.Children.Add(ThemePreset("Snow", UiTheme.Snow, theme == UiTheme.Snow,
+            "#F7F7F5", "#FFFFFF", "#FFFFFF", "#1A1A19", "#D4D4D0"));
+        body.Children.Add(SettingLabel("Theme"));
+        body.Children.Add(themeRow);
+
         var enterToggle = new ToggleSwitch
         {
             IsChecked = enterSends,
@@ -536,7 +547,7 @@ internal sealed class SettingsPane : UserControl
         enterToggle.IsCheckedChanged += (_, _) =>
         {
             enterSends = enterToggle.IsChecked == true;
-            PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion);
+            PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion, theme);
         };
 
         var motionToggle = new ToggleSwitch
@@ -548,7 +559,7 @@ internal sealed class SettingsPane : UserControl
         motionToggle.IsCheckedChanged += (_, _) =>
         {
             reduceMotion = motionToggle.IsChecked == true;
-            PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion);
+            PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion, theme);
         };
 
         var scaleButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -563,7 +574,7 @@ internal sealed class SettingsPane : UserControl
             btn.Click += (_, _) =>
             {
                 textScale = scale;
-                PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion);
+                PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion, theme);
                 Rebuild();
             };
             scaleButtons.Children.Add(btn);
@@ -574,8 +585,93 @@ internal sealed class SettingsPane : UserControl
         if (!OperatingSystem.IsAndroid())
             body.Children.Add(SettingRow("Enter to send", enterToggle));
         body.Children.Add(SettingRow("Reduce motion", motionToggle));
+    }
 
-
+    private Button ThemePreset(string label, string key, bool selected,
+        string canvas, string panel, string bubble, string ink, string line)
+    {
+        var rail = new Border
+        {
+            Background = Brush(panel),
+            BorderBrush = Brush(line),
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = new StackPanel
+            {
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Brush(ink), Opacity = 0.55 },
+                    new Border { Width = 8, Height = 3, CornerRadius = new CornerRadius(1.5), Background = Brush(ink), Opacity = 0.22 },
+                    new Border { Width = 8, Height = 3, CornerRadius = new CornerRadius(1.5), Background = Brush(ink), Opacity = 0.22 }
+                }
+            }
+        };
+        var chat = new StackPanel
+        {
+            Margin = new Thickness(8, 8, 8, 8),
+            Spacing = 5,
+            Children =
+            {
+                new Border { Height = 4, Width = 30, CornerRadius = new CornerRadius(2), Background = Brush(ink), Opacity = 0.4, HorizontalAlignment = HorizontalAlignment.Left },
+                new Border { Height = 11, Width = 46, CornerRadius = new CornerRadius(5.5), Background = Brush(bubble), BorderBrush = Brush(line), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 0) },
+                new Border { Height = 11, Width = 36, CornerRadius = new CornerRadius(5.5), Background = Brush(ink), Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Right }
+            }
+        };
+        Grid.SetColumn(chat, 1);
+        var mock = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("20,*"),
+            Children = { rail, chat }
+        };
+        var frame = new Border
+        {
+            Width = 118,
+            Height = 70,
+            CornerRadius = new CornerRadius(10),
+            Background = Brush(canvas),
+            BorderBrush = selected ? PrimaryBrush : StrokeBrush,
+            BorderThickness = new Thickness(selected ? 2 : 1),
+            ClipToBounds = true,
+            Child = mock
+        };
+        var caption = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = label,
+                    FontSize = 13.5,
+                    FontWeight = selected ? FontWeight.SemiBold : FontWeight.Normal,
+                    Foreground = selected ? PrimaryBrush : SecondaryBrush
+                }
+            }
+        };
+        if (selected) caption.Children.Insert(0, Icons.Stroke(Icons.Check, 13, PrimaryBrush));
+        var card = new Button
+        {
+            Content = new StackPanel { Spacing = 7, Children = { frame, caption } },
+            Padding = new Thickness(4),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        card.Classes.Add("theme-card");
+        AutomationProperties.SetName(card, label + " theme");
+        card.Click += (_, _) =>
+        {
+            if (theme == key) return;
+            theme = key;
+            PreferencesChanged?.Invoke(textScale, enterSends, reduceMotion, theme);
+            Rebuild();
+        };
+        return card;
     }
 
     private void BuildStorage()

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input.TextInput;
 using Yinwyr.Core;
@@ -13,6 +14,8 @@ public sealed partial class AccountHost
     private const string DirectResponsePrefix="YW-DIRECT-RESPONSE-1:";
     private const string DeviceRequestPrefix="YW-DIRECT-DEVICE-REQUEST-1:";
     private const string DeviceWelcomePrefix="YW-DIRECT-DEVICE-WELCOME-1:";
+    private const string ContactInvitePrefix = "YW-CONTACT-INVITE-2:";
+    private const string ContactReplyPrefix = "YW-CONTACT-REPLY-2:";
 
     private bool CanUseWorkspace()=>!stopped && !stopping && operation is null && locking is null &&
         shell is not null && vault is not null && lifecycle is not null;
@@ -99,35 +102,100 @@ public sealed partial class AccountHost
 
     private void ShowConnectContact()
     {
-        if(!CanUseContacts())return;
+        if (!CanUseContacts()) return;
         ClearLinkPage();
-        var chain=ControlChainState.ReplayLog(vault!.LoadControlLog());
-        var ownId=TransferField("Your account ID",Convert.ToHexString(chain.AccountId),true,64);
-        var ownFp=TransferField("Your safety code",Convert.ToHexString(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey)),true,64);
-        var peerId=TransferField("Contact account ID","",false,64);
-        var peerFp=TransferField("Contact safety code","",false,64);
-        var check=ConfirmCheck("I compared both full codes directly with this person.");
-        var error=ErrorNote();
-        var next=Primary("Verify contact");
-        var back=Link("Back");
-        clearLinkPage=()=>{ownId.Text=ownFp.Text=peerId.Text=peerFp.Text="";check.IsChecked=false;};
-        next.Click+=(_,_) =>
+        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false };
+        handle.Classes.Add("login");
+        TextInputOptions.SetShowSuggestions(handle, false);
+        TextInputOptions.SetAutoCapitalization(handle, false);
+        AutomationProperties.SetName(handle, "Username");
+        var error = ErrorNote();
+        var search = Primary("Search");
+        var back = Link("Back");
+        clearLinkPage = () => handle.Text = "";
+        search.Click += (_, _) =>
         {
-            if(check.IsChecked!=true){error.Text="Compare both full codes first.";return;}
-            if(!TryHex(peerId.Text,32,out var id)||!TryHex(peerFp.Text,32,out var fingerprint))
-            {error.Text="Enter both full 64-character codes.";return;}
-            BeginWorkspace(async ct=>
+            string normalized;
+            try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+            catch (ArgumentException)
             {
-                await lifecycle!.VerifyContactAsync(id,fingerprint,ct);
+                error.Text = "Use 3-32 letters, numbers or underscores.";
+                handle.Focus();
+                return;
+            }
+            BeginWorkspace(async ct =>
+            {
+                var own = ControlChainState.ReplayLog(vault!.LoadControlLog());
+                ContactLookup? found;
+                try { found = await LookupContactAsync(normalized, ct); }
+                catch (InvalidDataException)
+                {
+                    error.Text = "No account found with that username.";
+                    handle.Focus();
+                    return;
+                }
+                if (found is null) return;
+                if (found.AccountId.AsSpan().SequenceEqual(own.AccountId))
+                {
+                    error.Text = "That is your own username.";
+                    handle.Focus();
+                    return;
+                }
+                ct.ThrowIfCancellationRequested();
+                ShowContactVerification(found);
+            });
+        };
+        back.Click += (_, _) => ReturnToWorkspace();
+        Content = Page("Add friend", "Search by username to find someone on YINWYR.", handle, error, search, back);
+        handle.Focus();
+        Touch();
+    }
+
+    private sealed record ContactLookup(byte[] AccountId, byte[] Fingerprint, string Handle);
+
+    private async Task<ContactLookup?> LookupContactAsync(string normalized, CancellationToken ct)
+    {
+        if (origin is null) throw new CryptographicException("Account service unavailable.");
+        using var wire = CreateWire();
+        var log = await wire.LookupControlLogAsync(null, normalized, ct).ConfigureAwait(false);
+        if (log.Count == 0) return null;
+        var chain = ControlChainState.ReplayLog(log);
+        return new ContactLookup(chain.AccountId.ToArray(),
+            RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey), chain.Handle);
+    }
+
+    private void ShowContactVerification(ContactLookup found)
+    {
+        if (vault is null) return;
+        ClearLinkPage();
+        var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+        var ownCode = TransferField("Your safety code",
+            Convert.ToHexString(RecoveryKeyCodec.ComputeRootFingerprint(own.RecoveryPublicKey)), true, 64);
+        var peerCode = TransferField($"@{found.Handle}'s safety code",
+            Convert.ToHexString(found.Fingerprint), true, 64);
+        var check = ConfirmCheck($"I compared both full safety codes with @{found.Handle} directly.");
+        var error = ErrorNote();
+        var verify = Primary("Add friend");
+        var back = Link("Back");
+        clearLinkPage = () => { ownCode.Text = peerCode.Text = ""; check.IsChecked = false; };
+        verify.Click += (_, _) =>
+        {
+            if (check.IsChecked != true) { error.Text = "Compare both full safety codes first."; return; }
+            byte[] id = found.AccountId.ToArray();
+            byte[] fingerprint = found.Fingerprint.ToArray();
+            BeginWorkspace(async ct =>
+            {
+                await lifecycle!.VerifyContactAsync(id, fingerprint, ct);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 ShowContactSetupCore(id);
             });
         };
-        back.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Verify a contact","Compare both codes in person or using a channel you already trust. A username alone is not enough.",
-            Note("Your account ID"),ownId,Note("Your safety code"),ownFp,
-            Note("Their account ID"),peerId,Note("Their safety code"),peerFp,check,error,next,back);
+        back.Click += (_, _) => ShowConnectContact();
+        Content = Page("Verify @" + found.Handle,
+            "Compare these full safety codes in person or over a channel you already trust.",
+            Note("Your safety code"), ownCode, Note($"@{found.Handle}'s safety code"), peerCode,
+            check, error, verify, back);
         Touch();
     }
 
@@ -139,100 +207,193 @@ public sealed partial class AccountHost
 
     private void ShowContactSetupCore(byte[] peerId)
     {
-        if(vault is null || lifecycle is null || shell is null)return;
+        if (vault is null || lifecycle is null || shell is null) return;
         ClearLinkPage();
-        var contact=vault.FindContact(peerId);
-        if(contact?.Trust!=FriendTrustState.Verified){ReturnToWorkspace();return;}
-        var own=ControlChainState.ReplayLog(vault.LoadControlLog());
-        bool creator=PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId,peerId);
-        var issue=Primary("Show my connection code");
-        var accept=Primary("Enter their connection code");
-        var setup=Primary(creator?"Accept conversation request":"Create conversation request");
-        var complete=Primary("Finish connecting");
-        complete.IsVisible=!creator;
-        bool established=vault.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations.Any(c=>!c.IsArchived&&c.PeerAccountId is not null&&string.Equals(c.PeerAccountId,Convert.ToHexString(peerId),StringComparison.OrdinalIgnoreCase));
-        setup.IsVisible=!established;
-        complete.IsVisible=!established&&!creator;
-        var repair=Primary("Reconnect chat");
-        repair.IsVisible=established;
-        var admit=Primary("Connect another device");
-        admit.IsVisible=established&&own.ActiveDevices.Count>1;
-        admit.Click+=(_,_)=>ShowImportContactRecord(peerId,"Admit a device",DeviceRequestPrefix,128*1024,
-            "Import a request addressed to this installation from another device of your account. This changes future conversation membership; it does not transfer history.",async(record,ct)=>
-            {
-                byte[] response=await lifecycle.AcceptDirectDeviceRequestAsync(peerId,record,ct);
-                ct.ThrowIfCancellationRequested();
-                await shell.RefreshLocalWorkspaceAsync();
-                ShowContactRecord(peerId,"Device admission Welcome",DeviceWelcomePrefix,response,
-                    "Transfer this exact signed Welcome to the requesting installation only. Existing members must reconcile the ordered epoch.");
-            });
-        var requestDevice=Primary("Join an existing conversation");
-        requestDevice.IsVisible=!established&&own.ActiveDevices.Count>1;
-        requestDevice.Click+=(_,_)=>ShowConversationDeviceRequest(peerId);
-        var importDevice=Primary("Finish connecting this device");
-        importDevice.IsVisible=!established&&own.ActiveDevices.Count>1;
-        importDevice.Click+=(_,_)=>ShowImportContactRecord(peerId,"Join conversation",DeviceWelcomePrefix,128*1024,
-            "Import the exact signed Welcome from the device you selected.",async(record,ct)=>
-            {
-                await lifecycle.CompleteDirectDeviceAdmissionAsync(peerId,record,ct);
-                ct.ThrowIfCancellationRequested();
-                await shell.RefreshLocalWorkspaceAsync();
-                ReturnToWorkspace();
-            });
-        repair.Click+=(_,_)=>BeginWorkspace(async ct=>
+        var contact = vault.FindContact(peerId);
+        if (contact?.Trust != FriendTrustState.Verified) { ReturnToWorkspace(); return; }
+        var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+        var chat = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.FirstOrDefault(c =>
+            !c.IsArchived && c.PeerAccountId is not null &&
+            string.Equals(c.PeerAccountId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase));
+        if (chat is not null)
         {
-            await lifecycle.RepairDirectGroupAsync(peerId,ct);
+            ShowEstablishedContactOptions(peerId, contact.DisplayName, contact.Handle, own, chat.Id);
+            return;
+        }
+        if (PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId, peerId)) ShowAcceptInvite(peerId, contact.DisplayName, contact.Handle);
+        else ShowCreateInvite(peerId, contact.DisplayName, contact.Handle);
+    }
+
+    private void ShowCreateInvite(byte[] peerId, string displayName, string handle)
+    {
+        var create = Primary("Create invite");
+        var back = Link("Back");
+        back.Click += (_, _) => ReturnToWorkspace();
+        create.Click += (_, _) => BeginWorkspace(async ct =>
+        {
+            byte[] grant = await lifecycle!.IssueMailboxGrantAsync(peerId, ct: ct);
+            byte[] request = await lifecycle.CreateDirectConversationRequestAsync(peerId, ct);
+            string code;
+            try { code = PackTransfer(ContactInvitePrefix, GrantPrefix, grant, DirectRequestPrefix, request); }
+            finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
             ct.ThrowIfCancellationRequested();
-            await shell.RefreshLocalWorkspaceAsync();
-            ReturnToWorkspace();
+            ShowNonCreatorInvitePage(peerId, displayName, handle, code);
         });
-        var back=Link("Back");
-        issue.Click+=(_,_)=>BeginWorkspace(async ct=>
+        Content = Page("Add " + displayName,
+            $"Create an invite for @{handle}, send it to them, then paste their reply.", create, back);
+        Touch();
+    }
+
+    private void ShowNonCreatorInvitePage(byte[] peerId, string displayName, string handle, string inviteCode)
+    {
+        ClearLinkPage();
+        var invite = TransferField("Invite code", inviteCode, true, 200_000);
+        var reply = TransferField("Reply from @" + handle, "", false, 200_000);
+        var check = ConfirmCheck($"I received this reply directly from @{handle}.");
+        var error = ErrorNote();
+        var finish = Primary("Finish connection");
+        var back = Link("Back");
+        clearLinkPage = () => { invite.Text = reply.Text = ""; check.IsChecked = false; };
+        finish.Click += (_, _) =>
         {
-            byte[] grant=await lifecycle.IssueMailboxGrantAsync(peerId,ct:ct);
-            try{ct.ThrowIfCancellationRequested();ShowContactRecord(peerId,"Your delivery grant",GrantPrefix,grant,
-                "Share this code only with the verified contact, through a channel you already trust.");}
-            finally{CryptographicOperations.ZeroMemory(grant);}
-        });
-        accept.Click+=(_,_)=>ShowImportContactRecord(peerId,"Import delivery grant",GrantPrefix,4096,
-            "Enter the code you received directly from this contact.",async (record,ct)=>
+            if (check.IsChecked != true) { error.Text = "Confirm where the reply came from."; return; }
+            if (!UnpackTransfer(reply.Text, ContactReplyPrefix, GrantPrefix, 4096, out var grant, DirectResponsePrefix, 128 * 1024, out var response))
             {
-                await lifecycle.AcceptMailboxGrantAsync(peerId,record,ct);
-                ct.ThrowIfCancellationRequested();
-                ShowContactSetupCore(peerId);
-            });
-        setup.Click+=(_,_) =>
-        {
-            if(creator)ShowImportContactRecord(peerId,"Accept conversation request",DirectRequestPrefix,128*1024,
-                "Import the exact signed request from the other verified device.",async(record,ct)=>
+                error.Text = "Paste the complete reply code.";
+                reply.Focus();
+                return;
+            }
+            BeginWorkspace(async ct =>
+            {
+                try
                 {
-                    byte[] response=await lifecycle.AcceptDirectConversationRequestAsync(peerId,record,ct);
-                    ct.ThrowIfCancellationRequested();
-                    await shell.RefreshLocalWorkspaceAsync();
-                    ShowContactRecord(peerId,"Conversation response",DirectResponsePrefix,response,
-                        "Send this exact response privately to the device that made the request.");
-                });
-            else BeginWorkspace(async ct=>
-            {
-                byte[] request=await lifecycle.CreateDirectConversationRequestAsync(peerId,ct);
+                    await lifecycle!.AcceptMailboxGrantAsync(peerId, grant, ct);
+                    await lifecycle.CompleteDirectConversationAsync(peerId, response, ct);
+                }
+                finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(response); }
                 ct.ThrowIfCancellationRequested();
-                ShowContactRecord(peerId,"Conversation request",DirectRequestPrefix,request,
-                    "Send this request privately to the contact, then enter their response here.");
+                await shell!.RefreshLocalWorkspaceAsync();
+                ReturnToWorkspace();
             });
         };
-        complete.Click+=(_,_)=>ShowImportContactRecord(peerId,"Complete conversation",DirectResponsePrefix,128*1024,
-            "Enter the exact response from your verified contact.",async(record,ct)=>
+        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        Content = Page("Connect " + displayName,
+            $"Send this invite to @{handle}. After they accept, paste their reply here.",
+            Note("Invite code"), invite, Note("Reply code"), reply, check, error, finish, back);
+        Touch();
+    }
+
+    private void ShowAcceptInvite(byte[] peerId, string displayName, string handle)
+    {
+        ClearLinkPage();
+        var input = TransferField("Invite from @" + handle, "", false, 200_000);
+        var check = ConfirmCheck($"I received this invite directly from @{handle}.");
+        var error = ErrorNote();
+        var reply = Primary("Create reply");
+        var back = Link("Back");
+        clearLinkPage = () => { input.Text = ""; check.IsChecked = false; };
+        reply.Click += (_, _) =>
+        {
+            if (check.IsChecked != true) { error.Text = "Confirm where the invite came from."; return; }
+            if (!UnpackTransfer(input.Text, ContactInvitePrefix, GrantPrefix, 4096, out var grant, DirectRequestPrefix, 128 * 1024, out var request))
             {
-                await lifecycle.CompleteDirectConversationAsync(peerId,record,ct);
+                error.Text = "Paste the complete invite code.";
+                input.Focus();
+                return;
+            }
+            BeginWorkspace(async ct =>
+            {
+                string code;
+                try
+                {
+                    await lifecycle!.AcceptMailboxGrantAsync(peerId, grant, ct);
+                    byte[] response = await lifecycle.AcceptDirectConversationRequestAsync(peerId, request, ct);
+                    byte[] ownGrant = await lifecycle.IssueMailboxGrantAsync(peerId, ct: ct);
+                    try { code = PackTransfer(ContactReplyPrefix, GrantPrefix, ownGrant, DirectResponsePrefix, response); }
+                    finally { CryptographicOperations.ZeroMemory(ownGrant); CryptographicOperations.ZeroMemory(response); }
+                }
+                finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
                 ct.ThrowIfCancellationRequested();
-                await shell.RefreshLocalWorkspaceAsync();
-                ReturnToWorkspace();
+                await shell!.RefreshLocalWorkspaceAsync();
+                ShowCreatorReplyPage(peerId, displayName, handle, code);
             });
-        back.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Connect "+contact.DisplayName,
-            established ? "" :
-                "Exchange connection codes first. If a chat already exists, connect from a device that has it.",
-            issue,accept,setup,complete,requestDevice,importDevice,admit,repair,back);
+        };
+        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        Content = Page("Connect " + displayName,
+            $"Paste the invite that @{handle} sent you. You will get one reply code to send back.",
+            input, check, error, reply, back);
+        Touch();
+    }
+
+    private void ShowCreatorReplyPage(byte[] peerId, string displayName, string handle, string replyCode)
+    {
+        ClearLinkPage();
+        var output = TransferField("Reply code", replyCode, true, 200_000);
+        var done = Primary("Done");
+        var back = Link("Back");
+        clearLinkPage = () => output.Text = "";
+        done.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
+        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        Content = Page("Send this reply",
+            $"Send this code back to @{handle}. They will finish connecting.", output, done, back);
+        Touch();
+    }
+
+    private void ShowEstablishedContactOptions(byte[] peerId, string displayName, string handle, ControlChainState own, string chatId)
+    {
+        ClearLinkPage();
+        var open = Primary("Open chat");
+        open.Click += (_, _) =>
+        {
+            ClearLinkPage();
+            ReturnToWorkspace();
+            shell?.SelectConversation(chatId);
+        };
+        var repair = new Button { Content = "Reconnect chat" };
+        repair.Classes.Add("secondary");
+        repair.Click += (_, _) => BeginWorkspace(async ct =>
+        {
+            await lifecycle!.RepairDirectGroupAsync(peerId, ct);
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+            ReturnToWorkspace();
+        });
+        var controls = new List<Control> { open, repair };
+        if (own.ActiveDevices.Count > 1)
+        {
+            var devices = new StackPanel { Spacing = 8 };
+            var admit = new Button { Content = "Admit another device" };
+            admit.Classes.Add("secondary");
+            admit.Click += (_, _) => ShowImportContactRecord(peerId, "Admit a device", DeviceRequestPrefix, 128 * 1024,
+                "Import a request addressed to this installation from another device of your account. This changes future conversation membership; it does not transfer history.", async (record, ct) =>
+                {
+                    byte[] response = await lifecycle!.AcceptDirectDeviceRequestAsync(peerId, record, ct);
+                    ct.ThrowIfCancellationRequested();
+                    await shell!.RefreshLocalWorkspaceAsync();
+                    ShowContactRecord(peerId, "Device admission Welcome", DeviceWelcomePrefix, response,
+                        "Transfer this exact signed Welcome to the requesting installation only.");
+                });
+            var join = new Button { Content = "Join this chat on another device" };
+            join.Classes.Add("secondary");
+            join.Click += (_, _) => ShowConversationDeviceRequest(peerId);
+            var finish = new Button { Content = "Finish connecting this device" };
+            finish.Classes.Add("secondary");
+            finish.Click += (_, _) => ShowImportContactRecord(peerId, "Join conversation", DeviceWelcomePrefix, 128 * 1024,
+                "Import the exact signed Welcome from the device you selected.", async (record, ct) =>
+                {
+                    await lifecycle!.CompleteDirectDeviceAdmissionAsync(peerId, record, ct);
+                    ct.ThrowIfCancellationRequested();
+                    await shell!.RefreshLocalWorkspaceAsync();
+                    ReturnToWorkspace();
+                });
+            devices.Children.Add(admit);
+            devices.Children.Add(join);
+            devices.Children.Add(finish);
+            controls.Add(new Expander { Header = "Other devices", Content = devices });
+        }
+        var back = Link("Back");
+        back.Click += (_, _) => ReturnToWorkspace();
+        Content = Page("Conversation with " + displayName, "", [.. controls, back]);
         Touch();
     }
 
@@ -403,6 +564,30 @@ public sealed partial class AccountHost
         cancel.Click+=(_,_)=>ReturnToWorkspace();
         Content=Page("Block "+contact.DisplayName+"?","Blocks new messages on this device. Other devices and existing copies are not affected.",confirm,cancel);
         Touch();
+    }
+
+    private static string PackTransfer(string bundlePrefix, string firstPrefix, byte[] first,
+        string secondPrefix, byte[] second) =>
+        bundlePrefix + firstPrefix + Convert.ToBase64String(first) + "\n" + secondPrefix + Convert.ToBase64String(second);
+
+    private static bool UnpackTransfer(string? text, string bundlePrefix, string firstPrefix, int firstMax,
+        out byte[] first, string secondPrefix, int secondMax, out byte[] second)
+    {
+        first = []; second = [];
+        text = text?.Trim();
+        if (text is null || !text.StartsWith(bundlePrefix, StringComparison.Ordinal)) return false;
+        int split = text.IndexOf('\n', bundlePrefix.Length);
+        if (split < 0) return false;
+        byte[]? one = ParseTransfer(text[bundlePrefix.Length..split], firstPrefix, firstMax);
+        byte[]? two = ParseTransfer(text[(split + 1)..], secondPrefix, secondMax);
+        if (one is null || two is null)
+        {
+            if (one is not null) CryptographicOperations.ZeroMemory(one);
+            if (two is not null) CryptographicOperations.ZeroMemory(two);
+            return false;
+        }
+        first = one; second = two;
+        return true;
     }
 
     private static bool TryHex(string? value,int size,out byte[] bytes)

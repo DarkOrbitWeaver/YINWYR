@@ -216,7 +216,8 @@ public sealed partial class EncryptedVault : IDisposable
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 text_percent INTEGER NOT NULL CHECK (text_percent IN (100, 115, 130)),
                 enter_to_send INTEGER NOT NULL CHECK (enter_to_send IN (0, 1)),
-                reduce_motion INTEGER NOT NULL CHECK (reduce_motion IN (0, 1))
+                reduce_motion INTEGER NOT NULL CHECK (reduce_motion IN (0, 1)),
+                theme TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'snow'))
             );
 
             CREATE TABLE IF NOT EXISTS local_notifications (
@@ -759,6 +760,7 @@ public sealed partial class EncryptedVault : IDisposable
                 "INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))");
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
+            EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");
             using (var dropLegacyAuth = conn.CreateCommand())
             {
                 dropLegacyAuth.Transaction = tx;

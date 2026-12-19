@@ -111,7 +111,7 @@ internal sealed class CallView : UserControl
             IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(18, 14, 0, 0), Padding = new Thickness(12, 6),
             CornerRadius = new CornerRadius(16),
-            Background = new SolidColorBrush(Color.FromArgb(196, 14, 14, 14)),
+            Background = Palette.Overlay,
             BorderBrush = Palette.Divider, BorderThickness = new Thickness(1), Child = visualStatusText
         };
 

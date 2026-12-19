@@ -196,6 +196,7 @@ public sealed partial class AccountHost : UserControl
     {
         if (stopped || stopping) return;
         idleTimer.Stop();
+        UiTheme.Apply(UiTheme.Obsidian);
         pinLocked = false;
         pinLockView = null;
         var store = Store();

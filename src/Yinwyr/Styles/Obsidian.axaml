@@ -22,6 +22,18 @@
     <SolidColorBrush x:Key="WarningSurfaceBrush" Color="#1A1610"/>
     <SolidColorBrush x:Key="WarningBorderBrush" Color="#594A2E"/>
     <SolidColorBrush x:Key="WarningTextBrush" Color="#E6CF9E"/>
+    <SolidColorBrush x:Key="PrimaryInkBrush" Color="#080808"/>
+    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="#E5E5E5"/>
+    <SolidColorBrush x:Key="PrimaryPressedBrush" Color="#CCCCCC"/>
+    <SolidColorBrush x:Key="ErrorTextBrush" Color="#F08B90"/>
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="#363636"/>
+    <SolidColorBrush x:Key="ScrollThumbHoverBrush" Color="#555555"/>
+    <SolidColorBrush x:Key="SourceSelectedBackgroundBrush" Color="#272727"/>
+    <SolidColorBrush x:Key="SourceSelectedBorderBrush" Color="#C7C7C7"/>
+    <SolidColorBrush x:Key="CallControlBrush" Color="#252525"/>
+    <SolidColorBrush x:Key="CallControlHoverBrush" Color="#383838"/>
+    <SolidColorBrush x:Key="CallSelectedBrush" Color="#F5F5F5"/>
+    <SolidColorBrush x:Key="CallSelectedInkBrush" Color="#080808"/>
 
     <!-- Keep Fluent theme focus & selection accents strictly monochrome -->
     <Color x:Key="SystemAccentColor">#F5F5F5</Color>
@@ -75,8 +87,8 @@
     <Setter Property="BorderThickness" Value="1.5"/>
   </Style>
   <Style Selector="TextBox.login:disabled /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="#121212"/>
-    <Setter Property="BorderBrush" Value="#252525"/>
+    <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource DisabledBorderBrush}"/>
   </Style>
 
   <!-- Search / inline obsidian inputs -->
@@ -113,19 +125,19 @@
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
-    <Setter Property="Foreground" Value="#080808"/>
+    <Setter Property="Foreground" Value="{StaticResource PrimaryInkBrush}"/>
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="CornerRadius" Value="8"/>
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="FontSize" Value="14"/>
   </Style>
   <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="#E5E5E5"/>
-    <Setter Property="Foreground" Value="#080808"/>
+    <Setter Property="Background" Value="{StaticResource PrimaryHoverBrush}"/>
+    <Setter Property="Foreground" Value="{StaticResource PrimaryInkBrush}"/>
   </Style>
   <Style Selector="Button.primary:pressed /template/ ContentPresenter">
-    <Setter Property="Background" Value="#CCCCCC"/>
-    <Setter Property="Foreground" Value="#080808"/>
+    <Setter Property="Background" Value="{StaticResource PrimaryPressedBrush}"/>
+    <Setter Property="Foreground" Value="{StaticResource PrimaryInkBrush}"/>
   </Style>
   <Style Selector="Button.primary:disabled /template/ ContentPresenter">
     <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
@@ -155,9 +167,27 @@
     <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}"/>
   </Style>
   <Style Selector="Button.secondary:disabled /template/ ContentPresenter">
-    <Setter Property="Background" Value="#151515"/>
-    <Setter Property="BorderBrush" Value="#252525"/>
+    <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource DisabledBorderBrush}"/>
     <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
+  </Style>
+
+  <!-- Theme preset card -->
+  <Style Selector="Button.theme-card">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="CornerRadius" Value="12"/>
+  </Style>
+  <Style Selector="Button.theme-card:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Button.theme-card:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
+    <Setter Property="BorderThickness" Value="0"/>
   </Style>
 
   <!-- Ghost / link button -->
@@ -212,6 +242,12 @@
   <Style Selector="Button.icon-btn:disabled /template/ ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="Opacity" Value="0.45"/>
+  </Style>
+  <Style Selector="Button.icon-btn.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
+  </Style>
+  <Style Selector="Button.icon-btn.active:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
   </Style>
 
   <!-- Navigation pill button -->
@@ -303,16 +339,16 @@
   </Style>
 
   <Style Selector="Button.call-control">
-    <Setter Property="Background" Value="#252525"/>
+    <Setter Property="Background" Value="{StaticResource CallControlBrush}"/>
     <Setter Property="BorderBrush" Value="Transparent"/>
     <Setter Property="CornerRadius" Value="24"/>
     <Setter Property="Padding" Value="0"/>
   </Style>
   <Style Selector="Button.call-control:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="#383838"/>
+    <Setter Property="Background" Value="{StaticResource CallControlHoverBrush}"/>
   </Style>
   <Style Selector="Button.call-control.call-selected /template/ ContentPresenter">
-    <Setter Property="Background" Value="#F5F5F5"/>
+    <Setter Property="Background" Value="{StaticResource CallSelectedBrush}"/>
   </Style>
   <Style Selector="Button.call-end">
     <Setter Property="Background" Value="#A5383E"/>
@@ -330,11 +366,11 @@
     <Setter Property="AllowAutoHide" Value="True"/>
   </Style>
   <Style Selector="ScrollBar /template/ Thumb">
-    <Setter Property="Background" Value="#363636"/>
+    <Setter Property="Background" Value="{StaticResource ScrollThumbBrush}"/>
     <Setter Property="CornerRadius" Value="4"/>
   </Style>
   <Style Selector="ScrollBar /template/ Thumb:pointerover">
-    <Setter Property="Background" Value="#555555"/>
+    <Setter Property="Background" Value="{StaticResource ScrollThumbHoverBrush}"/>
   </Style>
 
   <!-- Opaque floating ContextMenu / MenuFlyout / ToolTip -->
@@ -361,7 +397,7 @@
     <Setter Property="Background" Value="Transparent"/>
   </Style>
   <Style Selector="MenuItem.danger">
-    <Setter Property="Foreground" Value="#F08B90"/>
+    <Setter Property="Foreground" Value="{StaticResource ErrorTextBrush}"/>
   </Style>
   <Style Selector="ToolTip">
     <Setter Property="Background" Value="{StaticResource RaisedBrush}"/>
@@ -382,7 +418,7 @@
     <Setter Property="BorderBrush" Value="{StaticResource PrimaryBrush}"/>
   </Style>
   <Style Selector="ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn">
-    <Setter Property="Fill" Value="#080808"/>
+    <Setter Property="Fill" Value="{StaticResource CanvasBrush}"/>
   </Style>
   <Style Selector="CheckBox">
     <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -413,9 +449,9 @@
     <Setter Property="Background" Value="#C24B51"/>
   </Style>
   <Style Selector="Button.source-selected /template/ ContentPresenter">
-    <Setter Property="BorderBrush" Value="#C7C7C7"/>
+    <Setter Property="BorderBrush" Value="{StaticResource SourceSelectedBorderBrush}"/>
     <Setter Property="BorderThickness" Value="2"/>
-    <Setter Property="Background" Value="#272727"/>
+    <Setter Property="Background" Value="{StaticResource SourceSelectedBackgroundBrush}"/>
   </Style>
 </Styles>
 
