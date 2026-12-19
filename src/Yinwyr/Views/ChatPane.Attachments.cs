@@ -115,7 +115,7 @@ internal sealed partial class ChatPane
             {
                 new TextBlock
                 {
-                    Text = info.Name, Foreground = PrimaryBrush, FontSize = 13.5 * textScale,
+                    Text = info.Name, Foreground = PrimaryBrush, FontSize = 13.5,
                     FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
                 },
                 new TextBlock
@@ -156,7 +156,7 @@ internal sealed partial class ChatPane
     {
         Text = caption,
         Foreground = PrimaryBrush,
-        FontSize = 13.5 * textScale,
+        FontSize = 13.5,
         LineHeight = 18 * textScale,
         TextWrapping = TextWrapping.Wrap,
         MaxLines = 4,
@@ -187,9 +187,20 @@ internal sealed partial class ChatPane
             return BuildAlbumAttachment(message, info, album, caption);
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(info, caption, open);
+        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
-        return BuildFileAttachment(info, caption, open);
+        return BuildFileAttachment(message, info, caption, open);
+    }
+
+    private void ActivateAttachment(MessageEntry message, Action open)
+    {
+        if (workspaceBusy || current is null || !IsCurrentMessage(message)) return;
+        if (selectedMessages.Count > 0)
+        {
+            ToggleMessageSelection(message);
+            return;
+        }
+        open();
     }
 
     private Control BuildAlbumAttachment(MessageEntry anchor, AttachmentInfo info,
@@ -211,7 +222,7 @@ internal sealed partial class ChatPane
             };
             return info.Kind == AttachmentKind.Image
                 ? BuildImageAttachment(anchor, info, caption, openOne)
-                : BuildVideoAttachment(info, caption, openOne);
+                : BuildVideoAttachment(anchor, info, caption, openOne);
         }
 
         double albumWidth = Math.Clamp(maxBubbleWidth - 24, 216, 336);
@@ -266,7 +277,13 @@ internal sealed partial class ChatPane
         }
 
         var stack = new StackPanel { Spacing = 6 };
-        stack.Children.Add(grid);
+        stack.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.DeepSurface,
+            ClipToBounds = true,
+            Child = grid
+        });
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         return stack;
     }
@@ -278,7 +295,7 @@ internal sealed partial class ChatPane
         {
             Height = height,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(11),
+            CornerRadius = new CornerRadius(0),
             Background = Palette.DarkSurface,
             BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -293,12 +310,10 @@ internal sealed partial class ChatPane
 
         var placeholder = new ContentControl
         {
-            HorizontalAlignment = info.Kind == AttachmentKind.Video ? HorizontalAlignment.Left : HorizontalAlignment.Center,
-            VerticalAlignment = info.Kind == AttachmentKind.Video ? VerticalAlignment.Top : VerticalAlignment.Center,
-            Margin = info.Kind == AttachmentKind.Video ? new Thickness(8) : new Thickness(0),
-            Opacity = info.Kind == AttachmentKind.Video ? 0.55 : 1,
-            Content = Icons.Stroke(info.Kind == AttachmentKind.Video ? Icons.Video : Icons.Image,
-                info.Kind == AttachmentKind.Video ? 16 : 22, SecondaryBrush)
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = info.Kind == AttachmentKind.Image,
+            Content = Icons.Stroke(Icons.Image, 22, SecondaryBrush)
         };
         var frame = new Border
         {
@@ -356,11 +371,10 @@ internal sealed partial class ChatPane
             });
         }
         button.Content = content;
-        button.Click += (_, _) =>
+        button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
-                AttachmentOpenRequested?.Invoke(current.Id, message);
-        };
+            if (attachmentAccess && current is not null) AttachmentOpenRequested?.Invoke(current.Id, message);
+        });
 
         if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
             AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: false,
@@ -405,7 +419,7 @@ internal sealed partial class ChatPane
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
         AutomationProperties.SetName(button, $"Open {info.Name}");
-        button.Click += (_, _) => open();
+        button.Click += (_, _) => ActivateAttachment(message, open);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(button);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
@@ -466,19 +480,11 @@ internal sealed partial class ChatPane
         Start();
     }
 
-    private Control BuildVideoAttachment(AttachmentInfo info, string caption, Action open)
+    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
         double height = Math.Clamp(width * 0.56, 122, 164);
         var art = new Grid { ClipToBounds = true };
-        art.Children.Add(new ContentControl
-        {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(12),
-            Opacity = 0.55,
-            Content = Icons.Stroke(Icons.Video, 18, SecondaryBrush)
-        });
         art.Children.Add(new Border
         {
             Width = 46,
@@ -491,37 +497,12 @@ internal sealed partial class ChatPane
             VerticalAlignment = VerticalAlignment.Center,
             Child = Icons.Stroke(Icons.Play, 18, PrimaryBrush, 2)
         });
-        var labels = new StackPanel { Spacing = 1 };
-        labels.Children.Add(new TextBlock
-        {
-            Text = info.Name,
-            Foreground = PrimaryBrush,
-            FontWeight = FontWeight.SemiBold,
-            FontSize = 13 * textScale,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1
-        });
-        labels.Children.Add(new TextBlock
-        {
-            Text = $"Video · {AttachmentPresentation.Size(info.Size)}",
-            Foreground = SecondaryBrush,
-            FontSize = 11.5
-        });
-        art.Children.Add(new Border
-        {
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Background = Palette.Overlay,
-            Padding = new Thickness(10, 16, 10, 8),
-            Child = labels
-        });
         var frame = new Border
         {
             Width = width,
             Height = height,
             CornerRadius = new CornerRadius(12),
             Background = Palette.DeepSurface,
-            BorderBrush = Palette.IncomingBorder,
-            BorderThickness = new Thickness(1),
             ClipToBounds = true,
             Child = art
         };
@@ -537,11 +518,25 @@ internal sealed partial class ChatPane
         };
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
+        button.Classes.Add("media-card");
         AutomationProperties.SetName(button, $"Open {info.Name}");
-        button.Click += (_, _) => open();
-        var stack = new StackPanel { Spacing = 6 };
+        button.Click += (_, _) => ActivateAttachment(message, open);
+        var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(button);
-        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        if (caption.Length > 0)
+        {
+            stack.Children.Add(new Border
+            {
+                Background = message.IsOwn ? OutgoingBrush : IncomingBrush,
+                BorderBrush = message.IsOwn ? OutgoingBorder : IncomingBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(10, 6),
+                MaxWidth = width,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Child = AttachmentCaption(caption)
+            });
+        }
         return stack;
     }
 
@@ -581,7 +576,7 @@ internal sealed partial class ChatPane
             Text = AudioAttachmentTitle(info.Name),
             Foreground = PrimaryBrush,
             FontWeight = FontWeight.SemiBold,
-            FontSize = 13.5 * textScale,
+            FontSize = 13.5,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
@@ -625,8 +620,9 @@ internal sealed partial class ChatPane
         };
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
+        card.Classes.Add("media-card");
         AutomationProperties.SetName(card, $"Play {info.Name}");
-        card.Click += (_, _) => open();
+        card.Click += (_, _) => ActivateAttachment(message, open);
         var visuals = new AudioCardVisuals(card, info.Name, playIcon, metadataText, sizeText, fallbackMeta);
         RegisterAudioCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 6 };
@@ -768,7 +764,7 @@ internal sealed partial class ChatPane
         public bool? ShowingPause { get; set; }
     }
 
-    private Control BuildFileAttachment(AttachmentInfo info, string caption, Action open)
+    private Control BuildFileAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
         var icon = new Border
@@ -819,7 +815,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Open {info.Name}");
-        card.Click += (_, _) => open();
+        card.Click += (_, _) => ActivateAttachment(message, open);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
@@ -952,6 +948,16 @@ internal sealed partial class ChatPane
 
     private void UpdateAttachmentBar()
     {
+        if (editingMessage is not null)
+        {
+            attachButton.IsVisible = false;
+            voiceButton.IsVisible = false;
+            sendButton.IsVisible = true;
+            attachmentBar.IsVisible = false;
+            mobileFileSummary.IsVisible = false;
+            if (dropOverlay is not null) dropOverlay.IsVisible = false;
+            return;
+        }
         attachButton.IsVisible = attachmentAccess && messagingAccess && current is not null;
         attachButton.IsEnabled = CanAddFiles();
         var draft = SpecialAttachment;

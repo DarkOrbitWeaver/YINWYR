@@ -57,9 +57,13 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         IsIndeterminate = true, Height = 2, Width = 110, Margin = new Thickness(0, 8, 0, 0)
     };
-    private readonly Button previousButton, nextButton, zoomOutButton, zoomInButton, fitButton, closeButton, retryButton;
+    private readonly Button previousButton, nextButton, zoomOutButton, zoomInButton, fitButton, closeButton, retryButton, moreButton;
     private readonly Border zoomBar;
     private readonly Border thumbnailStripHost;
+    private readonly Grid topBar;
+    private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    private bool controlsVisible = true;
+    private bool imageReady;
     private readonly List<Border> thumbnailFrames = [];
     private readonly List<Image> thumbnailImages = [];
     private readonly List<Control> thumbnailPlaceholders = [];
@@ -72,6 +76,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private bool fit = true;
     private int index, width, height;
     private bool disposed;
+
+    internal event Action<int>? DownloadRequested;
+    internal event Action? DownloadAllRequested;
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded)
         : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, false) { }
@@ -267,6 +274,20 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         retryButton.Classes.Add("secondary");
         AutomationProperties.SetName(retryButton, "Retry photo");
         retryButton.Click += (_, _) => _ = LoadCurrentAsync();
+        moreButton = RoundButton(Icons.More, "More", () => { });
+        moreButton.IsVisible = false;
+        var downloadMenu = new MenuFlyout();
+        var saveItem = new MenuItem { Header = "Save", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
+        saveItem.Click += (_, _) => DownloadRequested?.Invoke(index);
+        downloadMenu.Items.Add(saveItem);
+        if (items.Count > 1)
+        {
+            var saveAll = new MenuItem { Header = "Save all", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
+            saveAll.Click += (_, _) => DownloadAllRequested?.Invoke();
+            downloadMenu.Items.Add(saveAll);
+        }
+        moreButton.Click += (_, _) => downloadMenu.ShowAt(moreButton);
+        controlsTimer.Tick += (_, _) => SetControlsVisible(false);
 
         var separator = new TextBlock
         {
@@ -284,15 +305,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Child = titleRow
         };
-        var spacer = new Border { Width = 40 };
-        var topBar = new Grid
+        topBar = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
             Margin = new Thickness(14, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top,
-            Children = { closeButton, titlePill, spacer }
+            Children = { closeButton, titlePill, moreButton }
         };
         Grid.SetColumn(titlePill, 1);
-        Grid.SetColumn(spacer, 2);
+        Grid.SetColumn(moreButton, 2);
 
         var zoomRow = new StackPanel
         {
@@ -327,9 +347,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             var thumbImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
             var frame = new Border
             {
-                Width = 44,
-                Height = 44,
-                CornerRadius = new CornerRadius(9),
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(10),
                 Background = Palette.DeepSurface,
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(2),
@@ -346,12 +366,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             var button = new Button
             {
                 Content = frame,
-                Width = 52,
+                Width = 50,
                 Height = 50,
-                Padding = new Thickness(0),
+                Padding = new Thickness(4),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(12),
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -366,8 +386,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             Background = OverlaySurface,
             BorderBrush = OverlayBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(4, 2),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(4, 3),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(16, 0, 16, 12),
@@ -396,9 +416,20 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             else if (e.Key == Key.Left && items.Count > 1) { _ = NavigateToAsync(index - 1); e.Handled = true; }
             else if (e.Key == Key.Right && items.Count > 1) { _ = NavigateToAsync(index + 1); e.Handled = true; }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        scroll.AddHandler(InputElement.TappedEvent, (_, e) =>
+        {
+            if (disposed) return;
+            SetControlsVisible(!controlsVisible);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (!disposed && e.Pointer.Type == PointerType.Mouse) SetControlsVisible(true);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         AttachedToVisualTree += (_, _) =>
         {
             if (width > 0 && fit) ApplyFit();
+            SetControlsVisible(true);
             Dispatcher.UIThread.Post(() => Focus());
         };
 
@@ -441,11 +472,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         captionBar.IsVisible = !string.IsNullOrWhiteSpace(item.Caption);
         bool hasStrip = items.Count > 1;
         bool touch = OperatingSystem.IsAndroid();
-        previousButton.IsVisible = hasStrip && !touch;
-        nextButton.IsVisible = hasStrip && !touch;
         previousButton.IsEnabled = index > 0;
         nextButton.IsEnabled = index + 1 < items.Count;
-        thumbnailStripHost.IsVisible = hasStrip;
         zoomBar.Margin = new Thickness(0, 0, 0, hasStrip && !touch ? 76 : 18);
         captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? (touch ? 78 : 126) : 78);
         for (int i = 0; i < thumbnailFrames.Count; i++)
@@ -454,6 +482,30 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             thumbnailFrames[i].BorderBrush = active ? Palette.Primary : Brushes.Transparent;
             thumbnailFrames[i].Background = active ? Palette.Selected : Palette.DeepSurface;
         }
+        ApplyControlsVisibility();
+    }
+
+    internal void EnableDownloads() => moreButton.IsVisible = true;
+
+    private void SetControlsVisible(bool visible)
+    {
+        controlsVisible = visible;
+        ApplyControlsVisibility();
+        controlsTimer.Stop();
+        if (visible && !disposed) controlsTimer.Start();
+    }
+
+    private void ApplyControlsVisibility()
+    {
+        bool touch = OperatingSystem.IsAndroid();
+        bool hasStrip = items.Count > 1;
+        bool hasCaption = !string.IsNullOrWhiteSpace(items[index].Caption);
+        topBar.IsVisible = controlsVisible;
+        previousButton.IsVisible = controlsVisible && hasStrip && !touch;
+        nextButton.IsVisible = controlsVisible && hasStrip && !touch;
+        zoomBar.IsVisible = controlsVisible && imageReady && !touch;
+        thumbnailStripHost.IsVisible = controlsVisible && hasStrip;
+        captionBar.IsVisible = controlsVisible && hasCaption;
     }
 
     private void ShowDecoded(DecodedAttachmentImage decoded)
@@ -462,9 +514,11 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         ReplaceBitmap(next, decoded.Width, decoded.Height);
         loadingPanel.IsVisible = false;
         image.IsVisible = true;
-        zoomBar.IsVisible = !OperatingSystem.IsAndroid();
+        imageReady = true;
         fit = true;
         ApplyFit();
+        UpdateHeader();
+        SetControlsVisible(true);
         LoadThumbnailIfMissing(index);
     }
 
@@ -495,7 +549,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             image.IsVisible = false;
         }
-        zoomBar.IsVisible = false;
+        imageReady = false;
+        ApplyControlsVisibility();
         try
         {
             var progress = new Progress<AttachmentProgress>(update =>
@@ -532,10 +587,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             scroll.Opacity = 1;
             loadingPanel.IsVisible = false;
             image.IsVisible = true;
-            zoomBar.IsVisible = !OperatingSystem.IsAndroid();
+            imageReady = true;
             fit = true;
             scroll.Offset = default;
             ApplyFit();
+            UpdateHeader();
+            SetControlsVisible(true);
             LoadThumbnailIfMissing(index);
             if (slideFrom != 0 && !reduceMotion)
                 await ViewMotion.EnterAsync(scroll, MotionPrefs.GalleryIn(false), x: slideFrom * 38, initialOpacity: 0.45);
@@ -584,7 +641,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         retryButton.IsVisible = true;
         scroll.Opacity = 1;
         image.IsVisible = false;
-        zoomBar.IsVisible = false;
+        imageReady = false;
+        ApplyControlsVisibility();
     }
 
     private async Task NavigateToAsync(int target)
@@ -737,6 +795,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        controlsTimer.Stop();
         thumbnailCancellation?.Cancel();
         thumbnailCancellation?.Dispose();
         thumbnailCancellation = null;

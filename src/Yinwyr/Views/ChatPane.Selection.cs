@@ -1,7 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.VisualTree;
 using Yinwyr.Core;
 
 namespace Yinwyr.Views;
@@ -55,6 +57,7 @@ internal sealed partial class ChatPane
         bubble.AddHandler(InputElement.TappedEvent, (_, e) =>
         {
             if (selectedMessages.Count == 0 || workspaceBusy) return;
+            if (e.Source is Visual source && IsAttachmentButton(source)) return;
             e.Handled = true;
             ToggleMessageSelection(message);
         }, RoutingStrategies.Bubble, true);
@@ -74,6 +77,12 @@ internal sealed partial class ChatPane
             if (ReferenceEquals(keyboardFocusedBubble, bubble)) keyboardFocusedBubble = null;
             ApplyMatch(bubble, message);
         };
+    }
+
+    private static bool IsAttachmentButton(Visual source)
+    {
+        if (source is Button own && own.Classes.Contains("attachment-body")) return true;
+        return source.GetVisualAncestors().OfType<Button>().Any(b => b.Classes.Contains("attachment-body"));
     }
 
     private void ToggleMessageSelection(MessageEntry message)

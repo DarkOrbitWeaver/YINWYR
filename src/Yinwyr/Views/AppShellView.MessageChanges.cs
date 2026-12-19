@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Yinwyr.Core;
@@ -21,60 +22,41 @@ public sealed partial class AppShellView
     private void ShowMessageEdit(ConversationEntry chat, MessageEntry message)
     {
         if (!CanChangeMessage(chat, message) || message.Revision is not { } revision) return;
-        var input = new TextBox
-        {
-            Text = message.EditDraft ?? message.Body, AcceptsReturn = true, MaxLength = AuthenticatedAppEvent.MaxBodyUtf8Bytes,
-            TextWrapping = TextWrapping.Wrap, MinHeight = 100, MaxHeight = 260, IsUndoEnabled = false
-        };
-        input.DetachedFromVisualTree += (_, _) => input.Text = "";
-        AutomationProperties.SetName(input, "Edit message text");
-        TextInputOptions.SetIsSensitive(input, true);
-        TextInputOptions.SetShowSuggestions(input, false);
-        var error = new TextBlock { Foreground = WarningText, TextWrapping = TextWrapping.Wrap };
-        var body = new StackPanel { Spacing = 8, Children = { input, error } };
+        if (!chatPane.BeginMessageEdit(chat, message, message.EditDraft ?? message.Body, revision)) return;
         if (message.EditDraftRevision is { } saved && saved != revision)
-            body.Children.Insert(0, new TextBlock
-            {
-                Text = "The message changed after this edit draft was saved. Review the latest message before sending.",
-                TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
-            });
-        var cancel = new Button { Content = "Cancel" };
-        cancel.Click += (_, _) => CloseSheet();
-        var save = new Button { Content = "Save edit" };
-        save.Classes.Add("primary");
-        save.Click += (_, _) =>
+            ShowOperationError("The message changed after this edit draft was saved. Review the latest message before saving.");
+    }
+
+    private void SubmitMessageEdit(ConversationEntry chat, MessageEntry message, string text, MessageRevision revision)
+    {
+        if (!CanChangeMessage(chat, message) || localVault is not { } vault || chat.PeerAccountId is null) return;
+        try
         {
-            if (!CanChangeMessage(chat, message)) return;
-            string text = input.Text ?? "";
-            try
-            {
-                localVault!.SaveMessageEditDraft(chat.Id, message.Id, text, revision);
-                CloseSheet();
-                SendEditRequested?.Invoke(chat.PeerAccountId!, chat.Id, message.Id, text, revision);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-            {
-                error.Text = "Couldn’t save this edit. Check the text and the latest message version.";
-            }
-        };
-        if (message.EditDraft is not null)
-        {
-            var discard = new Button { Content = "Discard saved draft" };
-            discard.Click += async (_, _) =>
-            {
-                try
-                {
-                    localVault!.DiscardMessageEditDraft(chat.Id, message.Id);
-                    CloseSheet();
-                    await RefreshLocalWorkspaceAsync();
-                }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-                { if (!closed) ShowLocalError("Couldn’t discard the saved edit."); }
-            };
-            ShowSheet("Edit message", body, cancel, discard, save);
+            vault.SaveMessageEditDraft(chat.Id, message.Id, text, revision);
+            SendEditRequested?.Invoke(chat.PeerAccountId, chat.Id, message.Id, text, revision);
         }
-        else ShowSheet("Edit message", body, cancel, save);
-        input.Focus();
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!closed) ShowLocalError("Couldn’t save this edit. Check the text and the latest message version.");
+        }
+    }
+
+    internal void CompleteMessageEdit(string chatId, string eventId) => chatPane.CompleteMessageEdit(chatId, eventId);
+
+    private void ShowSelectableMessageText(MessageEntry message)
+    {
+        if (closed || message.IsWithdrawn || string.IsNullOrWhiteSpace(message.Body)) return;
+        var selectable = new SelectableTextBlock
+        {
+            Text = message.Body, FontSize = 15, LineHeight = 21, Foreground = PrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var close = new Button { Content = "Close" };
+        close.Classes.Add("secondary");
+        close.Click += (_, _) => CloseSheet();
+        ShowSheet("Select text",
+            new ScrollViewer { MaxHeight = 360, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = selectable },
+            close);
     }
 
     private void ShowMessageWithdrawal(ConversationEntry chat, MessageEntry message)

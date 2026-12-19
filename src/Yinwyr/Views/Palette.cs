@@ -38,6 +38,7 @@ internal static class Palette
     public static readonly IBrush Secondary = Brush("#AAAAAA");
     public static readonly IBrush Waveform = Brush("#C5C5C5");
     public static readonly IBrush Match = Brush("#D8D8D8");
+    public static readonly IBrush MatchFill = new SolidColorBrush(Color.FromArgb(104, 224, 190, 96));
     public static readonly IBrush Draft = Brush("#DCDCDC");
     public static readonly IBrush WarningText = Brush("#E6CF9E");
     public static readonly IBrush ErrorText = Brush("#F08B90");
@@ -49,7 +50,7 @@ internal static class Palette
     public static readonly IBrush TransparentCanvas = Brush("#00080808");
     public static readonly IBrush OpaqueCanvas = Brush("#FF080808");
     public static readonly IBrush MediaBackground = Brush("#34444F");
-    public static readonly IBrush MediaSelection = Brush("#4E3D49");
+    public static readonly IBrush MediaSelection = new SolidColorBrush(Color.FromArgb(48, 245, 245, 245));
 
     private static IBrush Brush(string color) => new SolidColorBrush(Color.Parse(color));
 }

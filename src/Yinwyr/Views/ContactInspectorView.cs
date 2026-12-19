@@ -257,6 +257,7 @@ internal sealed class ContactInspectorView : UserControl
                 destructive: friend.Trust != FriendTrustState.Blocked));
             body.Children.Add(safetyActions);
         }
+        UiTextScale.Apply(this, UiTextScale.Current);
     }
 
     private static Border BuildTrustCard(FriendEntry friend)

@@ -63,6 +63,9 @@ internal sealed partial class ChatPane : UserControl
     private readonly ItemsControl timelineHost;
     private ObservableCollection<TimelineRow> timelineRows = [];
     private readonly Dictionary<string, int> messageIndices = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> expandedMessageLengths = new(StringComparer.Ordinal);
+    private const int CollapsedMessageLength = 700;
+    private const int MessageExpansionStep = 1400;
     private int historyRevision;
     private double maxBubbleWidth = 460;
     private HistoryPosition? resizeAnchor;
@@ -87,6 +90,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button sendButton;
     private int displayedSendCount;
     private bool displayedReviewAction;
+    private bool displayedEditing;
     private readonly Grid composerActions;
     private readonly Border composerFrame;
     private bool reducedMotion;
@@ -100,7 +104,16 @@ internal sealed partial class ChatPane : UserControl
     private readonly Border replyBar;
     private readonly TextBlock replyName;
     private readonly TextBlock replyText;
+    private readonly Border editBar;
+    private readonly TextBlock editPreview = new()
+    {
+        FontSize = 13, Foreground = Palette.Secondary,
+        TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+    };
     private readonly Dictionary<string, string> replies = new(StringComparer.Ordinal);
+    private MessageEntry? editingMessage;
+    private MessageRevision? editingRevision;
+    private string? draftBeforeEdit;
 
     private ConversationEntry? current;
     private double textScale = 1.0;
@@ -139,6 +152,8 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, IReadOnlyList<string>>? DeleteMessagesRequested;
     internal event Action<IReadOnlyList<Uri>>? ReviewLinksRequested;
     internal event Action<ConversationEntry, MessageEntry>? EditMessageRequested;
+    internal event Action<MessageEntry>? SelectTextRequested;
+    internal event Action<ConversationEntry, MessageEntry, string, MessageRevision>? EditSubmitRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? ForwardMessageRequested;
     internal event Action<ConversationEntry, MessageEntry, bool>? SaveMessageRequested;
@@ -146,7 +161,8 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, MessageEntry>? CancelPendingSendRequested;
     internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
 
-    public string CurrentDraft => composerBox.Text ?? "";
+    public string CurrentDraft => editingMessage is not null ? draftBeforeEdit ?? "" : composerBox.Text ?? "";
+    internal bool IsEditingMessage => editingMessage is not null;
     internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);
     internal event Action? TimelineViewportChanged;
     private string? firstUnreadMessageId;
@@ -365,8 +381,11 @@ internal sealed partial class ChatPane : UserControl
         AutomationProperties.SetName(chatSearchBox, "Search in conversation");
         chatSearchBox.TextChanged += (_, _) =>
         {
-            searchTerm = chatSearchBox.Text?.Trim() ?? "";
+            string nextTerm = chatSearchBox.Text?.Trim() ?? "";
+            bool termChanged = !string.Equals(searchTerm, nextTerm, StringComparison.Ordinal);
+            searchTerm = nextTerm;
             if (!rebuildingTimeline) RequestHistorySearch();
+            if (!rebuildingTimeline && termChanged) RebuildTimeline(preserveMatch: false, replaceAll: true);
             if (!rebuildingTimeline) UpdateSearchMatches(preserveMatch: false, bringIntoView: true);
         };
         chatSearchBox.KeyDown += (_, e) =>
@@ -512,6 +531,7 @@ internal sealed partial class ChatPane : UserControl
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 24,
             MaxHeight = 256,
+            FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         composerBox.Classes.Add("obsidian-inner");
@@ -521,7 +541,10 @@ internal sealed partial class ChatPane : UserControl
             if (updatingComposer) return;
             UpdateAttachmentBar();
             UpdateSendButtonState();
-            DraftChanged?.Invoke(composerBox.Text ?? "");
+            if (editingMessage is not null)
+                editPreview.Text = TextExcerpt(composerBox.Text ?? "");
+            else
+                DraftChanged?.Invoke(composerBox.Text ?? "");
         };
         
         composerBox.AddHandler(InputElement.KeyDownEvent, OnComposerKeyDown,
@@ -664,6 +687,19 @@ internal sealed partial class ChatPane : UserControl
         replyGrid.Children.Add(clearReply);
         replyBar = new Border { IsVisible = false, Child = replyGrid, Padding = new Thickness(10, 0, 0, 0),
             Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
+        var clearEdit = IconActionButton(Icons.Close, "Cancel edit", 18);
+        clearEdit.MinWidth = clearEdit.MinHeight = 44;
+        clearEdit.Click += (_, _) => CancelMessageEdit();
+        var editGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("3,*,Auto"), ColumnSpacing = 10 };
+        editGrid.Children.Add(new Border { Background = PrimaryBrush, CornerRadius = new CornerRadius(2) });
+        var editDetails = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center,
+            Children = { new TextBlock { Text = "Editing message", FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush }, editPreview } };
+        Grid.SetColumn(editDetails, 1);
+        Grid.SetColumn(clearEdit, 2);
+        editGrid.Children.Add(editDetails);
+        editGrid.Children.Add(clearEdit);
+        editBar = new Border { IsVisible = false, Child = editGrid, Padding = new Thickness(10, 0, 0, 0),
+            Margin = new Thickness(0, 0, 0, 6), Background = InsetBrush, CornerRadius = new CornerRadius(8) };
         mobilePickerHost = new Border
         {
             IsVisible = false, Padding = new Thickness(4, 0, 4, 6), ClipToBounds = true, Background = ChromeBrush
@@ -674,7 +710,7 @@ internal sealed partial class ChatPane : UserControl
             IsVisible = false, Background = InsetBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12), Padding = new Thickness(8, 2)
         };
-        var composerStack = new StackPanel { Children = { replyBar, attachmentBar, composerFrame, voiceComposer, composerLimit, composerHintText } };
+        var composerStack = new StackPanel { Children = { replyBar, editBar, attachmentBar, composerFrame, voiceComposer, composerLimit, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -731,6 +767,7 @@ internal sealed partial class ChatPane : UserControl
             }
         };
         UpdateComposerHint();
+        AttachedToVisualTree += (_, _) => UiTextScale.Apply(this, textScale);
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -749,6 +786,7 @@ internal sealed partial class ChatPane : UserControl
             current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
         if (!sameChat)
         {
+            ResetEditState(restoreDraft: false);
             firstUnreadMessageId = null;
             CloseMobileAttachmentReview();
             ClosePicker();
@@ -759,7 +797,7 @@ internal sealed partial class ChatPane : UserControl
             transferFileName = null;
         }
         if (!sameChat) ClearMessageSelection();
-        if (!sameChat || messagesChanged) CloseMenus(closeComposer: !sameChat);
+        if ((!sameChat || messagesChanged) && !IsEditingMessage) CloseMenus(closeComposer: !sameChat);
         current = entry;
         if (messagesChanged) PruneMessageSelection();
         UpdateAttachmentBar();
@@ -787,7 +825,7 @@ internal sealed partial class ChatPane : UserControl
 
         UpdateStatusBanner(entry);
 
-        if (!sameChat || !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal))
+        if (!sameChat || (!IsEditingMessage && !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal)))
         {
             // Undo must never restore text from a different chat or an already committed send.
             updatingComposer = true;
@@ -835,9 +873,6 @@ internal sealed partial class ChatPane : UserControl
         bool changed = textScale != scale;
         textScale = scale;
         enterSends = enterToSend;
-        composerBox.FontSize = (OperatingSystem.IsAndroid() ? 16 : 15) * scale;
-        replyName.FontSize = 12 * scale;
-        replyText.FontSize = 13 * scale;
         UpdateComposerHint();
         UpdateSendButtonState();
         if (changed && current is not null)
@@ -846,6 +881,7 @@ internal sealed partial class ChatPane : UserControl
             RebuildTimeline(preserveMatch: true, replaceAll: true);
             RestoreHistoryPosition(position);
         }
+        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(this, scale);
     }
 
     internal void SetReducedMotion(bool reduced)
@@ -1095,7 +1131,7 @@ internal sealed partial class ChatPane : UserControl
         if (row.SuppressedByAlbum) return new Border { IsVisible = false, Height = 0 };
         if (row.Message is not { } msg)
         {
-            return new StackPanel
+            var empty = new StackPanel
             {
                 Spacing = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -1105,13 +1141,15 @@ internal sealed partial class ChatPane : UserControl
                     new TextBlock
                     {
                         Text = "No messages yet.",
-                        FontSize = 15 * textScale,
+                        FontSize = 15,
                         FontWeight = FontWeight.Medium,
                         Foreground = SecondaryBrush,
                         HorizontalAlignment = HorizontalAlignment.Center
                     }
                 }
             };
+            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(empty, textScale);
+            return empty;
         }
 
         var panel = new StackPanel();
@@ -1152,6 +1190,7 @@ internal sealed partial class ChatPane : UserControl
         }
         if (!msg.IsWithdrawn && !msg.IsPendingSend) AttachReplySwipe(messageRow, bubble, msg);
         panel.Children.Add(messageRow);
+        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(panel, textScale);
         return panel;
     }
 
@@ -1246,7 +1285,7 @@ internal sealed partial class ChatPane : UserControl
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
         bool inlineMedia = attachmentAccess && !msg.IsWithdrawn && !msg.IsPendingSend &&
-            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video;
+            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio;
         bool transparentChrome = largeEmoji || inlineMedia;
         double outer = 14;
         double inner = 5;
@@ -1289,17 +1328,25 @@ internal sealed partial class ChatPane : UserControl
             });
         }
 
-        Control body = msg.IsWithdrawn
-            ? new TextBlock
+        SelectableTextBlock? selectableBody = null;
+        Control body;
+        if (msg.IsWithdrawn)
+        {
+            body = new TextBlock
             {
                 Text = "Message withdrawn", FontStyle = FontStyle.Italic,
-                FontSize = 14 * textScale, Foreground = SecondaryBrush,
+                FontSize = 14, Foreground = SecondaryBrush,
                 TextWrapping = TextWrapping.Wrap
-            }
-            : attachmentAccess && msg.Attachment is { } info
-                ? AttachmentMessageBody(msg, info, albumMessages)
-                : msg.Attachment is { } unavailable ? GatedAttachmentRow(unavailable)
-                : largeEmoji ? CreateLargeEmojiText(msg.Body.Trim(), emojiCount) : CreateMessageText(msg.Body);
+            };
+        }
+        else if (attachmentAccess && msg.Attachment is { } info)
+            body = AttachmentMessageBody(msg, info, albumMessages);
+        else if (msg.Attachment is { } unavailable)
+            body = GatedAttachmentRow(unavailable);
+        else if (largeEmoji)
+            body = CreateLargeEmojiText(msg.Body.Trim(), emojiCount);
+        else
+            body = CreateCollapsibleMessageText(msg, out selectableBody);
 
         if (showFooter)
         {
@@ -1442,6 +1489,8 @@ internal sealed partial class ChatPane : UserControl
             AddAction("Reply", Icons.Reply, () => SelectReply(msg));
             if (msg.Attachment is null)
                 AddAction("Copy", Icons.Copy, () => CopyMessageRequested?.Invoke(msg), () => IsCurrentMessage(msg));
+            if (OperatingSystem.IsAndroid() && msg.Attachment is null)
+                AddAction("Select text", Icons.Select, () => SelectTextRequested?.Invoke(msg), () => IsCurrentMessage(msg));
             if (msg.IsOwn)
             {
                 if (msg.Revision.HasValue)
@@ -1476,7 +1525,19 @@ internal sealed partial class ChatPane : UserControl
                 () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
         }
         if (OperatingSystem.IsAndroid()) BindTouchMessageActions(bubble, msg, touchActions);
-        else bubble.ContextMenu = menu;
+        else
+        {
+            bubble.ContextMenu = menu;
+            if (selectableBody is not null)
+            {
+                selectableBody.AddHandler(InputElement.ContextRequestedEvent, (_, e) =>
+                {
+                    if (selectableBody.SelectionEnd > selectableBody.SelectionStart) return;
+                    e.Handled = true;
+                    menu.Open(selectableBody);
+                }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            }
+        }
 
         return bubble;
     }
@@ -1657,38 +1718,88 @@ internal sealed partial class ChatPane : UserControl
 
     private TextBlock CreateLargeEmojiText(string text, int count)
     {
-        double scale = Math.Clamp(textScale, 1.0, 1.3);
-        double size = (count switch { 1 => 46d, 2 => 38d, _ => 32d }) * scale;
+        double size = count switch { 1 => 46d, 2 => 38d, _ => 32d };
         return new TextBlock
         {
             Text = text,
             FontFamily = MediaPicker.EmojiFont,
             FontSize = size,
-            LineHeight = size * 1.18,
+            LineHeight = size * 1.18 * textScale,
             Foreground = PrimaryBrush,
             TextWrapping = TextWrapping.Wrap
         };
     }
 
-    private TextBlock CreateMessageText(string text)
+    private Control CreateCollapsibleMessageText(MessageEntry msg, out SelectableTextBlock? selectable)
+    {
+        string text = msg.Body;
+        bool collapsed = text.Length > CollapsedMessageLength;
+        int visible = collapsed
+            ? Math.Clamp(expandedMessageLengths.GetValueOrDefault(msg.Id, CollapsedMessageLength), CollapsedMessageLength, text.Length)
+            : text.Length;
+        bool more = collapsed && visible < text.Length;
+        string shown = more ? text[..visible] + "…" : text;
+        TextBlock block = CreateMessageText(shown, out selectable);
+        if (!more) return block;
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(block);
+        var moreButton = new Button { Content = "More…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(0, 2, 0, 0) };
+        moreButton.Classes.Add("link");
+        AutomationProperties.SetName(moreButton, "Show more of this message");
+        moreButton.Click += (_, _) =>
+        {
+            expandedMessageLengths[msg.Id] = Math.Min(text.Length, visible + MessageExpansionStep);
+            var position = CaptureHistoryPosition();
+            RebuildTimeline(preserveMatch: true, replaceAll: true);
+            RestoreHistoryPosition(position);
+        };
+        stack.Children.Add(moreButton);
+        return stack;
+    }
+
+    private TextBlock CreateMessageText(string text, out SelectableTextBlock? selectable)
     {
         TextBlock body = OperatingSystem.IsAndroid() ? new TextBlock() : new SelectableTextBlock();
-        body.FontSize = (OperatingSystem.IsAndroid() ? 16 : 15) * textScale;
+        selectable = body as SelectableTextBlock;
+        body.FontSize = OperatingSystem.IsAndroid() ? 16 : 15;
         body.LineHeight = 21 * textScale;
         body.Foreground = PrimaryBrush;
         body.TextWrapping = TextWrapping.Wrap;
         var runs = MediaPicker.TextRuns(text).ToArray();
-        if (runs.Any(r => r.Emoji))
+        if (runs.Any(r => r.Emoji) || searchTerm.Length > 0)
         {
             foreach (var (part, emoji) in runs)
             {
-                var run = new Run(part);
-                if (emoji) run.FontFamily = MediaPicker.EmojiFont;
-                body.Inlines!.Add(run);
+                if (emoji)
+                {
+                    body.Inlines!.Add(new Run(part) { FontFamily = MediaPicker.EmojiFont });
+                }
+                else if (searchTerm.Length == 0)
+                {
+                    body.Inlines!.Add(new Run(part));
+                }
+                else AddSearchHighlightRuns(body.Inlines!, part, searchTerm);
             }
         }
         else body.Text = text;
         return body;
+    }
+
+    private static void AddSearchHighlightRuns(InlineCollection target, string text, string term)
+    {
+        int cursor = 0;
+        while (cursor < text.Length)
+        {
+            int hit = text.IndexOf(term, cursor, StringComparison.OrdinalIgnoreCase);
+            if (hit < 0)
+            {
+                target.Add(new Run(text[cursor..]));
+                return;
+            }
+            if (hit > cursor) target.Add(new Run(text[cursor..hit]));
+            target.Add(new Run(text.Substring(hit, term.Length)) { Background = Palette.MatchFill });
+            cursor = hit + term.Length;
+        }
     }
 
     private Button CreateReactionSummary(MessageEntry message)
@@ -1987,6 +2098,63 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
+    internal bool BeginMessageEdit(ConversationEntry chat, MessageEntry message, string body, MessageRevision revision)
+    {
+        if (current?.Id != chat.Id || workspaceBusy || !IsMessagingEnabled() || message.IsWithdrawn) return false;
+        if (editingMessage is not null) ResetEditState(restoreDraft: true);
+        draftBeforeEdit = composerBox.Text ?? "";
+        editingMessage = message;
+        editingRevision = revision;
+        editPreview.Text = TextExcerpt(body);
+        editBar.IsVisible = true;
+        updatingComposer = true;
+        composerBox.Text = body;
+        composerBox.CaretIndex = body.Length;
+        composerBox.SelectionStart = composerBox.SelectionEnd = body.Length;
+        updatingComposer = false;
+        UpdateAttachmentBar();
+        UpdateReplyBar();
+        UpdateSendButtonState();
+        composerBox.Focus();
+        return true;
+    }
+
+    internal void CancelMessageEdit()
+    {
+        if (editingMessage is null) return;
+        ResetEditState(restoreDraft: true);
+        UpdateAttachmentBar();
+        UpdateReplyBar();
+        UpdateSendButtonState();
+        composerBox.Focus();
+    }
+
+    internal void CompleteMessageEdit(string chatId, string eventId)
+    {
+        if (current?.Id != chatId || editingMessage?.Id != eventId) return;
+        ResetEditState(restoreDraft: true);
+        UpdateAttachmentBar();
+        UpdateReplyBar();
+        UpdateSendButtonState();
+        composerBox.Focus();
+    }
+
+    private void ResetEditState(bool restoreDraft)
+    {
+        if (editingMessage is null) return;
+        string restore = draftBeforeEdit ?? "";
+        editingMessage = null;
+        editingRevision = null;
+        draftBeforeEdit = null;
+        editBar.IsVisible = false;
+        if (!restoreDraft) return;
+        updatingComposer = true;
+        composerBox.Text = restore;
+        composerBox.CaretIndex = restore.Length;
+        composerBox.SelectionStart = composerBox.SelectionEnd = restore.Length;
+        updatingComposer = false;
+    }
+
     internal void SelectReply(MessageEntry message)
     {
         if (current is null || workspaceBusy || message.IsWithdrawn || !IsCurrentMessage(message)) return;
@@ -2002,13 +2170,13 @@ internal sealed partial class ChatPane : UserControl
             ? current.Messages.FirstOrDefault(m => m.Id == id && !m.IsWithdrawn) : null;
         replyName.Text = target is null ? "" : target.IsOwn ? "You" : target.Author;
         replyText.Text = target?.Body ?? "";
-        replyBar.IsVisible = target is not null;
+        replyBar.IsVisible = editingMessage is null && target is not null;
         // Keep an invalidated selection until explicitly cancelled; never send an unquoted reply.
         if (target is null && current is not null && replies.ContainsKey(current.Id))
         {
             replyName.Text = "Message unavailable";
             replyText.Text = "Cancel reply to continue";
-            replyBar.IsVisible = true;
+            replyBar.IsVisible = editingMessage is null;
         }
     }
 
@@ -2177,7 +2345,9 @@ internal sealed partial class ChatPane : UserControl
         bool transparentChrome = bubble.Classes.Contains("emoji-only") || bubble.Classes.Contains("inline-media");
         bool highlighted = selected || active || bubble.IsFocused &&
             (selectedMessages.Count > 0 || ReferenceEquals(bubble, keyboardFocusedBubble));
-        bubble.Background = selected ? SelectedMessageBrush : transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush;
+        bubble.Background = selected
+            ? transparentChrome ? Palette.MediaSelection : SelectedMessageBrush
+            : transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush;
         bubble.BorderBrush = highlighted ? PrimaryBrush : match ? MatchBorder :
             transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBorder : IncomingBorder;
         // A search result must not alter row measurement or the current scroll anchor.
@@ -2231,21 +2401,25 @@ internal sealed partial class ChatPane : UserControl
         string text = composerBox.Text ?? "";
         int byteCount = Encoding.UTF8.GetByteCount(text);
         UpdateByteCounter(text, byteCount);
-        bool hasStagedFiles = current is { StagedFiles.Count: > 0 };
-        bool reviewChangedText = SpecialAttachment?.IsTextDraft == true &&
+        bool editing = editingMessage is not null;
+        bool hasStagedFiles = !editing && current is { StagedFiles.Count: > 0 };
+        bool reviewChangedText = !editing && SpecialAttachment?.IsTextDraft == true &&
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
-        bool canSend = hasStagedFiles
-            ? CanUseAttachments() && persistentDrafts != false && !replies.ContainsKey(current!.Id) &&
-                (!reviewChangedText || byteCount is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes)
-            : IsMessagingEnabled() &&
-                       current is not null &&
-                       current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
-                       !workspaceBusy && persistentDrafts != false &&
-                       (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
-                       !string.IsNullOrWhiteSpace(text) &&
-                       byteCount <= MaxUtf8Bytes;
+        bool canSend = editing
+            ? IsMessagingEnabled() && current is not null && current.PeerAccountId is not null &&
+                !workspaceBusy && !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
+            : hasStagedFiles
+                ? CanUseAttachments() && persistentDrafts != false && !replies.ContainsKey(current!.Id) &&
+                    (!reviewChangedText || byteCount is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes)
+                : IsMessagingEnabled() &&
+                           current is not null &&
+                           current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
+                           !workspaceBusy && persistentDrafts != false &&
+                           (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
+                           !string.IsNullOrWhiteSpace(text) &&
+                           byteCount <= MaxUtf8Bytes;
 
-        string label = current?.StagedFiles.Count switch
+        string label = editing ? "Save edit" : current?.StagedFiles.Count switch
         {
             int count when count > 1 => $"Send {count} attachments",
             1 when reviewChangedText => "Review changed text",
@@ -2257,15 +2431,18 @@ internal sealed partial class ChatPane : UserControl
         AutomationProperties.SetName(sendButton, label);
         ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
         UpdateMobileReviewSend(canSend, label);
-        int countLabel = current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
-        bool reviewAction = current?.StagedFiles.Count == 1 && reviewChangedText;
-        if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction)
+        int countLabel = !editing && current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
+        bool reviewAction = !editing && current?.StagedFiles.Count == 1 && reviewChangedText;
+        if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction ||
+            displayedEditing != editing)
         {
             sendButton.IsEnabled = canSend;
             displayedSendCount = countLabel;
             displayedReviewAction = reviewAction;
+            displayedEditing = editing;
             var ink = canSend ? Palette.Canvas : MutedBrush;
-            var icon = Icons.Stroke(reviewAction ? Icons.Eye : Icons.Send, OperatingSystem.IsAndroid() ? 20 : 16, ink);
+            var icon = Icons.Stroke(editing ? Icons.Check : reviewAction ? Icons.Eye : Icons.Send,
+                OperatingSystem.IsAndroid() ? 20 : 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 3,
@@ -2439,6 +2616,7 @@ internal sealed partial class ChatPane : UserControl
     private MediaPicker CreateMediaPicker(double width)
     {
         var picker = new MediaPicker(InsertEmoji, width, docked: OperatingSystem.IsAndroid(), offerStickers: true);
+        UiTextScale.Apply(picker, textScale);
         if (OperatingSystem.IsAndroid()) picker.SearchModeChanged += UpdateMobilePickerViewport;
         picker.StickerLoader = ct => StickerEntryLoader?.Invoke(ct) ?? Task.FromResult<IReadOnlyList<StickerEntry>>([]);
         picker.StickerActionRequested += (action, id) => _ = HandleStickerPickerActionAsync(picker, action, id);
@@ -2505,6 +2683,12 @@ internal sealed partial class ChatPane : UserControl
     {
         if (!sendButton.IsEnabled || current is null) return;
         string text = composerBox.Text ?? "";
+        if (editingMessage is { } editing && editingRevision is { } editRevision)
+        {
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxUtf8Bytes) return;
+            EditSubmitRequested?.Invoke(current, editing, text, editRevision);
+            return;
+        }
         if (current.StagedFiles.Count > 0)
         {
             if (!CanUseAttachments() || replies.ContainsKey(current.Id)) return;
@@ -2540,7 +2724,12 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        editingMessage = null;
+        editingRevision = null;
+        draftBeforeEdit = null;
+        editBar.IsVisible = false;
         expandedInfoMessageId = null;
+        expandedMessageLengths.Clear();
         SetVoiceComposer(null);
         ClearMessageSelection();
         CloseMenus();

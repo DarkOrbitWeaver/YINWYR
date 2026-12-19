@@ -42,6 +42,8 @@ public sealed partial class AccountHost
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the edit. Check the saved message before retrying.");
+            else
+                shell.CompleteMessageEdit(chatId, eventId);
         });
     }
 

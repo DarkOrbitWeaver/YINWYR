@@ -84,6 +84,7 @@ internal static class Program
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
+        await ExerciseInteractionPolishAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
         await ExercisePendingSendsAsync(window, captures);
         await ExerciseNotificationsAsync(window, captures);
@@ -646,6 +647,9 @@ internal static class Program
         var appearance = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
         appearance.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "130%"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(appearance.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Appearance" && t.FontSize > 16.5),
+            "Appearance changes text across the settings chrome, not only the composer.");
         appearance.GetVisualDescendants().OfType<ToggleSwitch>()
             .Single(b => AutomationProperties.GetName(b) == "Reduce motion").IsChecked = true;
         shell.SelectConversation("mira");
@@ -1364,6 +1368,121 @@ internal static class Program
         Capture(window, captures, "attachment-album.png");
         pane.ClearPrivateText();
     }
+    private static async Task ExerciseInteractionPolishAsync(MainWindow window, string? captures)
+    {
+        var revision = new MessageRevision(2, "rev-2");
+        var ownMessage = new MessageEntry("own-edit", "You", "Original text", "12:30", true, false,
+            MessageDeliveryState.Delivered, Revision: revision);
+        var editChat = MakeChat("mira", "Mira", [ownMessage]) with { PeerAccountId = new string('a', 64) };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(editChat, "Keep this draft", null, false);
+        await SettleAsync(window);
+        var composer = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Message");
+        Require(pane.BeginMessageEdit(editChat, ownMessage, "Original text", revision),
+            "Editing brings the message back into the composer.");
+        await SettleAsync(window);
+        Require(composer.Text == "Original text" && pane.IsEditingMessage && pane.CurrentDraft == "Keep this draft" &&
+                pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Editing message"),
+            "Edit mode uses the composer and preserves the existing draft separately.");
+        var saveEdit = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Save edit");
+        Require(saveEdit.IsEnabled, "The composer becomes the save-edit action.");
+        string? submittedId = null, submittedText = null;
+        pane.EditSubmitRequested += (_, message, text, _) => { submittedId = message.Id; submittedText = text; };
+        composer.Text = "Updated text";
+        await SettleAsync(window);
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Save edit")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(submittedId == "own-edit" && submittedText == "Updated text",
+            "Saving from the composer submits the exact edit text.");
+        pane.CompleteMessageEdit("mira", "own-edit");
+        await SettleAsync(window);
+        Require(!pane.IsEditingMessage && composer.Text == "Keep this draft",
+            "Completing an edit restores the draft that was in the composer before editing.");
+        Require(pane.BeginMessageEdit(editChat, ownMessage, "Original text", revision),
+            "A second edit can start after the draft is restored.");
+        composer.Text = "Discard me";
+        await SettleAsync(window);
+        pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Cancel edit")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!pane.IsEditingMessage && composer.Text == "Keep this draft",
+            "Cancelling an edit restores the original composer draft without losing it.");
+        pane.ClearPrivateText();
+
+        string longBody = string.Concat(Enumerable.Repeat("Long sentence for paging. ", 150)).Trim();
+        var longMessage = new MessageEntry("long-one", "Mira", longBody, "12:31", false, false, MessageDeliveryState.Delivered);
+        var longPane = new ChatPane();
+        window.SetView(longPane);
+        await SettleAsync(window);
+        longPane.LoadConversation(MakeChat("mira", "Mira", [longMessage]), "", null, false);
+        await SettleAsync(window);
+        var more = longPane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Show more of this message");
+        TextBlock LongText() => longPane.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Text?.Contains("Long sentence", StringComparison.Ordinal) == true)
+            .OrderByDescending(t => t.Text!.Length).First();
+        Require(LongText().Text!.Length <= 720, "A long message renders only its first bounded chunk.");
+        more.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(LongText().Text!.Length > 1500, "More expands the next chunk instead of showing the whole message at once.");
+        longPane.ClearPrivateText();
+
+        var directory = Directory.CreateTempSubdirectory("yinwyr-saved-ui-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        EncryptedVault? vault = null;
+        try
+        {
+            vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('saved1','chat',$peer,$device,1,'text','Saved note',5,1700000000,0);
+                    INSERT INTO saved_messages(event_id,saved_at) VALUES('saved1',1700000100);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            var savedView = new SavedMessagesView();
+            window.SetView(savedView);
+            await SettleAsync(window);
+            savedView.Load(vault);
+            await SettleAsync(window);
+            Require(savedView.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved note"),
+                "Saved messages render inline in the main surface.");
+            SavedMessageEntry? opened = null, removed = null;
+            savedView.OpenRequested += entry => opened = entry;
+            savedView.RemoveRequested += entry => removed = entry;
+            savedView.GetVisualDescendants().OfType<Button>()
+                .First(b => AutomationProperties.GetName(b)?.StartsWith("Open saved message from", StringComparison.Ordinal) == true)
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(opened?.EventId == "saved1", "A saved row opens its original message.");
+            savedView.GetVisualDescendants().OfType<Button>()
+                .First(b => AutomationProperties.GetName(b)?.StartsWith("Remove saved message from", StringComparison.Ordinal) == true)
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(removed?.EventId == "saved1", "A saved row can remove its bookmark.");
+            savedView.ClearPrivateText();
+        }
+        finally
+        {
+            vault?.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory.FullName)) directory.Delete(true);
+        }
+    }
+
     private static async Task ExerciseLazyHistoryAsync(MainWindow window, string? captures)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-lazy-");
@@ -1561,12 +1680,14 @@ internal static class Program
             ReferenceEquals(MessageBubble("img").Background, Brushes.Transparent) &&
             MessageBubble("vid").Classes.Contains("inline-media") &&
             ReferenceEquals(MessageBubble("vid").Background, Brushes.Transparent) &&
-            !MessageBubble("aud").Classes.Contains("inline-media"),
-            "Image and video previews do not inherit text-bubble chrome; audio keeps its card surface.");
+            MessageBubble("aud").Classes.Contains("inline-media") &&
+            ReferenceEquals(MessageBubble("aud").Background, Brushes.Transparent),
+            "Media previews do not inherit text-bubble chrome; audio players are bare media rows.");
         var videoButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open walk.mov");
-        Require(videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · 4 MB"),
-            "Video attachments show their kind and size.");
+        Require(!videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is not null && t.Text.Contains("Video ·", StringComparison.Ordinal)) &&
+                videoButton.GetVisualDescendants().OfType<Viewbox>().Count() == 1,
+            "Video cards stay a clean play surface without embedded metadata or a duplicate video icon.");
         var audioButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
         for (int i = 0; i < 30 && !audioButton.GetVisualDescendants().OfType<TextBlock>()

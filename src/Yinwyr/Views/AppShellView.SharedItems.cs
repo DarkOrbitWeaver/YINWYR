@@ -50,6 +50,7 @@ public sealed partial class AppShellView
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Children = { header, scroll } };
         Grid.SetRow(scroll, 1);
         sharedCard.Child = layout;
+        UiTextScale.Apply(sharedCard, textScale);
         sharedScrim.IsVisible = true;
         profileScrim.IsEnabled = false;
         Dispatcher.UIThread.Post(() => back.Focus());

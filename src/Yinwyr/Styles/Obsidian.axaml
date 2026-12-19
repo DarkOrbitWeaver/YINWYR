@@ -169,6 +169,16 @@
     <Setter Property="Foreground" Value="{StaticResource SecondaryBrush}"/>
     <Setter Property="FontSize" Value="13.5"/>
   </Style>
+  <Style Selector="Button.media-card">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Button.media-card:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.media-card:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
   <Style Selector="Button.link:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
     <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}"/>
@@ -333,12 +343,13 @@
     <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="8"/>
-    <Setter Property="Padding" Value="4"/>
+    <Setter Property="Padding" Value="6"/>
   </Style>
   <Style Selector="MenuItem">
     <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}"/>
     <Setter Property="FontSize" Value="13.5"/>
     <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="Padding" Value="10,7"/>
   </Style>
   <Style Selector="MenuItem:pointerover /template/ Border#PART_LayoutRoot">
     <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>

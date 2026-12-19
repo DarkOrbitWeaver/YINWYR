@@ -8,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
@@ -75,12 +76,15 @@ public sealed partial class AppShellView : UserControl
     private readonly Button railLockButton;
     private readonly Button lockNowTopButton;
     private readonly Border searchFrame;
+    private readonly Grid searchRow;
+    private readonly Button savedMessagesButton;
     private readonly TextBox searchBox;
     private readonly Button clearSearchButton;
     private readonly StackPanel listRows = new() { Spacing = 2, Margin = new Thickness(0, 6, 0, 12) };
     private readonly ScrollViewer listScroll;
 
     private readonly ChatPane chatPane = new();
+    private readonly SavedMessagesView savedMessagesPane = new();
     private readonly SettingsPane settingsPane = new();
     private readonly ContactInspectorView inspectorPane = new();
     private readonly Border emptyDetailPane;
@@ -101,6 +105,7 @@ public sealed partial class AppShellView : UserControl
     private string? selectedConversationId;
     private string? selectedFriendId;
     private bool viewingArchived;
+    private bool savedMessagesOpen;
     private bool compactDetailOpen;
     private bool inspectorOpen;
     private bool updatingSearch;
@@ -273,6 +278,7 @@ public sealed partial class AppShellView : UserControl
             else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
         }
         if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
+        if (savedMessagesOpen && localVault is { } savedVault) savedMessagesPane.Load(savedVault);
 
         RefreshList();
         ProjectLayout();
@@ -384,8 +390,10 @@ public sealed partial class AppShellView : UserControl
             searchBox.Text = "";
             sheetTitle.Text = "";
             LoadSnapshot(WorkspaceSnapshot.Empty);
+            savedMessagesOpen = false;
             chatPane.MessageDetailsReader = null;
             chatPane.ClearPrivateText();
+            savedMessagesPane.ClearPrivateText();
             inspectorPane.ClearPrivateText();
             settingsPane.ClearPrivateText();
         }
@@ -596,9 +604,28 @@ public sealed partial class AppShellView : UserControl
             CornerRadius = new CornerRadius(8),
             MinHeight = 40,
             Padding = new Thickness(11, 4),
-            Margin = new Thickness(16, 0, 16, 8),
+            Margin = new Thickness(0),
             Child = searchInner
         };
+        savedMessagesButton = new Button
+        {
+            Width = 40, Height = 40, Padding = new Thickness(0),
+            Content = Icons.Stroke(Icons.Bookmark, 18, SecondaryBrush),
+            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8), IsVisible = false
+        };
+        savedMessagesButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(savedMessagesButton, "Saved messages");
+        ToolTip.SetTip(savedMessagesButton, "Saved messages");
+        savedMessagesButton.Click += (_, _) => OpenSavedMessages();
+        searchRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(16, 0, 16, 8),
+            Children = { searchFrame, savedMessagesButton }
+        };
+        Grid.SetColumn(savedMessagesButton, 1);
         searchBox.TextChanged += (_, _) =>
         {
             clearSearchButton.IsVisible = !string.IsNullOrEmpty(searchBox.Text);
@@ -616,9 +643,9 @@ public sealed partial class AppShellView : UserControl
         var listGrid = new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
-            Children = { listHeaderGrid, searchFrame, listScroll }
+            Children = { listHeaderGrid, searchRow, listScroll }
         };
-        Grid.SetRow(searchFrame, 1);
+        Grid.SetRow(searchRow, 1);
         Grid.SetRow(listScroll, 2);
         Grid.SetRow(listMediaHost, 3);
         listGrid.Children.Add(listMediaHost);
@@ -787,6 +814,7 @@ public sealed partial class AppShellView : UserControl
 
         WireEvents();
         LoadSnapshot(initial ?? WorkspaceSnapshot.Empty);
+        AttachedToVisualTree += (_, _) => UiTextScale.Apply(this, textScale);
     }
 
     private void WireEvents()
@@ -864,6 +892,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.ReviewLinksRequested += ShowLinkReview;
         chatPane.ForwardMessageRequested += ShowForwardMessage;
         chatPane.SaveMessageRequested += SetMessageSaved;
+        savedMessagesPane.OpenRequested += OpenSavedMessage;
+        savedMessagesPane.RemoveRequested += RemoveSavedMessage;
+        savedMessagesPane.BackRequested += CloseSavedMessages;
         chatPane.HistoryPageRequested += LoadHistoryPage;
         chatPane.TimelineViewportChanged += QueueVisibleRead;
         Window? readWindow = null;
@@ -883,6 +914,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.HistorySearchRequested += StartHistorySearch;
         chatPane.SearchTargetRequested += ShowHistoryTarget;
         chatPane.EditMessageRequested += ShowMessageEdit;
+        chatPane.EditSubmitRequested += SubmitMessageEdit;
+        chatPane.SelectTextRequested += ShowSelectableMessageText;
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
         chatPane.CancelPendingSendRequested += (chat, msg) => CancelPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
         chatPane.RetryPendingSendRequested += (chat, msg) => RetryPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
@@ -932,8 +965,10 @@ public sealed partial class AppShellView : UserControl
         selectedFriendId = null;
         selectedSetting = null;
         viewingArchived = false;
+        savedMessagesOpen = false;
         compactDetailOpen = false;
         inspectorOpen = false;
+        savedMessagesPane.ClearPrivateText();
         drafts.Clear();
         foreach (var chat in conversations)
             if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
@@ -951,6 +986,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.ApplyPreferences(scale, enterToSend);
         UpdateMotionPreference();
         RefreshList();
+        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(this, scale);
     }
 
     private async void ApplyAppearance(double scale, bool enterToSend, bool motion)
@@ -1111,6 +1147,7 @@ public sealed partial class AppShellView : UserControl
         if (ConfirmVoiceNavigation(() => Navigate(next))) { pendingRouteSwipeOffset = null; return; }
 
         var previous = route;
+        HideSavedMessages();
         SaveCurrentChatState();
         route = next;
         viewingArchived = false;
@@ -1194,6 +1231,7 @@ public sealed partial class AppShellView : UserControl
             string.Equals(f.DisplayName, nameOrId, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException($"No friend found for '{nameOrId}'.", nameof(nameOrId));
 
+        HideSavedMessages();
         selectedFriendId = friend.Id;
         var chat = conversations.FirstOrDefault(c => c.ContactId == friend.Id);
         inspectorPane.ShowContact(friend, chat);
@@ -1202,6 +1240,7 @@ public sealed partial class AppShellView : UserControl
 
     public void SelectSettings(SettingsSection section)
     {
+        HideSavedMessages();
         selectedSetting = section;
         compactDetailOpen = true;
         if (section == SettingsSection.Storage) RefreshStorageUsage();
@@ -1262,6 +1301,8 @@ public sealed partial class AppShellView : UserControl
         }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
+        if (savedMessagesOpen) { CloseSavedMessages(); return true; }
+        if (route == AppRoute.Messages && chatPane.IsEditingMessage) { chatPane.CancelMessageEdit(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
 
         if (Compact && compactDetailOpen)
@@ -1331,6 +1372,7 @@ public sealed partial class AppShellView : UserControl
         if (selectedConversationId != id && ConfirmVoiceNavigation(() => OpenConversation(id, focusComposer))) return;
         bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
         bool refreshList = !OperatingSystem.IsAndroid() || route != AppRoute.Messages;
+        HideSavedMessages();
         SaveCurrentChatState();
         readInCurrentWindow.Clear();
         if (selectedConversationId is { } previousId && previousId != id)
@@ -1492,6 +1534,7 @@ public sealed partial class AppShellView : UserControl
         {
             VisibleNames = [];
             BuildSettingsList();
+            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
             return;
         }
 
@@ -1499,10 +1542,12 @@ public sealed partial class AppShellView : UserControl
         if (route == AppRoute.Friends)
         {
             BuildFriendsList(term);
+            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
             return;
         }
 
         BuildMessagesList(term);
+        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
     }
 
     private void BuildMessagesList(string term)
@@ -1621,9 +1666,6 @@ public sealed partial class AppShellView : UserControl
     {
         var names = new List<string>();
         bool searching = term.Length > 0;
-
-        if (!searching && localVault is not null)
-            listRows.Children.Add(CreateUtilityRow(Icons.Bookmark, "Saved messages", null, ShowSavedMessages));
 
         if (!searching && requests.Count > 0)
         {
@@ -2348,84 +2390,79 @@ public sealed partial class AppShellView : UserControl
         }
     }
 
-    private void ShowSavedMessages()
+    private void OpenSavedMessages()
     {
-        if (localVault is not { } vault || workspaceBusy) return;
-        int offset = 0;
-        var rows = new StackPanel { Spacing = 6 };
-        var previous = new Button { Content = "Previous" };
-        var next = new Button { Content = "Next" };
-        previous.Classes.Add("secondary");
-        next.Classes.Add("secondary");
-        var paging = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { previous, next } };
-        var body = new StackPanel { Spacing = 8, Children =
+        if (closed || workspaceBusy || localVault is not { } vault) return;
+        if (ConfirmVoiceNavigation(OpenSavedMessages)) return;
+        CloseSheet();
+        if (inspectorOpen) CloseProfile();
+        SaveCurrentChatState();
+        selectedFriendId = null;
+        selectedSetting = null;
+        savedMessagesOpen = true;
+        compactDetailOpen = true;
+        savedMessagesPane.SetCompactMode(Compact);
+        savedMessagesPane.Load(vault);
+        RefreshList();
+        ProjectLayout();
+    }
+
+    private void CloseSavedMessages()
+    {
+        if (!savedMessagesOpen) return;
+        savedMessagesOpen = false;
+        savedMessagesPane.ClearPrivateText();
+        compactDetailOpen = false;
+        RefreshList();
+        ProjectLayout();
+    }
+
+    private void HideSavedMessages()
+    {
+        if (!savedMessagesOpen) return;
+        savedMessagesOpen = false;
+        savedMessagesPane.ClearPrivateText();
+    }
+
+    private void OpenSavedMessage(SavedMessageEntry entry)
+    {
+        if (closed || localVault is not { } vault) return;
+        savedMessagesOpen = false;
+        savedMessagesPane.ClearPrivateText();
+        var chat = conversations.FirstOrDefault(c => c.Id == entry.ChatId);
+        if (chat is null)
         {
-            new TextBlock { Text = "Saved on this device", Foreground = SecondaryBrush },
-            new ScrollViewer { MaxHeight = 340, Content = rows }, paging
-        } };
-        void Render()
-        {
-            if (closed || !ReferenceEquals(vault, localVault)) return;
-            rows.Children.Clear();
-            var entries = vault.ReadSavedMessages(offset, 50);
-            if (entries.Count == 0) rows.Children.Add(new TextBlock { Text = "No saved messages", Foreground = SecondaryBrush });
-            foreach (var entry in entries)
-            {
-                var open = new Button { Content = new StackPanel { Spacing = 3, Children =
-                {
-                    new TextBlock { Text = entry.ChatName, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold },
-                    new TextBlock { Text = entry.Preview, Foreground = SecondaryBrush, TextTrimming = TextTrimming.CharacterEllipsis }
-                } }, HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch };
-                open.Classes.Add("list-row");
-                open.Click += (_, _) =>
-                {
-                    var chat = conversations.FirstOrDefault(c => c.Id == entry.ChatId);
-                    if (closed || chat is null) return;
-                    CloseSheet();
-                    viewingArchived = chat.IsArchived;
-                    listHeading.Text = viewingArchived ? "Archived" : "Messages";
-                    OpenConversation(entry.ChatId, focusComposer: false);
-                    try
-                    {
-                        var cursor = vault.ReadMessageCursor(entry.ChatId, entry.EventId);
-                        if (cursor is null) ShowLocalError("This message is no longer available.");
-                        else ShowHistoryTarget(entry.ChatId, cursor);
-                    }
-                    catch (Microsoft.Data.Sqlite.SqliteException) { ShowLocalError("Couldn’t open this saved message."); }
-                };
-                var remove = new Button { Content = "Remove" };
-                remove.Classes.Add("secondary");
-                remove.Click += async (_, _) =>
-                {
-                    if (closed || workspaceBusy || !ReferenceEquals(vault, localVault)) return;
-                    try
-                    {
-                        if (!vault.SetMessageSaved(entry.ChatId, entry.EventId, false, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-                            throw new InvalidOperationException();
-                        await RefreshLocalWorkspaceAsync();
-                        if (sheetBody.Children.Contains(body)) Render();
-                    }
-                    catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-                    {
-                        if (!closed) ShowLocalError("Couldn’t update the saved messages list.");
-                    }
-                };
-                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { open } };
-                Grid.SetColumn(remove, 1);
-                row.Children.Add(remove);
-                rows.Children.Add(row);
-            }
-            previous.IsEnabled = offset > 0;
-            next.IsEnabled = entries.Count == 50 && offset < 950;
-            paging.IsVisible = previous.IsEnabled || next.IsEnabled;
+            ShowLocalError("This saved message's conversation is no longer available.");
+            ProjectLayout();
+            RefreshList();
+            return;
         }
-        previous.Click += (_, _) => { offset = Math.Max(0, offset - 50); Render(); };
-        next.Click += (_, _) => { offset += 50; Render(); };
-        var close = new Button { Content = "Close" };
-        close.Classes.Add("secondary");
-        close.Click += (_, _) => CloseSheet();
-        try { Render(); ShowSheet("Saved messages", body, close); }
-        catch (Microsoft.Data.Sqlite.SqliteException) { ShowLocalError("Couldn’t read saved messages from this device."); }
+        viewingArchived = chat.IsArchived;
+        listHeading.Text = viewingArchived ? "Archived" : "Messages";
+        OpenConversation(entry.ChatId, focusComposer: false);
+        try
+        {
+            var cursor = vault.ReadMessageCursor(entry.ChatId, entry.EventId);
+            if (cursor is null) ShowLocalError("This message is no longer available.");
+            else ShowHistoryTarget(entry.ChatId, cursor);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { ShowLocalError("Couldn’t open this saved message."); }
+    }
+
+    private async void RemoveSavedMessage(SavedMessageEntry entry)
+    {
+        if (closed || localVault is not { } vault) return;
+        try
+        {
+            if (!vault.SetMessageSaved(entry.ChatId, entry.EventId, false, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new InvalidOperationException();
+            await RefreshLocalWorkspaceAsync();
+            if (savedMessagesOpen) savedMessagesPane.Load(vault);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!closed) ShowLocalError("Couldn’t update the saved messages list.");
+        }
     }
 
     private void ShowForwardMessage(ConversationEntry source, MessageEntry message)
@@ -2434,46 +2471,110 @@ public sealed partial class AppShellView : UserControl
         var targets = conversations.Where(c => c.Id != source.Id && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         if (targets.Length == 0 && !message.CanSave) { ShowLocalError("No other verified chat is available."); return; }
-        var destinations = targets.Select(c => $"{c.DisplayName} · @{c.Handle}").ToList();
-        int savedIndex = destinations.Count;
-        if (message.CanSave) destinations.Add("Saved messages · on this device");
-        var target = new ComboBox { ItemsSource = destinations, SelectedIndex = -1, PlaceholderText = "Choose a destination" };
-        AutomationProperties.SetName(target, "Forward destination");
-        var body = new StackPanel { Spacing = 10, Children =
-        {
-            new TextBlock { Text = "Send to a verified chat or save the original on this device.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap },
-            target,
-            new ScrollViewer { MaxHeight = 160, Content = message.Attachment is { } attachment
-                ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
-                : new TextBlock { Text = message.Body, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap } }
-        } };
+
+        var rows = new StackPanel { Spacing = 2 };
+        var rowButtons = new List<Button>();
+        int savedIndex = message.CanSave ? targets.Length : -1;
+        int selected = -1;
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
-        var send = new Button { Content = "Send", IsEnabled = false };
+        var send = new Button { Content = "Forward", IsEnabled = false };
         send.Classes.Add("primary");
-        target.SelectionChanged += (_, _) =>
+        void Select(int index)
         {
-            send.IsEnabled = target.SelectedIndex >= 0 && target.SelectedIndex < destinations.Count;
-            send.Content = target.SelectedIndex == savedIndex ? "Save" : "Send";
+            selected = index;
+            for (int i = 0; i < rowButtons.Count; i++) rowButtons[i].Classes.Set("active", i == selected);
+            send.IsEnabled = selected >= 0;
+            send.Content = selected == savedIndex ? "Save" : "Forward";
+        }
+        for (int i = 0; i < targets.Length; i++)
+        {
+            int index = i;
+            var destination = targets[i];
+            var avatar = new Border
+            {
+                Width = 36, Height = 36, CornerRadius = new CornerRadius(18),
+                Background = Palette.Avatar, BorderBrush = Palette.AvatarBorder, BorderThickness = new Thickness(1),
+                Child = new TextBlock
+                {
+                    Text = destination.Initial, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            var details = new StackPanel
+            {
+                Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = destination.DisplayName, FontSize = 13.5, FontWeight = FontWeight.SemiBold,
+                        Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 },
+                    new TextBlock { Text = $"@{destination.Handle}", FontSize = 12, Foreground = SecondaryBrush }
+                }
+            };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(10, 8) };
+            row.Children.Add(avatar);
+            Grid.SetColumn(details, 1);
+            row.Children.Add(details);
+            var button = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            button.Classes.Add("list-row");
+            AutomationProperties.SetName(button, $"Forward to {destination.DisplayName}");
+            button.Click += (_, _) => Select(index);
+            rows.Children.Add(button);
+            rowButtons.Add(button);
+        }
+        if (savedIndex >= 0)
+        {
+            int index = savedIndex;
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(10, 8) };
+            row.Children.Add(new Border
+            {
+                Width = 36, Height = 36, CornerRadius = new CornerRadius(18),
+                Background = Palette.Raised, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                Child = Icons.Stroke(Icons.Bookmark, 16, PrimaryBrush)
+            });
+            var label = new TextBlock { Text = "Saved messages", FontSize = 13.5, FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(label, 1);
+            row.Children.Add(label);
+            var button = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            button.Classes.Add("list-row");
+            AutomationProperties.SetName(button, "Save to Saved messages");
+            button.Click += (_, _) => Select(index);
+            rows.Children.Add(button);
+            rowButtons.Add(button);
+        }
+
+        var previewContent = message.Attachment is { } attachment
+            ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
+            : new TextBlock
+            {
+                Text = ChatPane.TextExcerpt(message.Body), Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+        var preview = new Border
+        {
+            Background = Palette.Panel, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8), Child = previewContent
         };
+        var list = new ScrollViewer { MaxHeight = 300, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = rows };
         send.Click += (_, _) =>
         {
-            if (closed || workspaceBusy || target.SelectedIndex < 0 || target.SelectedIndex >= destinations.Count) return;
-            if (target.SelectedIndex == savedIndex)
+            if (closed || workspaceBusy || selected < 0) return;
+            if (selected == savedIndex)
             {
                 CloseSheet();
                 SetMessageSaved(source, message, true);
                 return;
             }
-            var destination = targets[target.SelectedIndex];
+            var destination = targets[selected];
             if (destination.PeerAccountId is null) return;
             CloseSheet();
             if (message.Attachment is { } attachment)
                 ForwardAttachmentRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, attachment);
             else ForwardTextRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, message.Body);
         };
-        ShowSheet("Forward message", body, cancel, send);
+        ShowSheet("Forward", new StackPanel { Spacing = 10, Children = { preview, list } }, cancel, send);
     }
 
     private void ShowLinkReview(IReadOnlyList<Uri> links)
@@ -2818,6 +2919,7 @@ public sealed partial class AppShellView : UserControl
             sheetCard.Focusable = true;
             sheetCard.Focus();
         }
+        UiTextScale.Apply(sheetCard, textScale);
         if (!reduceMotion && !platformReducedMotion) AnimateSheet(bottom);
     }
 
@@ -2936,7 +3038,7 @@ public sealed partial class AppShellView : UserControl
         if (sheetScrim.IsVisible) SetSheetHeight(sheetCard.VerticalAlignment == VerticalAlignment.Bottom);
         bool hasDetail = route switch
         {
-            AppRoute.Messages => selectedConversationId is not null,
+            AppRoute.Messages => selectedConversationId is not null || savedMessagesOpen,
             AppRoute.Settings => selectedSetting is not null,
             _ => false
         };
@@ -2957,7 +3059,8 @@ public sealed partial class AppShellView : UserControl
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
         UpdateLockVisibility();
-        searchFrame.IsVisible = route != AppRoute.Settings;
+        searchRow.IsVisible = route != AppRoute.Settings;
+        savedMessagesButton.IsVisible = route == AppRoute.Messages && localVault is not null;
 
         if (!hasDetail)
         {
@@ -2969,6 +3072,12 @@ public sealed partial class AppShellView : UserControl
                 _ => ("Choose a chat", "")
             };
             emptyDetailSubtitle.IsVisible = emptyDetailSubtitle.Text.Length > 0;
+        }
+        else if (route == AppRoute.Messages && savedMessagesOpen)
+        {
+            detailContainer.Child = savedMessagesPane;
+            savedMessagesPane.SetCompactMode(Compact);
+            UiTextScale.Apply(savedMessagesPane, textScale);
         }
         else if (route == AppRoute.Messages)
         {
@@ -3008,7 +3117,7 @@ public sealed partial class AppShellView : UserControl
         // Keep the mini player reachable on every root screen: under the chat header while a chat
         // is open, otherwise docked at the bottom of the list column (Messages, Friends, Settings).
         // Before, wide desktop windows hid it whenever no chat was open or another tab was active.
-        bool chatPlayer = route == AppRoute.Messages && showDetailPane;
+        bool chatPlayer = route == AppRoute.Messages && showDetailPane && !savedMessagesOpen;
         Panel targetHost = chatPlayer ? chatMediaBarHost : listMediaHost;
         if (!ReferenceEquals(mediaBarHost, targetHost))
         {

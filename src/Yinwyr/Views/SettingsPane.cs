@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
@@ -181,6 +182,7 @@ internal sealed class SettingsPane : UserControl
         };
         Grid.SetRow(scroll, 1);
         Content = root;
+        AttachedToVisualTree += (_, _) => UiTextScale.Apply(this, textScale);
     }
 
     public void ShowSection(
@@ -262,6 +264,7 @@ internal sealed class SettingsPane : UserControl
                 BuildAbout();
                 break;
         }
+        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(this, textScale);
     }
 
     private void BuildAccount()
