@@ -29,6 +29,7 @@ internal static class Icons
     public const string Previous = "M6 5V19 M18 5L8 12L18 19Z";
     public const string Next = "M18 5V19 M6 5L16 12L6 19Z";
     public const string Repeat = "M17 3L21 7L17 11 M3 11V9A3 3 0 0 1 6 6H21 M7 21L3 17L7 13 M21 13V15A3 3 0 0 1 18 18H3";
+    public const string RepeatOne = "M17 3L21 7L17 11 M3 11V9A3 3 0 0 1 6 6H21 M7 21L3 17L7 13 M21 13V15A3 3 0 0 1 18 18H3 M12 10.2V13.8 M11.2 11L12 10.2";
     public const string Volume = "M4 9H8L13 5V19L8 15H4Z M16.5 9A4 4 0 0 1 16.5 15 M19 6.5A8 8 0 0 1 19 17.5";
     public const string Download = "M12 4V15 M7.5 10.5L12 15L16.5 10.5 M5 19H19";
     public const string Refresh = "M20 7V12H15 M4 17V12H9 M6.2 7.8A7 7 0 0 1 18.8 10 M17.8 16.2A7 7 0 0 1 5.2 14";

@@ -20,6 +20,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const int IncomingCallNotificationId = 1703;
     internal const int MediaNotificationId = 1704;
     internal const string ChatExtra = "yinwyr.chat_id";
+    internal const string ReplyAction = "yinwyr.reply";
+    internal const string ReplyTextKey = "yinwyr.reply.text";
     internal const int ConnectionNotificationId = 1701;
     // Android draws the small icon as a white mask on this colour. Without it, Android 12+
     // fills the icon circle with the wallpaper accent, which is not part of the YINWYR palette.
@@ -53,6 +55,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         }
     }
     private readonly HashSet<int> shown = [];
+    private static readonly Dictionary<string, Action<string>> ReplyHandlers = new(StringComparer.Ordinal);
     private readonly object gate = new();
     private bool incomingCallOnService;
 
@@ -161,7 +164,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             : cleaned.Length > 0 ? cleaned
             : count <= 1 ? "New message" : $"{count} new messages";
         string channel = playSound ? QuietChannel : SilentChannel;
-        int notificationId = generic ? GenericNotificationId : 2200 + StableHash(chatId);
+        int notificationId = generic ? GenericNotificationId : MessageNotificationId(chatId);
 
         var publicVersion = new Notification.Builder(context, SilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
@@ -181,6 +184,24 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
             .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
+        if (!generic && reply is not null)
+        {
+            lock (ReplyHandlers) ReplyHandlers[chatId] = reply;
+            var remoteInput = new RemoteInput.Builder(ReplyTextKey).SetLabel("Reply").Build();
+            var replyIntent = new Intent(context, typeof(AndroidReplyReceiver));
+            replyIntent.SetAction(ReplyAction);
+            replyIntent.PutExtra(ChatExtra, chatId);
+            var replyPending = PendingIntent.GetBroadcast(context, notificationId, replyIntent,
+                PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
+            var replyIcon = global::Android.Graphics.Drawables.Icon.CreateWithResource(context, Resource.Drawable.ic_stat_yinwyr);
+            var replyAction = new Notification.Action.Builder(replyIcon, "Reply", replyPending)
+                .AddRemoteInput(remoteInput).Build()!;
+            builder.AddAction(replyAction);
+        }
+        else if (!generic)
+        {
+            lock (ReplyHandlers) ReplyHandlers.Remove(chatId);
+        }
         var bigText = new Notification.BigTextStyle();
         bigText.BigText(body);
         builder.SetStyle(bigText);
@@ -294,6 +315,23 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             shown.Clear();
         }
         foreach (int id in ids) manager.Cancel(id);
+        lock (ReplyHandlers) ReplyHandlers.Clear();
+    }
+
+    internal static int MessageNotificationId(string chatId) => 2200 + StableHash(chatId);
+
+    internal static bool DeliverReply(string chatId, string text)
+    {
+        Action<string>? handler;
+        lock (ReplyHandlers) ReplyHandlers.TryGetValue(chatId, out handler);
+        if (handler is null) return false;
+        handler(text);
+        return true;
+    }
+
+    internal static void ForgetReply(string chatId)
+    {
+        lock (ReplyHandlers) ReplyHandlers.Remove(chatId);
     }
 
     internal static PendingIntent CreateCallPendingIntent(Context context, string action, string? chatId,
@@ -322,7 +360,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         intent.SetAction(chatId is null ? "yinwyr.open" : "yinwyr.open.chat");
         if (!string.IsNullOrWhiteSpace(chatId)) intent.PutExtra(ChatExtra, chatId);
         intent.SetFlags(ActivityFlags.SingleTop);
-        int requestCode = chatId is null ? GenericNotificationId : 2200 + StableHash(chatId);
+        int requestCode = chatId is null ? GenericNotificationId : MessageNotificationId(chatId);
         return PendingIntent.GetActivity(context, requestCode, intent,
             PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
     }

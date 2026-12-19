@@ -1081,7 +1081,7 @@ internal static class Program
         shell.MediaRepeatRequested += () => repeats++;
         shell.MediaQueueIndexRequested += index => queuePick = index;
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
-            playbackRate: 1.25, repeat: true, volume: 0.7, detail: "2 of 5 · 4.2 MB");
+            playbackRate: 1.25, repeat: MediaRepeatMode.One, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         Require(shell.MediaBarVisible, "The now-playing bar appears for audio.");
@@ -1110,7 +1110,7 @@ internal static class Program
         var previousButton = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Previous track");
         var nextButton = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next track");
         var speed = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Playback speed 1.25×");
-        var repeat = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Repeat one on");
+        var repeat = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Repeat one");
         Require(previousButton.IsEnabled && nextButton.IsEnabled,
             "Queue navigation is available only when the track has neighbours.");
         previousButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -1119,6 +1119,21 @@ internal static class Program
         repeat.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(previous == 1 && next == 1 && rates == 1 && repeats == 1,
             "Queue, speed and repeat controls raise playback actions.");
+        shell.SetMediaRepeat(MediaRepeatMode.All);
+        await SettleAsync(window);
+        var repeatAll = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Repeat all");
+        Require(repeatAll.Background is ISolidColorBrush allRepeatBrush &&
+            allRepeatBrush.Color == ((ISolidColorBrush)Palette.Selected).Color,
+            "Repeat all shows its active state.");
+        shell.SetMediaRepeat(MediaRepeatMode.One);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Repeat one") &&
+            Icons.RepeatOne != Icons.Repeat, "Repeat one has its own marked icon.");
+        shell.SetMediaRepeat(MediaRepeatMode.Off);
+        await SettleAsync(window);
+        var repeatOff = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Repeat off");
+        Require(ReferenceEquals(repeatOff.Background, Brushes.Transparent),
+            "Repeat off clears the active background.");
         var openPlayer = shell.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open audio player");
         openPlayer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -1171,7 +1186,7 @@ internal static class Program
         shell.SelectConversation("mira");
         await SettleAsync(window);
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
-            playbackRate: 1, repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MB");
+            playbackRate: 1, repeat: MediaRepeatMode.Off, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(19), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         var narrowBar = shell.GetVisualDescendants().OfType<Border>()
@@ -1197,7 +1212,7 @@ internal static class Program
         int retries = 0;
         shell.MediaRetryRequested += () => retries++;
         shell.ShowMediaLoading("Night track", hasPrevious: true, hasNext: true, playbackRate: 1,
-            repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MB");
+            repeat: MediaRepeatMode.Off, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaLoadingProgress(1024 * 1024, 4 * 1024 * 1024);
         await SettleAsync(window);
         var downloadProgress = shell.GetVisualDescendants().OfType<ProgressBar>()

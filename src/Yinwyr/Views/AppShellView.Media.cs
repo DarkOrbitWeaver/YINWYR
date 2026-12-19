@@ -15,6 +15,13 @@ using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
+public enum MediaRepeatMode
+{
+    Off,
+    All,
+    One
+}
+
 public sealed partial class AppShellView
 {
     private readonly Border mediaBar = new();
@@ -68,7 +75,7 @@ public sealed partial class AppShellView
     private bool mediaFailed;
     private bool mediaHasPrevious;
     private bool mediaHasNext;
-    private bool mediaRepeat;
+    private MediaRepeatMode mediaRepeat = MediaRepeatMode.Off;
     private bool updatingMediaSeek;
     private bool mediaSeekInteracting;
     private bool updatingMediaVolume;
@@ -120,7 +127,7 @@ public sealed partial class AppShellView
             () => MediaCloseRequested?.Invoke());
         mediaSpeedButton = CreatePlayerTextButton(mediaRateText, "Playback speed",
             () => MediaPlaybackRateRequested?.Invoke());
-        mediaRepeatButton = CreatePlayerButton(Icons.Repeat, 16, 32, "Repeat one",
+        mediaRepeatButton = CreatePlayerButton(Icons.Repeat, 16, 32, "Repeat off",
             () => MediaRepeatRequested?.Invoke());
 
         mediaIdentityButton = new Button
@@ -280,7 +287,7 @@ public sealed partial class AppShellView
         fullMediaPlayPauseButton.Click += (_, _) => RequestMediaPlayOrRetry();
         fullMediaSpeedButton = CreatePlayerTextButton(fullMediaRateText, "Full player playback speed",
             () => MediaPlaybackRateRequested?.Invoke(), 52, 38);
-        fullMediaRepeatButton = CreatePlayerButton(Icons.Repeat, 19, 38, "Full player repeat one",
+        fullMediaRepeatButton = CreatePlayerButton(Icons.Repeat, 19, 38, "Full player repeat off",
             () => MediaRepeatRequested?.Invoke());
         fullMediaQueueButton = new Button
         {
@@ -541,7 +548,7 @@ public sealed partial class AppShellView
     }
 
     internal void ShowMediaBar(string title, TimeSpan duration, bool hasPrevious = false, bool hasNext = false,
-        double playbackRate = 1, bool repeat = false, double volume = 1, string? detail = null,
+        double playbackRate = 1, MediaRepeatMode repeat = MediaRepeatMode.Off, double volume = 1, string? detail = null,
         WriteableBitmap? artwork = null)
     {
         if (!mediaPlaybackAvailable)
@@ -574,7 +581,7 @@ public sealed partial class AppShellView
     }
 
     internal void ShowMediaLoading(string title, bool hasPrevious, bool hasNext, double playbackRate,
-        bool repeat, double volume, string? detail = null)
+        MediaRepeatMode repeat, double volume, string? detail = null)
     {
         if (!mediaPlaybackAvailable) return;
         SetMediaArtwork(null);
@@ -729,7 +736,7 @@ public sealed partial class AppShellView
         ApplyMediaPlaybackRate();
     }
 
-    internal void SetMediaRepeat(bool repeat)
+    internal void SetMediaRepeat(MediaRepeatMode repeat)
     {
         mediaRepeat = repeat;
         ApplyMediaRepeatState();
@@ -765,13 +772,23 @@ public sealed partial class AppShellView
 
     private void ApplyMediaRepeatState()
     {
-        IBrush repeatBrush = mediaRepeat ? PrimaryBrush : SecondaryBrush;
-        mediaRepeatButton.Content = Icons.Stroke(Icons.Repeat, 16, repeatBrush);
-        fullMediaRepeatButton.Content = Icons.Stroke(Icons.Repeat, 19, repeatBrush);
-        mediaRepeatButton.Background = mediaRepeat ? Palette.Selected : Brushes.Transparent;
-        fullMediaRepeatButton.Background = mediaRepeat ? Palette.Selected : Brushes.Transparent;
-        AutomationProperties.SetName(mediaRepeatButton, mediaRepeat ? "Repeat one on" : "Repeat one off");
-        AutomationProperties.SetName(fullMediaRepeatButton, mediaRepeat ? "Full player repeat one on" : "Full player repeat one off");
+        bool active = mediaRepeat != MediaRepeatMode.Off;
+        IBrush repeatBrush = active ? PrimaryBrush : SecondaryBrush;
+        string icon = mediaRepeat == MediaRepeatMode.One ? Icons.RepeatOne : Icons.Repeat;
+        mediaRepeatButton.Content = Icons.Stroke(icon, 16, repeatBrush);
+        fullMediaRepeatButton.Content = Icons.Stroke(icon, 19, repeatBrush);
+        mediaRepeatButton.Background = active ? Palette.Selected : Brushes.Transparent;
+        fullMediaRepeatButton.Background = active ? Palette.Selected : Brushes.Transparent;
+        string state = mediaRepeat switch
+        {
+            MediaRepeatMode.All => "repeat all",
+            MediaRepeatMode.One => "repeat one",
+            _ => "repeat off"
+        };
+        AutomationProperties.SetName(mediaRepeatButton, char.ToUpperInvariant(state[0]) + state[1..]);
+        AutomationProperties.SetName(fullMediaRepeatButton, "Full player " + state);
+        ToolTip.SetTip(mediaRepeatButton, char.ToUpperInvariant(state[0]) + state[1..]);
+        ToolTip.SetTip(fullMediaRepeatButton, "Full player " + state);
     }
 
     internal void UpdateMediaQueue(IReadOnlyList<AudioPlaybackItem> items, int currentIndex, string? chatId = null)

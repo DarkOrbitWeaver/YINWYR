@@ -25,7 +25,7 @@ public sealed partial class AccountHost
     private int mediaIndex = -1;
     private int mediaRequestedIndex = -1;
     private int mediaSessionVersion;
-    private bool mediaRepeat;
+    private MediaRepeatMode mediaRepeat = MediaRepeatMode.Off;
     private double mediaRate = 1;
     private double mediaVolume = 1;
 
@@ -338,7 +338,7 @@ public sealed partial class AccountHost
     private async Task HandleMediaPlaybackEndedAsync(IMediaPlayback playback)
     {
         if (!ReferenceEquals(mediaPlayback, playback)) return;
-        if (mediaRepeat)
+        if (mediaRepeat == MediaRepeatMode.One)
         {
             try
             {
@@ -353,6 +353,8 @@ public sealed partial class AccountHost
             return;
         }
         int next = mediaIndex + 1;
+        if (next >= mediaQueue.Count && mediaRepeat == MediaRepeatMode.All && mediaQueue.Count > 0)
+            next = 0;
         if (next < mediaQueue.Count)
         {
             int session = mediaSessionVersion;
@@ -403,7 +405,12 @@ public sealed partial class AccountHost
 
     private void RequestMediaRepeat()
     {
-        mediaRepeat = !mediaRepeat;
+        mediaRepeat = mediaRepeat switch
+        {
+            MediaRepeatMode.Off => MediaRepeatMode.All,
+            MediaRepeatMode.All => MediaRepeatMode.One,
+            _ => MediaRepeatMode.Off
+        };
         shell?.SetMediaRepeat(mediaRepeat);
     }
 
