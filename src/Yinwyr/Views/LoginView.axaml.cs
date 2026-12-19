@@ -17,6 +17,7 @@ public sealed partial class LoginView : UserControl
     private bool? compact;
     private bool skipped;
     private DispatcherTimer? revealTimer;
+    private bool passwordRevealed;
     private readonly Stopwatch revealClock = new();
 
     public event Action<string, string>? SignInRequested;
@@ -49,12 +50,7 @@ public sealed partial class LoginView : UserControl
 
         SignInError.IsVisible = false;
         SignInError.Text = "";
-        if (hasLocalAccount)
-        {
-            PasswordBox.Text = "";
-            PasswordBox.RevealPassword = false;
-            UpdateRevealButton();
-        }
+        if (hasLocalAccount) ClearPassword();
     }
 
     public LoginView()
@@ -67,6 +63,7 @@ public sealed partial class LoginView : UserControl
         TextInputOptions.SetAutoCapitalization(PasswordBox, false);
         RevealButton.Content = Icons.Stroke(Icons.Eye, 18, Palette.Secondary);
         ToolTip.SetTip(RevealButton, "Show password");
+        PasswordBox.LostFocus += (_, _) => { if (passwordRevealed) SetPasswordRevealed(false); };
 
         SignInButton.Click += (_, _) => Submit();
         CreateButton.Click += (_, _) => CreateRequested?.Invoke();
@@ -75,8 +72,7 @@ public sealed partial class LoginView : UserControl
         ResetPasswordButton.Click += (_, _) => ResetPasswordRequested?.Invoke();
         RevealButton.Click += (_, _) =>
         {
-            PasswordBox.RevealPassword = !PasswordBox.RevealPassword;
-            UpdateRevealButton();
+            SetPasswordRevealed(!passwordRevealed);
             PasswordBox.Focus();
         };
         UsernameBox.KeyDown += (_, e) =>
@@ -94,13 +90,25 @@ public sealed partial class LoginView : UserControl
         DetachedFromVisualTree += (_, _) => { if (revealTimer is not null) Skip(); };
     }
 
+    private void SetPasswordRevealed(bool revealed)
+    {
+        passwordRevealed = revealed;
+        PasswordBox.RevealPassword = revealed;
+        UpdateRevealButton();
+    }
+
     private void UpdateRevealButton()
     {
-        bool revealed = PasswordBox.RevealPassword;
-        RevealButton.Content = Icons.Stroke(revealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
-        string label = revealed ? "Hide password" : "Show password";
+        RevealButton.Content = Icons.Stroke(passwordRevealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
+        string label = passwordRevealed ? "Hide password" : "Show password";
         AutomationProperties.SetName(RevealButton, label);
         ToolTip.SetTip(RevealButton, label);
+    }
+
+    private void ClearPassword()
+    {
+        PasswordBox.Text = "";
+        SetPasswordRevealed(false);
     }
 
     private void Submit()
@@ -116,20 +124,20 @@ public sealed partial class LoginView : UserControl
         catch (ArgumentException)
         {
             ShowError("That username or password is incorrect.");
-            PasswordBox.Text = "";
+            ClearPassword();
             return;
         }
         AccountPasswordCheck check = AccountPassword.Validate(password);
         if (!check.IsValid)
         {
             ShowError("That username or password is incorrect.");
-            PasswordBox.Text = "";
+            ClearPassword();
             return;
         }
         SignInError.IsVisible = false;
         SignInButton.IsEnabled = false;
         SignInRequested?.Invoke(username, password);
-        PasswordBox.Text = "";
+        ClearPassword();
     }
 
     private void ShowError(string message)

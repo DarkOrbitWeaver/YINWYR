@@ -527,7 +527,7 @@ public sealed partial class AccountHost : UserControl
 
     private void ShowPasswordReset()
     {
-        if (stopped || stopping || operation is not null || locking is not null || !CanSignInLocal() || !Store().IsSignedOut)
+        if (stopped || stopping || operation is not null || locking is not null || !CanSignInLocal() || !ReferenceEquals(Content, login))
             return;
         ClearLinkPage();
         var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");

@@ -766,6 +766,84 @@ internal static class Program
             "Signed-out local account shows a usable username and password form.");
         Require(!password.RevealPassword && AutomationProperties.GetName(reveal) == "Show password" &&
             reveal.Content is not string, "Password reveal is an icon button, not a text toggle.");
+        Require(!reveal.Focusable, "Password reveal does not take focus from the field.");
+        password.Text = "secret";
+        password.Focus();
+        await SettleAsync(window);
+        reveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(password.RevealPassword && AutomationProperties.GetName(reveal) == "Hide password",
+            "Password reveal appears when the eye button is activated.");
+        username.Focus();
+        await SettleAsync(window);
+        Require(!password.RevealPassword && AutomationProperties.GetName(reveal) == "Show password",
+            "Leaving the password field hides the value and restores the open-eye icon.");
+        password.Focus();
+        await SettleAsync(window);
+        reveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        reveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!password.RevealPassword && AutomationProperties.GetName(reveal) == "Show password",
+            "Password reveal toggles back after repeated presses.");
+        password.Text = "";
+        var inputField = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
+        var otherControl = new Button { Content = "Other" };
+        var inputPanel = new StackPanel { Children = { inputField, otherControl } };
+        window.SetView(inputPanel);
+        await SettleAsync(window);
+        var inputBox = inputField.GetVisualDescendants().OfType<TextBox>().Single();
+        var inputReveal = inputField.GetVisualDescendants().OfType<Button>().Single();
+        Require(!inputReveal.Focusable, "Inline password reveal does not take focus from the field.");
+        inputField.Text = "secret";
+        inputField.FocusInput();
+        await SettleAsync(window);
+        inputReveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(inputBox.RevealPassword && AutomationProperties.GetName(inputReveal) == "Hide password",
+            "Inline password fields toggle visibility with a matching icon.");
+        otherControl.Focus();
+        await SettleAsync(window);
+        Require(!inputBox.RevealPassword && AutomationProperties.GetName(inputReveal) == "Show password",
+            "Leaving an inline password field hides the value and restores the open-eye icon.");
+        inputField.FocusInput();
+        await SettleAsync(window);
+        inputReveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        inputReveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!inputBox.RevealPassword && AutomationProperties.GetName(inputReveal) == "Show password",
+            "Inline password reveal toggles back after repeated presses.");
+        inputField.Clear();
+        window.SetView(login);
+        await SettleAsync(window);
+        string resetRoot = Path.Combine(Path.GetTempPath(), "yinwyr-product-reset-entry-" + Guid.NewGuid().ToString("N"));
+        using var resetProtector = new TestVaultProtector();
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            var resetStore = new ProtectedVault(resetRoot, resetProtector);
+            using (await resetStore.CreateAsync()) { }
+            Require(!resetStore.IsSignedOut, "Entry reset test starts without a signed-out marker.");
+            var resetLogin = new LoginView();
+            var resetHost = new AccountHost(resetLogin, resetRoot, new Uri("https://yinwyr.test"), _ => null, true,
+                debugHooks: new AccountHost.DebugHooks { OverrideProtector = _ => resetProtector });
+            window.SetView(resetHost);
+            await SettleAsync(window);
+            var resetButton = resetLogin.FindControl<Button>("ResetPasswordButton")!;
+            Require(resetButton.IsEffectivelyVisible && resetButton.IsEnabled,
+                "Local account entry exposes recovery-key reset without an explicit sign-out marker.");
+            resetButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(resetHost.GetVisualDescendants().OfType<TextBox>().Any(b => AutomationProperties.GetName(b) == "Recovery key"),
+                "Forgot password opens the recovery-key reset form from the entry screen.");
+            await resetHost.StopAsync();
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (Directory.Exists(resetRoot)) Directory.Delete(resetRoot, true);
+        }
         var forgot = login.FindControl<Button>("ResetPasswordButton")!;
         bool forgotRequested = false;
         login.ResetPasswordRequested += () => forgotRequested = true;
@@ -2506,6 +2584,44 @@ internal static class Program
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
         new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
             false, false, false, FriendTrustState.Verified, null, messages);
+
+    private sealed class TestVaultProtector : IVaultKeyProtector, IDisposable
+    {
+        private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+
+        public PlatformQualificationReport ProbeQualification() =>
+            new(KeyProtectionKind.ExternalSecret, false, false, "Product test fixture",
+                IsExternalSecretProtectionQualified: true);
+
+        public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] envelope = new byte[60];
+            RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
+            using var aes = new AesGcm(key, 16);
+            aes.Encrypt(envelope.AsSpan(0, 12), secretKey, envelope.AsSpan(12, 32), envelope.AsSpan(44, 16), purposeContext);
+            return Task.FromResult(envelope);
+        }
+
+        public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] secret = new byte[32];
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(wrappedBlob.AsSpan(0, 12), wrappedBlob.AsSpan(12, 32), wrappedBlob.AsSpan(44, 16), secret, purposeContext);
+                return Task.FromResult(secret);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(secret);
+                throw;
+            }
+        }
+
+        public void Dispose() => CryptographicOperations.ZeroMemory(key);
+    }
 
     private static async Task SettleAsync(Window window)
     {

@@ -83,6 +83,7 @@
                      AutomationProperties.Name="Password"/>
             <Button x:Name="RevealButton"
                     Classes="icon-btn"
+                    Focusable="False"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Center"
                     Margin="0,0,4,0"
