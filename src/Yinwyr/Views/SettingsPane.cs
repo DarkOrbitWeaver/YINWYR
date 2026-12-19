@@ -39,7 +39,7 @@ internal sealed class SettingsPane : UserControl
     private AppLockMode privacyMode = AppLockMode.Normal;
     private bool privacyHasPin;
     private bool privacyConfigurable;
-    private bool secureLockAvailable = true;
+    private bool privacyProtectScreens;
     private bool serviceAvailable;
     private bool localWorkspace;
 
@@ -70,13 +70,14 @@ internal sealed class SettingsPane : UserControl
         if (currentSection == SettingsSection.Notifications) Rebuild();
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool secureAvailable = true)
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool protectScreens = false)
     {
-        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable && secureLockAvailable == secureAvailable) return;
+        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable &&
+            privacyProtectScreens == protectScreens) return;
         privacyMode = mode;
         privacyHasPin = hasPin;
         privacyConfigurable = configurable;
-        secureLockAvailable = secureAvailable;
+        privacyProtectScreens = protectScreens;
         if (currentSection == SettingsSection.Privacy) Rebuild();
     }
     private bool serviceAuthenticated;
@@ -102,6 +103,7 @@ internal sealed class SettingsPane : UserControl
     public event Action? LockRequested;
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
+    internal event Action<bool>? ScreenProtectionRequested;
     public event Action<double, bool, bool>? PreferencesChanged;
     internal event Action<bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
@@ -352,30 +354,27 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildPrivacy()
     {
-        if (privacyMode != AppLockMode.Normal)
+        bool pinOn = privacyMode == AppLockMode.Pin && privacyHasPin;
+        if (pinOn)
             body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
-        body.Children.Add(SettingLabel("App lock"));
-        body.Children.Add(PrivacyModeRow(AppLockMode.Normal, "Normal", "Opens straight to your chats."));
-        body.Children.Add(PrivacyModeRow(AppLockMode.Pin, "PIN", "Asks for a PIN when YINWYR opens."));
-        if (secureLockAvailable || privacyMode == AppLockMode.RequireUnlockKey)
-            body.Children.Add(PrivacyModeRow(AppLockMode.RequireUnlockKey, "Secure lock", "Stops sync. Uses a saved unlock key."));
-        if (privacyMode == AppLockMode.Pin && privacyHasPin)
+        body.Children.Add(PrivacyToggleRow("PIN lock", "Ask for your PIN when YINWYR opens.", pinOn,
+            () => LockModeRequested?.Invoke(pinOn ? AppLockMode.Normal : AppLockMode.Pin)));
+        if (pinOn)
             body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
+        body.Children.Add(PrivacyToggleRow("Screenshot protection",
+            "Hide content from screenshots and screen recording.", privacyProtectScreens,
+            () => ScreenProtectionRequested?.Invoke(!privacyProtectScreens)));
         if (!privacyConfigurable)
             body.Children.Add(Note("Available after sign-in."));
     }
-    private Button PrivacyModeRow(AppLockMode mode, string title, string description)
+
+    private Button PrivacyToggleRow(string title, string description, bool active, Action toggle)
     {
-        bool active = privacyMode == mode;
         var marker = new Border
         {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(9),
-            BorderBrush = active ? PrimaryBrush : StrokeBrush,
-            BorderThickness = new Thickness(1.5),
-            Background = Brushes.Transparent,
-            VerticalAlignment = VerticalAlignment.Center,
+            Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
+            BorderBrush = active ? PrimaryBrush : StrokeBrush, BorderThickness = new Thickness(1.5),
+            Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
             Child = active ? new Border
             {
                 Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = PrimaryBrush,
@@ -384,8 +383,7 @@ internal sealed class SettingsPane : UserControl
         };
         var text = new StackPanel
         {
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
                 new TextBlock { Text = title, FontSize = 14.5, FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium, Foreground = PrimaryBrush },
@@ -394,9 +392,7 @@ internal sealed class SettingsPane : UserControl
         };
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            ColumnSpacing = 12,
-            Margin = new Thickness(12, 10)
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12, Margin = new Thickness(12, 10)
         };
         grid.Children.Add(marker);
         Grid.SetColumn(text, 1);
@@ -404,18 +400,15 @@ internal sealed class SettingsPane : UserControl
 
         var button = new Button
         {
-            Content = grid,
-            MinHeight = 56,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = grid, MinHeight = 56, HorizontalAlignment = HorizontalAlignment.Stretch,
             IsEnabled = privacyConfigurable
         };
         button.Classes.Add("list-row");
         if (active) button.Classes.Add("active");
-        AutomationProperties.SetName(button, active ? $"{title}, selected. {description}" : $"{title}. {description}");
-        button.Click += (_, _) => { if (!active) LockModeRequested?.Invoke(mode); };
+        AutomationProperties.SetName(button, active ? $"{title}, on. {description}" : $"{title}, off. {description}");
+        button.Click += (_, _) => { if (privacyConfigurable) toggle(); };
         return button;
     }
-
     private void BuildDevices()
     {
         var list = new StackPanel { Spacing = 4 };

@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -462,8 +463,10 @@ internal sealed class CallStripView : UserControl
     private string baseStatus = "";
     private string durationText = "";
     private bool isIncoming;
+    private readonly bool topBanner;
 
     internal event Action? RestoreRequested;
+    internal event Action? DismissRequested;
     internal event Action? AcceptRequested;
     internal event Action? DeclineRequested;
     internal event Action? ToggleMuteRequested;
@@ -472,15 +475,23 @@ internal sealed class CallStripView : UserControl
     internal event Action? ToggleScreenShareRequested;
     internal event Action? EndRequested;
 
-    internal CallStripView()
+    internal CallStripView(bool topBanner = false)
     {
-        cameraButton = CallVisuals.CreateButton(Icons.Video, "Turn camera on", 42);
-        screenButton = CallVisuals.CreateButton(Icons.Monitor, "Share screen", 42);
-        muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", 42);
-        deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", 42);
-        endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 42, destructive: true);
-        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 42, selected: true);
-        declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 42, destructive: true);
+        this.topBanner = topBanner;
+        double buttonSize = topBanner ? 48 : 42;
+        if (topBanner)
+        {
+            titleText.FontSize = 15.5;
+            statusText.FontSize = 12.5;
+            avatarInitial.FontSize = 15;
+        }
+        cameraButton = CallVisuals.CreateButton(Icons.Video, "Turn camera on", buttonSize);
+        screenButton = CallVisuals.CreateButton(Icons.Monitor, "Share screen", buttonSize);
+        muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", buttonSize);
+        deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", buttonSize);
+        endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", buttonSize, destructive: true);
+        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", buttonSize, selected: true);
+        declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", buttonSize, destructive: true);
         cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
         screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
         muteButton.Click += (_, _) => ToggleMuteRequested?.Invoke();
@@ -503,7 +514,8 @@ internal sealed class CallStripView : UserControl
 
         var avatar = new Border
         {
-            Width = 34, Height = 34, CornerRadius = new CornerRadius(17),
+            Width = topBanner ? 40 : 34, Height = topBanner ? 40 : 34,
+            CornerRadius = new CornerRadius(topBanner ? 20 : 17),
             Background = Palette.SelectedAvatar, BorderBrush = Palette.AvatarBorder,
             BorderThickness = new Thickness(1), Child = avatarInitial
         };
@@ -516,27 +528,104 @@ internal sealed class CallStripView : UserControl
         identity.Children.Add(avatar);
         Grid.SetColumn(labels, 1);
         identity.Children.Add(labels);
-        var identityButton = new Button
+        Control identityHost;
+        if (topBanner)
         {
-            Content = identity, Padding = new Thickness(4, 2),
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
-            VerticalContentAlignment = VerticalAlignment.Center, MinHeight = 44
-        };
-        identityButton.Classes.Add("link");
-        AutomationProperties.SetName(identityButton, "Return to call");
-        ToolTip.SetTip(identityButton, "Return to call");
-        identityButton.Click += (_, _) => RestoreRequested?.Invoke();
+            identity.Margin = new Thickness(4, 2);
+            AutomationProperties.SetName(identity, "Call");
+            identityHost = identity;
+        }
+        else
+        {
+            var identityButton = new Button
+            {
+                Content = identity, Padding = new Thickness(4, 2),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                VerticalContentAlignment = VerticalAlignment.Center, MinHeight = 44
+            };
+            identityButton.Classes.Add("link");
+            AutomationProperties.SetName(identityButton, "Return to call");
+            ToolTip.SetTip(identityButton, "Return to call");
+            identityButton.Click += (_, _) => RestoreRequested?.Invoke();
+            identityHost = identityButton;
+        }
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-        row.Children.Add(identityButton);
+        row.Children.Add(identityHost);
         Grid.SetColumn(actions, 1);
         row.Children.Add(actions);
-        Content = new Border
+        var content = new Grid();
+        if (topBanner)
         {
-            Background = Palette.Inset, BorderBrush = Palette.Divider, BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(12, 6), Child = row
+            content.RowDefinitions = new RowDefinitions("Auto,Auto");
+            content.Children.Add(new Border
+            {
+                Width = 30, Height = 3, CornerRadius = new CornerRadius(2),
+                Background = Palette.Stroke, Opacity = 0.7,
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 5, 0, 0)
+            });
+            Grid.SetRow(row, 1);
+        }
+        content.Children.Add(row);
+        var host = new Border
+        {
+            Background = topBanner ? Palette.Panel : Palette.Inset,
+            BorderBrush = Palette.Divider,
+            BorderThickness = topBanner ? new Thickness(0, 0, 0, 1) : new Thickness(0, 1, 0, 0),
+            Padding = topBanner ? new Thickness(12, 2, 12, 8) : new Thickness(12, 6),
+            Child = content
         };
+        Content = host;
+        if (topBanner) BindSwipeDismiss(host);
         IsVisible = false;
+    }
+
+    private void BindSwipeDismiss(Border host)
+    {
+        IPointer? pointer = null;
+        Point start = default;
+        TranslateTransform? drag = null;
+
+        void Reset()
+        {
+            pointer = null;
+            if (drag is not null && ReferenceEquals(host.RenderTransform, drag)) host.RenderTransform = null;
+            drag = null;
+        }
+
+        host.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (pointer is not null || e.Pointer.Type != PointerType.Touch) return;
+            pointer = e.Pointer;
+            start = e.GetPosition(this);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        host.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            Point point = e.GetPosition(this);
+            double lift = start.Y - point.Y;
+            if (drag is null)
+            {
+                if (lift < 12 || lift <= Math.Abs(point.X - start.X)) return;
+                e.Pointer.Capture(host);
+                host.RenderTransform = drag = new TranslateTransform();
+            }
+            drag!.Y = -Math.Min(lift, 44);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        host.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            double lift = start.Y - e.GetPosition(this).Y;
+            bool dragged = drag is not null;
+            Reset();
+            if (!dragged) return;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            if (lift >= 32) DismissRequested?.Invoke();
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        host.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != host) Reset(); };
+        host.DetachedFromVisualTree += (_, _) => Reset();
     }
 
     internal void ShowIncoming(string displayName)
@@ -644,7 +733,7 @@ internal static class CallVisuals
 
     internal static void SetButton(Button button, string icon, string name, bool selected)
     {
-        double iconSize = button.Width >= 50 ? 22 : 19;
+        double iconSize = button.Width >= 48 ? 22 : 19;
         IBrush color = selected ? Palette.Canvas : Palette.Primary;
         button.Content = Icons.Stroke(icon, iconSize, color);
         if (selected) button.Classes.Add("call-selected");

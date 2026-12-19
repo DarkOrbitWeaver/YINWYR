@@ -32,7 +32,7 @@ public static partial class WindowsWindowSecurity
         _ = SetProcessMitigationPolicy(ProcessImageLoadPolicy, ref imgFlags, sizeof(uint));
     }
 
-    public static bool TrySetCaptureExclusion(Window window)
+    public static bool SetCaptureExclusion(Window window, bool enabled)
     {
         if (!OperatingSystem.IsWindows())
             return false;
@@ -41,9 +41,10 @@ public static partial class WindowsWindowSecurity
         if (handle == nint.Zero)
             return false;
 
+        uint affinity = enabled ? WdaExcludeFromCapture : 0;
         return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
-            SetWindowDisplayAffinity(handle, WdaExcludeFromCapture) &&
-            GetWindowDisplayAffinity(handle, out uint affinity) && affinity == WdaExcludeFromCapture;
+            SetWindowDisplayAffinity(handle, affinity) &&
+            GetWindowDisplayAffinity(handle, out uint actual) && actual == affinity;
     }
 
     public static bool TryRegisterLockNotifications(Window window, Action locked)

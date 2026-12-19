@@ -59,7 +59,7 @@ internal static class PreviewWorkspace
         return pane;
     }
 
-    internal static AppShellView Create()
+    internal static AppShellView Create(bool compactCallBanner = false)
     {
         var chats = new[]
         {
@@ -80,7 +80,7 @@ internal static class PreviewWorkspace
             Conversations = chats,
             Friends = chats.Select(c => new FriendEntry(c.ContactId, c.DisplayName, c.Handle, c.Initial,
                 FriendTrustState.Verified, "Sample fingerprint — not a real identity", null, true)).ToArray()
-        });
+        }, compactCallBanner);
         shell.SetPreviewMessagingAccess(true);
         shell.SendReactionRequested += (_, chatId, messageId, glyph) =>
         {

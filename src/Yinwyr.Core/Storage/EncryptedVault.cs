@@ -230,7 +230,8 @@ public sealed partial class EncryptedVault : IDisposable
                 lock_mode INTEGER NOT NULL CHECK (lock_mode IN (0, 1, 2)),
                 pin_hash BLOB NULL,
                 pin_salt BLOB NULL,
-                pin_iterations INTEGER NOT NULL DEFAULT 0
+                pin_iterations INTEGER NOT NULL DEFAULT 0,
+                screen_protection INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS account_meta (
@@ -753,6 +754,8 @@ public sealed partial class EncryptedVault : IDisposable
         {
             EnsureColumn(conn, tx, "account_enrollment", "password_salt", "BLOB NULL");
             EnsureColumn(conn, tx, "account_enrollment", "password_iterations", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "local_privacy", "screen_protection",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))");
             using (var dropLegacyAuth = conn.CreateCommand())
             {
                 dropLegacyAuth.Transaction = tx;

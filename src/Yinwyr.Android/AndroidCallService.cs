@@ -13,8 +13,10 @@ public sealed class AndroidCallService : Service
 {
     internal const string ActionSetMuted = "yinwyr.call.service.set_muted";
     internal const string MutedExtra = "yinwyr.call.muted";
+    internal const string CallerExtra = "yinwyr.call.caller";
     private bool muted;
     private bool foreground;
+    private string? callerName;
 
     public override void OnCreate()
     {
@@ -27,6 +29,8 @@ public sealed class AndroidCallService : Service
         AndroidNotificationPresenter.EnsureChannels(this);
         if (intent?.Action == ActionSetMuted)
             muted = intent.GetBooleanExtra(MutedExtra, false);
+        if (intent?.GetStringExtra(CallerExtra) is { Length: > 0 } caller)
+            callerName = caller;
         Notification notification = BuildCallNotification();
         if (!foreground)
         {
@@ -55,27 +59,39 @@ public sealed class AndroidCallService : Service
 
     internal Notification BuildCallNotification()
     {
-        var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.CallChannel)
+        string label = string.IsNullOrWhiteSpace(callerName) ? "YINWYR" : callerName!;
+        var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.CallSilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle("YINWYR")
             .SetContentText("Call in progress")
+            .SetCategory(Notification.CategoryCall)
             .Build();
-        var builder = new Notification.Builder(this, AndroidNotificationPresenter.CallChannel)
+        var builder = new Notification.Builder(this, AndroidNotificationPresenter.CallSilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
-            .SetContentTitle("YINWYR")
+            .SetContentTitle(label)
             .SetContentText("Call in progress")
             .SetOngoing(true)
             .SetOnlyAlertOnce(true)
             .SetShowWhen(false)
-            .SetCategory(Notification.CategoryService)
+            .SetCategory(Notification.CategoryCall)
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
             .SetForegroundServiceBehavior((int)NotificationForegroundService.Immediate)
-            .SetContentIntent(AndroidNotificationPresenter.CreateOpenAppIntent(this, null));
+            .SetContentIntent(AndroidNotificationPresenter.CreateCallPendingIntent(this,
+                CallNotificationActions.Show, null, 1708, openApp: true));
+        var personBuilder = new Person.Builder();
+        personBuilder.SetName(label);
+        personBuilder.SetImportant(true);
+        var person = personBuilder.Build()!;
+        var hangUp = AndroidNotificationPresenter.CreateCallPendingIntent(this,
+            CallNotificationActions.End, null, 1707, openApp: false);
+        builder.SetStyle(Notification.CallStyle.ForOngoingCall(person, hangUp));
+        builder.AddPerson(person);
+        builder.SetUsesChronometer(true);
+        builder.SetWhen(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        builder.SetShowWhen(true);
         builder.AddAction(AndroidNotificationPresenter.CreateCallAction(this, muted ? "Unmute" : "Mute",
             CallNotificationActions.ToggleMute, null, 1706, openApp: false));
-        builder.AddAction(AndroidNotificationPresenter.CreateCallAction(this, "End call",
-            CallNotificationActions.End, null, 1707, openApp: false));
         return builder.Build();
     }
 }

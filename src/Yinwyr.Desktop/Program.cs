@@ -58,17 +58,9 @@ internal static class Program
             window.Opened += (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;
-#if DEBUG
-                bool captureProtected = dev.Enabled
-#if YINWYR_DEBUG_CAPTURE
-                    || true
-#endif
-                    ? false : WindowsWindowSecurity.TrySetCaptureExclusion(window);
-#else
-                bool captureProtected = WindowsWindowSecurity.TrySetCaptureExclusion(window);
-#endif
                 bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) host.HandleSystemLock(); });
                 var deviceKeyProtector = new WindowsDeviceKeyProtector();
+                bool ApplyScreenProtection(bool enabled) => WindowsWindowSecurity.SetCaptureExclusion(window, enabled);
 #if DEBUG
                 if (dev.Enabled)
                 {
@@ -85,6 +77,7 @@ internal static class Program
                         deviceKeyProtector: () => deviceKeyProtector,
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
+                        applyScreenProtection: ApplyScreenProtection,
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -93,10 +86,11 @@ internal static class Program
 #endif
                 string productionDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
-                    _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
+                    _ => null, lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
-                    callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create));
+                    callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
+                    applyScreenProtection: ApplyScreenProtection);
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

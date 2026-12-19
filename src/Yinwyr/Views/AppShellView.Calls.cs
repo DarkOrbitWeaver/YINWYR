@@ -9,7 +9,7 @@ namespace Yinwyr.Views;
 public sealed partial class AppShellView
 {
     private readonly CallView callSurface = new();
-    private readonly CallStripView callStrip = new();
+    private readonly CallStripView callStrip;
     private readonly Stopwatch callClock = new();
     private readonly DispatcherTimer callClockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string? callChatId;
@@ -37,6 +37,7 @@ public sealed partial class AppShellView
         callSurface.EndRequested += () => HangUpCallRequested?.Invoke();
 
         callStrip.RestoreRequested += RestoreCall;
+        callStrip.DismissRequested += DismissCallBanner;
         callStrip.AcceptRequested += () => { if (callChatId is not null) AcceptCallRequested?.Invoke(callChatId); };
         callStrip.DeclineRequested += () => { if (callChatId is not null) DeclineCallRequested?.Invoke(callChatId); };
         callStrip.ToggleMuteRequested += () => ToggleCallMuteRequested?.Invoke();
@@ -61,25 +62,27 @@ public sealed partial class AppShellView
     internal void ShowIncomingCall(string chatId, string displayName)
     {
         CloseTransientCallOverlays();
+        callBannerHidden = false;
         ResetCallClock();
         callChatId = chatId;
         callSurface.ShowIncoming(displayName);
         callStrip.ShowIncoming(displayName);
         callSurface.SetVideoCapabilities(false, false);
         callStrip.SetVideoCapabilities(false, false);
-        ShowCallSurface();
+        ShowCallUi();
     }
 
     internal void ShowOutgoingCall(string chatId, string displayName, CallConnectionState state)
     {
         CloseTransientCallOverlays();
+        callBannerHidden = false;
         ResetCallClock();
         callChatId = chatId;
         callSurface.ShowActive(displayName, state);
         callStrip.ShowActive(displayName, state);
         callSurface.SetVideoCapabilities(false, false);
         callStrip.SetVideoCapabilities(false, false);
-        ShowCallSurface();
+        ShowCallUi();
     }
 
     internal void SetCallState(string chatId, CallConnectionState state)
@@ -128,6 +131,7 @@ public sealed partial class AppShellView
 
     internal void HideCallUi()
     {
+        callBannerHidden = false;
         ResetCallClock();
         callSurface.ResetVideo();
         callStrip.SetVideoCapabilities(false, false);
@@ -155,7 +159,7 @@ public sealed partial class AppShellView
 
     private void MinimizeCall()
     {
-        if (!callSurface.IsVisible) return;
+        if (UseCompactCallBanner || !callSurface.IsVisible) return;
         callSurface.IsVisible = false;
         callStrip.IsVisible = true;
         shellGrid.IsEnabled = true;
@@ -164,8 +168,34 @@ public sealed partial class AppShellView
 
     internal void RestoreCall()
     {
+        if (UseCompactCallBanner)
+        {
+            if (callChatId is null) return;
+            callBannerHidden = false;
+            callStrip.IsVisible = true;
+            return;
+        }
         if (!callStrip.IsVisible) return;
         callStrip.IsVisible = false;
+        ShowCallSurface();
+    }
+
+    private void DismissCallBanner()
+    {
+        if (!UseCompactCallBanner || callChatId is null) return;
+        callBannerHidden = true;
+        callStrip.IsVisible = false;
+    }
+
+    private void ShowCallUi()
+    {
+        if (UseCompactCallBanner)
+        {
+            callSurface.IsVisible = false;
+            callStrip.IsVisible = !callBannerHidden;
+            shellGrid.IsEnabled = true;
+            return;
+        }
         ShowCallSurface();
     }
 

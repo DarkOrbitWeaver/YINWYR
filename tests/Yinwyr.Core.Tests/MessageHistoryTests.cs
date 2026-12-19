@@ -165,7 +165,13 @@ public sealed class MessageHistoryTests
                 Assert.False(vault.VerifyPin("482915"));
             }
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
                 Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false), vault.ReadPrivacyPreferences());
+                vault.SetScreenProtection(true);
+                Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false, true), vault.ReadPrivacyPreferences());
+            }
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+                Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false, true), vault.ReadPrivacyPreferences());
         }
         finally
         {

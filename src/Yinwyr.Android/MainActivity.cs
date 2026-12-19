@@ -168,10 +168,29 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         return completion.Task;
     }
 
+    internal bool SetScreenProtection(bool enabled)
+    {
+        void Apply()
+        {
+            if (Window is null) return;
+            if (enabled) Window.AddFlags(WindowManagerFlags.Secure);
+            else Window.ClearFlags(WindowManagerFlags.Secure);
+        }
+        if (Looper.MyLooper() == Looper.MainLooper) Apply();
+        else RunOnUiThread(Apply);
+        return true;
+    }
+
     internal Task StartCallForegroundServiceAsync(CancellationToken ct) =>
         RunOnUiThreadAsync(() =>
         {
-            try { StartForegroundService(new Intent(this, typeof(AndroidCallService))); }
+            try
+            {
+                var intent = new Intent(this, typeof(AndroidCallService));
+                if (host?.ActiveCallDisplayName is { Length: > 0 } caller)
+                    intent.PutExtra(AndroidCallService.CallerExtra, caller);
+                StartForegroundService(intent);
+            }
             catch (Java.Lang.Exception ex) { throw new IOException("Call audio service could not start.", ex); }
         }).WaitAsync(ct);
 
@@ -274,9 +293,15 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
-#if !(DEBUG && YINWYR_DEBUG_CAPTURE)
-        Window?.AddFlags(WindowManagerFlags.Secure);
-#endif
+        // Phones stay upright; tablets keep the wider two-pane layout in any rotation.
+        if (Resources?.Configuration is { } configuration && configuration.SmallestScreenWidthDp < 600)
+            RequestedOrientation = ScreenOrientation.Portrait;
+        // Let content draw into a landscape camera cutout instead of letterboxing it.
+        if (Window?.Attributes is { } attributes)
+        {
+            attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.Always;
+            Window.Attributes = attributes;
+        }
         AndroidCallActions.Attach(this);
         pendingNotificationChat = TakeNotificationChat(Intent) ?? pendingNotificationChat;
         if (AndroidCallActions.IsCallAction(Intent?.Action))
@@ -288,19 +313,19 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         configureMobile = login =>
         {
             notificationPresenter ??= new AndroidNotificationPresenter(this);
-            bool captureProtected = Window?.Attributes?.Flags.HasFlag(WindowManagerFlags.Secure) == true;
 #if DEBUG && YINWYR_LOCAL_WORKER
-            host = CreateLocalWorkerHost(login, captureProtected);
+            host = CreateLocalWorkerHost(login);
 #else
             host = new AccountHost(login, Path.Combine(FilesDir!.AbsolutePath, "account"),
                 AccountServiceConfiguration.Origin,
                 purpose => new AndroidVaultPrompt(this, new AndroidVaultKeyProtector("yinwyr_" + purpose + "_v2")),
-                captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
+                true, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
                 isForeground: () => resumed,
                 mediaPlaybackHost: new AndroidMediaPlaybackHost(),
-                callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)));
+                callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
+                applyScreenProtection: SetScreenProtection);
 #endif
             var current = host;
             current.AttachedToVisualTree += (_, _) =>
@@ -319,7 +344,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     }
 
 #if DEBUG && YINWYR_LOCAL_WORKER
-    private AccountHost CreateLocalWorkerHost(LoginView login, bool captureProtected)
+    private AccountHost CreateLocalWorkerHost(LoginView login)
     {
         string directory = Path.Combine(FilesDir!.AbsolutePath, "local-worker");
         string witnessFile = Path.Combine(directory, "witness.key");
@@ -333,12 +358,13 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         AccountAvailability.SetDebugOverride(profile is not null);
         return new AccountHost(login, Path.Combine(directory, "account"),
             profile?.ServiceOrigin,
-            _ => null, captureProtected, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
+            _ => null, platformReady: true, new AndroidVoiceNoteAudio(this), ReadClipboardFileUris,
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
             isForeground: () => resumed,
             mediaPlaybackHost: new AndroidMediaPlaybackHost(),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
+            applyScreenProtection: SetScreenProtection,
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
 #endif

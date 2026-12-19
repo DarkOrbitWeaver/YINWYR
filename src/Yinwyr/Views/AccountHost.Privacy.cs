@@ -64,53 +64,28 @@ public sealed partial class AccountHost
 
     private async Task ChangeLockModeAsync(AppLockMode target, CancellationToken ct)
     {
-        if (vault is null || shell is null) return;
+        if (vault is null || shell is null || target == AppLockMode.RequireUnlockKey) return;
         var store = Store();
-        var previous = lockMode;
-
-        if (target == AppLockMode.RequireUnlockKey)
-        {
-            await store.EnableExternalLockAsync(vault, Protector("vault"), ct);
-            ct.ThrowIfCancellationRequested();
-            vault.SetLockMode(AppLockMode.RequireUnlockKey);
-        }
-        else if (target == AppLockMode.Normal)
-        {
-            if (previous == AppLockMode.RequireUnlockKey)
-            {
-                await store.EnableDeviceUnlockAsync(vault, ct);
-                ct.ThrowIfCancellationRequested();
-            }
-            vault.SetLockMode(AppLockMode.Normal);
-        }
-        else if (target == AppLockMode.Pin)
+        if (target == AppLockMode.Pin)
         {
             if (!store.CanCreateDeviceUnlock)
                 throw new InvalidOperationException("PIN lock is unavailable on this device.");
             string code = await ShowPinSetupAsync("Set PIN", "Set PIN", ct);
             vault.SetPinLock(code);
-            try
-            {
-                if (previous == AppLockMode.RequireUnlockKey)
-                    await store.EnableDeviceUnlockAsync(vault, ct);
-            }
-            catch
-            {
-                // Keep the previous mode when the device envelope could not be stored.
-                vault.SetLockMode(previous);
-                throw;
-            }
+        }
+        else if (target == AppLockMode.Normal)
+        {
+            vault.SetLockMode(AppLockMode.Normal);
         }
 
         lockMode = target;
         pinFailures = 0;
         UpdateBackgroundDeliveryState();
         var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, store.CanUseExternalLock);
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, privacy.ProtectScreenContent);
         ShowShellContent();
         Touch();
     }
-
     private void RequestChangePin()
     {
         if (!CanUseWorkspace() || lockMode != AppLockMode.Pin) return;
@@ -122,10 +97,35 @@ public sealed partial class AccountHost
             vault.SetPinLock(code);
             lockMode = AppLockMode.Pin;
             pinFailures = 0;
-            shell.SetPrivacyState(lockMode, true, Store().CanCreateDeviceUnlock, Store().CanUseExternalLock);
+            shell.SetPrivacyState(lockMode, true, Store().CanCreateDeviceUnlock, vault.ReadPrivacyPreferences().ProtectScreenContent);
             ShowShellContent();
             Touch();
         });
+    }
+
+    private void RequestScreenProtection(bool enabled)
+    {
+        if (!CanUseWorkspace() || vault is null || shell is null) return;
+        var store = Store();
+        bool previous = vault.ReadPrivacyPreferences().ProtectScreenContent;
+        try
+        {
+            vault.SetScreenProtection(enabled);
+            if (applyScreenProtection is not null && !applyScreenProtection(enabled))
+            {
+                vault.SetScreenProtection(previous);
+                applyScreenProtection(previous);
+                shell.ShowOperationError("Couldn't change screenshot protection on this device.");
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell.ShowOperationError("Couldn't change screenshot protection.");
+            return;
+        }
+        var privacy = vault.ReadPrivacyPreferences();
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, privacy.ProtectScreenContent);
     }
 
     private void EnterPinLock(string? message = null, bool cancelOperation = true)
@@ -216,11 +216,7 @@ public sealed partial class AccountHost
     {
         if (pinLocked) return;
         if (lockMode == AppLockMode.Pin && vault is not null && shell is not null)
-        {
             EnterPinLock();
-            return;
-        }
-        if (lockMode == AppLockMode.RequireUnlockKey) _ = LockAsync();
     }
 
     // Windows session lock/suspend and Android backgrounding use the same policy.
@@ -228,7 +224,6 @@ public sealed partial class AccountHost
     {
         if (stopped || stopping || vault is null) return;
         if (lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
-        else if (lockMode == AppLockMode.RequireUnlockKey) _ = LockAsync();
     }
 
     public void HandleAppBackground()
@@ -243,9 +238,11 @@ public sealed partial class AccountHost
             pinLockView = null;
             Content = new Border { Background = Palette.Canvas };
             UpdateBackgroundDeliveryState();
+            RefreshIncomingCallNotificationForBackground();
             return;
         }
         HandleSystemLock();
+        RefreshIncomingCallNotificationForBackground();
     }
 
     private async Task<string> ShowPinSetupAsync(string title, string actionLabel, CancellationToken ct)

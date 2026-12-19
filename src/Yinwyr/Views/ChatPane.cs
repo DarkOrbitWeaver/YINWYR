@@ -258,9 +258,9 @@ internal sealed partial class ChatPane : UserControl
 
         var avatar = new Border
         {
-            Width = 36,
-            Height = 36,
-            CornerRadius = new CornerRadius(18),
+            Width = OperatingSystem.IsAndroid() ? 40 : 36,
+            Height = OperatingSystem.IsAndroid() ? 40 : 36,
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 20 : 18),
             Background = Palette.Hover,
             BorderBrush = Palette.InputBorder,
             BorderThickness = new Thickness(1),
@@ -269,7 +269,7 @@ internal sealed partial class ChatPane : UserControl
 
         titleText = new TextBlock
         {
-            FontSize = 15.5,
+            FontSize = OperatingSystem.IsAndroid() ? 16.5 : 15.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -277,7 +277,7 @@ internal sealed partial class ChatPane : UserControl
 
         subtitleText = new TextBlock
         {
-            FontSize = 12,
+            FontSize = OperatingSystem.IsAndroid() ? 13 : 12,
             Foreground = MutedBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
@@ -331,8 +331,8 @@ internal sealed partial class ChatPane : UserControl
         var headerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
-            ColumnSpacing = 6,
-            Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 4) : new Thickness(14, 10)
+            ColumnSpacing = OperatingSystem.IsAndroid() ? 2 : 6,
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(6, 4) : new Thickness(14, 10)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
@@ -561,12 +561,12 @@ internal sealed partial class ChatPane : UserControl
 
         sendButton = new Button
         {
-            Width = OperatingSystem.IsAndroid() ? 44 : 38,
-            Height = OperatingSystem.IsAndroid() ? 44 : 38,
+            Width = OperatingSystem.IsAndroid() ? 48 : 38,
+            Height = OperatingSystem.IsAndroid() ? 48 : 38,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 10),
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 24 : 10),
             IsEnabled = false,
-            Content = Icons.Stroke(Icons.Send, 16, MutedBrush),
+            Content = Icons.Stroke(Icons.Send, OperatingSystem.IsAndroid() ? 20 : 16, MutedBrush),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -595,7 +595,7 @@ internal sealed partial class ChatPane : UserControl
         var composerInnerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
-            ColumnSpacing = OperatingSystem.IsAndroid() ? 3 : 6,
+            ColumnSpacing = OperatingSystem.IsAndroid() ? 4 : 6,
             VerticalAlignment = VerticalAlignment.Center
         };
         composerInnerGrid.Children.Add(attachButton);
@@ -611,8 +611,8 @@ internal sealed partial class ChatPane : UserControl
             Background = InsetBrush,
             BorderBrush = OperatingSystem.IsAndroid() ? Brushes.Transparent : StrokeBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 22 : 14),
-            Padding = OperatingSystem.IsAndroid() ? new Thickness(5, 3) : new Thickness(6, 5),
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 24 : 14),
+            Padding = OperatingSystem.IsAndroid() ? new Thickness(6, 4) : new Thickness(6, 5),
             Child = composerInnerGrid
         };
         SetReducedMotion(false);
@@ -826,7 +826,7 @@ internal sealed partial class ChatPane : UserControl
         bool changed = textScale != scale;
         textScale = scale;
         enterSends = enterToSend;
-        composerBox.FontSize = 15 * scale;
+        composerBox.FontSize = (OperatingSystem.IsAndroid() ? 16 : 15) * scale;
         replyName.FontSize = 12 * scale;
         replyText.FontSize = 13 * scale;
         UpdateComposerHint();
@@ -1624,7 +1624,7 @@ internal sealed partial class ChatPane : UserControl
     private TextBlock CreateMessageText(string text)
     {
         TextBlock body = OperatingSystem.IsAndroid() ? new TextBlock() : new SelectableTextBlock();
-        body.FontSize = 15 * textScale;
+        body.FontSize = (OperatingSystem.IsAndroid() ? 16 : 15) * textScale;
         body.LineHeight = 21 * textScale;
         body.Foreground = PrimaryBrush;
         body.TextWrapping = TextWrapping.Wrap;
@@ -2223,14 +2223,14 @@ internal sealed partial class ChatPane : UserControl
             sendButton.IsEnabled = canSend;
             displayedSendCount = countLabel;
             var ink = canSend ? Palette.Canvas : MutedBrush;
-            var icon = Icons.Stroke(Icons.Send, 16, ink);
+            var icon = Icons.Stroke(Icons.Send, OperatingSystem.IsAndroid() ? 20 : 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 3,
                 Children = { icon, new TextBlock { Text = countLabel.ToString(), Foreground = ink, FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center } }
             };
-            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 44 : 52 : countLabel == 0 ? 38 : 48;
+            sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 48 : 58 : countLabel == 0 ? 38 : 48;
         }
     }
 
@@ -2396,14 +2396,23 @@ internal sealed partial class ChatPane : UserControl
     {
         var picker = new MediaPicker(InsertEmoji, width, docked: OperatingSystem.IsAndroid(), offerStickers: true);
         if (OperatingSystem.IsAndroid()) picker.SearchModeChanged += UpdateMobilePickerViewport;
-        picker.StickersRequested += () =>
-        {
-            if (!CanPickSticker() || current is null) return;
-            var chat = current;
-            ClosePicker();
-            StickerLibraryRequested?.Invoke(chat);
-        };
+        picker.StickerLoader = ct => StickerEntryLoader?.Invoke(ct) ?? Task.FromResult<IReadOnlyList<StickerEntry>>([]);
+        picker.StickerActionRequested += (action, id) => _ = HandleStickerPickerActionAsync(picker, action, id);
         return picker;
+    }
+
+    private async Task HandleStickerPickerActionAsync(MediaPicker picker, StickerAction action, Guid id)
+    {
+        if (current is not { } chat || workspaceBusy || StickerActionHandler is not { } handler) return;
+        if (action == StickerAction.Select && !CanPickSticker()) return;
+        if (action is StickerAction.Select or StickerAction.Create)
+        {
+            ClosePicker();
+            await handler(chat.Id, action, id);
+            return;
+        }
+        await handler(chat.Id, action, id);
+        if (picker.IsAttachedToVisualTree()) await picker.ReloadStickersAsync();
     }
 
     private void ClosePicker()
@@ -2585,8 +2594,15 @@ internal sealed partial class ChatPane : UserControl
 
     private static Button IconActionButton(string iconData, string name, double iconSize)
     {
-        var button = new Button { Content = Icons.Stroke(iconData, iconSize, SecondaryBrush) };
-        if (OperatingSystem.IsAndroid()) button.Width = button.Height = 44;
+        bool android = OperatingSystem.IsAndroid();
+        double buttonSize = android ? iconSize >= 16 ? 48 : 42 : 40;
+        double renderedIcon = android && iconSize >= 16 ? iconSize + 4 : iconSize;
+        var button = new Button
+        {
+            Width = buttonSize,
+            Height = buttonSize,
+            Content = Icons.Stroke(iconData, renderedIcon, SecondaryBrush)
+        };
         button.Classes.Add("icon-btn");
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);

@@ -11,7 +11,7 @@ public enum AppLockMode
     RequireUnlockKey = 2
 }
 
-public sealed record PrivacyPreferences(AppLockMode LockMode, bool HasPin);
+public sealed record PrivacyPreferences(AppLockMode LockMode, bool HasPin, bool ProtectScreenContent = false);
 
 public sealed partial class EncryptedVault
 {
@@ -23,7 +23,7 @@ public sealed partial class EncryptedVault
     public PrivacyPreferences ReadPrivacyPreferences() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations FROM local_privacy WHERE id=1;";
+        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection FROM local_privacy WHERE id=1;";
         using var row = cmd.ExecuteReader();
         if (!row.Read()) return new PrivacyPreferences(AppLockMode.Normal, false);
 
@@ -36,7 +36,7 @@ public sealed partial class EncryptedVault
             row.GetFieldValue<byte[]>(1).Length == PinHashLength &&
             row.GetFieldValue<byte[]>(2).Length == PinSaltLength &&
             row.GetInt32(3) >= 100_000;
-        return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin);
+        return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin, row.GetInt32(4) != 0);
     });
 
     public void SetPinLock(string pin)
@@ -74,6 +74,23 @@ public sealed partial class EncryptedVault
             CryptographicOperations.ZeroMemory(utf8);
             CryptographicOperations.ZeroMemory(hash);
         }
+    }
+
+    // Off by default: ordinary screenshots work until the user opts in.
+    public void SetScreenProtection(bool enabled)
+    {
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection)
+                VALUES(1, 0, NULL, NULL, 0, $protect)
+                ON CONFLICT(id) DO UPDATE SET screen_protection=excluded.screen_protection;
+                """;
+            cmd.Parameters.AddWithValue("$protect", enabled ? 1 : 0);
+            cmd.ExecuteNonQuery();
+        });
     }
 
     public void SetLockMode(AppLockMode mode)

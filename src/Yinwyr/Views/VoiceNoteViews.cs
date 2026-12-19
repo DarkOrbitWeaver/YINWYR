@@ -47,7 +47,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     private readonly VoiceWaveform waveform = new() { Height = 24 };
     private readonly TextBlock elapsed = new() { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock hint = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly Button pause = VoiceNoteControls.ActionButton(Icons.Pause, "Pause recording");
     private readonly Border indicator = new()
     {
@@ -79,8 +79,9 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         };
         void Update()
         {
-            waveform.SetPeaks(buffer.Waveform());
-            elapsed.Text = VoiceNoteReviewView.FormatDuration(buffer.Duration);
+            waveform.SetPeaks(buffer.StreamingWaveform(64));
+            string duration = VoiceNoteReviewView.FormatDuration(buffer.Duration);
+            if (elapsed.Text != duration) elapsed.Text = duration;
         }
         Update();
         timer.Tick += (_, _) => Update();
@@ -103,7 +104,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         VoiceNoteControls.SetAction(pause, value ? Icons.Mic : Icons.Pause, value ? "Resume recording" : "Pause recording");
         indicator.Background = value ? Brushes.Gray : Palette.Recording;
         AutomationProperties.SetName(indicator, value ? "Recording paused" : "Recording");
-        waveform.SetPeaks(buffer.Waveform());
+        waveform.SetPeaks(buffer.StreamingWaveform(64));
         elapsed.Text = value ? $"Paused · {VoiceNoteReviewView.FormatDuration(buffer.Duration)}" : VoiceNoteReviewView.FormatDuration(buffer.Duration);
         if (value) timer.Stop();
         else timer.Start();

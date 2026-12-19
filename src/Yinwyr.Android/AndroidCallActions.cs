@@ -31,7 +31,7 @@ internal static class AndroidCallActions
 
     internal static bool IsCallAction(string? action) =>
         action is CallNotificationActions.Accept or CallNotificationActions.Decline or
-            CallNotificationActions.ToggleMute or CallNotificationActions.End;
+            CallNotificationActions.ToggleMute or CallNotificationActions.End or CallNotificationActions.Show;
 
     internal static void Dispatch(Context context, string action, string? chatId)
     {
@@ -41,7 +41,7 @@ internal static class AndroidCallActions
             activity.HandleCallActionFromPlatform(action, chatId);
             return;
         }
-        if (action is CallNotificationActions.Accept or CallNotificationActions.Decline)
+        if (action is CallNotificationActions.Accept or CallNotificationActions.Decline or CallNotificationActions.Show)
             MainActivity.OpenCallAction(context, action, chatId);
     }
 }

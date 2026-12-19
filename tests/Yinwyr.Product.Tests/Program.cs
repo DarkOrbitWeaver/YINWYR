@@ -75,6 +75,7 @@ internal static class Program
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
         await ExerciseCallSurfaceAsync(window, captures);
+        await ExerciseCompactCallBannerAsync(window, captures);
         await ExerciseMediaBarAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
@@ -1372,17 +1373,27 @@ internal static class Program
 
         var buttons = shell.GetVisualDescendants().OfType<Button>().ToArray();
         var names = buttons.Select(b => AutomationProperties.GetName(b) ?? "").ToArray();
-        Require(names.Any(n => n.StartsWith("Normal. ", StringComparison.Ordinal)), "Normal privacy mode row is present.");
-        Require(names.Any(n => n.StartsWith("PIN, selected. ", StringComparison.Ordinal)), "PIN mode is visibly selected.");
-        Require(names.Any(n => n.StartsWith("Secure lock. ", StringComparison.Ordinal)), "Secure lock row is present.");
+        Require(names.Any(n => n.StartsWith("PIN lock, on. ", StringComparison.Ordinal)), "PIN lock is visibly on.");
+        Require(!names.Any(n => n.Contains("Secure lock", StringComparison.Ordinal)), "Secure lock is gone from Privacy.");
+        Require(!names.Any(n => n.StartsWith("Normal.", StringComparison.Ordinal)), "Privacy no longer lists a separate Normal mode row.");
         Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-            (t.Text ?? "").Contains("Asks for a PIN when YINWYR opens.", StringComparison.Ordinal)), "Privacy copy describes PIN lock.");
+            (t.Text ?? "").Contains("Ask for your PIN when YINWYR opens.", StringComparison.Ordinal)), "Privacy copy describes PIN lock.");
         AppLockMode? requested = null;
         shell.LockModeRequested += mode => requested = mode;
-        var normal = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Normal. ", StringComparison.Ordinal) == true);
-        normal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(requested == AppLockMode.Normal, "Selecting Normal requests the normal privacy mode.");
+        var pinToggle = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("PIN lock, on. ", StringComparison.Ordinal) == true);
+        pinToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requested == AppLockMode.Normal, "Turning PIN lock off requests the normal mode.");
+        bool? protectionRequested = null;
+        shell.ScreenProtectionRequested += enabled => protectionRequested = enabled;
+        var protectionToggle = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Screenshot protection, off. ", StringComparison.Ordinal) == true);
+        protectionToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(protectionRequested == true, "Screenshot protection defaults off and requests opt-in.");
+        shell.SetPrivacyState(AppLockMode.Pin, true, true, protectScreens: true);
+        await SettleAsync(window);
+        Require(shell.ProtectScreenContent && shell.GetVisualDescendants().OfType<Button>().Any(b =>
+                AutomationProperties.GetName(b)?.StartsWith("Screenshot protection, on. ", StringComparison.Ordinal) == true),
+            "Enabled screenshot protection is reflected in Privacy.");
         Capture(window, captures, "settings-privacy.png");
         shell.SetPrivacyState(AppLockMode.Normal, false, true);
         await SettleAsync(window);
@@ -1560,15 +1571,37 @@ internal static class Program
             try
             {
                 LocalSticker.ValidatePng(sticker);
-                using var library = new StickerLibraryView(
-                    [new StickerEntry(new LocalSticker(Guid.NewGuid(), "Circle", true, 0), sticker)], new());
-                window.SetView(library);
+                Guid stickerId = Guid.NewGuid();
+                var picker = new MediaPicker(_ => { }, 360, offerStickers: true);
+                picker.SetStickersAvailable(true);
+                picker.SetViewport(360, 520);
+                picker.StickerLoader = _ => Task.FromResult<IReadOnlyList<StickerEntry>>(
+                    [new StickerEntry(new LocalSticker(stickerId, "Circle", true, 0), sticker.ToArray())]);
+                StickerAction? pickedAction = null;
+                Guid pickedId = default;
+                picker.StickerActionRequested += (action, id) => { pickedAction = action; pickedId = id; };
+                window.Width = 420;
+                window.Height = 760;
+                window.SetView(picker);
                 await SettleAsync(window);
-                Capture(window, captures, "sticker-library-fixture.png");
-                Task<StickerChoice> choice = library.WaitForChoiceAsync(default);
-                library.GetVisualDescendants().OfType<Button>().Single(b => b.Content is StackPanel)
+                picker.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Stickers")
                     .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                Require((await choice).Action == StickerAction.Select, "The local sticker can be selected.");
+                await SettleAsync(window);
+                Require(picker.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Stickers selected"),
+                    "Stickers open inside the emoji picker instead of a separate page.");
+                Require(picker.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Search stickers").IsEffectivelyVisible,
+                    "Sticker search lives in the picker panel.");
+                Capture(window, captures, "sticker-picker-panel.png");
+                picker.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Send sticker Circle")
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Require(pickedAction == StickerAction.Select && pickedId == stickerId, "The local sticker can be selected from the picker.");
+                picker.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Manage stickers")
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await SettleAsync(window);
+                Require(picker.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Unfavorite sticker"),
+                    "Sticker management stays in the same picker panel.");
+                window.Width = 1120;
+                window.Height = 740;
                 using var creation = new StickerCreationView(sticker, "Circle");
                 window.SetView(creation);
                 await SettleAsync(window);
@@ -1688,6 +1721,82 @@ internal static class Program
                 "Large photographs are decoded at a bounded size.");
         }
         finally { CryptographicOperations.ZeroMemory(largeBytes); }
+    }
+
+    private static async Task ExerciseCompactCallBannerAsync(MainWindow window, string? captures)
+    {
+        window.Width = 420;
+        window.Height = 760;
+        var shell = PreviewWorkspace.Create(compactCallBanner: true);
+        window.SetView(shell);
+        await SettleAsync(window);
+
+        int accepted = 0, declined = 0, muted = 0, ended = 0;
+        shell.AcceptCallRequested += _ => accepted++;
+        shell.DeclineCallRequested += _ => declined++;
+        shell.ToggleCallMuteRequested += () => muted++;
+        shell.HangUpCallRequested += () => ended++;
+        bool Shown(Control control) => control.IsEffectivelyVisible;
+        Button VisibleButton(string name) => shell.GetVisualDescendants().OfType<Button>()
+            .Single(button => Shown(button) && AutomationProperties.GetName(button) == name);
+
+        shell.ShowIncomingCall("mira", "Mira");
+        await SettleAsync(window);
+        Require(!shell.CallSurfaceVisible && shell.CallStripVisible,
+            "Compact call mode shows a banner instead of the full call surface.");
+        Require(shell.IsEnabled, "The incoming call banner leaves the app usable.");
+        var accept = VisibleButton("Accept call");
+        var decline = VisibleButton("Decline call");
+        Require(accept.TranslatePoint(default, shell)!.Value.Y < 120,
+            "The call banner sits at the top of the app.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Incoming voice call"),
+            "The banner names the incoming call.");
+        Capture(window, captures, "call-banner-incoming.png");
+        accept.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        decline.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(accepted == 1 && declined == 1, "Banner call actions raise their callbacks.");
+
+        shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connected);
+        shell.SetCallState("mira", CallConnectionState.Connected);
+        await SettleAsync(window);
+        await Task.Delay(1100);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                Shown(text) && text.Text is { } status && status.StartsWith("Connected · 0:0", StringComparison.Ordinal)),
+            "The compact call banner shows the call timer.");
+        var mute = VisibleButton("Mute microphone");
+        var hangUp = VisibleButton("End call");
+        Require(mute.IsVisible && hangUp.IsVisible, "The compact banner keeps Mute and End available.");
+        mute.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        hangUp.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(muted == 1 && ended == 1, "Banner active-call controls raise their callbacks.");
+        Capture(window, captures, "call-banner-connected.png");
+
+        var identity = shell.GetVisualDescendants().OfType<Grid>().Single(grid => AutomationProperties.GetName(grid) == "Call");
+        var start = identity.TranslatePoint(new Point(identity.Bounds.Width / 2, identity.Bounds.Height / 2), window)!.Value;
+        var pointer = new Pointer(401, PointerType.Touch, true);
+        TouchPress(identity, window, pointer, start);
+        TouchMove(identity, window, pointer, start + new Vector(0, -48));
+        var captured = pointer.Captured as Control ?? identity;
+        TouchRelease(captured, window, pointer, start + new Vector(0, -48));
+        await SettleAsync(window);
+        Require(!shell.CallStripVisible && !shell.CallSurfaceVisible,
+            "Swiping the banner up hides it without ending the call.");
+
+        shell.SetCallState("mira", CallConnectionState.Reconnecting);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text is { } reconnecting && reconnecting.StartsWith("Reconnecting", StringComparison.Ordinal)),
+            "The hidden call banner still tracks call state.");
+        shell.RestoreCall();
+        await SettleAsync(window);
+        Require(shell.CallStripVisible && !shell.CallSurfaceVisible,
+            "Choosing the ongoing call notification restores the compact banner.");
+        shell.HideCallUi();
+        await SettleAsync(window);
+        Require(!shell.CallStripVisible && !shell.CallSurfaceVisible,
+            "Ending a compact call clears the banner.");
+        window.Width = 1120;
+        window.Height = 740;
     }
 
     private static async Task ExerciseCallSurfaceAsync(MainWindow window, string? captures)
@@ -1882,11 +1991,13 @@ internal static class Program
             var orphan = new AccountHost(new LoginView(), account, null, _ => null, false);
             window.SetView(orphan);
             await SettleAsync(window);
-            Require(orphan.Content is LockView, "Interrupted vault must use the lock screen.");
-            Require(!orphan.TryNavigateBack(), "Back at the lock root remains available to the OS.");
-            Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Create account")), "Interrupted vault cannot create over local data.");
-            Require(orphan.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Unlock")).IsEnabled == false,
-                "Unqualified unlock must stay disabled.");
+            Require(orphan.Content is LoginView, "Interrupted vault falls back to sign-in with an explanation.");
+            Require(!orphan.TryNavigateBack(), "Back at the sign-in root remains available to the OS.");
+            Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Create account")), "Interrupted vault cannot create over local data.");
+            Require(orphan.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Sign in")).IsEnabled == false,
+                "Sign in stays disabled while the vault is incomplete.");
+            Require(orphan.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("incomplete", StringComparison.OrdinalIgnoreCase)),
+                "Interrupted vault explains what happened.");
             Capture(window, captures, "compact-lock.png");
             await orphan.StopAsync();
             var mockInput = new TextBox { PlaceholderText = "Username", MaxLength = 32 };

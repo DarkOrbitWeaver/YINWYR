@@ -77,9 +77,11 @@ public sealed class VoiceNotePcm : IDisposable
 
 public sealed class VoiceNoteCaptureBuffer : IDisposable
 {
+    private const int PeakBucketsPerSecond = 40;
+    private const int PeakBucketSamples = VoiceNotePcm.SampleRate / PeakBucketsPerSecond;
     private readonly object gate = new();
     private short[]? samples = new short[VoiceNotePcm.MaxSamples];
-    private readonly byte[] peaks = new byte[VoiceNotePcm.MaxSeconds * 10];
+    private readonly byte[] peaks = new byte[VoiceNotePcm.MaxSeconds * PeakBucketsPerSecond];
     private int count;
 
     public TimeSpan Duration
@@ -97,7 +99,7 @@ public sealed class VoiceNoteCaptureBuffer : IDisposable
             input[..length].CopyTo(owned.AsSpan(count));
             for (int i = 0; i < length; i++)
             {
-                int bucket = (count + i) / (VoiceNotePcm.SampleRate / 10);
+                int bucket = (count + i) / PeakBucketSamples;
                 byte peak = (byte)(Math.Abs((int)input[i]) * 255 / 32768);
                 if (peak > peaks[bucket]) peaks[bucket] = peak;
             }
@@ -112,13 +114,29 @@ public sealed class VoiceNoteCaptureBuffer : IDisposable
         lock (gate)
         {
             if (samples is null) throw new ObjectDisposedException(nameof(VoiceNoteCaptureBuffer));
-            int buckets = (count + VoiceNotePcm.SampleRate / 10 - 1) / (VoiceNotePcm.SampleRate / 10);
+            int buckets = (count + PeakBucketSamples - 1) / PeakBucketSamples;
             var result = new byte[bars];
             for (int i = 0; i < bars && buckets > 0; i++)
             {
                 int start = i * buckets / bars, end = Math.Max(start + 1, (i + 1) * buckets / bars);
                 for (int j = start; j < end; j++) result[i] = Math.Max(result[i], peaks[j]);
             }
+            return result;
+        }
+    }
+
+    // Recording UI keeps each bar at a fixed time width. The bars fill left to
+    // right, then the window slides so the newest audio stays on the right edge.
+    public byte[] StreamingWaveform(int bars)
+    {
+        if (bars is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(bars));
+        lock (gate)
+        {
+            if (samples is null) throw new ObjectDisposedException(nameof(VoiceNoteCaptureBuffer));
+            int buckets = (count + PeakBucketSamples - 1) / PeakBucketSamples;
+            var result = new byte[bars];
+            if (buckets <= bars) Array.Copy(peaks, 0, result, 0, buckets);
+            else Array.Copy(peaks, buckets - bars, result, 0, bars);
             return result;
         }
     }

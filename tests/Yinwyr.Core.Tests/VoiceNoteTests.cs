@@ -34,6 +34,27 @@ public sealed class VoiceNoteTests
     }
 
     [Fact]
+    public void StreamingWaveformFillsThenSlidesAtAFixedTimeWidth()
+    {
+        using var capture = new VoiceNoteCaptureBuffer();
+        short[] quiet = Enumerable.Repeat((short)800, 400).ToArray();
+        capture.Append(quiet);
+        byte[] start = capture.StreamingWaveform(4);
+        Assert.True(start[0] > 0);
+        Assert.Equal(0, start[^1]);
+
+        capture.Append(quiet);
+        capture.Append(quiet);
+        capture.Append(quiet);
+        short[] loud = Enumerable.Repeat(short.MinValue, 400).ToArray();
+        capture.Append(loud);
+        byte[] sliding = capture.StreamingWaveform(4);
+        Assert.All(sliding, bar => Assert.InRange(bar, (byte)1, (byte)255));
+        Assert.Equal(255, sliding[^1]);
+        Assert.True(sliding[0] < sliding[^1]);
+    }
+
+    [Fact]
     public void CaptureStopsAtTheLimitAndRejectsEmptyNotes()
     {
         using var empty = new VoiceNoteCaptureBuffer();

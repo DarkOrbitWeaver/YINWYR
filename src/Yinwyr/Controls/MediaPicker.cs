@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
@@ -7,7 +8,10 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
+using Yinwyr.Views;
 
 namespace Yinwyr.Controls;
 
@@ -32,12 +36,35 @@ internal sealed class MediaPicker : UserControl
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
     private readonly Border? stickerTabs;
+    private readonly StackPanel? emojiHost;
+    private readonly StackPanel? stickerPage;
+    private readonly TextBox stickerSearch = new() { PlaceholderText = "Search stickers", MaxLength = 48 };
+    private readonly UniformGrid stickerGrid = new() { RowSpacing = 6, ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Top };
+    private readonly ScrollViewer stickerScroll;
+    private readonly TextBlock stickerStatus = new()
+    {
+        FontSize = 12, Foreground = Views.Palette.Secondary, TextWrapping = TextWrapping.Wrap,
+        HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center
+    };
+    private Button? stickerAdd;
+    private Button? stickerFavorites;
+    private Button? stickerManage;
+    private readonly Button? emojiTab;
+    private readonly Button? stickerTab;
+    private readonly DispatcherTimer stickerSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private readonly List<StickerTile> stickerTiles = [];
+    private readonly List<Image> stickerImages = [];
+    private bool stickerMode, stickerLoading, stickerFavoritesOnly, stickerManaging;
+    private Guid? confirmingStickerDelete;
+    private int stickerLoadGeneration;
     private Grid? touchSearch;
     private ItemsControl? searchResults;
     private ScrollViewer? searchResultScroll;
     private Button? openSearchButton;
     private int columns;
-    internal event Action? StickersRequested;
+    private sealed record StickerTile(StickerEntry Entry, WriteableBitmap? Bitmap);
+    internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerLoader { get; set; }
+    internal event Action<StickerAction, Guid>? StickerActionRequested;
     internal event Action? SearchModeChanged;
     internal bool IsSearching => touchSearch?.IsVisible == true;
     private static readonly (string Name, string Section, string Key, string Icon)[] Categories =
@@ -124,13 +151,14 @@ internal sealed class MediaPicker : UserControl
             Content = categories, HorizontalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, IsScrollChainingEnabled = false
         };
+        var emojiStack = new StackPanel { Spacing = 6 };
         if (docked)
         {
             openSearchButton = TouchPickerButton(Icons.Search, "Search emoji");
             openSearchButton.Click += (_, _) => BeginTouchSearch();
             var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { openSearchButton, categoryStrip } };
             Grid.SetColumn(categoryStrip, 1);
-            browse.Children.Add(toolbar);
+            emojiStack.Children.Add(toolbar);
         }
         else
         {
@@ -152,36 +180,28 @@ internal sealed class MediaPicker : UserControl
                 Margin = new Thickness(0, 2, 0, 2),
                 Child = searchInner
             };
-            browse.Children.Add(categoryStrip);
-            browse.Children.Add(searchBarFrame);
-            browse.Children.Add(sectionTitle);
+            emojiStack.Children.Add(categoryStrip);
+            emojiStack.Children.Add(searchBarFrame);
+            emojiStack.Children.Add(sectionTitle);
         }
-        browse.Children.Add(scroll);
+        emojiStack.Children.Add(scroll);
+        browse.Children.Add(emojiStack);
+        emojiHost = emojiStack;
+        stickerScroll = new ScrollViewer
+        {
+            Content = stickerGrid,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = OperatingSystem.IsAndroid() ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto,
+            IsScrollChainingEnabled = false
+        };
         if (offerStickers)
         {
-            var emojiTab = new Border
-            {
-                Background = Views.Palette.Selected,
-                CornerRadius = new CornerRadius(9, 0, 0, 9),
-                Child = Icons.Stroke(Icons.Smile, 17, Views.Palette.Primary)
-            };
-            AutomationProperties.SetName(emojiTab, "Emoji selected");
-            var stickers = new Button
-            {
-                Content = Icons.Stroke(Icons.Sticker, 17, Views.Palette.Primary),
-                MinHeight = docked ? 48 : 36,
-                Padding = new Thickness(0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                CornerRadius = new CornerRadius(0, 9, 9, 0)
-            };
-            stickers.Classes.Add("picker-category");
-            AutomationProperties.SetName(stickers, "Stickers");
-            if (!docked) ToolTip.SetTip(stickers, "Stickers");
-            stickers.Click += (_, _) => StickersRequested?.Invoke();
-            var footer = new Grid { ColumnDefinitions = new ColumnDefinitions(docked ? "48,48" : "44,44"), Children = { emojiTab, stickers } };
-            Grid.SetColumn(stickers, 1);
+            emojiTab = StickerTabButton(Icons.Smile, "Emoji", first: true);
+            emojiTab.Click += (_, _) => SwitchToEmoji();
+            stickerTab = StickerTabButton(Icons.Sticker, "Stickers", first: false);
+            stickerTab.Click += (_, _) => SwitchToStickers();
+            var footer = new Grid { ColumnDefinitions = new ColumnDefinitions(docked ? "48,48" : "44,44"), Children = { emojiTab, stickerTab } };
+            Grid.SetColumn(stickerTab, 1);
             stickerTabs = new Border
             {
                 IsVisible = false,
@@ -193,7 +213,11 @@ internal sealed class MediaPicker : UserControl
                 Margin = new Thickness(0, 4, 0, 0),
                 Child = footer
             };
+            stickerPage = BuildStickerPage();
+            stickerPage.IsVisible = false;
+            browse.Children.Add(stickerPage);
             browse.Children.Add(stickerTabs);
+            UpdateStickerTabVisuals();
         }
         var layout = new StackPanel { Spacing = 4, Children = { browse, notice } };
         if (docked) layout.Children.Insert(1, BuildTouchSearch());
@@ -204,6 +228,291 @@ internal sealed class MediaPicker : UserControl
     internal void SetStickersAvailable(bool available)
     {
         if (stickerTabs is not null) stickerTabs.IsVisible = available;
+        if (!available && stickerMode) SwitchToEmoji();
+    }
+
+    internal async Task ReloadStickersAsync()
+    {
+        int generation = ++stickerLoadGeneration;
+        stickerLoading = true;
+        RenderStickers();
+        try
+        {
+            IReadOnlyList<StickerEntry> loaded = StickerLoader is null
+                ? []
+                : await StickerLoader(CancellationToken.None);
+            if (generation == stickerLoadGeneration) ReplaceStickerEntries(loaded);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or CryptographicException or InvalidOperationException or InvalidDataException)
+        {
+            if (generation == stickerLoadGeneration)
+            {
+                ReplaceStickerEntries([]);
+                ShowNotice("Couldn't load stickers.");
+            }
+        }
+        finally
+        {
+            if (generation == stickerLoadGeneration)
+            {
+                stickerLoading = false;
+                RenderStickers();
+            }
+        }
+    }
+
+    private StackPanel BuildStickerPage()
+    {
+        stickerSearch.Classes.Add("obsidian-inner");
+        stickerSearch.Classes.Add("emoji-search");
+        AutomationProperties.SetName(stickerSearch, "Search stickers");
+        stickerSearch.TextChanged += (_, _) =>
+        {
+            confirmingStickerDelete = null;
+            stickerSearchTimer.Stop();
+            stickerSearchTimer.Start();
+        };
+        stickerSearchTimer.Tick += (_, _) => { stickerSearchTimer.Stop(); RenderStickers(); };
+        var searchFrame = new Border
+        {
+            Background = Views.Palette.Inset,
+            BorderBrush = Views.Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(18),
+            Height = 36,
+            Child = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                ColumnSpacing = 8,
+                Margin = new Thickness(12, 0, 10, 0),
+                Children = { Icons.Stroke(Icons.Search, 15, Views.Palette.Muted), stickerSearch }
+            }
+        };
+        Grid.SetColumn(stickerSearch, 1);
+        var add = StickerToolButton(Icons.Plus, "Add sticker", () => StickerActionRequested?.Invoke(StickerAction.Create, Guid.Empty));
+        var favorites = StickerToolButton(Icons.Heart, "Show favorite stickers", () =>
+        {
+            stickerFavoritesOnly = !stickerFavoritesOnly;
+            RenderStickers();
+        });
+        var manage = StickerToolButton(Icons.Edit, "Manage stickers", () =>
+        {
+            stickerManaging = !stickerManaging;
+            confirmingStickerDelete = null;
+            RenderStickers();
+        });
+        stickerAdd = add;
+        stickerFavorites = favorites;
+        stickerManage = manage;
+        var tools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { add, favorites, manage }
+        };
+        return new StackPanel { Spacing = 6, Children = { searchFrame, tools, stickerScroll, stickerStatus } };
+    }
+
+    private Button StickerTabButton(string icon, string name, bool first)
+    {
+        var button = new Button
+        {
+            Content = Icons.Stroke(icon, 17, Views.Palette.Primary),
+            MinHeight = docked ? 44 : 34,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            CornerRadius = first ? new CornerRadius(9, 0, 0, 9) : new CornerRadius(0, 9, 9, 0)
+        };
+        button.Classes.Add("picker-category");
+        AutomationProperties.SetName(button, name);
+        if (!docked) ToolTip.SetTip(button, name);
+        return button;
+    }
+
+    private Button StickerToolButton(string icon, string name, Action click)
+    {
+        var button = new Button
+        {
+            Width = docked ? 44 : 34, Height = docked ? 44 : 34, Padding = new Thickness(0),
+            Content = Icons.Stroke(icon, docked ? 19 : 16, Views.Palette.Primary),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(9)
+        };
+        button.Classes.Add("icon-btn");
+        AutomationProperties.SetName(button, name);
+        if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(button, name);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private Button StickerMiniButton(string name, string icon, bool destructive, Action click)
+    {
+        var button = new Button
+        {
+            Width = docked ? 34 : 28, Height = docked ? 34 : 28, Padding = new Thickness(0),
+            Content = Icons.Stroke(icon, docked ? 16 : 14, destructive ? Views.Palette.ErrorText : Views.Palette.Secondary),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(8)
+        };
+        button.Classes.Add("icon-btn");
+        AutomationProperties.SetName(button, name);
+        if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(button, name);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private void SwitchToStickers()
+    {
+        if (stickerPage is null || stickerMode) return;
+        stickerMode = true;
+        if (emojiHost is not null) emojiHost.IsVisible = false;
+        stickerPage.IsVisible = true;
+        UpdateStickerTabVisuals();
+        _ = ReloadStickersAsync();
+    }
+
+    private void SwitchToEmoji()
+    {
+        if (!stickerMode) return;
+        stickerMode = false;
+        stickerSearchTimer.Stop();
+        if (emojiHost is not null) emojiHost.IsVisible = true;
+        if (stickerPage is not null) stickerPage.IsVisible = false;
+        UpdateStickerTabVisuals();
+    }
+
+    private void UpdateStickerTabVisuals()
+    {
+        if (emojiTab is null || stickerTab is null) return;
+        emojiTab.Classes.Set("active", !stickerMode);
+        stickerTab.Classes.Set("active", stickerMode);
+        AutomationProperties.SetName(emojiTab, stickerMode ? "Emoji" : "Emoji selected");
+        AutomationProperties.SetName(stickerTab, stickerMode ? "Stickers selected" : "Stickers");
+    }
+
+    private void ReplaceStickerEntries(IReadOnlyList<StickerEntry> entries)
+    {
+        ClearStickerTiles();
+        foreach (var entry in entries)
+        {
+            WriteableBitmap? bitmap = null;
+            try
+            {
+                using var decoded = AttachmentImageDecoder.Decode(entry.Png);
+                bitmap = AttachmentBitmap.Create(decoded);
+            }
+            catch (InvalidDataException) { }
+            CryptographicOperations.ZeroMemory(entry.Png);
+            stickerTiles.Add(new StickerTile(entry, bitmap));
+        }
+    }
+
+    private void ClearStickerTiles()
+    {
+        stickerGrid.Children.Clear();
+        foreach (var image in stickerImages) image.Source = null;
+        stickerImages.Clear();
+        foreach (var tile in stickerTiles)
+            if (tile.Bitmap is not null) AttachmentBitmap.ClearAndDispose(tile.Bitmap);
+        stickerTiles.Clear();
+    }
+
+    private void RenderStickers()
+    {
+        stickerGrid.Children.Clear();
+        stickerImages.Clear();
+        if (stickerAdd is not null) AutomationProperties.SetName(stickerAdd, "Add sticker");
+        if (stickerFavorites is not null)
+        {
+            stickerFavorites.Classes.Set("active", stickerFavoritesOnly);
+            AutomationProperties.SetName(stickerFavorites, stickerFavoritesOnly ? "Show all stickers" : "Show favorite stickers");
+        }
+        if (stickerManage is not null)
+        {
+            stickerManage.Classes.Set("active", stickerManaging);
+            AutomationProperties.SetName(stickerManage, stickerManaging ? "Done managing stickers" : "Manage stickers");
+        }
+        if (stickerLoading)
+        {
+            stickerStatus.Text = "Loading stickers…";
+            stickerStatus.IsVisible = true;
+            return;
+        }
+        string query = (stickerSearch.Text ?? "").Trim();
+        StickerTile[] matches = stickerTiles.Where(tile =>
+            (!stickerFavoritesOnly || tile.Entry.Sticker.Favorite) &&
+            (query.Length == 0 || tile.Entry.Sticker.Name.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
+        double available = Math.Max(140, Bounds.Width > 0 ? Bounds.Width : Width);
+        stickerGrid.Columns = Math.Clamp((int)((available - 16) / (docked ? 68 : 78)), 3, 10);
+        stickerStatus.Text = stickerTiles.Count == 0 ? "No stickers yet." : matches.Length == 0 ? "No stickers found." : "";
+        stickerStatus.IsVisible = stickerStatus.Text.Length > 0;
+        foreach (var tile in matches) stickerGrid.Children.Add(CreateStickerTile(tile));
+    }
+
+    private Control CreateStickerTile(StickerTile tile)
+    {
+        var sticker = tile.Entry.Sticker;
+        Control picture;
+        if (tile.Bitmap is not null)
+        {
+            double size = docked ? 58 : 66;
+            var image = new Image { Source = tile.Bitmap, Width = size, Height = size, Stretch = Stretch.Uniform };
+            stickerImages.Add(image);
+            picture = image;
+        }
+        else
+        {
+            picture = new TextBlock
+            {
+                Text = "Preview unavailable", FontSize = 11, Foreground = Views.Palette.Secondary,
+                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center
+            };
+        }
+        if (!stickerManaging)
+        {
+            var select = new Button
+            {
+                Content = picture, Padding = new Thickness(4), Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(10),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                IsEnabled = tile.Bitmap is not null
+            };
+            select.Classes.Add("picker-category");
+            AutomationProperties.SetName(select, $"Send sticker {sticker.Name}");
+            if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(select, sticker.Name);
+            select.Click += (_, _) => StickerActionRequested?.Invoke(StickerAction.Select, sticker.Id);
+            return select;
+        }
+        var stack = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center, Children = { picture } };
+        stack.Children.Add(new TextBlock
+        {
+            Text = sticker.Name, FontSize = 11, Foreground = Views.Palette.Secondary,
+            TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center,
+            MaxWidth = docked ? 62 : 72
+        });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
+        if (confirmingStickerDelete == sticker.Id)
+        {
+            actions.Children.Add(StickerMiniButton("Confirm delete", Icons.Check, destructive: true,
+                () => StickerActionRequested?.Invoke(StickerAction.Delete, sticker.Id)));
+            actions.Children.Add(StickerMiniButton("Cancel delete", Icons.Close, destructive: false,
+                () => { confirmingStickerDelete = null; RenderStickers(); }));
+        }
+        else
+        {
+            var favorite = StickerMiniButton(sticker.Favorite ? "Unfavorite sticker" : "Favorite sticker", Icons.Heart, false,
+                () => StickerActionRequested?.Invoke(StickerAction.Favorite, sticker.Id));
+            if (sticker.Favorite) favorite.Classes.Add("active");
+            actions.Children.Add(favorite);
+            actions.Children.Add(StickerMiniButton("Delete sticker", Icons.Trash, destructive: true,
+                () => { confirmingStickerDelete = sticker.Id; RenderStickers(); }));
+        }
+        stack.Children.Add(actions);
+        return stack;
     }
 
     internal void ShowNotice(string? message)
@@ -216,6 +525,9 @@ internal sealed class MediaPicker : UserControl
     {
         EndTouchSearch(restoreFocus: false);
         ShowNotice(null);
+        if (stickerMode) SwitchToEmoji();
+        stickerSearch.Text = "";
+        confirmingStickerDelete = null;
         recent.Clear();
         SelectCategory(1);
     }
@@ -230,10 +542,15 @@ internal sealed class MediaPicker : UserControl
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
-        double chromeHeight = docked ? 48 : 124 + (stickerTabs?.IsVisible == true ? 50 : 0);
+        bool tabBar = stickerTabs?.IsVisible == true;
+        double chromeHeight = docked
+            ? 48 + (tabBar ? 56 : 0)
+            : 124 + (tabBar ? 50 : 0);
         double gridHeight = height - chromeHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 320);
+        stickerScroll.Height = Math.Clamp(height - (docked ? (tabBar ? 176 : 124) : 152), docked ? 88 : 140, 320);
+        if (stickerMode) RenderStickers();
     }
 
     private int ColumnCount(double width)

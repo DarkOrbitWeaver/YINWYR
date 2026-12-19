@@ -69,7 +69,8 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action<ConversationEntry, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? VoiceDraftReviewRequested;
-    internal event Action<ConversationEntry>? StickerLibraryRequested;
+    internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader { get; set; }
+    internal Func<string, StickerAction, Guid, Task>? StickerActionHandler { get; set; }
     internal event Action<ConversationEntry, AttachmentDraft>? StickerDraftReviewRequested;
     internal event Action<ConversationEntry, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;

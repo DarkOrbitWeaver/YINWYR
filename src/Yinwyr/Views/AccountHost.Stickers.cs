@@ -11,63 +11,48 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
-    private void RequestStickerLibrary(string chatId)
+    private async Task HandleStickerPickerActionAsync(string chatId, StickerAction action, Guid id)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanUseStickers) return;
-        attachmentPreviewActive = true;
-        BeginWorkspace(async ct =>
+        if (action == StickerAction.Create)
         {
-            try
+            if (OperatingSystem.IsAndroid())
             {
-                var position = new StickerLibraryPosition();
-                while (true)
-                {
-                    var entries = await Task.Run(() => LoadStickerEntries(vault!, ct), ct);
-                    StickerChoice choice;
-                    try
-                    {
-                        using var view = new StickerLibraryView(entries, position);
-                        Content = view;
-                        choice = await view.WaitForChoiceAsync(ct);
-                        position = view.Position;
-                    }
-                    finally { foreach (var entry in entries) CryptographicOperations.ZeroMemory(entry.Png); }
-                    ct.ThrowIfCancellationRequested();
-                    switch (choice.Action)
-                    {
-                        case StickerAction.Close: return;
-                        case StickerAction.Select:
-                            await lifecycle!.StageDirectStickerAsync(chatId, choice.Id, ct);
-                            await shell!.RefreshLocalWorkspaceAsync();
-                            return;
-                        case StickerAction.Favorite:
-                            var sticker = vault!.ListLocalStickers().SingleOrDefault(s => s.Id == choice.Id)
-                                ?? throw new InvalidOperationException("The sticker is unavailable.");
-                            if (!vault.UpdateLocalSticker(sticker.Id, !sticker.Favorite)) throw new InvalidOperationException("The sticker changed.");
-                            break;
-                        case StickerAction.Delete:
-                            if (!vault!.DeleteLocalSticker(choice.Id)) throw new InvalidOperationException("The sticker changed.");
-                            break;
-                        case StickerAction.Create:
-                            if (OperatingSystem.IsAndroid())
-                            {
-                                Dispatcher.UIThread.Post(() => RequestAndroidDocumentPicker(DocumentTaskKind.Sticker));
-                                return;
-                            }
-                            await CreateLocalStickerAsync(ct);
-                            break;
-                        default: throw new InvalidOperationException("Unknown sticker action.");
-                    }
-                }
+                RequestAndroidDocumentPicker(DocumentTaskKind.Sticker);
+                return;
             }
-            finally
+            BeginWorkspace(async ct =>
             {
-                attachmentPreviewActive = false;
-                ShowShellContent();
+                try { await CreateLocalStickerAsync(ct); }
+                finally { ShowShellContent(); }
+            });
+            return;
+        }
+        try
+        {
+            if (action == StickerAction.Select)
+            {
+                await lifecycle!.StageDirectStickerAsync(chatId, id, CancellationToken.None);
+                await shell!.RefreshLocalWorkspaceAsync();
+                return;
             }
-        });
+            if (action == StickerAction.Favorite)
+            {
+                var sticker = vault!.ListLocalStickers().SingleOrDefault(s => s.Id == id)
+                    ?? throw new InvalidOperationException("The sticker is unavailable.");
+                if (!vault.UpdateLocalSticker(sticker.Id, !sticker.Favorite)) throw new InvalidOperationException("The sticker changed.");
+            }
+            else if (action == StickerAction.Delete)
+            {
+                if (!vault!.DeleteLocalSticker(id)) throw new InvalidOperationException("The sticker changed.");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or CryptographicException or InvalidOperationException or
+            InvalidDataException or HttpRequestException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell?.ShowOperationError(action == StickerAction.Select ? "Couldn't send that sticker." : "Couldn't update stickers.");
+        }
     }
-
     private static List<StickerEntry> LoadStickerEntries(EncryptedVault vault, CancellationToken ct)
     {
         var entries = new List<StickerEntry>();

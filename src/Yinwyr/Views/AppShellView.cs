@@ -41,6 +41,8 @@ public sealed partial class AppShellView : UserControl
 
     private readonly Grid rootOverlayGrid = new();
     private readonly Grid shellGrid = new();
+    private readonly bool UseCompactCallBanner;
+    private bool callBannerHidden;
     private readonly Grid workspaceGrid = new();
     private readonly ColumnDefinition railCol = new(72, GridUnitType.Pixel);
     private readonly ColumnDefinition listCol = new(320, GridUnitType.Pixel);
@@ -130,8 +132,17 @@ public sealed partial class AppShellView : UserControl
     private Action? voiceNavigation;
     internal bool HasPendingVoiceNavigation => voiceNavigation is not null;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
-    internal event Action<string>? StickerLibraryRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
+    internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader
+    {
+        get => chatPane.StickerEntryLoader;
+        set => chatPane.StickerEntryLoader = value;
+    }
+    internal Func<string, StickerAction, Guid, Task>? StickerActionHandler
+    {
+        get => chatPane.StickerActionHandler;
+        set => chatPane.StickerActionHandler = value;
+    }
     internal event Action<string, string>? TextAttachmentReviewRequested;
     internal event Action<string, string>? PastedTextRequested;
     internal event Action<string, Guid>? PastedTextInsertRequested;
@@ -284,9 +295,11 @@ public sealed partial class AppShellView : UserControl
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
     internal AppLockMode PrivacyMode => privacyMode;
+    internal bool ProtectScreenContent => privacyProtectScreens;
     internal string? SelectedConversationId => selectedConversationId;
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
+    internal event Action<bool>? ScreenProtectionRequested;
     internal string ConversationDisplayName(string chatId) =>
         conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
 
@@ -300,6 +313,7 @@ public sealed partial class AppShellView : UserControl
     private AppLockMode privacyMode = AppLockMode.Normal;
     private bool privacyHasPin;
     private bool privacyConfigurable;
+    private bool privacyProtectScreens;
     private bool notificationPermissionRequired;
     private bool notificationPermissionGranted = true;
     internal Func<Task<bool>>? RequestNotificationPermission { get; set; }
@@ -321,7 +335,7 @@ public sealed partial class AppShellView : UserControl
         var notifications = vault.ReadNotificationPreferences();
         shell.SetNotificationSettings(notifications.Enabled, notifications.Sound);
         var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true);
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true, privacy.ProtectScreenContent);
         shell.ProjectLayout();
         return shell;
     }
@@ -379,9 +393,13 @@ public sealed partial class AppShellView : UserControl
             chatPane.SetDraftPersistence(false);
     }
 
-    public AppShellView(WorkspaceSnapshot? initial = null)
+    public AppShellView(WorkspaceSnapshot? initial = null) : this(initial, null) { }
+
+    internal AppShellView(WorkspaceSnapshot? initial, bool? compactCallBanner)
     {
         Background = CanvasBrush;
+        UseCompactCallBanner = compactCallBanner ?? OperatingSystem.IsAndroid();
+        callStrip = new CallStripView(UseCompactCallBanner);
 
         // Left navigation rail (wide desktop)
         var railMark = new WolfMark
@@ -435,7 +453,7 @@ public sealed partial class AppShellView : UserControl
         var bottomGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            Height = 60
+            Height = OperatingSystem.IsAndroid() ? 66 : 60
         };
         var msgTab = CreateNavButton(AppRoute.Messages, "Messages", Icons.Messages, vertical: false);
         var friendsTab = CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: false);
@@ -655,9 +673,10 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions("*,Auto,Auto");
+        shellGrid.RowDefinitions = new RowDefinitions(UseCompactCallBanner ? "Auto,*,Auto" : "*,Auto,Auto");
         shellGrid.Children.Add(workspaceGrid);
-        Grid.SetRow(callStrip, 1);
+        if (UseCompactCallBanner) Grid.SetRow(workspaceGrid, 1);
+        Grid.SetRow(callStrip, UseCompactCallBanner ? 0 : 1);
         shellGrid.Children.Add(callStrip);
         Grid.SetRow(bottomBarContainer, 2);
         shellGrid.Children.Add(bottomBarContainer);
@@ -797,7 +816,6 @@ public sealed partial class AppShellView : UserControl
             else gesture?.Dispose();
         };
         chatPane.VoiceDraftReviewRequested += (c, draft) => VoiceDraftReviewRequested?.Invoke(c.Id, draft.Id);
-        chatPane.StickerLibraryRequested += c => StickerLibraryRequested?.Invoke(c.Id);
         chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.ImageDraftReviewRequested += (c, draft) => ImageDraftReviewRequested?.Invoke(c.Id, draft);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
@@ -881,6 +899,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
         settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
         settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
+        settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
         settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
@@ -956,19 +975,20 @@ public sealed partial class AppShellView : UserControl
         if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool secureLockAvailable = true)
+    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool protectScreens = false)
     {
         privacyMode = mode;
         privacyHasPin = hasPin;
         privacyConfigurable = configurable;
-        settingsPane.SetPrivacyState(mode, hasPin, configurable, secureLockAvailable);
+        privacyProtectScreens = protectScreens;
+        settingsPane.SetPrivacyState(mode, hasPin, configurable, protectScreens);
         UpdateLockVisibility();
         if (route == AppRoute.Settings) RefreshList();
     }
 
     private void UpdateLockVisibility()
     {
-        bool appLockEnabled = privacyMode != AppLockMode.Normal;
+        bool appLockEnabled = privacyMode == AppLockMode.Pin && privacyHasPin;
         railLockButton.IsVisible = appLockEnabled;
         lockNowTopButton.IsVisible = appLockEnabled && route == AppRoute.Settings && !railContainer.IsVisible;
     }
@@ -1712,9 +1732,9 @@ public sealed partial class AppShellView : UserControl
 
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("3,40,*"),
+            ColumnDefinitions = new ColumnDefinitions(OperatingSystem.IsAndroid() ? "3,46,*" : "3,40,*"),
             ColumnSpacing = 12,
-            Margin = new Thickness(4, 12, 12, 12)
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(4, 10, 12, 10) : new Thickness(4, 12, 12, 12)
         };
 
         grid.Children.Add(new Border
@@ -1728,9 +1748,9 @@ public sealed partial class AppShellView : UserControl
 
         var avatar = new Border
         {
-            Width = 40,
-            Height = 40,
-            CornerRadius = new CornerRadius(20),
+            Width = OperatingSystem.IsAndroid() ? 46 : 40,
+            Height = OperatingSystem.IsAndroid() ? 46 : 40,
+            CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 23 : 20),
             Background = active ? Palette.SelectedAvatar : Palette.Avatar,
             BorderBrush = active ? Palette.SelectedBorder : Palette.AvatarBorder,
             BorderThickness = new Thickness(1),
@@ -1738,7 +1758,7 @@ public sealed partial class AppShellView : UserControl
             Child = new TextBlock
             {
                 Text = c.Initial,
-                FontSize = 15,
+                FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = PrimaryBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -1767,7 +1787,7 @@ public sealed partial class AppShellView : UserControl
             topRight.Children.Add(new TextBlock
             {
                 Text = c.LastTime,
-                FontSize = 12,
+                FontSize = OperatingSystem.IsAndroid() ? 12.5 : 12,
                 Foreground = c.UnreadCount > 0 ? PrimaryBrush : MutedBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -1777,7 +1797,7 @@ public sealed partial class AppShellView : UserControl
         topLine.Children.Add(new TextBlock
         {
             Text = c.DisplayName,
-            FontSize = 15,
+            FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
             FontWeight = FontWeight.SemiBold,
             Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1789,7 +1809,7 @@ public sealed partial class AppShellView : UserControl
         var previewText = new TextBlock
         {
             Text = ChatRowPreview(c, draft),
-            FontSize = 13,
+            FontSize = OperatingSystem.IsAndroid() ? 13.5 : 13,
             Foreground = hasDraft ? Palette.Draft : (c.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
@@ -1804,13 +1824,13 @@ public sealed partial class AppShellView : UserControl
             {
                 Background = c.IsMuted ? SelectedBrush : PrimaryBrush,
                 CornerRadius = new CornerRadius(999),
-                MinWidth = 20,
-                Height = 20,
+                MinWidth = OperatingSystem.IsAndroid() ? 22 : 20,
+                Height = OperatingSystem.IsAndroid() ? 22 : 20,
                 Padding = new Thickness(6, 0),
                 Child = new TextBlock
                 {
                     Text = c.UnreadCount.ToString(),
-                    FontSize = 11,
+                    FontSize = OperatingSystem.IsAndroid() ? 12 : 11,
                     FontWeight = FontWeight.Bold,
                     Foreground = c.IsMuted ? PrimaryBrush : CanvasBrush,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -1828,7 +1848,7 @@ public sealed partial class AppShellView : UserControl
         Grid.SetColumn(textColumn, 2);
         grid.Children.Add(textColumn);
 
-        var btn = new Button { Content = grid, MinHeight = OperatingSystem.IsAndroid() ? 76 : 72, Margin = new Thickness(8, 2) };
+        var btn = new Button { Content = grid, MinHeight = OperatingSystem.IsAndroid() ? 74 : 72, Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 1) : new Thickness(8, 2) };
         btn.Classes.Add("list-row");
         if (active) btn.Classes.Add("active");
         AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{c.DisplayName}, {c.UnreadCount} unread" : c.DisplayName);
@@ -2716,10 +2736,10 @@ public sealed partial class AppShellView : UserControl
 
     private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)
     {
-        var icon = Icons.Stroke(iconData, vertical ? 23 : 21, SecondaryBrush);
+        var icon = Icons.Stroke(iconData, vertical ? 23 : OperatingSystem.IsAndroid() ? 23 : 21, SecondaryBrush);
         var label = new TextBlock
         {
-            Text = labelText, IsVisible = !vertical, FontSize = 11, FontWeight = FontWeight.Medium,
+            Text = labelText, IsVisible = !vertical, FontSize = OperatingSystem.IsAndroid() ? 12 : 11, FontWeight = FontWeight.Medium,
             Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
         };
         var stack = new StackPanel
@@ -2732,7 +2752,7 @@ public sealed partial class AppShellView : UserControl
             Content = stack,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Width = vertical ? 58 : double.NaN,
-            Height = vertical ? 54 : 48,
+            Height = vertical ? 54 : OperatingSystem.IsAndroid() ? 52 : 48,
             Margin = vertical ? new Thickness(0) : new Thickness(8, 4),
             Padding = new Thickness(4)
         };

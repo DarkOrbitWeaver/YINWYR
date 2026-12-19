@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Security.Cryptography;
 using Avalonia.Threading;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;
@@ -13,7 +14,16 @@ public sealed partial class AccountHost
     internal AccountLifecycle? DebugLifecycle => lifecycle;
     internal EncryptedVault? DebugVault => vault;
 
-    internal void DebugStartOpen() => Begin(OpenAsync);
+    internal void DebugStartOpen() => Begin(DebugOpenAsync);
+
+    // Local profiles use a file protector instead of a device envelope.
+    private async Task DebugOpenAsync(CancellationToken ct)
+    {
+        if (!CanSignInLocal()) throw new CryptographicException("Vault unlock is unavailable.");
+        vault = await Store().OpenAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        await OpenAfterVaultAsync(ct, fromDeviceKey: false);
+    }
 
     internal Task<bool> DebugConfirmRecoveryAsync(string record, CancellationToken ct = default) => ConfirmRecoveryAsync(record, ct);
 

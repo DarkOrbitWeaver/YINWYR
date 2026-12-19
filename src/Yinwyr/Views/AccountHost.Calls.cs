@@ -31,6 +31,22 @@ public sealed partial class AccountHost
     private int pendingCallRefreshBusy;
     private (string Action, string? ChatId)? pendingCallNotificationAction;
 
+    public string? ActiveCallDisplayName =>
+        activeCallChatId is not null && shell is not null ? shell.ConversationDisplayName(activeCallChatId) : null;
+
+    // A call that arrived while the app was focused has no system notification yet.
+    // Post it as soon as the app leaves the foreground so it is not missed.
+    internal void RefreshIncomingCallNotificationForBackground()
+    {
+        if (stopped || stopping || incomingCall is not { } call || notifications is null || shell is null ||
+            !shell.NotificationsEnabled || lifecycle is not { } owner)
+            return;
+        bool privateCall = pinLocked || Content != shell;
+        string? caller = privateCall ? null : shell.ConversationDisplayName(call.ChatId);
+        notifications.ShowCall(call.ChatId, caller, shell.NotificationSoundEnabled,
+            () => OpenFromNotification(owner, call.ChatId));
+    }
+
     private void WireCallEvents(AppShellView workspace)
     {
         workspace.StartCallRequested += RequestStartCall;
@@ -81,6 +97,12 @@ public sealed partial class AccountHost
             if (calls.Count == 0)
             {
                 pendingCallNotificationAction = null;
+                notifications?.ClearCall();
+                if (incomingCall is not null && activeCall is null)
+                {
+                    incomingCall = null;
+                    shell?.HideCallUi();
+                }
                 return;
             }
             if (activeCall is not null || incomingCall is not null || callBusy)
@@ -141,6 +163,11 @@ public sealed partial class AccountHost
     public void HandleCallNotificationAction(string action, string? chatId)
     {
         if (stopped || stopping || locking is not null) return;
+        if (action == CallNotificationActions.Show)
+        {
+            shell?.RestoreCall();
+            return;
+        }
         if (action == CallNotificationActions.Accept && incomingCall is { } accept &&
             (chatId is null || accept.ChatId == chatId) && CanBeginCallSetup())
         {

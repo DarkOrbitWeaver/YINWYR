@@ -78,9 +78,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     public bool HasDeviceUnlock => Presence == VaultPresence.Present && File.Exists(DeviceDescriptorPath);
     public bool CanCreateDeviceUnlock => deviceKeyProtector?.ProbeQualification().CanProtectDeviceLocalKeys == true;
     public bool CanUseDeviceUnlock => HasDeviceUnlock && CanCreateDeviceUnlock;
-    public bool HasExternalUnlock => Presence == VaultPresence.Present && File.Exists(DescriptorPath) &&
-        CanUseProtector(protector.ProbeQualification(), openingExisting: true);
-    public bool CanUseExternalLock => CanCreateDeviceUnlock && protector.ProbeQualification().CanProtectKeys;
+
 
     public async Task<EncryptedVault> CreateAsync(CancellationToken ct = default, bool enableDeviceUnlock = false)
     {

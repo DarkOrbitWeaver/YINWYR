@@ -15,6 +15,7 @@ public static class CallNotificationActions
     public const string Decline = "yinwyr.call.decline";
     public const string ToggleMute = "yinwyr.call.toggle_mute";
     public const string End = "yinwyr.call.end";
+    public const string Show = "yinwyr.call.show";
 }
 
 public interface INotificationPresenter

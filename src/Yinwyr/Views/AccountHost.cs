@@ -37,6 +37,7 @@ public sealed partial class AccountHost : UserControl
     private readonly IBackgroundDelivery? backgroundDelivery;
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
+    private readonly Func<bool, bool>? applyScreenProtection;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -86,7 +87,8 @@ public sealed partial class AccountHost : UserControl
         INotificationPresenter? notifications = null, IBackgroundDelivery? backgroundDelivery = null,
         Func<IVaultKeyProtector?>? deviceKeyProtector = null, Func<bool>? isForeground = null,
         IMediaPlaybackHost? mediaPlaybackHost = null,
-        Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null
+        Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
+        Func<bool, bool>? applyScreenProtection = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -103,6 +105,7 @@ public sealed partial class AccountHost : UserControl
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
+        this.applyScreenProtection = applyScreenProtection;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
@@ -130,11 +133,9 @@ public sealed partial class AccountHost : UserControl
                     sessionExpiry = ExpireSessionAsync(owner);
             }
             if (!pinLocked && vault is not null && shell is not null &&
-                Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds)
-            {
-                if (lockMode == AppLockMode.Pin) EnterPinLock();
-                else if (lockMode == AppLockMode.RequireUnlockKey) _ = LockAsync();
-            }
+                Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds &&
+                lockMode == AppLockMode.Pin)
+                EnterPinLock();
         };
         ShowEntry();
     }
@@ -181,7 +182,6 @@ public sealed partial class AccountHost : UserControl
         return new ProtectedVault(directory, protector, deviceProtector);
     }
 
-    private bool CanUnlock() => platformReady && AccountAvailability.CanSignIn && Store().HasExternalUnlock;
     private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
     private bool CanSignInLocal() => platformReady && AccountAvailability.CanSignIn && origin is not null && Store().CanOpenExisting;
     private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
@@ -202,9 +202,9 @@ public sealed partial class AccountHost : UserControl
         var presence = store.Presence;
         if (presence != VaultPresence.Absent)
         {
+            bool canSignIn = presence == VaultPresence.Present && CanSignInLocal();
             if (presence == VaultPresence.Present && store.IsSignedOut)
             {
-                bool canSignIn = CanSignInLocal();
                 login.SetAvailability(true, canSignIn, false,
                     message ?? (canSignIn ? "" : "Account access is unavailable."), false, false);
                 Content = login;
@@ -213,7 +213,6 @@ public sealed partial class AccountHost : UserControl
 #endif
                 return;
             }
-            bool canUnlock = presence == VaultPresence.Present && CanUnlock();
             if (allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present && CanAutoUnlock())
             {
                 if (!autoOpenPending)
@@ -236,14 +235,14 @@ public sealed partial class AccountHost : UserControl
 #endif
                 return;
             }
-            var locked = new LockView(canUnlock, message ?? (presence switch
-            {
-                VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
-                VaultPresence.Unavailable => "Can’t access your saved data. Check storage access.",
-                _ => canUnlock ? null : "Unlock is unavailable."
-            }));
-            locked.UnlockRequested += () => { suppressAutoOpen = true; Begin(OpenAsync); };
-            Content = locked;
+            login.SetAvailability(true, canSignIn, false,
+                message ?? (presence switch
+                {
+                    VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
+                    VaultPresence.Unavailable => "Can’t access your saved data. Check storage access.",
+                    _ => canSignIn ? "Sign in to continue." : "Account access is unavailable."
+                }), false, false);
+            Content = login;
 #if DEBUG
             debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -416,11 +415,9 @@ public sealed partial class AccountHost : UserControl
             var store = Store();
             vault = await store.OpenDeviceAsync(ct);
             ct.ThrowIfCancellationRequested();
+            // Retire the old secure-lock profile: PIN is the only app lock now.
             if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
-            {
-                store.DisableDeviceUnlock();
-                throw new CryptographicException("A secure lock requires the saved unlock key.");
-            }
+                vault.SetLockMode(AppLockMode.Normal);
             var enrollment = vault.LoadEnrollment();
             if (enrollment is not null && !enrollment.StaySignedIn)
             {
@@ -442,24 +439,15 @@ public sealed partial class AccountHost : UserControl
         {
             suppressAutoOpen = true;
             await DisposeWorkspaceAsync();
-            ShowEntry(Store().HasExternalUnlock
-                ? "Quick unlock is unavailable. Enter your saved unlock key."
-                : "Quick unlock is unavailable. Local chats on this device cannot be opened.", allowAutoOpen: false);
+            ShowEntry("Sign in again to continue.", allowAutoOpen: false);
         }
-    }
-
-    private async Task OpenAsync(CancellationToken ct)
-    {
-        suppressAutoOpen = true;
-        if (!CanUnlock()) throw new CryptographicException("Vault unlock is unavailable.");
-        vault = await Store().OpenAsync(ct);
-        ct.ThrowIfCancellationRequested();
-        await OpenAfterVaultAsync(ct, fromDeviceKey: false);
     }
 
     private async Task OpenAfterVaultAsync(CancellationToken ct, bool fromDeviceKey)
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
+        if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+            vault.SetLockMode(AppLockMode.Normal);
         if (!vault.HasAccount())
         {
             if (vault.HasPendingDeviceLink())
@@ -655,6 +643,7 @@ public sealed partial class AccountHost : UserControl
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
         var privacy = vault.ReadPrivacyPreferences();
+        applyScreenProtection?.Invoke(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
@@ -686,7 +675,8 @@ public sealed partial class AccountHost : UserControl
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceComposerStopRequested += StopVoiceForNavigation;
         shell.VoiceDraftReviewRequested += RequestVoiceDraftReview;
-        shell.StickerLibraryRequested += RequestStickerLibrary;
+        shell.StickerEntryLoader = ct => Task.Run<IReadOnlyList<StickerEntry>>(() => LoadStickerEntries(vault!, ct), ct);
+        shell.StickerActionHandler = HandleStickerPickerActionAsync;
         shell.StickerDraftReviewRequested += RequestStickerDraftReview;
         shell.TextAttachmentReviewRequested += RequestTextAttachmentReview;
         shell.PastedTextRequested += RequestPastedText;
@@ -709,13 +699,14 @@ public sealed partial class AccountHost : UserControl
         shell.BlockContactRequested += ShowBlockContact;
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
+        shell.ScreenProtectionRequested += RequestScreenProtection;
         shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
         shell.RequestNotificationPermission = RequestNotificationPermissionAsync;
         shell.OpenNotificationSettings = () => backgroundDelivery?.OpenNotificationSettings();
 #if DEBUG
         Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
 #endif
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock, Store().CanUseExternalLock);
+        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock, privacy.ProtectScreenContent);
         if (backgroundDelivery is not null)
             shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateServiceAccess();
@@ -890,7 +881,7 @@ public sealed partial class AccountHost : UserControl
             if (!ReferenceEquals(Content, shell)) { ReturnToWorkspace(); return true; }
             return shell.TryBack();
         }
-        if (Content is LoginView or LockView or PinLockView) return false;
+        if (Content is LoginView or PinLockView) return false;
         _ = LockAsync();
         return true;
     }
@@ -1090,7 +1081,8 @@ public sealed partial class AccountHost : UserControl
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceComposerStopRequested -= StopVoiceForNavigation;
                 closingShell.VoiceDraftReviewRequested -= RequestVoiceDraftReview;
-                closingShell.StickerLibraryRequested -= RequestStickerLibrary;
+                closingShell.StickerEntryLoader = null;
+                closingShell.StickerActionHandler = null;
                 closingShell.StickerDraftReviewRequested -= RequestStickerDraftReview;
                 closingShell.TextAttachmentReviewRequested -= RequestTextAttachmentReview;
                 closingShell.PastedTextRequested -= RequestPastedText;
@@ -1113,6 +1105,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.BlockContactRequested -= ShowBlockContact;
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
+                closingShell.ScreenProtectionRequested -= RequestScreenProtection;
                 closingShell.NotificationSettingsChanged -= UpdateBackgroundDeliveryState;
                 closingShell.RequestNotificationPermission = null;
                 closingShell.OpenNotificationSettings = null;
