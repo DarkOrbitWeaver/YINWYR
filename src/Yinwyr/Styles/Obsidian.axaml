@@ -135,6 +135,12 @@
     <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
     <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
   </Style>
+  <Style Selector="Button.primary TextBlock">
+    <Setter Property="Foreground" Value="#080808"/>
+  </Style>
+  <Style Selector="Button.primary:disabled TextBlock">
+    <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
+  </Style>
 
   <!-- Secondary button -->
   <Style Selector="Button.secondary">

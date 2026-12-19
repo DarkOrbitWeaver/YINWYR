@@ -161,9 +161,10 @@ public sealed partial class AccountLifecycle
         }, ct);
 
     // The caller owns the returned plaintext and must clear it after viewing or exporting.
-    public Task<byte[]> OpenDirectAttachmentAsync(string chatId, string eventId, CancellationToken ct = default) =>
+    public Task<byte[]> OpenDirectAttachmentAsync(string chatId, string eventId, CancellationToken ct = default,
+        IProgress<AttachmentProgress>? progress = null) =>
         RunAsync(token => new MessagingEngine(vault, wire).OpenAttachmentAsync(
-            chatId, eventId, DirectAttachmentGroup(chatId), token), ct);
+            chatId, eventId, DirectAttachmentGroup(chatId), token, progress), ct);
 
     private static byte[] DirectAttachmentGroup(string chatId)
     {

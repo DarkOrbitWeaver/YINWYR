@@ -256,6 +256,21 @@ internal sealed partial class ChatPane
         };
         var content = new Grid { ClipToBounds = true };
         content.Children.Add(frame);
+        var downloadBadge = new Border
+        {
+            IsVisible = false,
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.Overlay,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(6),
+            Child = Icons.Stroke(Icons.Download, 12, PrimaryBrush)
+        };
+        content.Children.Add(downloadBadge);
         if (info.Kind == AttachmentKind.Video)
         {
             content.Children.Add(new Border
@@ -295,12 +310,15 @@ internal sealed partial class ChatPane
         };
 
         if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
-            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: false);
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: false,
+                cached => downloadBadge.IsVisible = !cached);
         return button;
     }
 
     private Control BuildImageAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
+        var placeholderLabel = new TextBlock { Text = "Photo", FontSize = 11.5, Foreground = SecondaryBrush };
+        var placeholderIcon = new ContentControl { Content = Icons.Stroke(Icons.Image, 24, SecondaryBrush) };
         var placeholder = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -308,8 +326,8 @@ internal sealed partial class ChatPane
             Spacing = 6,
             Children =
             {
-                Icons.Stroke(Icons.Image, 24, SecondaryBrush),
-                new TextBlock { Text = "Photo", FontSize = 11.5, Foreground = SecondaryBrush }
+                placeholderIcon,
+                placeholderLabel
             }
         };
         var frame = new Border
@@ -339,12 +357,17 @@ internal sealed partial class ChatPane
         stack.Children.Add(button);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         if (current is { } chat && AttachmentPresentation.IsPreviewableImage(info))
-            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: true);
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: true,
+                cached =>
+                {
+                    placeholderLabel.Text = cached ? "Photo" : "Tap to load";
+                    placeholderIcon.Content = Icons.Stroke(cached ? Icons.Image : Icons.Download, 24, SecondaryBrush);
+                });
         return stack;
     }
 
     private void AttachCachedThumbnail(Control owner, string chatId, string eventId, Border frame, Control placeholder,
-        bool resizeFrame)
+        bool resizeFrame, Action<bool>? cachedAvailability = null)
     {
         if (CachedImageReader is null) return;
         CancellationTokenSource? cancellation = null;
@@ -378,7 +401,11 @@ internal sealed partial class ChatPane
                     return;
                 }
                 loaded = bitmap;
-            }, resizeFrame);
+                cachedAvailability?.Invoke(true);
+            }, resizeFrame, () =>
+            {
+                if (ReferenceEquals(cancellation, active)) cachedAvailability?.Invoke(false);
+            });
         }
 
         owner.DetachedFromVisualTree += (_, _) => Stop();
@@ -583,14 +610,19 @@ internal sealed partial class ChatPane
     }
 
     private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
-        Action<WriteableBitmap> loaded, bool resizeFrame = true)
+        Action<WriteableBitmap> loaded, bool resizeFrame = true, Action? cacheMissed = null)
     {
         if (CachedImageReader is not { } read) return;
         byte[]? bytes = null;
         try
         {
             bytes = await read(chatId, eventId, ct);
-            if (bytes is null || ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) return;
+            if (bytes is null)
+            {
+                cacheMissed?.Invoke();
+                return;
+            }
             byte[] copy = bytes;
             using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(copy, ct, 320), ct);
             ct.ThrowIfCancellationRequested();

@@ -38,6 +38,7 @@ public sealed partial class AccountHost
         workspace.MediaPlaybackRateRequested += RequestMediaPlaybackRate;
         workspace.MediaRepeatRequested += RequestMediaRepeat;
         workspace.MediaCloseRequested += RequestMediaClose;
+        workspace.MediaRetryRequested += RequestMediaRetry;
         workspace.MediaSeekRequested += RequestMediaSeek;
         workspace.MediaVolumeRequested += RequestMediaVolume;
     }
@@ -51,6 +52,7 @@ public sealed partial class AccountHost
         workspace.MediaPlaybackRateRequested -= RequestMediaPlaybackRate;
         workspace.MediaRepeatRequested -= RequestMediaRepeat;
         workspace.MediaCloseRequested -= RequestMediaClose;
+        workspace.MediaRetryRequested -= RequestMediaRetry;
         workspace.MediaSeekRequested -= RequestMediaSeek;
         workspace.MediaVolumeRequested -= RequestMediaVolume;
     }
@@ -108,7 +110,17 @@ public sealed partial class AccountHost
                     if (session == mediaSessionVersion && index == mediaRequestedIndex)
                         shell?.ShowMediaLoading(item.Title, hasPrevious, hasNext, mediaRate, mediaRepeat, mediaVolume, detail);
                 });
-                byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token).ConfigureAwait(false);
+                var progress = new MediaDownloadProgress(value => Dispatcher.UIThread.Post(() =>
+                {
+                    if (session == mediaSessionVersion && index == mediaRequestedIndex)
+                        shell?.UpdateMediaLoadingProgress(value.CompletedBytes, value.TotalBytes);
+                }));
+                byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token, progress)
+                    .ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (session == mediaSessionVersion && index == mediaRequestedIndex) shell?.MarkMediaOpening();
+                });
                 IMediaPlayback playback;
                 try
                 {
@@ -198,16 +210,21 @@ public sealed partial class AccountHost
             }
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
-        catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is HttpRequestException or CryptographicException)
+        catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is HttpRequestException or CryptographicException or
+            TimeoutException or OperationCanceledException)
         {
             if (pendingArtwork is not null) AttachmentBitmap.ClearAndDispose(pendingArtwork);
             Trace.TraceWarning($"Audio open failed ({ex.GetType().Name}).");
             if (session == mediaSessionVersion && index == mediaRequestedIndex)
             {
+                string title = index >= 0 && index < mediaQueue.Count ? mediaQueue[index].Title : "Audio";
+                string message = ex is HttpRequestException or IOException or TimeoutException
+                    ? "Couldn't download this audio. Check your connection and try again."
+                    : "This audio couldn't be opened.";
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    shell?.ShowOperationError("Couldn't play this audio.");
-                    shell?.HideMediaBar();
+                    shell?.ShowOperationError(message);
+                    shell?.ShowMediaError(title, message);
                 });
             }
         }
@@ -420,6 +437,14 @@ public sealed partial class AccountHost
 
     private void RequestMediaClose() => _ = StopMediaPlaybackAsync();
 
+    private void RequestMediaRetry()
+    {
+        int target = mediaRequestedIndex >= 0 ? mediaRequestedIndex : mediaIndex;
+        if (target < 0 || target >= mediaQueue.Count) return;
+        mediaRequestedIndex = target;
+        _ = PlayMediaIndexAsync(mediaSessionVersion, target);
+    }
+
     private async Task StopMediaPlaybackAsync()
     {
         CancelActiveMediaLoad();
@@ -482,4 +507,9 @@ public sealed partial class AccountHost
 
     private static bool IsMediaPlaybackFailure(Exception ex) =>
         ex is IOException or InvalidDataException or InvalidOperationException or NotSupportedException or COMException;
+
+    private sealed class MediaDownloadProgress(Action<AttachmentProgress> changed) : IProgress<AttachmentProgress>
+    {
+        public void Report(AttachmentProgress value) => changed(value);
+    }
 }

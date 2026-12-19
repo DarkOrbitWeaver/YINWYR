@@ -59,6 +59,27 @@ public sealed class AttachmentStagingTests
     }
 
     [Fact]
+    public async Task DownloadReportsChunkProgressBeforeAnyDecode()
+    {
+        const int total = 400_000;
+        byte[] first = RandomNumberGenerator.GetBytes(AttachmentManifest.ChunkBytes + 16);
+        byte[] second = RandomNumberGenerator.GetBytes(total - AttachmentManifest.ChunkBytes + 16);
+        var descriptor = new AttachmentDescriptor(new byte[16], total,
+            [SHA384.HashData(first), SHA384.HashData(second)],
+            new AttachmentInfo("file.bin", AttachmentKind.File, total));
+        var reports = new List<AttachmentProgress>();
+        IReadOnlyList<byte[]> chunks = await AttachmentTransfer.DownloadAsync(new ChunkTransport(first, second), descriptor,
+            default, new SyncProgress(reports.Add));
+
+        Assert.Equal(2, chunks.Count);
+        Assert.Equal(3, reports.Count);
+        Assert.All(reports, report => Assert.Equal(AttachmentPhase.Downloading, report.Phase));
+        Assert.Equal((0, total), (reports[0].CompletedBytes, reports[0].TotalBytes));
+        Assert.Equal((AttachmentManifest.ChunkBytes, total), (reports[1].CompletedBytes, reports[1].TotalBytes));
+        Assert.Equal((total, total), (reports[2].CompletedBytes, reports[2].TotalBytes));
+    }
+
+    [Fact]
     public async Task PastedTextRemainsDistinctFromFilesAfterReopen()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-paste-stage-");
@@ -451,4 +472,21 @@ public sealed class AttachmentStagingTests
         cmd.CommandText = sql;
         return (long)cmd.ExecuteScalar()!;
     });
+
+    private sealed class SyncProgress(Action<AttachmentProgress> report) : IProgress<AttachmentProgress>
+    {
+        public void Report(AttachmentProgress value) => report(value);
+    }
+
+    private sealed class ChunkTransport(params byte[][] chunks) : IEncryptedAttachmentTransport
+    {
+        public Task<byte[]> ReadAttachmentChunkAsync(byte[] id, int index, CancellationToken ct) =>
+            Task.FromResult(chunks[index]);
+        public Task ReserveAttachmentAsync(byte[] id, int size, IReadOnlyList<byte[]> digests, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task PutAttachmentChunkAsync(byte[] id, int index, byte[] ciphertext, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task CompleteAttachmentAsync(byte[] id, CancellationToken ct) => throw new NotSupportedException();
+        public Task CancelAttachmentAsync(byte[] id, CancellationToken ct) => throw new NotSupportedException();
+    }
 }

@@ -1051,6 +1051,36 @@ internal static class Program
             "Compact playback keeps the speed control reachable.");
         Capture(window, captures, "now-playing-bar-narrow.png");
         shell.HideMediaBar();
+        int retries = 0;
+        shell.MediaRetryRequested += () => retries++;
+        shell.ShowMediaLoading("Night track", hasPrevious: true, hasNext: true, playbackRate: 1,
+            repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
+        shell.UpdateMediaLoadingProgress(1024 * 1024, 4 * 1024 * 1024);
+        await SettleAsync(window);
+        var downloadProgress = shell.GetVisualDescendants().OfType<ProgressBar>()
+            .Single(p => p.IsEffectivelyVisible && p.Bounds.Width > 100);
+        Require(!downloadProgress.IsIndeterminate && Math.Abs(downloadProgress.Value - 1024 * 1024) < 1,
+            "A remote audio download shows determinate byte progress.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MiB of 4 MiB"),
+            "The full player shows downloaded bytes while fetching audio.");
+        Require(!shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play audio").IsEnabled,
+            "Playback stays disabled until the audio has downloaded and opened.");
+        Capture(window, captures, "now-playing-downloading.png");
+        shell.MarkMediaOpening();
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Opening audio…"),
+            "The player reports the decode step after downloading finishes.");
+        shell.ShowMediaError("Night track", "Couldn't download this audio. Check your connection and try again.");
+        await SettleAsync(window);
+        var retryAudio = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Retry audio");
+        Require(retryAudio.IsEnabled && shell.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Text == "Couldn't download this audio. Check your connection and try again."),
+            "A failed download leaves a retry action instead of silently dropping the player.");
+        Capture(window, captures, "now-playing-error.png");
+        retryAudio.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(retries == 1, "Retry asks the host to load the same queued track again.");
+        shell.HideMediaBar();
         shell.SetMediaPlaybackAvailable(false);
         shell.ShowMediaBar("Should hide", TimeSpan.FromSeconds(10));
         Require(!shell.MediaBarVisible, "Unavailable playback hides the now-playing bar.");
@@ -1320,6 +1350,17 @@ internal static class Program
         audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(openedAudio == "aud", "Tapping an audio card opens it in the player.");
         Capture(window, captures, "attachment-bubbles.png");
+        var remoteChat = MakeChat("mira", "Mira", [
+            new MessageEntry("remote-img", "Mira", "", "12:34", false, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("Beach.jpg", AttachmentKind.Image, 2048))
+        ]);
+        pane.LoadConversation(remoteChat, "", null, false);
+        await SettleAsync(window);
+        for (int i = 0; i < 30 && !pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tap to load"); i++)
+            await Task.Delay(20);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tap to load"),
+            "A remote-only image clearly says it needs loading instead of looking like a broken preview.");
+        Capture(window, captures, "attachment-remote-image.png");
         pane.ClearPrivateText();
     }
 
@@ -1821,6 +1862,50 @@ internal static class Program
             gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await galleryClosed;
+
+            var downloadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int attempts = 0;
+            using var remote = new AttachmentImageView(
+                [new AttachmentGalleryItem("remote", "Remote.png", null)], 0,
+                async (index, progress, ct) =>
+                {
+                    attempts++;
+                    if (attempts == 1)
+                    {
+                        progress.Report(new AttachmentProgress(AttachmentPhase.Downloading, 1024 * 1024, 4 * 1024 * 1024));
+                        await downloadGate.Task.WaitAsync(ct);
+                        throw new IOException("offline");
+                    }
+                    progress.Report(new AttachmentProgress(AttachmentPhase.Downloading, 4 * 1024 * 1024, 4 * 1024 * 1024));
+                    return AttachmentImageDecoder.Decode(encoded, ct);
+                });
+            window.SetView(remote);
+            await SettleAsync(window);
+            for (int i = 0; i < 30 && !remote.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text == "Downloading 1 MiB of 4 MiB"); i++) await Task.Delay(20);
+            var remoteBar = remote.GetVisualDescendants().OfType<ProgressBar>().Single();
+            Require(remote.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MiB of 4 MiB") &&
+                !remoteBar.IsIndeterminate && Math.Abs(remoteBar.Value - 1024 * 1024) < 1,
+                "The photo viewer shows real download progress instead of an indefinite spinner.");
+            Capture(window, captures, "photo-download-progress.png");
+            downloadGate.SetResult();
+            for (int i = 0; i < 30 && !remote.GetVisualDescendants().OfType<Button>()
+                .Any(b => AutomationProperties.GetName(b) == "Retry photo" && b.IsVisible); i++)
+            {
+                await SettleAsync(window);
+                await Task.Delay(20);
+            }
+            var retryPhoto = remote.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Retry photo");
+            Require(retryPhoto.IsVisible && remote.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text?.StartsWith("Couldn't download this photo", StringComparison.Ordinal) == true),
+                "A failed photo download explains the failure and offers retry.");
+            Capture(window, captures, "photo-download-error.png");
+            retryPhoto.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 30 && !remote.GetVisualDescendants().OfType<Image>()
+                .Any(image => image.Source is not null); i++) await Task.Delay(20);
+            Require(remote.GetVisualDescendants().OfType<Image>().Any(image => image.Source is not null) && !retryPhoto.IsVisible,
+                "Retrying the photo download opens the decoded photo.");
         }
         finally { CryptographicOperations.ZeroMemory(encoded); }
 

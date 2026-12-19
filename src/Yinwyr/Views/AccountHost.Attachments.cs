@@ -392,10 +392,10 @@ public sealed partial class AccountHost
             attachmentPreviewActive = true;
             try
             {
-                using var view = new AttachmentImageView(gallery, selected, async (itemIndex, token) =>
+                using var view = new AttachmentImageView(gallery, selected, async (itemIndex, progress, token) =>
                 {
                     var item = gallery[itemIndex];
-                    byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, token);
+                    byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, token, progress);
                     try
                     {
                         token.ThrowIfCancellationRequested();

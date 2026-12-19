@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Yinwyr.Controls;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -19,7 +20,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private static readonly IBrush OverlaySurface = new SolidColorBrush(Color.FromArgb(196, 16, 16, 16));
     private static readonly IBrush OverlayBorder = new SolidColorBrush(Color.FromArgb(74, 255, 255, 255));
     private readonly IReadOnlyList<AttachmentGalleryItem> items;
-    private readonly Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
+    private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
     private readonly TaskCompletionSource close = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Image image = new()
     {
@@ -52,7 +53,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         IsIndeterminate = true, Height = 2, Width = 110, Margin = new Thickness(0, 8, 0, 0)
     };
-    private readonly Button previousButton, nextButton, zoomOutButton, zoomInButton, fitButton, closeButton;
+    private readonly Button previousButton, nextButton, zoomOutButton, zoomInButton, fitButton, closeButton, retryButton;
+    private readonly Border zoomBar;
     private WriteableBitmap? bitmap;
     private CancellationTokenSource? loadCancellation;
     private double scale = 1;
@@ -66,10 +68,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     public AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>> load)
+        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null) { }
+
+    internal AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load)
         : this(galleryItems, startIndex, load, null) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
-        Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? load, DecodedAttachmentImage? initial)
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
+        DecodedAttachmentImage? initial)
     {
         if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one image.", nameof(galleryItems));
         items = galleryItems;
@@ -193,6 +200,16 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             scroll.Offset = default;
         }, 36);
         zoomInButton = RoundButton(Icons.ZoomIn, "Zoom in", () => Zoom(scale * 1.4, null), 36);
+        retryButton = new Button
+        {
+            Content = "Retry",
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        retryButton.Classes.Add("secondary");
+        AutomationProperties.SetName(retryButton, "Retry photo");
+        retryButton.Click += (_, _) => _ = LoadCurrentAsync();
 
         var separator = new TextBlock
         {
@@ -225,7 +242,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             Orientation = Orientation.Horizontal, Spacing = 2,
             Children = { zoomOutButton, fitButton, zoomInButton }
         };
-        var zoomBar = new Border
+        zoomBar = new Border
         {
             Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(999), Padding = new Thickness(4),
@@ -241,8 +258,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         };
         loadingPanel = new StackPanel
         {
-            IsHitTestVisible = false, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, Children = { loadingBar, loadingText }
+            IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Children = { loadingBar, loadingText, retryButton }
         };
 
         var layout = new Grid();
@@ -315,6 +332,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         ReplaceBitmap(next, decoded.Width, decoded.Height);
         loadingPanel.IsVisible = false;
         image.IsVisible = true;
+        zoomBar.IsVisible = true;
         fit = true;
         ApplyFit();
     }
@@ -329,12 +347,23 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadCancellation = cancellation;
         UpdateHeader();
         loadingText.Text = "Loading photo…";
+        loadingBar.IsIndeterminate = true;
+        loadingBar.Minimum = 0;
+        loadingBar.Maximum = 1;
+        loadingBar.Value = 0;
         loadingBar.IsVisible = true;
         loadingPanel.IsVisible = true;
+        retryButton.IsVisible = false;
         image.IsVisible = false;
+        zoomBar.IsVisible = false;
         try
         {
-            var decoded = await loader(index, token);
+            var progress = new Progress<AttachmentProgress>(update =>
+            {
+                if (token.IsCancellationRequested || disposed) return;
+                UpdateLoadingProgress(update);
+            });
+            var decoded = await loader(index, progress, token);
             if (token.IsCancellationRequested || disposed)
             {
                 decoded?.Dispose();
@@ -357,16 +386,24 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
             loadingPanel.IsVisible = false;
             image.IsVisible = true;
+            zoomBar.IsVisible = true;
             fit = true;
             scroll.Offset = default;
             ApplyFit();
             Focus();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
-            System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception ex) when (ex is InvalidDataException or System.Security.Cryptography.CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException)
         {
-            if (!token.IsCancellationRequested && !disposed) ShowError("This photo couldn't be loaded.");
+            if (!token.IsCancellationRequested && !disposed)
+                ShowError("This photo couldn't be opened. It may be damaged or in an unsupported format.");
+        }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or InvalidOperationException or
+            OperationCanceledException or TimeoutException)
+        {
+            if (!token.IsCancellationRequested && !disposed)
+                ShowError("Couldn't download this photo. Check your connection and try again.");
         }
         finally
         {
@@ -378,12 +415,26 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
+    private void UpdateLoadingProgress(AttachmentProgress progress)
+    {
+        if (progress.Phase != AttachmentPhase.Downloading || progress.TotalBytes <= 0) return;
+        int completed = Math.Clamp(progress.CompletedBytes, 0, progress.TotalBytes);
+        loadingBar.IsIndeterminate = false;
+        loadingBar.Minimum = 0;
+        loadingBar.Maximum = progress.TotalBytes;
+        loadingBar.Value = completed;
+        loadingBar.IsVisible = true;
+        loadingText.Text = $"Downloading {AttachmentPresentation.Size(completed)} of {AttachmentPresentation.Size(progress.TotalBytes)}";
+    }
+
     private void ShowError(string message)
     {
         loadingText.Text = message;
         loadingBar.IsVisible = false;
         loadingPanel.IsVisible = true;
+        retryButton.IsVisible = true;
         image.IsVisible = false;
+        zoomBar.IsVisible = false;
     }
 
     private async Task NavigateAsync(int delta)

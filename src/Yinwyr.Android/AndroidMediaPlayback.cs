@@ -1,4 +1,5 @@
 using Android.Media;
+using Android.Runtime;
 using System.Security.Cryptography;
 using Yinwyr.Core.Platform;
 
@@ -48,37 +49,6 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             source?.Close();
             source?.Dispose();
             throw;
-        }
-    }
-
-    private sealed class MemoryMediaDataSource : MediaDataSource
-    {
-        private byte[]? data;
-
-        public MemoryMediaDataSource(byte[] bytes)
-        {
-            data = (byte[])bytes.Clone();
-        }
-
-        public override long Size => data?.Length ?? 0;
-
-        public override int ReadAt(long position, byte[]? buffer, int offset, int size)
-        {
-            byte[]? source = data;
-            if (source is null) return -1;
-            if (buffer is null || offset < 0 || size < 0 || offset + size > buffer.Length) return -1;
-            if (position >= source.Length) return -1;
-            if (position < 0) return -1;
-            int available = source.Length - (int)position;
-            int count = Math.Min(size, available);
-            Buffer.BlockCopy(source, (int)position, buffer, offset, count);
-            return count;
-        }
-
-        public override void Close()
-        {
-            if (data is not null) CryptographicOperations.ZeroMemory(data);
-            data = null;
         }
     }
 
@@ -206,6 +176,50 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             errorListener.Dispose();
             completedListener.Dispose();
             return ValueTask.CompletedTask;
+        }
+    }
+}
+
+// MediaPlayer calls ReadAt from its own binder thread. Keep the peer activatable
+// after close so a late native callback returns EOF instead of aborting the app.
+internal sealed class MemoryMediaDataSource : MediaDataSource
+{
+    private readonly object gate = new();
+    private byte[]? data;
+
+    public MemoryMediaDataSource(byte[] bytes)
+    {
+        data = (byte[])bytes.Clone();
+    }
+
+    public MemoryMediaDataSource(IntPtr handle, JniHandleOwnership transfer) : base(handle, transfer) { }
+
+    public override long Size
+    {
+        get { lock (gate) return data?.Length ?? 0; }
+    }
+
+    public override int ReadAt(long position, byte[]? buffer, int offset, int size)
+    {
+        lock (gate)
+        {
+            byte[]? source = data;
+            if (source is null) return -1;
+            if (buffer is null || offset < 0 || size < 0 || offset + size > buffer.Length) return -1;
+            if (position >= source.Length || position < 0) return -1;
+            int available = source.Length - (int)position;
+            int count = Math.Min(size, available);
+            Buffer.BlockCopy(source, (int)position, buffer, offset, count);
+            return count;
+        }
+    }
+
+    public override void Close()
+    {
+        lock (gate)
+        {
+            if (data is not null) CryptographicOperations.ZeroMemory(data);
+            data = null;
         }
     }
 }

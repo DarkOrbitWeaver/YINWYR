@@ -249,15 +249,15 @@ public sealed class MessagingEngine
     }
 
     internal async Task<byte[]> OpenAttachmentAsync(string chatId, string eventId, byte[] groupId,
-        CancellationToken ct = default)
+        CancellationToken ct = default, IProgress<AttachmentProgress>? progress = null)
     {
         long cacheEpoch = vault.ReadDownloadCacheEpoch();
         using var stored = vault.ReadMessageAttachment(chatId, eventId, groupId);
-        return await OpenStoredAttachmentAsync(chatId, eventId, groupId, stored, cacheEpoch, ct).ConfigureAwait(false);
+        return await OpenStoredAttachmentAsync(chatId, eventId, groupId, stored, cacheEpoch, ct, progress).ConfigureAwait(false);
     }
 
     private async Task<byte[]> OpenStoredAttachmentAsync(string chatId, string eventId, byte[] groupId,
-        StagedAttachment stored, long cacheEpoch, CancellationToken ct)
+        StagedAttachment stored, long cacheEpoch, CancellationToken ct, IProgress<AttachmentProgress>? progress = null)
     {
         var descriptor = AttachmentManifest.Describe(stored.Manifest, groupId);
         if (stored.Ciphertext.Count != 0)
@@ -265,7 +265,7 @@ public sealed class MessagingEngine
         if (transport is not IEncryptedAttachmentTransport media)
             throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
 
-        var chunks = await AttachmentTransfer.DownloadAsync(media, descriptor, ct).ConfigureAwait(false);
+        var chunks = await AttachmentTransfer.DownloadAsync(media, descriptor, ct, progress).ConfigureAwait(false);
         byte[] plaintext = AttachmentManifest.Open(stored.Manifest, groupId, chunks, ct);
         try
         {

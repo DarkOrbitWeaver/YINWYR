@@ -56,8 +56,10 @@ internal static class AttachmentTransfer
     }
 
     internal static async Task<IReadOnlyList<byte[]>> DownloadAsync(IEncryptedAttachmentTransport transport,
-        AttachmentDescriptor descriptor, CancellationToken ct)
+        AttachmentDescriptor descriptor, CancellationToken ct, IProgress<AttachmentProgress>? progress = null)
     {
+        progress?.Report(new(AttachmentPhase.Downloading, 0, descriptor.Size));
+        int downloaded = 0;
         var chunks = new byte[descriptor.Digests.Count][];
         for (int i = 0; i < chunks.Length; i++)
         {
@@ -68,6 +70,8 @@ internal static class AttachmentTransfer
             if (chunk.Length != expected) throw new InvalidDataException("Invalid attachment chunk size.");
             CheckDigest(chunk, descriptor.Digests[i]);
             chunks[i] = chunk;
+            downloaded += chunk.Length - AttachmentManifest.TagBytes;
+            progress?.Report(new(AttachmentPhase.Downloading, downloaded, descriptor.Size));
         }
         return chunks;
     }
