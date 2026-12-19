@@ -325,7 +325,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
                 isForeground: () => resumed,
-                mediaPlaybackHost: new AndroidMediaPlaybackHost(),
+                mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection);
 #endif
@@ -364,7 +364,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
             isForeground: () => resumed,
-            mediaPlaybackHost: new AndroidMediaPlaybackHost(),
+            mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));

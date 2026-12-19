@@ -2,19 +2,24 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core.Platform;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
     private readonly Border mediaBar = new();
+    private readonly Grid chatMediaBarHost = new();
+    private Panel? mediaBarHost;
     private readonly Border mediaPlayerOverlay = new();
     private readonly Border mediaPlayerCard = new();
     private readonly TextBlock mediaTitle = new();
@@ -45,7 +50,8 @@ public sealed partial class AppShellView
     private Border fullMediaVolumeHost = new();
     private readonly ProgressBar mediaProgress = new();
     private readonly ProgressBar fullMediaLoadingBar = new();
-    private readonly StackPanel mediaQueueRows = new() { Spacing = 2 };
+    private ItemsControl mediaQueueList = new();
+    private string? mediaQueueChatId;
     private ScrollViewer fullMediaBodyScroll = new();
     private Border fullMediaQueuePanel = new() { IsVisible = false };
     private Button fullMediaQueueButton = new();
@@ -190,7 +196,9 @@ public sealed partial class AppShellView
         mediaBar.IsVisible = false;
         mediaBar.SizeChanged += (_, e) => UpdateMediaBarDensity(e.NewSize.Width);
         AutomationProperties.SetName(mediaBar, "Audio player");
-        chatPane.MediaBarHost.Content = mediaBar;
+        chatMediaBarHost.Children.Add(mediaBar);
+        mediaBarHost = chatMediaBarHost;
+        chatPane.MediaBarHost.Content = chatMediaBarHost;
 
         InitializeFullMediaPlayer();
     }
@@ -387,11 +395,13 @@ public sealed partial class AppShellView
             Margin = new Thickness(16, 6, 16, 10),
             Children = { queueTitle }
         };
+        mediaQueueList.ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel());
+        mediaQueueList.ItemTemplate = new FuncDataTemplate<MediaQueueRow>((row, _) => CreateMediaQueueRow(row), supportsRecycling: false);
         var queueScroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = mediaQueueRows,
+            Content = mediaQueueList,
             Padding = new Thickness(12, 0, 12, 16)
         };
         var queueLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
@@ -700,7 +710,11 @@ public sealed partial class AppShellView
         fullMediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 25, CanvasBrush);
         AutomationProperties.SetName(fullMediaPlayPauseButton, playing ? "Full player pause audio" : "Full player play audio");
         ToolTip.SetTip(fullMediaPlayPauseButton, playing ? "Pause" : "Play");
+        chatPane.UpdateAudioPlayback(CurrentMediaEventId, position, duration, playing);
     }
+
+    private string? CurrentMediaEventId => mediaQueueItems.Count > 0 && mediaQueueIndex >= 0 &&
+        mediaQueueIndex < mediaQueueItems.Count ? mediaQueueItems[mediaQueueIndex].EventId : null;
 
     internal void SetMediaQueueAvailability(bool hasPrevious, bool hasNext)
     {
@@ -760,84 +774,161 @@ public sealed partial class AppShellView
         AutomationProperties.SetName(fullMediaRepeatButton, mediaRepeat ? "Full player repeat one on" : "Full player repeat one off");
     }
 
-    internal void UpdateMediaQueue(IReadOnlyList<AudioPlaybackItem> items, int currentIndex)
+    internal void UpdateMediaQueue(IReadOnlyList<AudioPlaybackItem> items, int currentIndex, string? chatId = null)
     {
         mediaQueueItems = items.ToArray();
+        mediaQueueChatId = chatId ?? mediaQueueChatId;
         mediaQueueIndex = mediaQueueItems.Count == 0 ? 0 : Math.Clamp(currentIndex, 0, mediaQueueItems.Count - 1);
+        chatPane.UpdateAudioPlayback(CurrentMediaEventId, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         fullMediaQueueButton.IsVisible = mediaQueueItems.Count > 1;
-        mediaQueueRows.Children.Clear();
+        var rows = new List<MediaQueueRow>(mediaQueueItems.Count);
         for (int i = 0; i < mediaQueueItems.Count; i++)
-        {
-            var item = mediaQueueItems[i];
-            bool active = i == mediaQueueIndex;
-            int target = i;
-            var badge = new Border
-            {
-                Width = 34,
-                Height = 34,
-                CornerRadius = new CornerRadius(17),
-                Background = active ? PrimaryBrush : Palette.DarkSurface,
-                BorderBrush = active ? PrimaryBrush : Palette.IncomingBorder,
-                BorderThickness = new Thickness(1),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = Icons.Stroke(active ? Icons.Pause : Icons.Play, 12,
-                    active ? CanvasBrush : SecondaryBrush, 2)
-            };
-            var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-            labels.Children.Add(new TextBlock
-            {
-                Text = item.Title,
-                FontSize = 13.5,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = PrimaryBrush,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxLines = 1
-            });
-            labels.Children.Add(new TextBlock
-            {
-                Text = active ? "Playing" : AttachmentPresentation.Size(item.ByteCount),
-                FontSize = 11.5,
-                Foreground = SecondaryBrush
-            });
-            var indexText = new TextBlock
-            {
-                Text = $"{i + 1}",
-                FontSize = 11.5,
-                Foreground = MutedBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var grid = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-                ColumnSpacing = 10,
-                Children = { badge, labels, indexText }
-            };
-            Grid.SetColumn(labels, 1);
-            Grid.SetColumn(indexText, 2);
-            var row = new Button
-            {
-                Content = grid,
-                Padding = new Thickness(10, 8),
-                MinHeight = 52,
-                CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Background = active ? Palette.Selected : Brushes.Transparent,
-                Foreground = PrimaryBrush,
-                BorderBrush = active ? Palette.Stroke : Brushes.Transparent,
-                BorderThickness = new Thickness(1)
-            };
-            row.Classes.Add("link");
-            AutomationProperties.SetName(row, active ? $"Current track {item.Title}" : $"Play {item.Title} from queue");
-            row.Click += (_, _) =>
-            {
-                CloseMediaQueue();
-                MediaQueueIndexRequested?.Invoke(target);
-            };
-            mediaQueueRows.Children.Add(row);
-        }
+            rows.Add(new MediaQueueRow(i, mediaQueueItems[i], i == mediaQueueIndex));
+        mediaQueueList.ItemsSource = rows;
     }
 
+    private Control? CreateMediaQueueRow(MediaQueueRow? entry)
+    {
+        if (entry is null) return null;
+        var item = entry.Item;
+        bool active = entry.Active;
+        int target = entry.Index;
+        var artwork = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+        var stateIcon = new ContentControl
+        {
+            Content = Icons.Stroke(active ? Icons.Pause : Icons.Play, 14, PrimaryBrush, 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var badge = new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(19),
+            Background = Palette.DarkSurface,
+            BorderBrush = active ? PrimaryBrush : Palette.IncomingBorder,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new Grid
+            {
+                Children =
+                {
+                    artwork,
+                    new Border
+                    {
+                        Width = 38,
+                        Height = 38,
+                        CornerRadius = new CornerRadius(19),
+                        Background = new SolidColorBrush(Color.FromArgb(64, 0, 0, 0)),
+                        Child = stateIcon
+                    }
+                }
+            }
+        };
+        var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        labels.Children.Add(new TextBlock
+        {
+            Text = item.Title, FontSize = 13.5, FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+        });
+        var subtitle = new TextBlock
+        {
+            Text = active ? "Playing" : AttachmentPresentation.Size(item.ByteCount),
+            FontSize = 11.5, Foreground = SecondaryBrush
+        };
+        labels.Children.Add(subtitle);
+        var indexText = new TextBlock
+        {
+            Text = $"{entry.Index + 1}", FontSize = 11.5, Foreground = MutedBrush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 10,
+            Children = { badge, labels, indexText }
+        };
+        Grid.SetColumn(labels, 1);
+        Grid.SetColumn(indexText, 2);
+        var button = new Button
+        {
+            Content = grid, Padding = new Thickness(10, 8), MinHeight = 52, CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = active ? Palette.Selected : Brushes.Transparent, Foreground = PrimaryBrush,
+            BorderBrush = active ? Palette.Stroke : Brushes.Transparent, BorderThickness = new Thickness(1)
+        };
+        button.Classes.Add("link");
+        AutomationProperties.SetName(button, active ? $"Current track {item.Title}" : $"Play {item.Title} from queue");
+        button.Click += (_, _) =>
+        {
+            CloseMediaQueue();
+            MediaQueueIndexRequested?.Invoke(target);
+        };
+
+        CancellationTokenSource? cancellation = null;
+        CachedAudioPreview? preview = null;
+        string idleMeta = active ? "Playing" : AttachmentPresentation.Size(item.ByteCount);
+        void ResetVisuals()
+        {
+            artwork.Source = null;
+            artwork.IsVisible = false;
+            subtitle.Text = idleMeta;
+        }
+        void Stop()
+        {
+            var activeLoad = cancellation;
+            cancellation = null;
+            activeLoad?.Cancel();
+            activeLoad?.Dispose();
+            if (preview is not null)
+            {
+                preview.Dispose();
+                preview = null;
+            }
+            ResetVisuals();
+        }
+        void Start()
+        {
+            if (cancellation is not null || preview is not null) return;
+            if (localVault is not { } vault || mediaQueueChatId is not { Length: 64 } chatId) return;
+            var load = new CancellationTokenSource();
+            cancellation = load;
+            _ = LoadThumbnailAsync(vault, chatId, item.EventId, load);
+        }
+        async Task LoadThumbnailAsync(EncryptedVault vault, string chatId, string eventId, CancellationTokenSource load)
+        {
+            try
+            {
+                CachedAudioPreview? loaded = await ReadCachedAudioPreviewAsync(vault, chatId, eventId, load.Token);
+                if (load.IsCancellationRequested || !ReferenceEquals(cancellation, load))
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+                preview = loaded;
+                if (loaded?.Artwork is { } art)
+                {
+                    artwork.Source = art;
+                    artwork.IsVisible = true;
+                }
+                if (!active && loaded?.Duration is { } duration)
+                    subtitle.Text = $"{FormatMediaTime(duration)} · {AttachmentPresentation.Size(item.ByteCount)}";
+            }
+            catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or
+                Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Queue artwork load failed ({ex.GetType().Name}).");
+            }
+        }
+        button.AttachedToVisualTree += (_, _) => Start();
+        button.DetachedFromVisualTree += (_, _) => Stop();
+        if (button.IsAttachedToVisualTree()) Start();
+        return button;
+    }
+
+    private sealed record MediaQueueRow(int Index, AudioPlaybackItem Item, bool Active);
     private void OpenMediaQueue()
     {
         if (mediaQueueItems.Count <= 1) return;
@@ -876,6 +967,7 @@ public sealed partial class AppShellView
     {
         CloseMediaQueue();
         SetMediaArtwork(null);
+        chatPane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         mediaLoading = false;
         mediaFailed = false;
         fullMediaLoadingBar.IsVisible = false;

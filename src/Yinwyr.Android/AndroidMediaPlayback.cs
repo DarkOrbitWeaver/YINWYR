@@ -1,3 +1,4 @@
+using Android.Content;
 using Android.Media;
 using Android.Runtime;
 using System.Security.Cryptography;
@@ -7,6 +8,13 @@ namespace Yinwyr.Android;
 
 internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
 {
+    private readonly Context context;
+
+    public AndroidMediaPlaybackHost(Context context)
+    {
+        this.context = context;
+    }
+
     public async Task<IMediaPlayback> OpenAudioAsync(byte[] bytes, string fileName, CancellationToken ct)
     {
         if (bytes.Length == 0) throw new InvalidDataException("The audio attachment is empty.");
@@ -37,7 +45,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
                 throw new IOException("The audio file did not open in time.", ex);
             }
             var completed = new CompletionListener();
-            var playback = new AndroidMediaPlayback(player, source, preparedListener, errorListener, completed, fileName);
+            var playback = new AndroidMediaPlayback(context, player, source, preparedListener, errorListener, completed, fileName);
             player = null;
             source = null!;
             return playback;
@@ -72,13 +80,14 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         public void OnCompletion(MediaPlayer? player) => Completed?.Invoke();
     }
 
-    private sealed class AndroidMediaPlayback : IMediaPlayback
+    private sealed class AndroidMediaPlayback : IMediaPlayback, IAndroidPlaybackController
     {
         private readonly MediaPlayer player;
         private readonly MemoryMediaDataSource source;
         private readonly PreparedListener preparedListener;
         private readonly ErrorListener errorListener;
         private readonly CompletionListener completedListener;
+        private readonly AndroidPlaybackControls controls;
         private double volume = 1;
         private double playbackRate = 1;
         private bool disposed;
@@ -87,7 +96,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         public event Action? PlaybackEnded;
         public string FileName { get; }
 
-        public AndroidMediaPlayback(MediaPlayer player, MemoryMediaDataSource source,
+        public AndroidMediaPlayback(Context context, MediaPlayer player, MemoryMediaDataSource source,
             PreparedListener preparedListener, ErrorListener errorListener, CompletionListener completedListener,
             string fileName)
         {
@@ -97,8 +106,11 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             this.errorListener = errorListener;
             this.completedListener = completedListener;
             FileName = fileName;
+            controls = new AndroidPlaybackControls(context,
+                Path.GetFileNameWithoutExtension(fileName) is { Length: > 0 } title ? title : fileName, this);
             completedListener.Completed = () =>
             {
+                controls.Update(false, DurationMilliseconds);
                 PlaybackEnded?.Invoke();
                 StateChanged?.Invoke();
             };
@@ -108,6 +120,8 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         public TimeSpan Position => TimeSpan.FromMilliseconds(Math.Max(0, player.CurrentPosition));
         public TimeSpan Duration => TimeSpan.FromMilliseconds(Math.Max(0, player.Duration));
         public bool IsPlaying => !disposed && player.IsPlaying;
+        public long PositionMilliseconds => Math.Max(0, player.CurrentPosition);
+        public long DurationMilliseconds => Math.Max(0, player.Duration);
         public double Volume
         {
             get => volume;
@@ -135,6 +149,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             player.Start();
+            controls.Update(true, PositionMilliseconds);
             return Task.CompletedTask;
         }
 
@@ -142,6 +157,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (player.IsPlaying) player.Pause();
+            controls.Update(false, PositionMilliseconds);
         }
 
         public Task SeekAsync(TimeSpan position)
@@ -149,6 +165,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             ObjectDisposedException.ThrowIf(disposed, this);
             double ms = Math.Clamp(position.TotalMilliseconds, 0, Math.Max(0, player.Duration));
             player.SeekTo((int)ms);
+            controls.Update(IsPlaying, (long)ms);
             return Task.CompletedTask;
         }
 
@@ -157,13 +174,40 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             if (disposed) return Task.CompletedTask;
             if (player.IsPlaying) player.Pause();
             player.SeekTo(0);
+            controls.Update(false, 0);
             return Task.CompletedTask;
+        }
+
+        public void PlaybackPlay()
+        {
+            if (disposed) return;
+            if (!player.IsPlaying) player.Start();
+            controls.Update(true, PositionMilliseconds);
+            StateChanged?.Invoke();
+        }
+
+        public void PlaybackPause()
+        {
+            if (disposed) return;
+            if (player.IsPlaying) player.Pause();
+            controls.Update(false, PositionMilliseconds);
+            StateChanged?.Invoke();
+        }
+
+        public void PlaybackSeek(long positionMilliseconds)
+        {
+            if (disposed) return;
+            double ms = Math.Clamp(positionMilliseconds, 0, Math.Max(0, player.Duration));
+            player.SeekTo((int)ms);
+            controls.Update(IsPlaying, (long)ms);
+            StateChanged?.Invoke();
         }
 
         public ValueTask DisposeAsync()
         {
             if (disposed) return ValueTask.CompletedTask;
             disposed = true;
+            controls.Dispose();
             player.SetOnPreparedListener(null);
             player.SetOnErrorListener(null);
             player.SetOnCompletionListener(null);

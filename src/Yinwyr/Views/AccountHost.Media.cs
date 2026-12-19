@@ -111,7 +111,7 @@ public sealed partial class AccountHost
                 {
                     if (session == mediaSessionVersion && index == mediaRequestedIndex)
                     {
-                        shell?.UpdateMediaQueue(mediaQueue, index);
+                        shell?.UpdateMediaQueue(mediaQueue, index, mediaChatId);
                         shell?.ShowMediaLoading(item.Title, hasPrevious, hasNext, mediaRate, mediaRepeat, mediaVolume, detail);
                     }
                 });

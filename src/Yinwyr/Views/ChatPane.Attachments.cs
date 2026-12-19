@@ -56,6 +56,11 @@ internal sealed partial class ChatPane
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
     internal Func<string, string, CancellationToken, Task<CachedAudioPreview?>>? CachedAudioReader;
+    private readonly Dictionary<string, AudioCardVisuals> audioCards = new(StringComparer.Ordinal);
+    private string? audioPlaybackEventId;
+    private TimeSpan audioPlaybackPosition;
+    private TimeSpan audioPlaybackDuration;
+    private bool audioPlaybackPlaying;
     private string? renderedTrayChat;
     private (Guid Removed, Guid? Next)? fileFocusAfterRemoval;
     private Border? dropOverlay;
@@ -506,6 +511,20 @@ internal sealed partial class ChatPane
         double width = Math.Clamp(maxBubbleWidth - 24, 204, 292);
         var placeholderIcon = new ContentControl { Content = Icons.Stroke(Icons.Music, 19, PrimaryBrush) };
         var artworkImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+        var playIcon = new ContentControl
+        {
+            Content = Icons.Stroke(Icons.Play, 19, PrimaryBrush, 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var playOverlay = new Border
+        {
+            Width = 46,
+            Height = 46,
+            CornerRadius = new CornerRadius(23),
+            Background = new SolidColorBrush(Color.FromArgb(72, 0, 0, 0)),
+            Child = playIcon
+        };
         var artworkFrame = new Border
         {
             Width = 46,
@@ -515,23 +534,8 @@ internal sealed partial class ChatPane
             BorderBrush = Palette.IncomingBorder,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
-            Child = new Grid { Children = { placeholderIcon, artworkImage } }
+            Child = new Grid { Children = { placeholderIcon, artworkImage, playOverlay } }
         };
-        var playBadge = new Border
-        {
-            Width = 20,
-            Height = 20,
-            CornerRadius = new CornerRadius(10),
-            Background = PrimaryBrush,
-            BorderBrush = Palette.Incoming,
-            BorderThickness = new Thickness(1),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Child = Icons.Stroke(Icons.Play, 9, CanvasBrush, 2)
-        };
-        var artworkHost = new Grid { Width = 52, Height = 46 };
-        artworkHost.Children.Add(artworkFrame);
-        artworkHost.Children.Add(playBadge);
 
         var titleText = new TextBlock
         {
@@ -542,7 +546,8 @@ internal sealed partial class ChatPane
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
-        string fallbackMeta = $"Audio · {AttachmentPresentation.Size(info.Size)}";
+        string sizeText = AttachmentPresentation.Size(info.Size);
+        string fallbackMeta = $"Audio · {sizeText}";
         var metadataText = new TextBlock
         {
             Text = fallbackMeta,
@@ -562,7 +567,7 @@ internal sealed partial class ChatPane
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 11,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { artworkHost, details }
+            Children = { artworkFrame, details }
         };
         Grid.SetColumn(details, 1);
         var card = new Button
@@ -583,16 +588,65 @@ internal sealed partial class ChatPane
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Play {info.Name}");
         card.Click += (_, _) => open();
+        var visuals = new AudioCardVisuals(playIcon, metadataText, sizeText, fallbackMeta);
+        RegisterAudioCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         if (current is { } chat)
-            AttachCachedAudio(card, chat.Id, message.Id, artworkImage, placeholderIcon, metadataText, fallbackMeta);
+            AttachCachedAudio(card, chat.Id, message.Id, artworkImage, placeholderIcon, visuals);
         return stack;
     }
 
+    private void RegisterAudioCard(Control owner, string eventId, AudioCardVisuals visuals)
+    {
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            audioCards[eventId] = visuals;
+            ApplyAudioCard(eventId, visuals);
+        };
+        owner.DetachedFromVisualTree += (_, _) =>
+        {
+            if (audioCards.TryGetValue(eventId, out var current) && ReferenceEquals(current, visuals))
+                audioCards.Remove(eventId);
+        };
+        if (owner.IsAttachedToVisualTree())
+        {
+            audioCards[eventId] = visuals;
+            ApplyAudioCard(eventId, visuals);
+        }
+    }
+
+    internal void UpdateAudioPlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
+    {
+        audioPlaybackEventId = eventId;
+        audioPlaybackPosition = position;
+        audioPlaybackDuration = duration;
+        audioPlaybackPlaying = playing;
+        foreach (var pair in audioCards) ApplyAudioCard(pair.Key, pair.Value);
+    }
+
+    private void ApplyAudioCard(string eventId, AudioCardVisuals visuals)
+    {
+        bool active = audioPlaybackEventId == eventId;
+        bool showingPause = active && audioPlaybackPlaying;
+        if (visuals.ShowingPause != showingPause)
+        {
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 19, PrimaryBrush, 2);
+            visuals.ShowingPause = showingPause;
+        }
+        string staticText = visuals.Duration is { } cached
+            ? $"{FormatAudioTime(cached)} · {visuals.SizeText}"
+            : visuals.FallbackMeta;
+        string metadata = active && audioPlaybackDuration > TimeSpan.Zero
+            ? $"{FormatAudioTime(audioPlaybackPosition)} / {FormatAudioTime(audioPlaybackDuration)}"
+            : staticText;
+        if (!string.Equals(visuals.Metadata.Text, metadata, StringComparison.Ordinal))
+            visuals.Metadata.Text = metadata;
+    }
+
     private void AttachCachedAudio(Control owner, string chatId, string eventId, Image artworkImage,
-        ContentControl placeholderIcon, TextBlock metadataText, string fallbackMeta)
+        ContentControl placeholderIcon, AudioCardVisuals visuals)
     {
         if (CachedAudioReader is null) return;
         CancellationTokenSource? cancellation = null;
@@ -611,8 +665,8 @@ internal sealed partial class ChatPane
                 artworkImage.IsVisible = false;
                 placeholderIcon.IsVisible = true;
             }
-            string size = fallbackMeta.StartsWith("Audio · ", StringComparison.Ordinal) ? fallbackMeta[8..] : fallbackMeta;
-            metadataText.Text = value?.Duration is { } length ? $"{FormatAudioTime(length)} · {size}" : fallbackMeta;
+            visuals.Duration = value?.Duration;
+            ApplyAudioCard(eventId, visuals);
         }
         void Stop()
         {
@@ -662,6 +716,17 @@ internal sealed partial class ChatPane
     private static string FormatAudioTime(TimeSpan value) => value.TotalHours >= 1
         ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
         : $"{value.Minutes}:{value.Seconds:00}";
+
+    private sealed class AudioCardVisuals(ContentControl playIcon, TextBlock metadata, string sizeText, string fallbackMeta)
+    {
+        public ContentControl PlayIcon { get; } = playIcon;
+        public TextBlock Metadata { get; } = metadata;
+        public string SizeText { get; } = sizeText;
+        public string FallbackMeta { get; } = fallbackMeta;
+        public TimeSpan? Duration { get; set; }
+        public bool? ShowingPause { get; set; }
+    }
+
     private Control BuildFileAttachment(AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);

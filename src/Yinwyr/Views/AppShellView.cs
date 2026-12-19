@@ -50,6 +50,7 @@ public sealed partial class AppShellView : UserControl
     private readonly Border railContainer;
     private readonly Border bottomBarContainer;
     private readonly Border listContainer;
+    private readonly Grid listMediaHost = new();
     private readonly Border detailContainer;
     private readonly Border profileScrim;
     private readonly Border profileCard;
@@ -607,11 +608,13 @@ public sealed partial class AppShellView : UserControl
 
         var listGrid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
             Children = { listHeaderGrid, searchFrame, listScroll }
         };
         Grid.SetRow(searchFrame, 1);
         Grid.SetRow(listScroll, 2);
+        Grid.SetRow(listMediaHost, 3);
+        listGrid.Children.Add(listMediaHost);
 
         listContainer = new Border
         {
@@ -2912,6 +2915,18 @@ public sealed partial class AppShellView : UserControl
             railCol.Width = new GridLength(desktopRail ? 72 : 0);
             listCol.Width = new GridLength(listWidth);
             detailCol.Width = GridLength.Star;
+        }
+        if (route == AppRoute.Messages)
+        {
+            bool listPlayer = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
+            Panel targetHost = listPlayer ? listMediaHost : chatMediaBarHost;
+            if (!ReferenceEquals(mediaBarHost, targetHost))
+            {
+                mediaBarHost?.Children.Remove(mediaBar);
+                targetHost.Children.Add(mediaBar);
+                mediaBarHost = targetHost;
+            }
+            mediaBar.BorderThickness = listPlayer ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
         }
         QueueVisibleRead();
     }

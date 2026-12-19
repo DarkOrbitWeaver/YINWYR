@@ -1042,6 +1042,19 @@ internal static class Program
         Require(queuePick == 2, "Choosing a queue row jumps directly to that track.");
         await SettleAsync(window);
         Capture(window, captures, "now-playing-full.png");
+        openQueue.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        shell.UpdateMediaQueue(Enumerable.Range(0, 240)
+            .Select(i => new AudioPlaybackItem($"track-{i}", $"track-{i}.mp3", $"Track {i + 1}", 2_000_000))
+            .ToArray(), 0);
+        await SettleAsync(window);
+        int visibleQueueRows = shell.GetVisualDescendants().OfType<Button>()
+            .Count(b => AutomationProperties.GetName(b)?.EndsWith(" from queue", StringComparison.Ordinal) == true);
+        Require(visibleQueueRows is > 0 and < 60,
+            $"A large audio queue virtualizes off-screen rows, rendered {visibleQueueRows} of 240.");
+        shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Back to player")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
         shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close full player")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
@@ -1071,6 +1084,15 @@ internal static class Program
             .IsEffectivelyVisible,
             "Compact playback keeps the speed control reachable.");
         Capture(window, captures, "now-playing-bar-narrow.png");
+        shell.Back();
+        await SettleAsync(window);
+        var listBar = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Audio player");
+        Require(listBar.IsVisible && !listBar.GetVisualAncestors().OfType<ChatPane>().Any(),
+            "Leaving a compact chat keeps the audio bar docked on the Messages list.");
+        Capture(window, captures, "now-playing-messages-list.png");
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
         shell.HideMediaBar();
         int retries = 0;
         shell.MediaRetryRequested += () => retries++;
@@ -1371,6 +1393,19 @@ internal static class Program
             audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB") &&
             ReferenceEquals(audioButton.Background, Brushes.Transparent),
             "Audio attachments use one unified bubble with title, duration and size.");
+        var playOverlay = audioButton.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 46 && b.Height == 46 && b.Child is ContentControl);
+        var idlePlayIcon = ((ContentControl)playOverlay.Child!).Content;
+        pane.UpdateAudioPlayback("aud", TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(290), playing: true);
+        await SettleAsync(window);
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 4:50") &&
+            !ReferenceEquals(idlePlayIcon, ((ContentControl)playOverlay.Child!).Content),
+            "The chat audio card shows live elapsed time and switches to a pause icon while playing.");
+        Capture(window, captures, "attachment-audio-playing.png");
+        pane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
+        await SettleAsync(window);
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB"),
+            "Leaving playback restores the chat audio card's idle metadata.");
         string? openedAudio = null;
         pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
         audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));

@@ -14,9 +14,11 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const string CallChannel = "yinwyr_calls_v2";
     internal const string CallSilentChannel = "yinwyr_calls_silent_v2";
     internal const string CallOngoingChannel = "yinwyr_calls_ongoing_v2";
+    internal const string MediaPlaybackChannel = "yinwyr_media_playback";
     private const string LegacyCallChannel = "yinwyr_call";
     internal const int CallNotificationId = 1702;
     internal const int IncomingCallNotificationId = 1703;
+    internal const int MediaNotificationId = 1704;
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const int ConnectionNotificationId = 1701;
     private const string QuietChannel = "yinwyr_messages_v2_quiet";
@@ -71,6 +73,16 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         connection.SetShowBadge(false);
         connection.LockscreenVisibility = NotificationVisibility.Secret;
         manager.CreateNotificationChannel(connection);
+
+        var media = new NotificationChannel(MediaPlaybackChannel, "Audio playback", NotificationImportance.Low)
+        {
+            Description = "Shows the audio currently playing."
+        };
+        media.SetSound(null, null);
+        media.EnableVibration(false);
+        media.SetShowBadge(false);
+        media.LockscreenVisibility = NotificationVisibility.Private;
+        manager.CreateNotificationChannel(media);
 
         // High importance is what lets Android show call and message heads-up
         // banners. New channel IDs are used because an installed channel cannot be raised.
