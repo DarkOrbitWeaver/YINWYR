@@ -1,4 +1,6 @@
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -22,7 +24,6 @@ public sealed partial class AppShellView
                 sheetCard.RenderTransform = null;
             drag = null;
         }
-
         handle.PointerPressed += (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Touch || pointer is not null) return;
@@ -110,6 +111,11 @@ public sealed partial class AppShellView
                 listContainer.RenderTransform = null;
             drag = null;
         }
+        async Task ClearRootDragAsync(TranslateTransform current)
+        {
+            await Task.Delay(MotionPrefs.Hover(false));
+            if (ReferenceEquals(listContainer.RenderTransform, current)) listContainer.RenderTransform = null;
+        }
 
         listScroll.AddHandler(PointerPressedEvent, (_, e) =>
         {
@@ -139,7 +145,7 @@ public sealed partial class AppShellView
                 if (!reduceMotion && !platformReducedMotion)
                     listContainer.RenderTransform = drag = new TranslateTransform();
             }
-            if (drag is not null) drag.X = Math.Clamp(delta.X * 0.32, -38, 38);
+            if (drag is not null) drag.X = Math.Clamp(delta.X * 0.5, -140, 140);
             e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
@@ -148,15 +154,35 @@ public sealed partial class AppShellView
             if (pointer != e.Pointer) return;
             var delta = e.GetPosition(this) - start;
             bool handled = captured;
-            Reset();
             if (!handled) return;
+            pointer = null;
+            captured = false;
             e.Pointer.Capture(null);
             e.Handled = true;
             if (CanSwipe() && Math.Abs(delta.X) >= 68 && Math.Abs(delta.X) >= 1.4 * Math.Abs(delta.Y) &&
                 AdjacentRoute(delta.X) is { } next)
+            {
+                double direction = delta.X < 0 ? 1 : -1;
+                pendingRouteSwipeOffset = direction * Math.Clamp(Bounds.Width * 0.16, 48, 72);
+                drag = null;
                 Navigate(next);
+                return;
+            }
+            if (drag is not null && !reduceMotion && !platformReducedMotion)
+            {
+                var current = drag;
+                drag = null;
+                var duration = MotionPrefs.Hover(false);
+                current.Transitions = new Transitions
+                {
+                    new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseOut() }
+                };
+                current.X = 0;
+                _ = ClearRootDragAsync(current);
+            }
+            else Reset();
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        listScroll.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != listScroll) Reset(); };
+        listScroll.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != listScroll && pointer is not null) Reset(); };
         listScroll.DetachedFromVisualTree += (_, _) => Reset();
     }
 

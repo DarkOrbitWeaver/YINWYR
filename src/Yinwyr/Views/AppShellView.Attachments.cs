@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 
@@ -156,6 +157,46 @@ public sealed partial class AppShellView
         try { group = Convert.FromHexString(chatId); }
         catch (FormatException) { return null; }
         return await Task.Run(() => vault.OpenCachedImageAttachment(chatId, eventId, group, ct), ct).ConfigureAwait(false);
+    }
+
+    private static async Task<CachedAudioPreview?> ReadCachedAudioPreviewAsync(EncryptedVault vault, string chatId,
+        string eventId, CancellationToken ct)
+    {
+        if (!AccountAvailability.CanSendAttachments || chatId.Length != 64) return null;
+        byte[] group;
+        try { group = Convert.FromHexString(chatId); }
+        catch (FormatException) { return null; }
+        byte[]? bytes = await Task.Run(() => vault.OpenCachedAudioAttachment(chatId, eventId, group, ct), ct)
+            .ConfigureAwait(false);
+        if (bytes is null) return null;
+        byte[]? artwork = null;
+        WriteableBitmap? bitmap = null;
+        try
+        {
+            TimeSpan? duration = AudioArtwork.TryGetDuration(bytes);
+            artwork = AudioArtwork.TryExtract(bytes);
+            if (artwork is not null)
+            {
+                try
+                {
+                    using var decoded = await Task.Run(() =>
+                        AttachmentImageDecoder.DecodeThumbnail(artwork, ct, 128), ct).ConfigureAwait(false);
+                    bitmap = AttachmentBitmap.Create(decoded);
+                }
+                catch (InvalidDataException) { }
+            }
+            return new CachedAudioPreview(duration, bitmap);
+        }
+        catch
+        {
+            if (bitmap is not null) AttachmentBitmap.ClearAndDispose(bitmap);
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (artwork is not null) CryptographicOperations.ZeroMemory(artwork);
+        }
     }
 
     private void ShowAttachmentActions(string chatId, string eventId, AttachmentInfo info, Action? back = null)

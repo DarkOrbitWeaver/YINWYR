@@ -45,6 +45,13 @@ public sealed partial class AppShellView
     private Border fullMediaVolumeHost = new();
     private readonly ProgressBar mediaProgress = new();
     private readonly ProgressBar fullMediaLoadingBar = new();
+    private readonly StackPanel mediaQueueRows = new() { Spacing = 2 };
+    private ScrollViewer fullMediaBodyScroll = new();
+    private Border fullMediaQueuePanel = new() { IsVisible = false };
+    private Button fullMediaQueueButton = new();
+    private Button fullMediaTopBackButton = new();
+    private IReadOnlyList<AudioPlaybackItem> mediaQueueItems = [];
+    private int mediaQueueIndex;
     private Button mediaIdentityButton = new();
     private Image fullMediaArtwork = new() { Stretch = Stretch.UniformToFill, IsVisible = false };
     private WolfMark fullMediaCoverMark = new();
@@ -73,6 +80,7 @@ public sealed partial class AppShellView
     internal event Action? MediaRepeatRequested;
     internal event Action? MediaCloseRequested;
     internal event Action? MediaRetryRequested;
+    internal event Action<int>? MediaQueueIndexRequested;
     internal event Action<TimeSpan>? MediaSeekRequested;
     internal event Action<double>? MediaVolumeRequested;
 
@@ -266,6 +274,33 @@ public sealed partial class AppShellView
             () => MediaPlaybackRateRequested?.Invoke(), 52, 38);
         fullMediaRepeatButton = CreatePlayerButton(Icons.Repeat, 19, 38, "Full player repeat one",
             () => MediaRepeatRequested?.Invoke());
+        fullMediaQueueButton = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Children =
+                {
+                    Icons.Stroke(Icons.ListMusic, 16, SecondaryBrush),
+                    new TextBlock { Text = "Queue", FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = SecondaryBrush }
+                }
+            },
+            Width = 84,
+            MinWidth = 84,
+            Height = 38,
+            Padding = new Thickness(10, 0),
+            CornerRadius = new CornerRadius(10),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            IsVisible = false
+        };
+        fullMediaQueueButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(fullMediaQueueButton, "Open audio queue");
+        ToolTip.SetTip(fullMediaQueueButton, "Audio in this chat");
+        fullMediaQueueButton.Click += (_, _) => OpenMediaQueue();
 
         ConfigureMediaSeek(fullMediaSeek, "Seek audio in full player", 24);
         var seekPanel = new StackPanel
@@ -319,7 +354,7 @@ public sealed partial class AppShellView
             Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { fullMediaSpeedButton, fullMediaRepeatButton, fullMediaVolumeHost }
+            Children = { fullMediaSpeedButton, fullMediaRepeatButton, fullMediaQueueButton, fullMediaVolumeHost }
         };
 
         var body = new StackPanel
@@ -330,22 +365,53 @@ public sealed partial class AppShellView
             Margin = new Thickness(24, 10, 24, 28),
             Children = { cover, fullMediaTitle, fullMediaDetail, fullMediaLoadingBar, seekPanel, transport, tools }
         };
-        var bodyScroll = new ScrollViewer
+        fullMediaBodyScroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = body
         };
+        fullMediaTopBackButton = CreatePlayerButton(Icons.ChevronLeft, 20, 40, "Back to player",
+            () => CloseMediaQueue());
+        fullMediaTopBackButton.IsVisible = false;
+        var queueTitle = new TextBlock
+        {
+            Text = "Audio in this chat",
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var queueHeader = new Grid
+        {
+            Margin = new Thickness(16, 6, 16, 10),
+            Children = { queueTitle }
+        };
+        var queueScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = mediaQueueRows,
+            Padding = new Thickness(12, 0, 12, 16)
+        };
+        var queueLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        queueLayout.Children.Add(queueHeader);
+        Grid.SetRow(queueScroll, 1);
+        queueLayout.Children.Add(queueScroll);
+        fullMediaQueuePanel.Child = queueLayout;
+        var bodyHost = new Grid();
+        bodyHost.Children.Add(fullMediaBodyScroll);
+        bodyHost.Children.Add(fullMediaQueuePanel);
         var topBar = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
             Margin = new Thickness(12, 10, 12, 0),
-            Children = { fullMediaCloseButton }
+            Children = { fullMediaCloseButton, fullMediaTopBackButton }
         };
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         layout.Children.Add(topBar);
-        Grid.SetRow(bodyScroll, 1);
-        layout.Children.Add(bodyScroll);
+        Grid.SetRow(bodyHost, 1);
+        layout.Children.Add(bodyHost);
 
         mediaPlayerCard.Background = OperatingSystem.IsAndroid() ? CanvasBrush : InsetBrush;
         mediaPlayerCard.BorderBrush = StrokeBrush;
@@ -694,6 +760,103 @@ public sealed partial class AppShellView
         AutomationProperties.SetName(fullMediaRepeatButton, mediaRepeat ? "Full player repeat one on" : "Full player repeat one off");
     }
 
+    internal void UpdateMediaQueue(IReadOnlyList<AudioPlaybackItem> items, int currentIndex)
+    {
+        mediaQueueItems = items.ToArray();
+        mediaQueueIndex = mediaQueueItems.Count == 0 ? 0 : Math.Clamp(currentIndex, 0, mediaQueueItems.Count - 1);
+        fullMediaQueueButton.IsVisible = mediaQueueItems.Count > 1;
+        mediaQueueRows.Children.Clear();
+        for (int i = 0; i < mediaQueueItems.Count; i++)
+        {
+            var item = mediaQueueItems[i];
+            bool active = i == mediaQueueIndex;
+            int target = i;
+            var badge = new Border
+            {
+                Width = 34,
+                Height = 34,
+                CornerRadius = new CornerRadius(17),
+                Background = active ? PrimaryBrush : Palette.DarkSurface,
+                BorderBrush = active ? PrimaryBrush : Palette.IncomingBorder,
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = Icons.Stroke(active ? Icons.Pause : Icons.Play, 12,
+                    active ? CanvasBrush : SecondaryBrush, 2)
+            };
+            var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+            labels.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontSize = 13.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 1
+            });
+            labels.Children.Add(new TextBlock
+            {
+                Text = active ? "Playing" : AttachmentPresentation.Size(item.ByteCount),
+                FontSize = 11.5,
+                Foreground = SecondaryBrush
+            });
+            var indexText = new TextBlock
+            {
+                Text = $"{i + 1}",
+                FontSize = 11.5,
+                Foreground = MutedBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 10,
+                Children = { badge, labels, indexText }
+            };
+            Grid.SetColumn(labels, 1);
+            Grid.SetColumn(indexText, 2);
+            var row = new Button
+            {
+                Content = grid,
+                Padding = new Thickness(10, 8),
+                MinHeight = 52,
+                CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = active ? Palette.Selected : Brushes.Transparent,
+                Foreground = PrimaryBrush,
+                BorderBrush = active ? Palette.Stroke : Brushes.Transparent,
+                BorderThickness = new Thickness(1)
+            };
+            row.Classes.Add("link");
+            AutomationProperties.SetName(row, active ? $"Current track {item.Title}" : $"Play {item.Title} from queue");
+            row.Click += (_, _) =>
+            {
+                CloseMediaQueue();
+                MediaQueueIndexRequested?.Invoke(target);
+            };
+            mediaQueueRows.Children.Add(row);
+        }
+    }
+
+    private void OpenMediaQueue()
+    {
+        if (mediaQueueItems.Count <= 1) return;
+        fullMediaBodyScroll.IsVisible = false;
+        fullMediaQueuePanel.IsVisible = true;
+        fullMediaCloseButton.IsVisible = false;
+        fullMediaTopBackButton.IsVisible = true;
+        Dispatcher.UIThread.Post(() => fullMediaTopBackButton.Focus());
+    }
+
+    private void CloseMediaQueue()
+    {
+        if (!fullMediaQueuePanel.IsVisible) return;
+        fullMediaQueuePanel.IsVisible = false;
+        fullMediaBodyScroll.IsVisible = true;
+        fullMediaTopBackButton.IsVisible = false;
+        fullMediaCloseButton.IsVisible = true;
+    }
+
     private void OpenMediaPlayer()
     {
         if (!mediaBar.IsVisible) return;
@@ -704,12 +867,14 @@ public sealed partial class AppShellView
     private void CloseMediaPlayer()
     {
         if (!mediaPlayerOverlay.IsVisible) return;
+        CloseMediaQueue();
         mediaPlayerOverlay.IsVisible = false;
         Dispatcher.UIThread.Post(() => mediaIdentityButton.Focus());
     }
 
     internal void HideMediaBar()
     {
+        CloseMediaQueue();
         SetMediaArtwork(null);
         mediaLoading = false;
         mediaFailed = false;

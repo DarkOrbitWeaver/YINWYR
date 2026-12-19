@@ -402,7 +402,29 @@ public sealed partial class AccountHost
                         return await Task.Run(() => AttachmentImageDecoder.Decode(bytes, token), token);
                     }
                     finally { CryptographicOperations.ZeroMemory(bytes); }
-                });
+                }, async (itemIndex, token) =>
+                {
+                    if (chatId.Length != 64) return null;
+                    try
+                    {
+                        byte[] groupId = Convert.FromHexString(chatId);
+                        byte[]? bytes = await Task.Run(() =>
+                            vault!.OpenCachedImageAttachment(chatId, gallery[itemIndex].EventId, groupId, token), token);
+                        if (bytes is null) return null;
+                        try
+                        {
+                            using var decoded = await Task.Run(() =>
+                                AttachmentImageDecoder.DecodeThumbnail(bytes, token, 96), token);
+                            return AttachmentBitmap.Create(decoded);
+                        }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
+                        System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException)
+                    {
+                        return null;
+                    }
+                }, shell?.MotionReduced == true);
                 Content = view;
                 await view.WaitForCloseAsync(ct);
             }

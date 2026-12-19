@@ -16,6 +16,14 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
+internal sealed record CachedAudioPreview(TimeSpan? Duration, WriteableBitmap? Artwork) : IDisposable
+{
+    public void Dispose()
+    {
+        if (Artwork is not null) AttachmentBitmap.ClearAndDispose(Artwork);
+    }
+}
+
 internal sealed partial class ChatPane
 {
     private readonly Border attachmentBar;
@@ -47,6 +55,7 @@ internal sealed partial class ChatPane
     private IReadOnlyList<AttachmentDraft> renderedFiles = [];
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
+    internal Func<string, string, CancellationToken, Task<CachedAudioPreview?>>? CachedAudioReader;
     private string? renderedTrayChat;
     private (Guid Removed, Guid? Next)? fileFocusAfterRemoval;
     private Border? dropOverlay;
@@ -136,7 +145,7 @@ internal sealed partial class ChatPane
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(info, caption, open);
-        if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(info, caption, open);
+        if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
         return BuildFileAttachment(info, caption, open);
     }
 
@@ -492,21 +501,39 @@ internal sealed partial class ChatPane
         return stack;
     }
 
-    private Control BuildAudioAttachment(AttachmentInfo info, string caption, Action open)
+    private Control BuildAudioAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
-        double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
-        var play = new Border
+        double width = Math.Clamp(maxBubbleWidth - 24, 204, 292);
+        var placeholderIcon = new ContentControl { Content = Icons.Stroke(Icons.Music, 19, PrimaryBrush) };
+        var artworkImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+        var artworkFrame = new Border
         {
-            Width = 42,
-            Height = 42,
-            CornerRadius = new CornerRadius(21),
-            Background = PrimaryBrush,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = Icons.Stroke(Icons.Play, 16, CanvasBrush, 2)
+            Width = 46,
+            Height = 46,
+            CornerRadius = new CornerRadius(23),
+            Background = Palette.DarkSurface,
+            BorderBrush = Palette.IncomingBorder,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = new Grid { Children = { placeholderIcon, artworkImage } }
         };
-        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        details.Children.Add(new TextBlock
+        var playBadge = new Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            Background = PrimaryBrush,
+            BorderBrush = Palette.Incoming,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = Icons.Stroke(Icons.Play, 9, CanvasBrush, 2)
+        };
+        var artworkHost = new Grid { Width = 52, Height = 46 };
+        artworkHost.Children.Add(artworkFrame);
+        artworkHost.Children.Add(playBadge);
+
+        var titleText = new TextBlock
         {
             Text = AudioAttachmentTitle(info.Name),
             Foreground = PrimaryBrush,
@@ -514,43 +541,127 @@ internal sealed partial class ChatPane
             FontSize = 13.5 * textScale,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
-        });
-        details.Children.Add(new TextBlock
+        };
+        string fallbackMeta = $"Audio · {AttachmentPresentation.Size(info.Size)}";
+        var metadataText = new TextBlock
         {
-            Text = $"Audio · {AttachmentPresentation.Size(info.Size)}",
+            Text = fallbackMeta,
             Foreground = SecondaryBrush,
-            FontSize = 11.5
-        });
+            FontSize = 11.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
+        };
+        var details = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { titleText, metadataText }
+        };
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 11,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { play, details }
+            Children = { artworkHost, details }
         };
         Grid.SetColumn(details, 1);
         var card = new Button
         {
             Content = row,
             Width = width,
-            MinHeight = 58,
-            Padding = new Thickness(8),
-            CornerRadius = new CornerRadius(12),
-            Background = Palette.DarkSurface,
-            BorderBrush = Palette.IncomingBorder,
-            BorderThickness = new Thickness(1),
+            MinHeight = 50,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = PrimaryBrush,
             HorizontalAlignment = HorizontalAlignment.Left,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center
         };
+        card.Classes.Add("link");
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Play {info.Name}");
         card.Click += (_, _) => open();
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        if (current is { } chat)
+            AttachCachedAudio(card, chat.Id, message.Id, artworkImage, placeholderIcon, metadataText, fallbackMeta);
         return stack;
     }
 
+    private void AttachCachedAudio(Control owner, string chatId, string eventId, Image artworkImage,
+        ContentControl placeholderIcon, TextBlock metadataText, string fallbackMeta)
+    {
+        if (CachedAudioReader is null) return;
+        CancellationTokenSource? cancellation = null;
+        CachedAudioPreview? preview = null;
+        void Apply(CachedAudioPreview? value)
+        {
+            if (value?.Artwork is not null)
+            {
+                artworkImage.Source = value.Artwork;
+                artworkImage.IsVisible = true;
+                placeholderIcon.IsVisible = false;
+            }
+            else
+            {
+                artworkImage.Source = null;
+                artworkImage.IsVisible = false;
+                placeholderIcon.IsVisible = true;
+            }
+            string size = fallbackMeta.StartsWith("Audio · ", StringComparison.Ordinal) ? fallbackMeta[8..] : fallbackMeta;
+            metadataText.Text = value?.Duration is { } length ? $"{FormatAudioTime(length)} · {size}" : fallbackMeta;
+        }
+        void Stop()
+        {
+            var active = cancellation;
+            cancellation = null;
+            if (active is not null)
+            {
+                active.Cancel();
+                active.Dispose();
+            }
+            preview?.Dispose();
+            preview = null;
+            Apply(null);
+        }
+        void Start()
+        {
+            if (cancellation is not null || preview is not null) return;
+            var active = new CancellationTokenSource();
+            cancellation = active;
+            _ = LoadCachedAudioAsync(active);
+        }
+        async Task LoadCachedAudioAsync(CancellationTokenSource active)
+        {
+            try
+            {
+                CachedAudioPreview? loaded = await CachedAudioReader(chatId, eventId, active.Token);
+                if (active.IsCancellationRequested || !ReferenceEquals(cancellation, active))
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+                preview?.Dispose();
+                preview = loaded;
+                Apply(preview);
+            }
+            catch (OperationCanceledException) when (active.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or
+                Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+            {
+            }
+        }
+        owner.DetachedFromVisualTree += (_, _) => Stop();
+        owner.AttachedToVisualTree += (_, _) => Start();
+        Start();
+    }
+
+    private static string FormatAudioTime(TimeSpan value) => value.TotalHours >= 1
+        ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
+        : $"{value.Minutes}:{value.Seconds:00}";
     private Control BuildFileAttachment(AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);

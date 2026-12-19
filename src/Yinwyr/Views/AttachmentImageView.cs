@@ -1,4 +1,6 @@
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -21,6 +23,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private static readonly IBrush OverlayBorder = new SolidColorBrush(Color.FromArgb(74, 255, 255, 255));
     private readonly IReadOnlyList<AttachmentGalleryItem> items;
     private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
+    private readonly Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader;
+    private readonly bool reduceMotion;
     private readonly TaskCompletionSource close = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Image image = new()
     {
@@ -55,6 +59,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     };
     private readonly Button previousButton, nextButton, zoomOutButton, zoomInButton, fitButton, closeButton, retryButton;
     private readonly Border zoomBar;
+    private readonly Border thumbnailStripHost;
+    private readonly List<Border> thumbnailFrames = [];
+    private readonly List<Image> thumbnailImages = [];
+    private readonly List<Control> thumbnailPlaceholders = [];
+    private readonly HashSet<int> thumbnailsLoading = [];
+    private CancellationTokenSource? thumbnailCancellation;
     private WriteableBitmap? bitmap;
     private CancellationTokenSource? loadCancellation;
     private double scale = 1;
@@ -64,23 +74,27 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private bool disposed;
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded)
-        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded) { }
+        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, false) { }
 
     public AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>> load)
-        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null) { }
+        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false) { }
 
     internal AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
-        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load)
-        : this(galleryItems, startIndex, load, null) { }
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load,
+        Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false)
+        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
-        DecodedAttachmentImage? initial)
+        DecodedAttachmentImage? initial, Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader,
+        bool reduceMotion)
     {
         if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one image.", nameof(galleryItems));
         items = galleryItems;
         loader = load;
+        this.thumbnailLoader = thumbnailLoader;
+        this.reduceMotion = reduceMotion;
         index = Math.Clamp(startIndex, 0, items.Count - 1);
         Background = Palette.Canvas;
         Focusable = true;
@@ -151,6 +165,35 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         IPointer? swipePointer = null;
         Point swipeStart = default;
         bool swipeReady = false;
+        TranslateTransform? swipeDrag = null;
+        void ClearSwipeDrag()
+        {
+            if (swipeDrag is null) return;
+            scroll.RenderTransform = null;
+            scroll.Opacity = 1;
+            swipeDrag = null;
+        }
+        void SettleSwipeDrag()
+        {
+            if (swipeDrag is null) return;
+            var current = swipeDrag;
+            swipeDrag = null;
+            if (reduceMotion)
+            {
+                scroll.RenderTransform = null;
+                scroll.Opacity = 1;
+                return;
+            }
+            var duration = MotionPrefs.Hover(false);
+            current.Transitions = new Transitions
+            {
+                new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseOut() },
+                new DoubleTransition { Property = Visual.OpacityProperty, Duration = duration, Easing = new CubicEaseOut() }
+            };
+            current.X = 0;
+            scroll.Opacity = 1;
+            _ = ClearSwipeDragLater(current, duration);
+        }
         scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Touch || items.Count <= 1 || !fit || width <= 0) return;
@@ -167,6 +210,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             {
                 swipePointer = null;
                 swipeReady = false;
+                SettleSwipeDrag();
+                return;
+            }
+            if (swipeReady && Math.Abs(delta.X) > 8 && Math.Abs(delta.X) >= Math.Abs(delta.Y) && !reduceMotion)
+            {
+                if (swipeDrag is null) scroll.RenderTransform = swipeDrag = new TranslateTransform();
+                swipeDrag.X = Math.Clamp(delta.X * 0.4, -76, 76);
+                scroll.Opacity = 1 - Math.Min(0.16, Math.Abs(delta.X) / 800);
+                e.Handled = true;
             }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         scroll.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
@@ -176,19 +228,24 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             bool go = swipeReady && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
             swipePointer = null;
             swipeReady = false;
-            if (!go) return;
+            if (!go)
+            {
+                SettleSwipeDrag();
+                return;
+            }
             e.Handled = true;
-            _ = NavigateAsync(delta.X < 0 ? 1 : -1);
+            ClearSwipeDrag();
+            _ = NavigateToAsync(index + (delta.X < 0 ? 1 : -1));
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         scroll.PointerCaptureLost += (_, _) => { swipePointer = null; swipeReady = false; };
         scroll.SizeChanged += (_, _) => { if (fit) ApplyFit(); };
 
         closeButton = RoundButton(Icons.Close, "Close", () => close.TrySetResult());
-        previousButton = RoundButton(Icons.ChevronLeft, "Previous photo", () => _ = NavigateAsync(-1), 44);
+        previousButton = RoundButton(Icons.ChevronLeft, "Previous photo", () => _ = NavigateToAsync(index - 1), 44);
         previousButton.HorizontalAlignment = HorizontalAlignment.Left;
         previousButton.VerticalAlignment = VerticalAlignment.Center;
         previousButton.Margin = new Thickness(12, 0, 0, 0);
-        nextButton = RoundButton(Icons.ChevronRight, "Next photo", () => _ = NavigateAsync(1), 44);
+        nextButton = RoundButton(Icons.ChevronRight, "Next photo", () => _ = NavigateToAsync(index + 1), 44);
         nextButton.HorizontalAlignment = HorizontalAlignment.Right;
         nextButton.VerticalAlignment = VerticalAlignment.Center;
         nextButton.Margin = new Thickness(0, 0, 12, 0);
@@ -262,6 +319,66 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             VerticalAlignment = VerticalAlignment.Center, Children = { loadingBar, loadingText, retryButton }
         };
 
+        var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        for (int i = 0; i < items.Count; i++)
+        {
+            int target = i;
+            var placeholder = Icons.Stroke(Icons.Image, 16, Palette.Secondary);
+            var thumbImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+            var frame = new Border
+            {
+                Width = 44,
+                Height = 44,
+                CornerRadius = new CornerRadius(9),
+                Background = Palette.DeepSurface,
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(2),
+                ClipToBounds = true,
+                Child = new Grid { Children = { placeholder, thumbImage } }
+            };
+            frame.Transitions = new Transitions
+            {
+                new BrushTransition { Property = Border.BorderBrushProperty, Duration = MotionPrefs.Focus(reduceMotion) }
+            };
+            thumbnailFrames.Add(frame);
+            thumbnailImages.Add(thumbImage);
+            thumbnailPlaceholders.Add(placeholder);
+            var button = new Button
+            {
+                Content = frame,
+                Width = 52,
+                Height = 50,
+                Padding = new Thickness(0),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(10),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            button.Classes.Add("icon-btn");
+            AutomationProperties.SetName(button, $"View {items[i].Name}");
+            button.Click += (_, _) => _ = NavigateToAsync(target);
+            strip.Children.Add(button);
+        }
+        thumbnailStripHost = new Border
+        {
+            IsVisible = false,
+            Background = OverlaySurface,
+            BorderBrush = OverlayBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(4, 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(16, 0, 16, 12),
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = strip
+            }
+        };
+
         var layout = new Grid();
         layout.Children.Add(scroll);
         layout.Children.Add(captionBar);
@@ -270,13 +387,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         layout.Children.Add(previousButton);
         layout.Children.Add(nextButton);
         layout.Children.Add(zoomBar);
+        layout.Children.Add(thumbnailStripHost);
         Content = layout;
 
         AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { close.TrySetResult(); e.Handled = true; }
-            else if (e.Key == Key.Left && items.Count > 1) { _ = NavigateAsync(-1); e.Handled = true; }
-            else if (e.Key == Key.Right && items.Count > 1) { _ = NavigateAsync(1); e.Handled = true; }
+            else if (e.Key == Key.Left && items.Count > 1) { _ = NavigateToAsync(index - 1); e.Handled = true; }
+            else if (e.Key == Key.Right && items.Count > 1) { _ = NavigateToAsync(index + 1); e.Handled = true; }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AttachedToVisualTree += (_, _) =>
         {
@@ -285,6 +403,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         };
 
         UpdateHeader();
+        if (items.Count > 1 && thumbnailLoader is not null) LoadAllThumbnails();
         if (initial is not null)
         {
             ShowDecoded(initial);
@@ -320,10 +439,21 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         counterText.IsVisible = items.Count > 1;
         captionText.Text = item.Caption ?? "";
         captionBar.IsVisible = !string.IsNullOrWhiteSpace(item.Caption);
-        previousButton.IsVisible = items.Count > 1;
-        nextButton.IsVisible = items.Count > 1;
+        bool hasStrip = items.Count > 1;
+        bool touch = OperatingSystem.IsAndroid();
+        previousButton.IsVisible = hasStrip && !touch;
+        nextButton.IsVisible = hasStrip && !touch;
         previousButton.IsEnabled = index > 0;
         nextButton.IsEnabled = index + 1 < items.Count;
+        thumbnailStripHost.IsVisible = hasStrip;
+        zoomBar.Margin = new Thickness(0, 0, 0, hasStrip && !touch ? 76 : 18);
+        captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? (touch ? 78 : 126) : 78);
+        for (int i = 0; i < thumbnailFrames.Count; i++)
+        {
+            bool active = i == index;
+            thumbnailFrames[i].BorderBrush = active ? Palette.Primary : Brushes.Transparent;
+            thumbnailFrames[i].Background = active ? Palette.Selected : Palette.DeepSurface;
+        }
     }
 
     private void ShowDecoded(DecodedAttachmentImage decoded)
@@ -332,12 +462,13 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         ReplaceBitmap(next, decoded.Width, decoded.Height);
         loadingPanel.IsVisible = false;
         image.IsVisible = true;
-        zoomBar.IsVisible = true;
+        zoomBar.IsVisible = !OperatingSystem.IsAndroid();
         fit = true;
         ApplyFit();
+        LoadThumbnailIfMissing(index);
     }
 
-    private async Task LoadCurrentAsync()
+    private async Task LoadCurrentAsync(int slideFrom = 0)
     {
         if (loader is null || disposed) return;
         loadCancellation?.Cancel();
@@ -386,10 +517,13 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
             loadingPanel.IsVisible = false;
             image.IsVisible = true;
-            zoomBar.IsVisible = true;
+            zoomBar.IsVisible = !OperatingSystem.IsAndroid();
             fit = true;
             scroll.Offset = default;
             ApplyFit();
+            LoadThumbnailIfMissing(index);
+            if (slideFrom != 0 && !reduceMotion)
+                await ViewMotion.EnterAsync(scroll, MotionPrefs.GalleryIn(false), x: slideFrom * 38, initialOpacity: 0.45);
             Focus();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -437,12 +571,91 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         zoomBar.IsVisible = false;
     }
 
-    private async Task NavigateAsync(int delta)
+    private async Task NavigateToAsync(int target)
     {
-        int next = index + delta;
-        if (next < 0 || next >= items.Count || loader is null) return;
-        index = next;
-        await LoadCurrentAsync();
+        if (target < 0 || target >= items.Count || target == index || loader is null) return;
+        int direction = target > index ? 1 : -1;
+        if (!reduceMotion && image.IsVisible) await AnimateOutAsync(direction);
+        index = target;
+        UpdateHeader();
+        await LoadCurrentAsync(direction);
+    }
+
+    private async Task AnimateOutAsync(int direction)
+    {
+        var duration = MotionPrefs.GalleryOut(false);
+        var offset = new TranslateTransform();
+        scroll.RenderTransform = offset;
+        offset.Transitions = new Transitions
+        {
+            new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseOut() },
+            new DoubleTransition { Property = Visual.OpacityProperty, Duration = duration, Easing = new CubicEaseOut() }
+        };
+        await Task.Delay(16);
+        offset.X = -direction * 28;
+        scroll.Opacity = 0.3;
+        await Task.Delay(duration);
+        if (ReferenceEquals(scroll.RenderTransform, offset))
+        {
+            scroll.RenderTransform = null;
+            scroll.Opacity = 1;
+        }
+    }
+
+    private async Task ClearSwipeDragLater(TranslateTransform current, TimeSpan delay)
+    {
+        await Task.Delay(delay);
+        if (ReferenceEquals(scroll.RenderTransform, current))
+        {
+            scroll.RenderTransform = null;
+            scroll.Opacity = 1;
+        }
+    }
+
+    private void LoadAllThumbnails()
+    {
+        thumbnailCancellation?.Cancel();
+        thumbnailCancellation?.Dispose();
+        thumbnailCancellation = new CancellationTokenSource();
+        if (thumbnailLoader is null) return;
+        for (int i = 0; i < items.Count; i++) _ = LoadThumbnailAsync(i, thumbnailCancellation.Token);
+    }
+
+    private void LoadThumbnailIfMissing(int itemIndex)
+    {
+        if (thumbnailLoader is null || itemIndex < 0 || itemIndex >= items.Count ||
+            thumbnailImages[itemIndex].Source is not null) return;
+        var token = thumbnailCancellation?.Token ?? CancellationToken.None;
+        _ = LoadThumbnailAsync(itemIndex, token);
+    }
+
+    private async Task LoadThumbnailAsync(int itemIndex, CancellationToken ct)
+    {
+        if (thumbnailLoader is null || !thumbnailsLoading.Add(itemIndex)) return;
+        try
+        {
+            WriteableBitmap? next = await thumbnailLoader(itemIndex, ct);
+            if (next is null) return;
+            if (ct.IsCancellationRequested || disposed || itemIndex < 0 || itemIndex >= thumbnailImages.Count)
+            {
+                AttachmentBitmap.ClearAndDispose(next);
+                return;
+            }
+            var old = thumbnailImages[itemIndex].Source as WriteableBitmap;
+            thumbnailImages[itemIndex].Source = next;
+            thumbnailImages[itemIndex].IsVisible = true;
+            thumbnailPlaceholders[itemIndex].IsVisible = false;
+            if (old is not null) AttachmentBitmap.ClearAndDispose(old);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
+            System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException)
+        {
+        }
+        finally
+        {
+            thumbnailsLoading.Remove(itemIndex);
+        }
     }
 
     private double FitScale()
@@ -510,6 +723,17 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        thumbnailCancellation?.Cancel();
+        thumbnailCancellation?.Dispose();
+        thumbnailCancellation = null;
+        foreach (var thumb in thumbnailImages)
+        {
+            if (thumb.Source is WriteableBitmap thumbBitmap)
+            {
+                thumb.Source = null;
+                AttachmentBitmap.ClearAndDispose(thumbBitmap);
+            }
+        }
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
         loadCancellation = null;

@@ -105,6 +105,7 @@ public sealed partial class AppShellView : UserControl
     private bool reduceMotion;
     private bool platformReducedMotion;
     private CancellationTokenSource? routeMotion;
+    private double? pendingRouteSwipeOffset;
     private CancellationTokenSource? sheetMotion;
 
     public event Action? LockRequested;
@@ -131,6 +132,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action? VoiceComposerStopRequested;
     private Action? voiceNavigation;
     internal bool HasPendingVoiceNavigation => voiceNavigation is not null;
+    internal bool MotionReduced => reduceMotion || platformReducedMotion;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
     internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader
@@ -331,6 +333,7 @@ public sealed partial class AppShellView : UserControl
         shell.chatPane.SetDraftPersistence(true);
         shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
         shell.chatPane.CachedImageReader = (chatId, eventId, ct) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, ct);
+        shell.chatPane.CachedAudioReader = (chatId, eventId, ct) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, ct);
         shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion);
         var notifications = vault.ReadNotificationPreferences();
         shell.SetNotificationSettings(notifications.Enabled, notifications.Sound);
@@ -1067,10 +1070,11 @@ public sealed partial class AppShellView : UserControl
     private void AnimateRoute(AppRoute previous, AppRoute next)
     {
         bool android = OperatingSystem.IsAndroid();
-        double distance = android ? 24 : 0;
-        double offset = (int)next > (int)previous ? distance : -distance;
-        var duration = android ? MotionPrefs.Panel(false) : MotionPrefs.RootSwap(false);
-        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, 0.92);
+        double distance = android ? Math.Clamp(Bounds.Width * 0.16, 48, 72) : 0;
+        double offset = pendingRouteSwipeOffset ?? ((int)next > (int)previous ? distance : -distance);
+        pendingRouteSwipeOffset = null;
+        var duration = android ? MotionPrefs.TabSwap(false) : MotionPrefs.RootSwap(false);
+        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 0.68 : 0.92);
     }
 
     private async void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
@@ -1090,8 +1094,8 @@ public sealed partial class AppShellView : UserControl
 
     public void Navigate(AppRoute next)
     {
-        if (sheetScrim.IsVisible || route == next) return;
-        if (ConfirmVoiceNavigation(() => Navigate(next))) return;
+        if (sheetScrim.IsVisible || route == next) { pendingRouteSwipeOffset = null; return; }
+        if (ConfirmVoiceNavigation(() => Navigate(next))) { pendingRouteSwipeOffset = null; return; }
 
         var previous = route;
         SaveCurrentChatState();
@@ -1237,7 +1241,12 @@ public sealed partial class AppShellView : UserControl
     {
         if (callSurface.IsVisible) { MinimizeCall(); return true; }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
-        if (mediaPlayerOverlay.IsVisible) { CloseMediaPlayer(); return true; }
+        if (mediaPlayerOverlay.IsVisible)
+        {
+            if (fullMediaQueuePanel.IsVisible) CloseMediaQueue();
+            else CloseMediaPlayer();
+            return true;
+        }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;

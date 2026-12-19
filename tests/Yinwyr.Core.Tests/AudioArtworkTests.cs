@@ -31,6 +31,18 @@ public sealed class AudioArtworkTests
         Assert.Null(AudioArtwork.TryExtract(broken));
     }
 
+    [Fact]
+    public void ReadsMp4MovieDuration()
+    {
+        byte[] payload = new byte[20];
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(12), 1000);
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(16), 15_000);
+        byte[] file = Box("moov", Box("mvhd", payload));
+
+        Assert.Equal(TimeSpan.FromSeconds(15), AudioArtwork.TryGetDuration(file));
+        Assert.Null(AudioArtwork.TryGetDuration([1, 2, 3]));
+    }
+
     private static byte[] Box(string type, byte[] payload)
     {
         byte[] result = new byte[8 + payload.Length];

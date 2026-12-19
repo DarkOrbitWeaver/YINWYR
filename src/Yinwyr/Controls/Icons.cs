@@ -60,7 +60,8 @@ internal static class Icons
     public const string Image = "M4 5H20V19H4Z M4 16L9 11L13 15L16 12L20 16 M15 9H15.01";
     public const string Video = "M3.5 6H15.5V18H3.5Z M15.5 10L20.5 7V17L15.5 14Z";
     public const string Music = "M9 18A2.5 2.5 0 1 1 6.5 15.5H9V6L19 4V15A2.5 2.5 0 1 1 16.5 12.5H19 M9 9L19 7";
-    public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";
+    public const string ListMusic = "M4 6H14 M4 12H14 M4 18H10 M18 18A2 2 0 1 0 18 14A2 2 0 1 0 18 18Z M19 17V5L13 6.5";
+   public const string Pin = "M14.5 4.5L19.5 9.5L17 12L17 16L13 12L8 17L7 17L7 16L12 11L8 7L12 7Z";
     public const string Mute = "M11 5L6.5 9H3.5V15H6.5L11 19V5Z M16 9.5L20.5 14.5 M20.5 9.5L16 14.5";
     public const string Archive = "M3.5 5.5H20.5V8.5H3.5Z M5 8.5V18.5C5 19.33 5.67 20 6.5 20H17.5C18.33 20 19 19.33 19 18.5V8.5 M10 12.5H14";
     public const string Eye = "M3 12C5.7 7.5 8.7 3 12 3C15.3 3 18.3 7.5 21 12C18.3 16.5 15.3 21 12 21C8.7 21 5.7 16.5 3 12Z M12 15.5A3.5 3.5 0 1 0 12 8.5A3.5 3.5 0 1 0 12 15.5Z";

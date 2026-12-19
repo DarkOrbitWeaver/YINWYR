@@ -38,10 +38,6 @@
     <Setter Property="FontFamily" Value="Segoe UI"/>
   </Style>
 
-  <Style Selector="TextBlock">
-    <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}"/>
-  </Style>
-
   <!-- Focus ring styling -->
   <Style Selector="Control:focus-visible">
     <Setter Property="FocusAdorner">
@@ -135,13 +131,6 @@
     <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
     <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
   </Style>
-  <Style Selector="Button.primary TextBlock">
-    <Setter Property="Foreground" Value="#080808"/>
-  </Style>
-  <Style Selector="Button.primary:disabled TextBlock">
-    <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
-  </Style>
-
   <!-- Secondary button -->
   <Style Selector="Button.secondary">
     <Setter Property="MinHeight" Value="36"/>

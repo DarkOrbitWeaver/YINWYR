@@ -972,17 +972,24 @@ internal static class Program
         shell.SelectConversation("mira");
         await SettleAsync(window);
         int toggles = 0, closes = 0, previous = 0, next = 0, rates = 0, repeats = 0;
+        int queuePick = -1;
         shell.MediaTogglePlaybackRequested += () => toggles++;
         shell.MediaCloseRequested += () => closes++;
         shell.MediaPreviousRequested += () => previous++;
         shell.MediaNextRequested += () => next++;
         shell.MediaPlaybackRateRequested += () => rates++;
         shell.MediaRepeatRequested += () => repeats++;
+        shell.MediaQueueIndexRequested += index => queuePick = index;
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
             playbackRate: 1.25, repeat: true, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         Require(shell.MediaBarVisible, "The now-playing bar appears for audio.");
+        shell.UpdateMediaQueue([
+            new AudioPlaybackItem("one", "one.mp3", "Opening", 1_000_000),
+            new AudioPlaybackItem("two", "two.mp3", "Night track", 4_400_000),
+            new AudioPlaybackItem("three", "three.mp3", "Encore", 3_000_000)
+        ], 1);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1.25×"),
@@ -1020,6 +1027,20 @@ internal static class Program
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 5 · 4.2 MiB") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3:00"),
             "The full player shows queue position, file size and total duration.");
+        var openQueue = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open audio queue");
+        Require(openQueue.IsVisible && openQueue.IsEffectivelyVisible, "The full player exposes the chat audio queue.");
+        openQueue.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Audio in this chat") &&
+            shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Current track Night track") &&
+            shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Play Encore from queue"),
+            "The queue panel lists every audio item in the conversation and highlights the current one.");
+        Capture(window, captures, "now-playing-queue.png");
+        shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Play Encore from queue")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(queuePick == 2, "Choosing a queue row jumps directly to that track.");
+        await SettleAsync(window);
         Capture(window, captures, "now-playing-full.png");
         shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close full player")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -1311,6 +1332,8 @@ internal static class Program
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
         pane.CachedImageReader = (chatId, eventId, ct) => Task.FromResult<byte[]?>(eventId == "img" ? png : null);
+        pane.CachedAudioReader = (chatId, eventId, ct) => Task.FromResult<CachedAudioPreview?>(
+            eventId == "aud" ? new CachedAudioPreview(TimeSpan.FromSeconds(290), null) : null);
         window.Width = 1120;
         window.Height = 1000;
         window.SetView(pane);
@@ -1342,9 +1365,12 @@ internal static class Program
             "Video attachments show their kind and size.");
         var audioButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
+        for (int i = 0; i < 30 && !audioButton.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Text == "4:50 · 2.3 MiB"); i++) await Task.Delay(20);
         Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night walk") &&
-            audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Audio · 2.3 MiB"),
-            "Audio attachments use the compact music card with title and size.");
+            audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB") &&
+            ReferenceEquals(audioButton.Background, Brushes.Transparent),
+            "Audio attachments use one unified bubble with title, duration and size.");
         string? openedAudio = null;
         pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
         audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -1827,28 +1853,49 @@ internal static class Program
             using var gallery = new AttachmentImageView(
                 [new AttachmentGalleryItem("a", "First photo", "First caption"),
                  new AttachmentGalleryItem("b", "Second photo", "Second caption")], 0,
-                (index, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)));
+                (index, progress, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)),
+                (index, ct) =>
+                {
+                    using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(encoded, ct, 64);
+                    return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
+                });
             window.SetView(gallery);
             await SettleAsync(window);
+            await Task.Delay(220);
             for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"); i++)
                 await Task.Delay(20);
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First photo") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First caption") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
                 "A photo album opens with its item counter, title and caption.");
+            var thumbnailButtons = gallery.GetVisualDescendants().OfType<Button>()
+                .Where(b => AutomationProperties.GetName(b)?.StartsWith("View ", StringComparison.Ordinal) == true)
+                .ToArray();
+            Require(thumbnailButtons.Length == 2 && thumbnailButtons.All(b =>
+                    b.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null)),
+                "A grouped gallery shows a thumbnail strip with cached images.");
+            var firstThumb = (Border)thumbnailButtons.Single(b => AutomationProperties.GetName(b) == "View First photo").Content!;
+            var secondThumb = (Border)thumbnailButtons.Single(b => AutomationProperties.GetName(b) == "View Second photo").Content!;
+            Color activeColor = ((ISolidColorBrush)Palette.Primary).Color;
+            Require(firstThumb.BorderBrush is ISolidColorBrush firstBrush && firstBrush.Color == activeColor &&
+                secondThumb.BorderBrush is ISolidColorBrush secondBrush && secondBrush.Color.A < 32,
+                "The active gallery thumbnail has the highlighted border.");
             Capture(window, captures, "album-gallery-fixture.png");
             var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo");
             Require(next.IsEnabled, "Album navigation is available on the first photo.");
             next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"); i++)
                 await Task.Delay(20);
+            await Task.Delay(220);
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second caption") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
                 "Next photo moves through the album in order.");
+            Require(secondThumb.BorderBrush is ISolidColorBrush activeSecond && activeSecond.Color == activeColor,
+                "Navigating the gallery moves the active thumbnail highlight.");
             Require(!gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo").IsEnabled,
                 "Album navigation stops at the last photo.");
-            var galleryScroll = gallery.GetVisualDescendants().OfType<ScrollViewer>().Single();
+            var galleryScroll = gallery.GetVisualDescendants().OfType<ScrollViewer>().First();
             var swipeStart = galleryScroll.TranslatePoint(new Point(620, 370), window)!.Value;
             var swipePointer = new Pointer(307, PointerType.Touch, true);
             TouchPress(galleryScroll, window, swipePointer, swipeStart);
@@ -1858,6 +1905,12 @@ internal static class Program
                 await Task.Delay(20);
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
                 "A horizontal swipe returns to the previous photo.");
+            thumbnailButtons.Single(b => AutomationProperties.GetName(b) == "View Second photo")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 40 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"); i++)
+                await Task.Delay(20);
+            Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
+                "Tapping a thumbnail jumps directly to that photo.");
             Task galleryClosed = gallery.WaitForCloseAsync(default);
             gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));

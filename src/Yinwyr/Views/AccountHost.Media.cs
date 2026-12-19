@@ -39,6 +39,7 @@ public sealed partial class AccountHost
         workspace.MediaRepeatRequested += RequestMediaRepeat;
         workspace.MediaCloseRequested += RequestMediaClose;
         workspace.MediaRetryRequested += RequestMediaRetry;
+        workspace.MediaQueueIndexRequested += RequestMediaQueueIndex;
         workspace.MediaSeekRequested += RequestMediaSeek;
         workspace.MediaVolumeRequested += RequestMediaVolume;
     }
@@ -53,6 +54,7 @@ public sealed partial class AccountHost
         workspace.MediaRepeatRequested -= RequestMediaRepeat;
         workspace.MediaCloseRequested -= RequestMediaClose;
         workspace.MediaRetryRequested -= RequestMediaRetry;
+        workspace.MediaQueueIndexRequested -= RequestMediaQueueIndex;
         workspace.MediaSeekRequested -= RequestMediaSeek;
         workspace.MediaVolumeRequested -= RequestMediaVolume;
     }
@@ -108,7 +110,10 @@ public sealed partial class AccountHost
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (session == mediaSessionVersion && index == mediaRequestedIndex)
+                    {
+                        shell?.UpdateMediaQueue(mediaQueue, index);
                         shell?.ShowMediaLoading(item.Title, hasPrevious, hasNext, mediaRate, mediaRepeat, mediaVolume, detail);
+                    }
                 });
                 var progress = new MediaDownloadProgress(value => Dispatcher.UIThread.Post(() =>
                 {
@@ -436,6 +441,14 @@ public sealed partial class AccountHost
     }
 
     private void RequestMediaClose() => _ = StopMediaPlaybackAsync();
+
+    private void RequestMediaQueueIndex(int index)
+    {
+        if (index < 0 || index >= mediaQueue.Count) return;
+        int session = mediaSessionVersion;
+        mediaRequestedIndex = index;
+        _ = PlayMediaIndexAsync(session, index);
+    }
 
     private void RequestMediaRetry()
     {
