@@ -81,9 +81,12 @@ internal sealed class WindowsMediaPlayback : IMediaPlayback
     private MediaSource? source;
     private InMemoryRandomAccessStream? stream;
     private SystemMediaTransportControls? controls;
+    private double volume = 1;
+    private double playbackRate = 1;
     private bool disposed;
 
     public event Action? StateChanged;
+    public event Action? PlaybackEnded;
 
     public WindowsMediaPlayback(MediaPlayer player, MediaSource source, InMemoryRandomAccessStream stream, string fileName)
     {
@@ -113,6 +116,26 @@ internal sealed class WindowsMediaPlayback : IMediaPlayback
     public TimeSpan Position => player.PlaybackSession.Position;
     public TimeSpan Duration => player.PlaybackSession.NaturalDuration;
     public bool IsPlaying => player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+    public double Volume
+    {
+        get => volume;
+        set
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            volume = Math.Clamp(value, 0, 1);
+            player.Volume = volume;
+        }
+    }
+    public double PlaybackRate
+    {
+        get => playbackRate;
+        set
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            playbackRate = Math.Clamp(value, 0.5, 2);
+            player.PlaybackSession.PlaybackRate = playbackRate;
+        }
+    }
 
     public Task PlayAsync()
     {
@@ -154,7 +177,11 @@ internal sealed class WindowsMediaPlayback : IMediaPlayback
         StateChanged?.Invoke();
     }
 
-    private void OnMediaEnded(MediaPlayer sender, object args) => StateChanged?.Invoke();
+    private void OnMediaEnded(MediaPlayer sender, object args)
+    {
+        PlaybackEnded?.Invoke();
+        StateChanged?.Invoke();
+    }
 
     private void OnTransportButtonPressed(SystemMediaTransportControls sender, SystemMediaTransportControlsButtonPressedEventArgs args)
     {

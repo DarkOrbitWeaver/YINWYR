@@ -235,7 +235,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         captionBar = new Border
         {
             IsHitTestVisible = false, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 720, Margin = new Thickness(16, 0, 16, 64),
+            VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 720, Margin = new Thickness(16, 0, 16, 78),
             Background = OverlaySurface, CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 8),
             Child = captionText
         };

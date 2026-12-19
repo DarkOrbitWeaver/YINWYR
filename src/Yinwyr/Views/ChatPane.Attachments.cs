@@ -97,207 +97,493 @@ internal sealed partial class ChatPane
         _ => "File"
     };
 
-    private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info)
+    private static string AudioAttachmentTitle(string name) =>
+        System.IO.Path.GetFileNameWithoutExtension(name) is { Length: > 0 } title ? title : name;
+
+    private TextBlock AttachmentCaption(string caption) => new()
     {
-        string caption = string.IsNullOrWhiteSpace(info.Caption) ? "" : info.Caption!;
+        Text = caption,
+        Foreground = PrimaryBrush,
+        FontSize = 13.5 * textScale,
+        LineHeight = 18 * textScale,
+        TextWrapping = TextWrapping.Wrap,
+        MaxLines = 4,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        HorizontalAlignment = HorizontalAlignment.Left
+    };
+
+    private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info,
+        IReadOnlyList<MessageEntry>? album = null)
+    {
+        string caption = string.IsNullOrWhiteSpace(info.Caption) ? "" : info.Caption!.Trim();
+        if (caption.Length == 0 && album is not null)
+        {
+            foreach (var item in album)
+            {
+                if (string.IsNullOrWhiteSpace(item.Attachment?.Caption)) continue;
+                caption = item.Attachment!.Caption!.Trim();
+                break;
+            }
+        }
         Action open = () =>
         {
             if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
                 AttachmentOpenRequested?.Invoke(current.Id, message);
         };
 
-        if (info.Kind == AttachmentKind.Image)
+        if (album is { Count: > 1 } && info.Kind is AttachmentKind.Image or AttachmentKind.Video)
+            return BuildAlbumAttachment(message, info, album, caption);
+
+        if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(info, caption, open);
+        if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(info, caption, open);
+        return BuildFileAttachment(info, caption, open);
+    }
+
+    private Control BuildAlbumAttachment(MessageEntry anchor, AttachmentInfo info,
+        IReadOnlyList<MessageEntry> albumMessages, string caption)
+    {
+        var items = new List<MessageEntry>();
+        foreach (var item in albumMessages)
         {
-            var frame = new Border
+            if (item.IsWithdrawn || item.Attachment is not { Kind: AttachmentKind.Image or AttachmentKind.Video }) continue;
+            items.Add(item);
+            if (items.Count == 4) break;
+        }
+        if (items.Count <= 1)
+        {
+            Action openOne = () =>
             {
-                Width = 248, Height = 170, CornerRadius = new CornerRadius(10),
-                Background = Palette.DeepSurface, ClipToBounds = true,
-                Child = new StackPanel
-                {
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                    Spacing = 6,
-                    Children =
-                    {
-                        Icons.Stroke(Icons.Image, 24, SecondaryBrush),
-                        new TextBlock { Text = "Photo", FontSize = 11.5, Foreground = SecondaryBrush }
-                    }
-                }
+                if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(anchor))
+                    AttachmentOpenRequested?.Invoke(current.Id, anchor);
             };
-            var button = new Button
-            {
-                Content = frame, Padding = new Thickness(0), CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Stretch, MinWidth = 0
-            };
-            button.Classes.Add("link");
-            button.Classes.Add("attachment-body");
-            AutomationProperties.SetName(button, $"Open {info.Name}");
-            button.Click += (_, _) => open();
-            var stack = new StackPanel { Spacing = 6 };
-            stack.Children.Add(button);
-            if (caption.Length > 0)
-            {
-                stack.Children.Add(new TextBlock
-                {
-                    Text = caption, Foreground = PrimaryBrush, FontSize = 13.5 * textScale, LineHeight = 18 * textScale,
-                    TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = 248, HorizontalAlignment = HorizontalAlignment.Left
-                });
-            }
-            if (CachedImageReader is not null && current is { } chat && AttachmentPresentation.IsPreviewableImage(info))
-            {
-                var cancellation = new CancellationTokenSource();
-                WriteableBitmap? loaded = null;
-                button.DetachedFromVisualTree += (_, _) =>
-                {
-                    cancellation.Cancel();
-                    cancellation.Dispose();
-                    if (loaded is not null)
-                    {
-                        frame.Child = null;
-                        AttachmentBitmap.ClearAndDispose(loaded);
-                        loaded = null;
-                    }
-                };
-                _ = LoadBubbleThumbnailAsync(chat.Id, message.Id, frame, cancellation.Token, bitmap => loaded = bitmap);
-            }
-            return stack;
+            return info.Kind == AttachmentKind.Image
+                ? BuildImageAttachment(anchor, info, caption, openOne)
+                : BuildVideoAttachment(info, caption, openOne);
         }
 
+        double albumWidth = Math.Clamp(maxBubbleWidth - 24, 216, 336);
+        const double gap = 3;
+        double cellWidth = (albumWidth - gap) / 2;
+        double cellHeight = Math.Clamp(cellWidth * 0.72, 88, 116);
+        int expectedCount = Math.Max(anchor.Album?.Count ?? 0, albumMessages.Count);
+        int hiddenCount = Math.Max(0, expectedCount - items.Count);
+        var grid = new Grid
+        {
+            Width = albumWidth,
+            ColumnSpacing = gap,
+            RowSpacing = gap,
+            ColumnDefinitions = new ColumnDefinitions("*,*")
+        };
+
+        if (items.Count == 2)
+        {
+            double rowHeight = Math.Clamp(cellHeight * 1.3, 124, 148);
+            grid.RowDefinitions.Add(new RowDefinition(new GridLength(rowHeight)));
+            AddTile(0, 0, 0, 1);
+            AddTile(1, 1, 0, 1);
+        }
+        else
+        {
+            grid.RowDefinitions.Add(new RowDefinition(new GridLength(cellHeight)));
+            grid.RowDefinitions.Add(new RowDefinition(new GridLength(cellHeight)));
+            if (items.Count == 3)
+            {
+                AddTile(0, 0, 0, 2);
+                AddTile(1, 1, 0, 1);
+                AddTile(2, 1, 1, 1);
+            }
+            else
+            {
+                AddTile(0, 0, 0, 1);
+                AddTile(1, 1, 0, 1);
+                AddTile(2, 0, 1, 1);
+                AddTile(3, 1, 1, 1);
+            }
+        }
+
+        void AddTile(int itemIndex, int column, int row, int rowSpan)
+        {
+            bool more = hiddenCount > 0 && itemIndex == items.Count - 1;
+            var tile = CreateAlbumTile(items[itemIndex], cellHeight, more, hiddenCount);
+            if (items.Count == 2) tile.Height = Math.Clamp(cellHeight * 1.3, 124, 148);
+            Grid.SetColumn(tile, column);
+            Grid.SetRow(tile, row);
+            Grid.SetRowSpan(tile, rowSpan);
+            grid.Children.Add(tile);
+        }
+
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(grid);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        return stack;
+    }
+
+    private Button CreateAlbumTile(MessageEntry message, double height, bool showMore, int hiddenCount)
+    {
+        var info = message.Attachment!;
+        var button = new Button
+        {
+            Height = height,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(11),
+            Background = Palette.DarkSurface,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            MinWidth = 0
+        };
+        button.Classes.Add("link");
+        button.Classes.Add("attachment-body");
+        AutomationProperties.SetName(button, $"Open {info.Name}");
+
+        var placeholder = new ContentControl
+        {
+            HorizontalAlignment = info.Kind == AttachmentKind.Video ? HorizontalAlignment.Left : HorizontalAlignment.Center,
+            VerticalAlignment = info.Kind == AttachmentKind.Video ? VerticalAlignment.Top : VerticalAlignment.Center,
+            Margin = info.Kind == AttachmentKind.Video ? new Thickness(8) : new Thickness(0),
+            Opacity = info.Kind == AttachmentKind.Video ? 0.55 : 1,
+            Content = Icons.Stroke(info.Kind == AttachmentKind.Video ? Icons.Video : Icons.Image,
+                info.Kind == AttachmentKind.Video ? 16 : 22, SecondaryBrush)
+        };
+        var frame = new Border
+        {
+            Background = Palette.DeepSurface,
+            ClipToBounds = true,
+            Child = placeholder
+        };
+        var content = new Grid { ClipToBounds = true };
+        content.Children.Add(frame);
         if (info.Kind == AttachmentKind.Video)
         {
-            var preview = new Border
+            content.Children.Add(new Border
             {
-                Width = 248, Height = 140, CornerRadius = new CornerRadius(10),
-                Background = Palette.DeepSurface, ClipToBounds = true,
-                Child = new Border
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(18),
+                Background = Palette.Overlay,
+                BorderBrush = Palette.Stroke,
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = Icons.Stroke(Icons.Play, 14, PrimaryBrush, 2)
+            });
+        }
+        if (showMore)
+        {
+            content.Children.Add(new Border
+            {
+                Background = Palette.Overlay,
+                Child = new TextBlock
                 {
-                    Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
-                    Background = Palette.DarkSurface, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                    Child = Icons.Stroke(Icons.Video, 20, SecondaryBrush)
+                    Text = $"+{hiddenCount}",
+                    FontSize = 24,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = PrimaryBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
                 }
-            };
-            var videoContent = new StackPanel { Spacing = 6 };
-            videoContent.Children.Add(preview);
-            videoContent.Children.Add(new TextBlock
-            {
-                Text = info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
-                FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, MaxWidth = 248
             });
-            videoContent.Children.Add(new TextBlock
+        }
+        button.Content = content;
+        button.Click += (_, _) =>
+        {
+            if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
+                AttachmentOpenRequested?.Invoke(current.Id, message);
+        };
+
+        if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: false);
+        return button;
+    }
+
+    private Control BuildImageAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    {
+        var placeholder = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 6,
+            Children =
             {
-                Text = $"Video · {AttachmentPresentation.Size(info.Size)}",
-                Foreground = SecondaryBrush, FontSize = 12
-            });
-            if (caption.Length > 0)
-            {
-                videoContent.Children.Add(new TextBlock
-                {
-                    Text = caption, Foreground = PrimaryBrush, FontSize = 13.5 * textScale, LineHeight = 18 * textScale,
-                    TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 248
-                });
+                Icons.Stroke(Icons.Image, 24, SecondaryBrush),
+                new TextBlock { Text = "Photo", FontSize = 11.5, Foreground = SecondaryBrush }
             }
-            var button = new Button
+        };
+        var frame = new Border
+        {
+            Width = 248,
+            Height = 170,
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.DeepSurface,
+            ClipToBounds = true,
+            Child = placeholder
+        };
+        var button = new Button
+        {
+            Content = frame,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            MinWidth = 0
+        };
+        button.Classes.Add("link");
+        button.Classes.Add("attachment-body");
+        AutomationProperties.SetName(button, $"Open {info.Name}");
+        button.Click += (_, _) => open();
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(button);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        if (current is { } chat && AttachmentPresentation.IsPreviewableImage(info))
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: true);
+        return stack;
+    }
+
+    private void AttachCachedThumbnail(Control owner, string chatId, string eventId, Border frame, Control placeholder,
+        bool resizeFrame)
+    {
+        if (CachedImageReader is null) return;
+        CancellationTokenSource? cancellation = null;
+        WriteableBitmap? loaded = null;
+
+        void Stop()
+        {
+            var active = cancellation;
+            cancellation = null;
+            if (active is not null)
             {
-                Content = videoContent, Padding = new Thickness(0), CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Stretch, MinWidth = 0
-            };
-            button.Classes.Add("link");
-            button.Classes.Add("attachment-body");
-            AutomationProperties.SetName(button, $"Open {info.Name}");
-            button.Click += (_, _) => open();
-            return button;
+                active.Cancel();
+                active.Dispose();
+            }
+            if (loaded is null) return;
+            frame.Child = placeholder;
+            AttachmentBitmap.ClearAndDispose(loaded);
+            loaded = null;
         }
 
-        if (info.Kind == AttachmentKind.Audio)
+        void Start()
         {
-            var badge = new Border
+            if (cancellation is not null || loaded is not null) return;
+            var active = new CancellationTokenSource();
+            cancellation = active;
+            _ = LoadBubbleThumbnailAsync(chatId, eventId, frame, active.Token, bitmap =>
             {
-                Width = 44, Height = 44, CornerRadius = new CornerRadius(22), Background = Palette.DarkSurface,
-                Child = Icons.Stroke(Icons.Music, 20, SecondaryBrush)
-            };
-            var audioDetails = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            audioDetails.Children.Add(new TextBlock
-            {
-                Text = System.IO.Path.GetFileNameWithoutExtension(info.Name) is { Length: > 0 } title ? title : info.Name,
-                Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
-                FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
-            });
-            audioDetails.Children.Add(new TextBlock
-            {
-                Text = $"Audio · {AttachmentPresentation.Size(info.Size)}",
-                Foreground = SecondaryBrush, FontSize = 12
-            });
-            if (caption.Length > 0)
-            {
-                audioDetails.Children.Add(new TextBlock
+                if (!ReferenceEquals(cancellation, active))
                 {
-                    Text = caption, Foreground = PrimaryBrush, FontSize = 12.5 * textScale, LineHeight = 17 * textScale,
-                    TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
-                });
-            }
-            var audioRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Width = 248 };
-            audioRow.Children.Add(badge);
-            Grid.SetColumn(audioDetails, 1);
-            audioRow.Children.Add(audioDetails);
-            var audioCard = new Button
-            {
-                Content = audioRow, Padding = new Thickness(4), CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                MinWidth = 0
-            };
-            audioCard.Classes.Add("link");
-            audioCard.Classes.Add("attachment-body");
-            AutomationProperties.SetName(audioCard, $"Open {info.Name}");
-            audioCard.Click += (_, _) => open();
-            return audioCard;
+                    AttachmentBitmap.ClearAndDispose(bitmap);
+                    return;
+                }
+                loaded = bitmap;
+            }, resizeFrame);
         }
 
-        var icon = new Border
+        owner.DetachedFromVisualTree += (_, _) => Stop();
+        owner.AttachedToVisualTree += (_, _) => Start();
+        Start();
+    }
+
+    private Control BuildVideoAttachment(AttachmentInfo info, string caption, Action open)
+    {
+        double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
+        double height = Math.Clamp(width * 0.56, 122, 164);
+        var art = new Grid { ClipToBounds = true };
+        art.Children.Add(new ContentControl
         {
-            Width = 42, Height = 42, CornerRadius = new CornerRadius(12), Background = Palette.DarkSurface,
-            Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 20, SecondaryBrush)
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(12),
+            Opacity = 0.55,
+            Content = Icons.Stroke(Icons.Video, 18, SecondaryBrush)
+        });
+        art.Children.Add(new Border
+        {
+            Width = 46,
+            Height = 46,
+            CornerRadius = new CornerRadius(23),
+            Background = Palette.Overlay,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Icons.Stroke(Icons.Play, 18, PrimaryBrush, 2)
+        });
+        var labels = new StackPanel { Spacing = 1 };
+        labels.Children.Add(new TextBlock
+        {
+            Text = info.Name,
+            Foreground = PrimaryBrush,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13 * textScale,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
+        });
+        labels.Children.Add(new TextBlock
+        {
+            Text = $"Video · {AttachmentPresentation.Size(info.Size)}",
+            Foreground = SecondaryBrush,
+            FontSize = 11.5
+        });
+        art.Children.Add(new Border
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = Palette.Overlay,
+            Padding = new Thickness(10, 16, 10, 8),
+            Child = labels
+        });
+        var frame = new Border
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.DeepSurface,
+            BorderBrush = Palette.IncomingBorder,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = art
+        };
+        var button = new Button
+        {
+            Content = frame,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            MinWidth = 0
+        };
+        button.Classes.Add("link");
+        button.Classes.Add("attachment-body");
+        AutomationProperties.SetName(button, $"Open {info.Name}");
+        button.Click += (_, _) => open();
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(button);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        return stack;
+    }
+
+    private Control BuildAudioAttachment(AttachmentInfo info, string caption, Action open)
+    {
+        double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
+        var play = new Border
+        {
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(21),
+            Background = PrimaryBrush,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Icons.Stroke(Icons.Play, 16, CanvasBrush, 2)
         };
         var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         details.Children.Add(new TextBlock
         {
-            Text = info.Name, Foreground = PrimaryBrush, FontWeight = FontWeight.SemiBold,
-            FontSize = 13.5 * textScale, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+            Text = AudioAttachmentTitle(info.Name),
+            Foreground = PrimaryBrush,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13.5 * textScale,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
+        });
+        details.Children.Add(new TextBlock
+        {
+            Text = $"Audio · {AttachmentPresentation.Size(info.Size)}",
+            Foreground = SecondaryBrush,
+            FontSize = 11.5
+        });
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { play, details }
+        };
+        Grid.SetColumn(details, 1);
+        var card = new Button
+        {
+            Content = row,
+            Width = width,
+            MinHeight = 58,
+            Padding = new Thickness(8),
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.DarkSurface,
+            BorderBrush = Palette.IncomingBorder,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        card.Classes.Add("attachment-body");
+        AutomationProperties.SetName(card, $"Play {info.Name}");
+        card.Click += (_, _) => open();
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(card);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        return stack;
+    }
+
+    private Control BuildFileAttachment(AttachmentInfo info, string caption, Action open)
+    {
+        double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
+        var icon = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(11),
+            Background = Palette.DarkSurface,
+            BorderBrush = Palette.IncomingBorder,
+            BorderThickness = new Thickness(1),
+            Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 19, SecondaryBrush)
+        };
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        details.Children.Add(new TextBlock
+        {
+            Text = info.Name,
+            Foreground = PrimaryBrush,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13.5 * textScale,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
         });
         details.Children.Add(new TextBlock
         {
             Text = $"{AttachmentKindLabel(info.Kind)} · {AttachmentPresentation.Size(info.Size)}",
-            Foreground = SecondaryBrush, FontSize = 12
+            Foreground = SecondaryBrush,
+            FontSize = 11.5
         });
-        if (caption.Length > 0)
+        var row = new Grid
         {
-            details.Children.Add(new TextBlock
-            {
-                Text = caption, Foreground = PrimaryBrush, FontSize = 12.5 * textScale, LineHeight = 17 * textScale,
-                TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
-            });
-        }
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-        row.Children.Add(icon);
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { icon, details, Icons.Stroke(Icons.ChevronRight, 15, MutedBrush) }
+        };
         Grid.SetColumn(details, 1);
-        row.Children.Add(details);
+        Grid.SetColumn(row.Children[2], 2);
         var card = new Button
         {
-            Content = row, Padding = new Thickness(4), CornerRadius = new CornerRadius(10),
-            HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = row,
+            Width = width,
+            Padding = new Thickness(2),
+            CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             MinWidth = 0
         };
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Open {info.Name}");
         card.Click += (_, _) => open();
-        return card;
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(card);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        return stack;
     }
 
     private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
-        Action<WriteableBitmap> loaded)
+        Action<WriteableBitmap> loaded, bool resizeFrame = true)
     {
         if (CachedImageReader is not { } read) return;
         byte[]? bytes = null;
@@ -314,7 +600,7 @@ internal sealed partial class ChatPane
                 AttachmentBitmap.ClearAndDispose(bitmap);
                 return;
             }
-            if (decoded.Width > 0 && decoded.Height > 0)
+            if (resizeFrame && decoded.Width > 0 && decoded.Height > 0)
             {
                 const double maxWidth = 248, maxHeight = 210, minHeight = 110;
                 double aspect = decoded.Width / (double)decoded.Height;
@@ -330,8 +616,10 @@ internal sealed partial class ChatPane
             }
             frame.Child = new Image
             {
-                Source = bitmap, Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                Source = bitmap,
+                Stretch = Stretch.UniformToFill,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
             loaded(bitmap);
         }

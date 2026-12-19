@@ -345,6 +345,12 @@ public sealed partial class AccountHost
                 !(info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers) &&
                 !(info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes && voiceAudio is not null))
                 throw new InvalidOperationException("The attachment preview is unavailable.");
+            if (info.Kind == AttachmentKind.Audio && mediaPlaybackHost is not null)
+            {
+                string title = Path.GetFileNameWithoutExtension(info.Name) is { Length: > 0 } stem ? stem : info.Name;
+                RequestAudioQueue(chatId, [new AudioPlaybackItem(eventId, info.Name, title, info.Size)], 0);
+                return;
+            }
             byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
             try
             {
@@ -352,11 +358,6 @@ public sealed partial class AccountHost
                 if (info.Kind == AttachmentKind.Voice)
                 {
                     await ReviewVoiceNoteAsync(bytes, ct);
-                    return;
-                }
-                if (info.Kind == AttachmentKind.Audio)
-                {
-                    await StartAudioPlaybackAsync(info, bytes, ct);
                     return;
                 }
                 if (info.Kind is AttachmentKind.Image or AttachmentKind.Sticker)

@@ -5,33 +5,72 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using Yinwyr.Controls;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
-    private readonly StackPanel topOverlayStack = new()
-    {
-        Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(16, 12, 16, 0)
-    };
     private readonly Border mediaBar = new();
+    private readonly Border mediaPlayerOverlay = new();
+    private readonly Border mediaPlayerCard = new();
     private readonly TextBlock mediaTitle = new();
-    private readonly TextBlock mediaStatus = new();
     private readonly TextBlock mediaTime = new();
-    private readonly Button mediaPlayPauseButton = new();
-    private readonly Button mediaCloseButton = new();
+    private readonly TextBlock fullMediaTitle = new();
+    private readonly TextBlock fullMediaDetail = new();
+    private readonly TextBlock fullMediaElapsed = new();
+    private readonly TextBlock fullMediaDuration = new();
+    private readonly TextBlock mediaRateText = new();
+    private readonly TextBlock fullMediaRateText = new();
+    private Button mediaPreviousButton = new();
+    private Button mediaPlayPauseButton = new();
+    private Button mediaNextButton = new();
+    private Button mediaSpeedButton = new();
+    private Button mediaRepeatButton = new();
+    private Button mediaCloseButton = new();
+    private Button fullMediaPreviousButton = new();
+    private Button fullMediaPlayPauseButton = new();
+    private Button fullMediaNextButton = new();
+    private Button fullMediaSpeedButton = new();
+    private Button fullMediaRepeatButton = new();
+    private Button fullMediaCloseButton = new();
     private readonly Slider mediaSeek = new();
+    private readonly Slider fullMediaSeek = new();
+    private readonly Slider mediaVolumeSlider = new();
+    private readonly Slider fullMediaVolumeSlider = new();
+    private Border mediaVolumeHost = new();
+    private Border fullMediaVolumeHost = new();
+    private readonly ProgressBar mediaProgress = new();
+    private Button mediaIdentityButton = new();
+    private Image fullMediaArtwork = new() { Stretch = Stretch.UniformToFill, IsVisible = false };
+    private WolfMark fullMediaCoverMark = new();
+    private Border fullMediaCoverBadge = new();
+    private WriteableBitmap? mediaArtwork;
     private bool mediaPlaybackAvailable;
+    private bool mediaHasPrevious;
+    private bool mediaHasNext;
+    private bool mediaRepeat;
     private bool updatingMediaSeek;
     private bool mediaSeekInteracting;
+    private bool updatingMediaVolume;
     private double pendingMediaSeek;
+    private double mediaRate = 1;
+    private double mediaVolume = 1;
 
     internal bool MediaBarVisible => mediaBar.IsVisible;
+    internal bool FullMediaPlayerVisible => mediaPlayerOverlay.IsVisible;
+    internal event Action<string, IReadOnlyList<AudioPlaybackItem>, int>? AudioQueueRequested;
     internal event Action? MediaTogglePlaybackRequested;
+    internal event Action? MediaPreviousRequested;
+    internal event Action? MediaNextRequested;
+    internal event Action? MediaPlaybackRateRequested;
+    internal event Action? MediaRepeatRequested;
     internal event Action? MediaCloseRequested;
     internal event Action<TimeSpan>? MediaSeekRequested;
+    internal event Action<double>? MediaVolumeRequested;
 
     internal void SetMediaPlaybackAvailable(bool available)
     {
@@ -45,101 +84,429 @@ public sealed partial class AppShellView
         mediaTitle.FontWeight = FontWeight.SemiBold;
         mediaTitle.Foreground = PrimaryBrush;
         mediaTitle.TextTrimming = TextTrimming.CharacterEllipsis;
-        mediaStatus.FontSize = 11.5;
-        mediaStatus.Foreground = SecondaryBrush;
-        mediaTime.FontSize = 11.5;
+        mediaTitle.MaxLines = 1;
+
+        mediaTime.FontSize = 12;
         mediaTime.Foreground = SecondaryBrush;
         mediaTime.VerticalAlignment = VerticalAlignment.Center;
-        mediaTime.MinWidth = 78;
-        mediaTime.TextAlignment = TextAlignment.Right;
+        mediaTime.MinWidth = 40;
+        mediaTime.TextAlignment = TextAlignment.Center;
 
-        ConfigureMediaButton(mediaPlayPauseButton, Icons.Play, "Pause audio", PrimaryBrush);
-        ConfigureMediaButton(mediaCloseButton, Icons.Close, "Close audio player", SecondaryBrush);
-        mediaPlayPauseButton.Click += (_, _) => MediaTogglePlaybackRequested?.Invoke();
-        mediaCloseButton.Click += (_, _) => MediaCloseRequested?.Invoke();
+        mediaPreviousButton = CreatePlayerButton(Icons.Previous, 17, 32, "Previous track",
+            () => MediaPreviousRequested?.Invoke());
+        mediaPlayPauseButton = CreatePlayerButton(Icons.Play, 17, 36, "Play audio",
+            () => MediaTogglePlaybackRequested?.Invoke());
+        mediaNextButton = CreatePlayerButton(Icons.Next, 17, 32, "Next track",
+            () => MediaNextRequested?.Invoke());
+        mediaCloseButton = CreatePlayerButton(Icons.Close, 16, 32, "Close audio player",
+            () => MediaCloseRequested?.Invoke());
+        mediaSpeedButton = CreatePlayerTextButton(mediaRateText, "Playback speed",
+            () => MediaPlaybackRateRequested?.Invoke());
+        mediaRepeatButton = CreatePlayerButton(Icons.Repeat, 16, 32, "Repeat one",
+            () => MediaRepeatRequested?.Invoke());
 
-        mediaSeek.Minimum = 0;
-        mediaSeek.Maximum = 1;
-        mediaSeek.Value = 0;
-        mediaSeek.IsEnabled = false;
-        mediaSeek.MinHeight = 20;
-        mediaSeek.HorizontalAlignment = HorizontalAlignment.Stretch;
-        mediaSeek.VerticalAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetName(mediaSeek, "Seek audio");
-        mediaSeek.ValueChanged += (_, e) =>
+        mediaIdentityButton = new Button
         {
-            if (!updatingMediaSeek) pendingMediaSeek = e.NewValue;
+            Content = mediaTitle,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Height = 34,
+            Padding = new Thickness(8, 0),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0)
         };
-        mediaSeek.PointerPressed += (_, _) => mediaSeekInteracting = true;
-        mediaSeek.PointerReleased += (_, _) =>
+        mediaIdentityButton.Classes.Add("link");
+        AutomationProperties.SetName(mediaIdentityButton, "Open audio player");
+        ToolTip.SetTip(mediaIdentityButton, "Open player");
+        mediaIdentityButton.Click += (_, _) => OpenMediaPlayer();
+
+        ConfigureMediaSeek(mediaSeek, "Seek audio", 22);
+        mediaProgress.Minimum = 0;
+        mediaProgress.Maximum = 1;
+        mediaProgress.Value = 0;
+        mediaProgress.Height = 2;
+        mediaProgress.MinHeight = 2;
+        mediaProgress.Foreground = PrimaryBrush;
+        mediaProgress.Background = DividerBrush;
+        mediaProgress.IsHitTestVisible = false;
+
+        var dockedVolumeIcon = Icons.Stroke(Icons.Volume, 16, SecondaryBrush);
+        ConfigureVolumeSlider(mediaVolumeSlider, "Audio volume", 62);
+        mediaVolumeHost = new Border
+        {
+            Padding = new Thickness(2, 0),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { dockedVolumeIcon, mediaVolumeSlider }
+            }
+        };
+
+        var controls = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto"),
+            ColumnSpacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                mediaPreviousButton, mediaPlayPauseButton, mediaNextButton,
+                mediaIdentityButton, mediaTime, mediaSpeedButton, mediaRepeatButton,
+                mediaVolumeHost, mediaCloseButton
+            }
+        };
+        Grid.SetColumn(mediaPlayPauseButton, 1);
+        Grid.SetColumn(mediaNextButton, 2);
+        Grid.SetColumn(mediaIdentityButton, 3);
+        Grid.SetColumn(mediaTime, 4);
+        Grid.SetColumn(mediaSpeedButton, 5);
+        Grid.SetColumn(mediaRepeatButton, 6);
+        Grid.SetColumn(mediaVolumeHost, 7);
+        Grid.SetColumn(mediaCloseButton, 8);
+
+        var docked = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
+        docked.Children.Add(controls);
+        Grid.SetRow(mediaProgress, 1);
+        docked.Children.Add(mediaProgress);
+        mediaBar.Child = docked;
+        mediaBar.Background = ChromeBrush;
+        mediaBar.BorderBrush = DividerBrush;
+        mediaBar.BorderThickness = new Thickness(0, 0, 0, 1);
+        mediaBar.Padding = new Thickness(10, 5, 8, 0);
+        mediaBar.IsVisible = false;
+        mediaBar.SizeChanged += (_, e) => UpdateMediaBarDensity(e.NewSize.Width);
+        AutomationProperties.SetName(mediaBar, "Audio player");
+        chatPane.MediaBarHost.Content = mediaBar;
+
+        InitializeFullMediaPlayer();
+    }
+
+    private void InitializeFullMediaPlayer()
+    {
+        fullMediaTitle.FontSize = 21;
+        fullMediaTitle.FontWeight = FontWeight.SemiBold;
+        fullMediaTitle.Foreground = PrimaryBrush;
+        fullMediaTitle.TextAlignment = TextAlignment.Center;
+        fullMediaTitle.TextWrapping = TextWrapping.Wrap;
+        fullMediaTitle.MaxLines = 2;
+        fullMediaDetail.FontSize = 12.5;
+        fullMediaDetail.Foreground = SecondaryBrush;
+        fullMediaDetail.TextAlignment = TextAlignment.Center;
+        fullMediaDetail.TextTrimming = TextTrimming.CharacterEllipsis;
+        fullMediaElapsed.FontSize = 12;
+        fullMediaElapsed.Foreground = SecondaryBrush;
+        fullMediaDuration.FontSize = 12;
+        fullMediaDuration.Foreground = SecondaryBrush;
+        fullMediaDuration.HorizontalAlignment = HorizontalAlignment.Right;
+
+        double coverSize = OperatingSystem.IsAndroid() ? 196 : 224;
+        fullMediaCoverMark = new WolfMark
+        {
+            Width = coverSize * 0.62,
+            Height = coverSize * 0.62,
+            Opacity = 0.15,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        fullMediaCoverBadge = new Border
+        {
+            Width = 64,
+            Height = 64,
+            CornerRadius = new CornerRadius(32),
+            Background = Palette.Selected,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Icons.Stroke(Icons.Music, 28, PrimaryBrush)
+        };
+        var cover = new Border
+        {
+            Width = coverSize,
+            Height = coverSize,
+            CornerRadius = new CornerRadius(24),
+            Background = RaisedBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new Grid { Children = { fullMediaArtwork, fullMediaCoverMark, fullMediaCoverBadge } }
+        };
+
+        fullMediaCloseButton = CreatePlayerButton(Icons.ChevronDown, 20, 40, "Close full player",
+            () => CloseMediaPlayer());
+        fullMediaPreviousButton = CreatePlayerButton(Icons.Previous, 23, 46, "Full player previous track",
+            () => MediaPreviousRequested?.Invoke());
+        fullMediaNextButton = CreatePlayerButton(Icons.Next, 23, 46, "Full player next track",
+            () => MediaNextRequested?.Invoke());
+        fullMediaPlayPauseButton = new Button
+        {
+            Width = 64,
+            Height = 64,
+            MinWidth = 64,
+            MinHeight = 64,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(32),
+            Background = PrimaryBrush,
+            BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        fullMediaPlayPauseButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player play audio");
+        ToolTip.SetTip(fullMediaPlayPauseButton, "Play");
+        fullMediaPlayPauseButton.Click += (_, _) => MediaTogglePlaybackRequested?.Invoke();
+        fullMediaSpeedButton = CreatePlayerTextButton(fullMediaRateText, "Full player playback speed",
+            () => MediaPlaybackRateRequested?.Invoke(), 52, 38);
+        fullMediaRepeatButton = CreatePlayerButton(Icons.Repeat, 19, 38, "Full player repeat one",
+            () => MediaRepeatRequested?.Invoke());
+
+        ConfigureMediaSeek(fullMediaSeek, "Seek audio in full player", 24);
+        var seekPanel = new StackPanel
+        {
+            Spacing = 2,
+            Children =
+            {
+                fullMediaSeek,
+                new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,*"),
+                    Children = { fullMediaElapsed, fullMediaDuration }
+                }
+            }
+        };
+        Grid.SetColumn(fullMediaDuration, 1);
+
+        var transport = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 22,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { fullMediaPreviousButton, fullMediaPlayPauseButton, fullMediaNextButton }
+        };
+
+        ConfigureVolumeSlider(fullMediaVolumeSlider, "Full player audio volume", 112);
+        fullMediaVolumeHost = new Border
+        {
+            IsVisible = !OperatingSystem.IsAndroid(),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { Icons.Stroke(Icons.Volume, 17, SecondaryBrush), fullMediaVolumeSlider }
+            }
+        };
+        var tools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { fullMediaSpeedButton, fullMediaRepeatButton, fullMediaVolumeHost }
+        };
+
+        var body = new StackPanel
+        {
+            Spacing = 16,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MaxWidth = 420,
+            Margin = new Thickness(24, 10, 24, 28),
+            Children = { cover, fullMediaTitle, fullMediaDetail, seekPanel, transport, tools }
+        };
+        var bodyScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = body
+        };
+        var topBar = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            Margin = new Thickness(12, 10, 12, 0),
+            Children = { fullMediaCloseButton }
+        };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        layout.Children.Add(topBar);
+        Grid.SetRow(bodyScroll, 1);
+        layout.Children.Add(bodyScroll);
+
+        mediaPlayerCard.Background = OperatingSystem.IsAndroid() ? CanvasBrush : InsetBrush;
+        mediaPlayerCard.BorderBrush = StrokeBrush;
+        mediaPlayerCard.BorderThickness = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(1);
+        mediaPlayerCard.CornerRadius = OperatingSystem.IsAndroid() ? new CornerRadius(0) : new CornerRadius(18);
+        mediaPlayerCard.MaxWidth = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 460;
+        mediaPlayerCard.Margin = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(24);
+        mediaPlayerCard.HorizontalAlignment = HorizontalAlignment.Stretch;
+        mediaPlayerCard.VerticalAlignment = OperatingSystem.IsAndroid() ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+        mediaPlayerCard.Child = layout;
+        mediaPlayerCard.PointerPressed += (_, e) => e.Handled = true;
+
+        mediaPlayerOverlay.Background = Palette.Scrim;
+        mediaPlayerOverlay.Child = mediaPlayerCard;
+        mediaPlayerOverlay.IsVisible = false;
+        mediaPlayerOverlay.PointerPressed += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, mediaPlayerOverlay)) CloseMediaPlayer();
+        };
+        AutomationProperties.SetName(mediaPlayerOverlay, "Full audio player");
+    }
+
+    private Button CreatePlayerButton(string icon, double iconSize, double size, string name, Action action)
+    {
+        var button = new Button
+        {
+            Width = size,
+            Height = size,
+            MinWidth = size,
+            MinHeight = size,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = Icons.Stroke(icon, iconSize, SecondaryBrush)
+        };
+        button.Classes.Add("icon-btn");
+        AutomationProperties.SetName(button, name);
+        ToolTip.SetTip(button, name);
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static Button CreatePlayerTextButton(TextBlock label, string name, Action action, double width = 42, double height = 32)
+    {
+        label.FontSize = 12;
+        label.FontWeight = FontWeight.SemiBold;
+        label.Foreground = SecondaryBrush;
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var button = new Button
+        {
+            Content = label,
+            Width = width,
+            Height = height,
+            MinWidth = width,
+            MinHeight = height,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        button.Classes.Add("icon-btn");
+        AutomationProperties.SetName(button, name);
+        ToolTip.SetTip(button, "Playback speed");
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private void ConfigureMediaSeek(Slider slider, string name, double height)
+    {
+        slider.Minimum = 0;
+        slider.Maximum = 1;
+        slider.Value = 0;
+        slider.IsEnabled = false;
+        slider.MinHeight = height;
+        slider.HorizontalAlignment = HorizontalAlignment.Stretch;
+        slider.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(slider, name);
+        slider.ValueChanged += (_, e) => { if (!updatingMediaSeek) pendingMediaSeek = e.NewValue; };
+        slider.PointerPressed += (_, _) => mediaSeekInteracting = true;
+        slider.PointerReleased += (_, _) =>
         {
             mediaSeekInteracting = false;
-            CommitMediaSeek();
+            CommitMediaSeek(slider);
         };
-        mediaSeek.PointerCaptureLost += (_, _) =>
+        slider.PointerCaptureLost += (_, _) =>
         {
             if (!mediaSeekInteracting) return;
             mediaSeekInteracting = false;
-            CommitMediaSeek();
+            CommitMediaSeek(slider);
         };
-        mediaSeek.KeyUp += (_, _) => CommitMediaSeek();
-
-        var icon = new Border
-        {
-            Width = 34, Height = 34, CornerRadius = new CornerRadius(17),
-            Background = Palette.Hover, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = Icons.Stroke(Icons.Music, 15, PrimaryBrush)
-        };
-        var labels = new StackPanel
-        {
-            Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { mediaTitle, mediaStatus }
-        };
-        var top = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
-            ColumnSpacing = 8, Children = { icon, labels, mediaPlayPauseButton, mediaCloseButton }
-        };
-        Grid.SetColumn(labels, 1);
-        Grid.SetColumn(mediaPlayPauseButton, 2);
-        Grid.SetColumn(mediaCloseButton, 3);
-        var seekRow = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 8, Children = { mediaSeek, mediaTime }
-        };
-        Grid.SetColumn(mediaTime, 1);
-
-        mediaBar.Child = new StackPanel { Spacing = 5, Children = { top, seekRow } };
-        mediaBar.Background = RaisedBrush;
-        mediaBar.BorderBrush = StrokeBrush;
-        mediaBar.BorderThickness = new Thickness(1);
-        mediaBar.CornerRadius = new CornerRadius(14);
-        mediaBar.Padding = new Thickness(10, 8, 8, 8);
-        mediaBar.Width = 380;
-        mediaBar.MaxWidth = 500;
-        mediaBar.HorizontalAlignment = HorizontalAlignment.Center;
-        mediaBar.VerticalAlignment = VerticalAlignment.Top;
-        mediaBar.IsVisible = false;
-        AutomationProperties.SetName(mediaBar, "Audio player");
+        slider.KeyUp += (_, _) => CommitMediaSeek(slider);
     }
 
-    private static void ConfigureMediaButton(Button button, string icon, string name, IBrush brush)
+    private void ConfigureVolumeSlider(Slider slider, string name, double width)
     {
-        button.Width = 32;
-        button.Height = 32;
-        button.Classes.Add("icon-btn");
-        button.Content = Icons.Stroke(icon, 16, brush);
-        AutomationProperties.SetName(button, name);
-        ToolTip.SetTip(button, name);
+        slider.Minimum = 0;
+        slider.Maximum = 1;
+        slider.Value = mediaVolume;
+        slider.Width = width;
+        slider.MinHeight = 24;
+        slider.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(slider, name);
+        slider.ValueChanged += (_, e) =>
+        {
+            if (updatingMediaVolume) return;
+            mediaVolume = Math.Clamp(e.NewValue, 0, 1);
+            MediaVolumeRequested?.Invoke(mediaVolume);
+        };
     }
 
-    internal void ShowMediaBar(string title, TimeSpan duration)
+    private void UpdateMediaBarDensity(double width)
     {
-        if (!mediaPlaybackAvailable) return;
+        mediaVolumeHost.IsVisible = !OperatingSystem.IsAndroid() && width >= 640;
+        mediaTime.IsVisible = width >= 470;
+        mediaRepeatButton.IsVisible = width >= 330;
+        mediaSpeedButton.IsVisible = width >= 350;
+    }
+
+    internal void ShowMediaBar(string title, TimeSpan duration, bool hasPrevious = false, bool hasNext = false,
+        double playbackRate = 1, bool repeat = false, double volume = 1, string? detail = null,
+        WriteableBitmap? artwork = null)
+    {
+        if (!mediaPlaybackAvailable)
+        {
+            if (artwork is not null) AttachmentBitmap.ClearAndDispose(artwork);
+            return;
+        }
+        SetMediaArtwork(artwork);
+        mediaProgress.IsIndeterminate = false;
+        mediaPlayPauseButton.IsEnabled = true;
+        fullMediaPlayPauseButton.IsEnabled = true;
         mediaTitle.Text = title;
+        fullMediaTitle.Text = title;
+        fullMediaDetail.Text = detail ?? "";
+        fullMediaDetail.IsVisible = !string.IsNullOrWhiteSpace(detail);
+        mediaHasPrevious = hasPrevious;
+        mediaHasNext = hasNext;
+        mediaRepeat = repeat;
+        mediaRate = Math.Clamp(playbackRate, 0.5, 2);
+        mediaVolume = Math.Clamp(volume, 0, 1);
+        ApplyMediaQueueState();
+        ApplyMediaPlaybackRate();
+        ApplyMediaRepeatState();
+        SetMediaVolume(mediaVolume);
         mediaBar.IsVisible = true;
         UpdateMediaBar(TimeSpan.Zero, duration, playing: true);
+    }
+
+    internal void ShowMediaLoading(string title, bool hasPrevious, bool hasNext, double playbackRate,
+        bool repeat, double volume, string? detail = null)
+    {
+        if (!mediaPlaybackAvailable) return;
+        SetMediaArtwork(null);
+        mediaTitle.Text = title;
+        fullMediaTitle.Text = title;
+        fullMediaDetail.Text = detail ?? "";
+        fullMediaDetail.IsVisible = !string.IsNullOrWhiteSpace(detail);
+        mediaHasPrevious = hasPrevious;
+        mediaHasNext = hasNext;
+        mediaRepeat = repeat;
+        mediaRate = Math.Clamp(playbackRate, 0.5, 2);
+        mediaVolume = Math.Clamp(volume, 0, 1);
+        ApplyMediaQueueState();
+        ApplyMediaPlaybackRate();
+        ApplyMediaRepeatState();
+        SetMediaVolume(mediaVolume);
+        mediaPlayPauseButton.IsEnabled = false;
+        fullMediaPlayPauseButton.IsEnabled = false;
+        mediaSeek.IsEnabled = false;
+        fullMediaSeek.IsEnabled = false;
+        mediaTime.Text = "";
+        fullMediaElapsed.Text = "";
+        fullMediaDuration.Text = "";
+        mediaProgress.IsIndeterminate = true;
+        mediaBar.IsVisible = true;
     }
 
     internal void UpdateMediaBar(TimeSpan position, TimeSpan duration, bool playing)
@@ -149,35 +516,141 @@ public sealed partial class AppShellView
         double current = Math.Clamp(position.TotalSeconds, 0, total > 0 ? total : 1);
         updatingMediaSeek = true;
         mediaSeek.Maximum = Math.Max(1, total);
+        fullMediaSeek.Maximum = Math.Max(1, total);
         if (!mediaSeekInteracting)
         {
             mediaSeek.Value = current;
+            fullMediaSeek.Value = current;
             pendingMediaSeek = current;
         }
         updatingMediaSeek = false;
-        mediaSeek.IsEnabled = total > 0;
-        mediaStatus.Text = playing ? "Playing" : "Paused";
+        bool seekable = total > 0;
+        mediaSeek.IsEnabled = seekable;
+        fullMediaSeek.IsEnabled = seekable;
+        mediaProgress.Maximum = Math.Max(1, total);
+        mediaProgress.Value = current;
+        mediaProgress.IsIndeterminate = false;
+        mediaTime.Text = FormatMediaTime(position);
+        fullMediaElapsed.Text = FormatMediaTime(position);
+        fullMediaDuration.Text = FormatMediaTime(duration);
         string name = playing ? "Pause audio" : "Play audio";
-        mediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 16, PrimaryBrush);
+        mediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 17, PrimaryBrush);
         AutomationProperties.SetName(mediaPlayPauseButton, name);
         ToolTip.SetTip(mediaPlayPauseButton, name);
-        mediaTime.Text = $"{FormatMediaTime(position)} / {FormatMediaTime(duration)}";
+        fullMediaPlayPauseButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 25, CanvasBrush);
+        AutomationProperties.SetName(fullMediaPlayPauseButton, playing ? "Full player pause audio" : "Full player play audio");
+        ToolTip.SetTip(fullMediaPlayPauseButton, playing ? "Pause" : "Play");
+    }
+
+    internal void SetMediaQueueAvailability(bool hasPrevious, bool hasNext)
+    {
+        mediaHasPrevious = hasPrevious;
+        mediaHasNext = hasNext;
+        ApplyMediaQueueState();
+    }
+
+    internal void SetMediaPlaybackRate(double rate)
+    {
+        mediaRate = Math.Clamp(rate, 0.5, 2);
+        ApplyMediaPlaybackRate();
+    }
+
+    internal void SetMediaRepeat(bool repeat)
+    {
+        mediaRepeat = repeat;
+        ApplyMediaRepeatState();
+    }
+
+    internal void SetMediaVolume(double volume)
+    {
+        mediaVolume = Math.Clamp(volume, 0, 1);
+        updatingMediaVolume = true;
+        mediaVolumeSlider.Value = mediaVolume;
+        fullMediaVolumeSlider.Value = mediaVolume;
+        updatingMediaVolume = false;
+    }
+
+    private void ApplyMediaQueueState()
+    {
+        mediaPreviousButton.IsEnabled = mediaHasPrevious;
+        fullMediaPreviousButton.IsEnabled = mediaHasPrevious;
+        mediaNextButton.IsEnabled = mediaHasNext;
+        fullMediaNextButton.IsEnabled = mediaHasNext;
+    }
+
+    private void ApplyMediaPlaybackRate()
+    {
+        string label = mediaRate >= 1.999 ? "2×" : mediaRate >= 1.499 ? "1.5×" : mediaRate >= 1.249 ? "1.25×" : "1×";
+        mediaRateText.Text = label;
+        fullMediaRateText.Text = label;
+        AutomationProperties.SetName(mediaSpeedButton, $"Playback speed {label}");
+        AutomationProperties.SetName(fullMediaSpeedButton, $"Full player playback speed {label}");
+        ToolTip.SetTip(mediaSpeedButton, $"Playback speed: {label}");
+        ToolTip.SetTip(fullMediaSpeedButton, $"Playback speed: {label}");
+    }
+
+    private void ApplyMediaRepeatState()
+    {
+        IBrush repeatBrush = mediaRepeat ? PrimaryBrush : SecondaryBrush;
+        mediaRepeatButton.Content = Icons.Stroke(Icons.Repeat, 16, repeatBrush);
+        fullMediaRepeatButton.Content = Icons.Stroke(Icons.Repeat, 19, repeatBrush);
+        mediaRepeatButton.Background = mediaRepeat ? Palette.Selected : Brushes.Transparent;
+        fullMediaRepeatButton.Background = mediaRepeat ? Palette.Selected : Brushes.Transparent;
+        AutomationProperties.SetName(mediaRepeatButton, mediaRepeat ? "Repeat one on" : "Repeat one off");
+        AutomationProperties.SetName(fullMediaRepeatButton, mediaRepeat ? "Full player repeat one on" : "Full player repeat one off");
+    }
+
+    private void OpenMediaPlayer()
+    {
+        if (!mediaBar.IsVisible) return;
+        mediaPlayerOverlay.IsVisible = true;
+        Dispatcher.UIThread.Post(() => fullMediaCloseButton.Focus());
+    }
+
+    private void CloseMediaPlayer()
+    {
+        if (!mediaPlayerOverlay.IsVisible) return;
+        mediaPlayerOverlay.IsVisible = false;
+        Dispatcher.UIThread.Post(() => mediaIdentityButton.Focus());
     }
 
     internal void HideMediaBar()
     {
+        SetMediaArtwork(null);
         mediaBar.IsVisible = false;
+        mediaPlayerOverlay.IsVisible = false;
         mediaTitle.Text = "";
-        mediaStatus.Text = "";
+        fullMediaTitle.Text = "";
+        fullMediaDetail.Text = "";
+        fullMediaDetail.IsVisible = false;
         mediaTime.Text = "";
+        fullMediaElapsed.Text = "";
+        fullMediaDuration.Text = "";
         mediaSeek.IsEnabled = false;
+        fullMediaSeek.IsEnabled = false;
+        mediaProgress.Value = 0;
         mediaSeekInteracting = false;
+        mediaProgress.IsIndeterminate = false;
+        mediaPlayPauseButton.IsEnabled = true;
+        fullMediaPlayPauseButton.IsEnabled = true;
     }
 
-    private void CommitMediaSeek()
+    private void SetMediaArtwork(WriteableBitmap? artwork)
     {
-        if (!mediaSeek.IsEnabled || updatingMediaSeek) return;
-        MediaSeekRequested?.Invoke(TimeSpan.FromSeconds(mediaSeek.Value));
+        if (ReferenceEquals(mediaArtwork, artwork)) return;
+        fullMediaArtwork.Source = null;
+        if (mediaArtwork is not null) AttachmentBitmap.ClearAndDispose(mediaArtwork);
+        mediaArtwork = artwork;
+        fullMediaArtwork.Source = artwork;
+        fullMediaArtwork.IsVisible = artwork is not null;
+        fullMediaCoverMark.IsVisible = artwork is null;
+        fullMediaCoverBadge.IsVisible = artwork is null;
+    }
+
+    private void CommitMediaSeek(Slider slider)
+    {
+        if (!slider.IsEnabled || updatingMediaSeek) return;
+        MediaSeekRequested?.Invoke(TimeSpan.FromSeconds(slider.Value));
     }
 
     private static string FormatMediaTime(TimeSpan value)

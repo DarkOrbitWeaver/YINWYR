@@ -159,8 +159,10 @@ export class AttachmentStore extends DurableObject<Env> {
       const owned = sql.exec<{ bytes: number; count: number }>(
         "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE account_id=? AND state<>2",
         account).one();
+      const pending = sql.exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM attachments WHERE account_id=? AND state=0", account).one();
       if (usage.bytes + storedBytes > maxStoredBytes || usage.count >= 256 ||
-          owned.bytes + storedBytes > maxAccountBytes || owned.count >= 4)
+          owned.bytes + storedBytes > maxAccountBytes || pending.count >= 4)
         throw new ApiError(507, "attachment_full", "Attachment storage quota reached.");
       sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
         id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);

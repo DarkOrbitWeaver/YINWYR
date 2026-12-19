@@ -7,12 +7,17 @@ public interface IMediaPlayback : IAsyncDisposable
     TimeSpan Position { get; }
     TimeSpan Duration { get; }
     bool IsPlaying { get; }
+    double Volume { get; set; }
+    double PlaybackRate { get; set; }
     event Action? StateChanged;
+    event Action? PlaybackEnded;
     Task PlayAsync();
     void Pause();
     Task SeekAsync(TimeSpan position);
     Task StopAsync();
 }
+
+public sealed record AudioPlaybackItem(string EventId, string Name, string Title, int ByteCount);
 
 public interface IMediaPlaybackHost
 {

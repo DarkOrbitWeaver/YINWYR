@@ -30,6 +30,10 @@ internal static class Program
                 Directory.CreateDirectory(dev.DevRoot);
                 Trace.Listeners.Add(new TextWriterTraceListener(Path.Combine(dev.DevRoot, "trace.log")));
                 Trace.AutoFlush = true;
+                AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+                    DebugDevHarness.WriteLog(dev.DevRoot, "UNHANDLED: " + args.ExceptionObject);
+                TaskScheduler.UnobservedTaskException += (_, args) =>
+                    DebugDevHarness.WriteLog(dev.DevRoot, "UNOBSERVED: " + args.Exception);
                 if (dev.SeedDemo)
                     DebugDevHarness.SeedDemoNetworkAsync(dev).GetAwaiter().GetResult();
                 if (dev.SeedOnly)

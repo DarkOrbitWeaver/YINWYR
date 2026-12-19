@@ -1,4 +1,5 @@
 using Android.Media;
+using System.Security.Cryptography;
 using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Android;
@@ -50,9 +51,14 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         }
     }
 
-    private sealed class MemoryMediaDataSource(byte[] bytes) : MediaDataSource
+    private sealed class MemoryMediaDataSource : MediaDataSource
     {
-        private byte[]? data = bytes;
+        private byte[]? data;
+
+        public MemoryMediaDataSource(byte[] bytes)
+        {
+            data = (byte[])bytes.Clone();
+        }
 
         public override long Size => data?.Length ?? 0;
 
@@ -71,6 +77,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
 
         public override void Close()
         {
+            if (data is not null) CryptographicOperations.ZeroMemory(data);
             data = null;
         }
     }
@@ -102,9 +109,12 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         private readonly PreparedListener preparedListener;
         private readonly ErrorListener errorListener;
         private readonly CompletionListener completedListener;
+        private double volume = 1;
+        private double playbackRate = 1;
         private bool disposed;
 
         public event Action? StateChanged;
+        public event Action? PlaybackEnded;
         public string FileName { get; }
 
         public AndroidMediaPlayback(MediaPlayer player, MemoryMediaDataSource source,
@@ -117,13 +127,39 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             this.errorListener = errorListener;
             this.completedListener = completedListener;
             FileName = fileName;
-            completedListener.Completed = () => StateChanged?.Invoke();
+            completedListener.Completed = () =>
+            {
+                PlaybackEnded?.Invoke();
+                StateChanged?.Invoke();
+            };
             player.SetOnCompletionListener(completedListener);
         }
 
         public TimeSpan Position => TimeSpan.FromMilliseconds(Math.Max(0, player.CurrentPosition));
         public TimeSpan Duration => TimeSpan.FromMilliseconds(Math.Max(0, player.Duration));
         public bool IsPlaying => !disposed && player.IsPlaying;
+        public double Volume
+        {
+            get => volume;
+            set
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                volume = Math.Clamp(value, 0, 1);
+                player.SetVolume((float)volume, (float)volume);
+            }
+        }
+        public double PlaybackRate
+        {
+            get => playbackRate;
+            set
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                playbackRate = Math.Clamp(value, 0.5, 2);
+                var parameters = player.PlaybackParams ?? new PlaybackParams();
+                parameters.SetSpeed((float)playbackRate);
+                player.PlaybackParams = parameters;
+            }
+        }
 
         public Task PlayAsync()
         {

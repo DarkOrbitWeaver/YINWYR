@@ -762,11 +762,10 @@ public sealed partial class AppShellView : UserControl
 
         InitializeCallUi();
         InitializeMediaBar();
-        topOverlayStack.Children.Add(mediaBar);
         rootOverlayGrid.Children.Add(shellGrid);
         rootOverlayGrid.Children.Add(profileScrim);
         rootOverlayGrid.Children.Add(sharedScrim);
-        rootOverlayGrid.Children.Add(topOverlayStack);
+        rootOverlayGrid.Children.Add(mediaPlayerOverlay);
         rootOverlayGrid.Children.Add(sheetScrim);
         rootOverlayGrid.Children.Add(callSurface);
         Content = rootOverlayGrid;
@@ -1238,6 +1237,7 @@ public sealed partial class AppShellView : UserControl
     {
         if (callSurface.IsVisible) { MinimizeCall(); return true; }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
+        if (mediaPlayerOverlay.IsVisible) { CloseMediaPlayer(); return true; }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;

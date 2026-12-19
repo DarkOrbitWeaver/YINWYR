@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 
@@ -10,43 +13,233 @@ namespace Yinwyr.Views;
 public sealed partial class AccountHost
 {
     private readonly IMediaPlaybackHost? mediaPlaybackHost;
+    private readonly SemaphoreSlim mediaGate = new(1, 1);
     private IMediaPlayback? mediaPlayback;
     private Action? mediaPlaybackStateHandler;
+    private Action? mediaPlaybackEndedHandler;
     private CancellationTokenSource? mediaPlaybackPolling;
     private Task? mediaPlaybackPollTask;
+    private CancellationTokenSource? mediaActiveLoad;
+    private IReadOnlyList<AudioPlaybackItem> mediaQueue = [];
+    private string? mediaChatId;
+    private int mediaIndex = -1;
+    private int mediaRequestedIndex = -1;
+    private int mediaSessionVersion;
+    private bool mediaRepeat;
+    private double mediaRate = 1;
+    private double mediaVolume = 1;
 
     private void WireMediaEvents(AppShellView workspace)
     {
+        workspace.AudioQueueRequested += RequestAudioQueue;
         workspace.MediaTogglePlaybackRequested += RequestMediaToggle;
+        workspace.MediaPreviousRequested += RequestMediaPrevious;
+        workspace.MediaNextRequested += RequestMediaNext;
+        workspace.MediaPlaybackRateRequested += RequestMediaPlaybackRate;
+        workspace.MediaRepeatRequested += RequestMediaRepeat;
         workspace.MediaCloseRequested += RequestMediaClose;
         workspace.MediaSeekRequested += RequestMediaSeek;
+        workspace.MediaVolumeRequested += RequestMediaVolume;
     }
 
     private void UnwireMediaEvents(AppShellView workspace)
     {
+        workspace.AudioQueueRequested -= RequestAudioQueue;
         workspace.MediaTogglePlaybackRequested -= RequestMediaToggle;
+        workspace.MediaPreviousRequested -= RequestMediaPrevious;
+        workspace.MediaNextRequested -= RequestMediaNext;
+        workspace.MediaPlaybackRateRequested -= RequestMediaPlaybackRate;
+        workspace.MediaRepeatRequested -= RequestMediaRepeat;
         workspace.MediaCloseRequested -= RequestMediaClose;
         workspace.MediaSeekRequested -= RequestMediaSeek;
+        workspace.MediaVolumeRequested -= RequestMediaVolume;
     }
 
-    private async Task StartAudioPlaybackAsync(AttachmentInfo info, byte[] bytes, CancellationToken ct)
+    private void RequestAudioQueue(string chatId, IReadOnlyList<AudioPlaybackItem> items, int index)
     {
-        if (mediaPlaybackHost is null) throw new InvalidOperationException("Audio playback is unavailable.");
-        await StopMediaPlaybackAsync().ConfigureAwait(false);
-        IMediaPlayback playback = await mediaPlaybackHost.OpenAudioAsync(bytes, info.Name, ct).ConfigureAwait(false);
-        mediaPlayback = playback;
-        mediaPlaybackStateHandler = () => Dispatcher.UIThread.Post(() =>
+        if (mediaPlaybackHost is null || !CanUseWorkspace() || items.Count == 0) return;
+        _ = StartAudioQueueAsync(chatId, items.ToArray(), Math.Clamp(index, 0, items.Count - 1));
+    }
+
+    private async Task StartAudioQueueAsync(string chatId, IReadOnlyList<AudioPlaybackItem> items, int startIndex)
+    {
+        CancelActiveMediaLoad();
+        await mediaGate.WaitAsync().ConfigureAwait(false);
+        int session;
+        try
         {
-            if (ReferenceEquals(mediaPlayback, playback)) UpdateMediaPlaybackUi(playback);
-        });
-        playback.StateChanged += mediaPlaybackStateHandler;
-        string title = Path.GetFileNameWithoutExtension(info.Name) is { Length: > 0 } stem ? stem : info.Name;
-        await Dispatcher.UIThread.InvokeAsync(() => shell?.ShowMediaBar(title, playback.Duration));
-        await playback.PlayAsync().ConfigureAwait(false);
-        var polling = new CancellationTokenSource();
-        mediaPlaybackPolling = polling;
-        mediaPlaybackPollTask = PollMediaPlaybackAsync(playback, polling.Token);
-        await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
+            mediaSessionVersion++;
+            session = mediaSessionVersion;
+            mediaQueue = items;
+            mediaChatId = chatId;
+            mediaIndex = startIndex;
+            mediaRequestedIndex = startIndex;
+            await StopCurrentPlaybackCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            mediaGate.Release();
+        }
+        await PlayMediaIndexAsync(session, startIndex).ConfigureAwait(false);
+    }
+
+    private async Task PlayMediaIndexAsync(int session, int index)
+    {
+        var load = new CancellationTokenSource();
+        WriteableBitmap? pendingArtwork = null;
+        var previous = Interlocked.Exchange(ref mediaActiveLoad, load);
+        previous?.Cancel();
+        try
+        {
+            await mediaGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (load.IsCancellationRequested || session != mediaSessionVersion || index != mediaRequestedIndex ||
+                    mediaChatId is not { } chatId || index < 0 || index >= mediaQueue.Count || mediaPlaybackHost is null)
+                    return;
+                await StopCurrentPlaybackCoreAsync().ConfigureAwait(false);
+                var item = mediaQueue[index];
+                bool hasPrevious = index > 0;
+                bool hasNext = index + 1 < mediaQueue.Count;
+                string detail = (mediaQueue.Count > 1 ? $"{index + 1} of {mediaQueue.Count} · " : "") +
+                    AttachmentPresentation.Size(item.ByteCount);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (session == mediaSessionVersion && index == mediaRequestedIndex)
+                        shell?.ShowMediaLoading(item.Title, hasPrevious, hasNext, mediaRate, mediaRepeat, mediaVolume, detail);
+                });
+                byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token).ConfigureAwait(false);
+                IMediaPlayback playback;
+                try
+                {
+                    pendingArtwork = await TryDecodeEmbeddedArtworkAsync(bytes, load.Token).ConfigureAwait(false);
+                    playback = await mediaPlaybackHost.OpenAudioAsync(bytes, item.Name, load.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(bytes);
+                }
+                if (load.IsCancellationRequested || session != mediaSessionVersion || index != mediaRequestedIndex)
+                {
+                    if (pendingArtwork is not null)
+                    {
+                        AttachmentBitmap.ClearAndDispose(pendingArtwork);
+                        pendingArtwork = null;
+                    }
+                    await playback.DisposeAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                mediaPlayback = playback;
+                mediaIndex = index;
+                mediaPlaybackStateHandler = () => Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(mediaPlayback, playback)) UpdateMediaPlaybackUi(playback);
+                });
+                mediaPlaybackEndedHandler = () => Dispatcher.UIThread.Post(() =>
+                {
+                    _ = HandleMediaPlaybackEndedAsync(playback);
+                });
+                playback.StateChanged += mediaPlaybackStateHandler;
+                playback.PlaybackEnded += mediaPlaybackEndedHandler;
+
+                try { playback.Volume = mediaVolume; }
+                catch (Exception ex) when (IsMediaPlaybackFailure(ex)) { mediaVolume = 1; }
+                await playback.PlayAsync().ConfigureAwait(false);
+                if (mediaRate != 1)
+                {
+                    try
+                    {
+                        playback.PlaybackRate = mediaRate;
+                        if (!playback.IsPlaying) playback.Pause();
+                    }
+                    catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is ArgumentException)
+                    {
+                        Trace.TraceWarning($"Audio rate failed ({ex.GetType().Name}).");
+                        mediaRate = 1;
+                    }
+                }
+                if (session != mediaSessionVersion || index != mediaRequestedIndex)
+                {
+                    if (pendingArtwork is not null)
+                    {
+                        AttachmentBitmap.ClearAndDispose(pendingArtwork);
+                        pendingArtwork = null;
+                    }
+                    await StopCurrentPlaybackCoreAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                bool artworkShown = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (session == mediaSessionVersion && ReferenceEquals(mediaPlayback, playback))
+                    {
+                        shell?.ShowMediaBar(item.Title, playback.Duration, hasPrevious, hasNext,
+                            mediaRate, mediaRepeat, mediaVolume, detail, pendingArtwork);
+                        artworkShown = shell is not null;
+                    }
+                });
+                if (artworkShown) pendingArtwork = null;
+                else if (pendingArtwork is not null)
+                {
+                    AttachmentBitmap.ClearAndDispose(pendingArtwork);
+                    pendingArtwork = null;
+                }
+
+                var polling = new CancellationTokenSource();
+                mediaPlaybackPolling = polling;
+                mediaPlaybackPollTask = PollMediaPlaybackAsync(playback, polling.Token);
+                await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
+            }
+            finally
+            {
+                mediaGate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is HttpRequestException or CryptographicException)
+        {
+            if (pendingArtwork is not null) AttachmentBitmap.ClearAndDispose(pendingArtwork);
+            Trace.TraceWarning($"Audio open failed ({ex.GetType().Name}).");
+            if (session == mediaSessionVersion && index == mediaRequestedIndex)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    shell?.ShowOperationError("Couldn't play this audio.");
+                    shell?.HideMediaBar();
+                });
+            }
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref mediaActiveLoad, null, load);
+            load.Dispose();
+        }
+    }
+
+    private static async Task<WriteableBitmap?> TryDecodeEmbeddedArtworkAsync(byte[] audioBytes, CancellationToken ct)
+    {
+        byte[]? artwork = null;
+        try
+        {
+            artwork = AudioArtwork.TryExtract(audioBytes);
+            if (artwork is null) return null;
+            try
+            {
+                using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(artwork, ct, 512), ct)
+                    .ConfigureAwait(false);
+                return AttachmentBitmap.Create(decoded);
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
+        }
+        finally
+        {
+            if (artwork is not null) CryptographicOperations.ZeroMemory(artwork);
+        }
     }
 
     private async Task PollMediaPlaybackAsync(IMediaPlayback playback, CancellationToken ct)
@@ -81,8 +274,16 @@ public sealed partial class AccountHost
     {
         try
         {
-            if (playback.IsPlaying) playback.Pause();
-            else await playback.PlayAsync().ConfigureAwait(false);
+            if (playback.IsPlaying)
+            {
+                playback.Pause();
+            }
+            else
+            {
+                if (playback.Duration > TimeSpan.Zero && playback.Position >= playback.Duration - TimeSpan.FromMilliseconds(250))
+                    await playback.SeekAsync(TimeSpan.Zero).ConfigureAwait(false);
+                await playback.PlayAsync().ConfigureAwait(false);
+            }
             await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
         }
         catch (Exception ex) when (IsMediaPlaybackFailure(ex))
@@ -90,6 +291,112 @@ public sealed partial class AccountHost
             Trace.TraceWarning($"Audio playback toggle failed ({ex.GetType().Name}).");
             await Dispatcher.UIThread.InvokeAsync(() => shell?.ShowOperationError("Couldn't play this audio."));
         }
+    }
+
+    private void RequestMediaPrevious()
+    {
+        int currentIndex = mediaRequestedIndex >= 0 ? mediaRequestedIndex : mediaIndex;
+        if (currentIndex <= 0 || mediaQueue.Count == 0) return;
+        int session = mediaSessionVersion;
+        int target = currentIndex - 1;
+        mediaRequestedIndex = target;
+        _ = PlayMediaIndexAsync(session, target);
+    }
+
+    private void RequestMediaNext()
+    {
+        int currentIndex = mediaRequestedIndex >= 0 ? mediaRequestedIndex : mediaIndex;
+        if (currentIndex < 0 || currentIndex + 1 >= mediaQueue.Count) return;
+        int session = mediaSessionVersion;
+        int target = currentIndex + 1;
+        mediaRequestedIndex = target;
+        _ = PlayMediaIndexAsync(session, target);
+    }
+
+    private async Task HandleMediaPlaybackEndedAsync(IMediaPlayback playback)
+    {
+        if (!ReferenceEquals(mediaPlayback, playback)) return;
+        if (mediaRepeat)
+        {
+            try
+            {
+                await playback.SeekAsync(TimeSpan.Zero).ConfigureAwait(false);
+                await playback.PlayAsync().ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
+            }
+            catch (Exception ex) when (IsMediaPlaybackFailure(ex))
+            {
+                Trace.TraceWarning($"Audio repeat failed ({ex.GetType().Name}).");
+            }
+            return;
+        }
+        int next = mediaIndex + 1;
+        if (next < mediaQueue.Count)
+        {
+            int session = mediaSessionVersion;
+            mediaRequestedIndex = next;
+            await PlayMediaIndexAsync(session, next).ConfigureAwait(false);
+            return;
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
+    }
+
+    private void RequestMediaPlaybackRate()
+    {
+        double next = mediaRate switch
+        {
+            < 1.2 => 1.25,
+            < 1.4 => 1.5,
+            < 1.9 => 2,
+            _ => 1
+        };
+        if (mediaPlayback is { } playback)
+        {
+            _ = ApplyMediaPlaybackRateAsync(playback, next);
+            return;
+        }
+        mediaRate = next;
+        shell?.SetMediaPlaybackRate(mediaRate);
+    }
+
+    private async Task ApplyMediaPlaybackRateAsync(IMediaPlayback playback, double rate)
+    {
+        try
+        {
+            bool wasPlaying = playback.IsPlaying;
+            playback.PlaybackRate = rate;
+            if (!wasPlaying) playback.Pause();
+            mediaRate = rate;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(mediaPlayback, playback)) shell?.SetMediaPlaybackRate(mediaRate);
+            });
+        }
+        catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is ArgumentException)
+        {
+            Trace.TraceWarning($"Audio rate change failed ({ex.GetType().Name}).");
+            await Dispatcher.UIThread.InvokeAsync(() => shell?.ShowOperationError("Playback speed isn't supported for this audio."));
+        }
+    }
+
+    private void RequestMediaRepeat()
+    {
+        mediaRepeat = !mediaRepeat;
+        shell?.SetMediaRepeat(mediaRepeat);
+    }
+
+    private void RequestMediaVolume(double volume)
+    {
+        mediaVolume = Math.Clamp(volume, 0, 1);
+        if (mediaPlayback is { } playback)
+        {
+            try { playback.Volume = mediaVolume; }
+            catch (Exception ex) when (IsMediaPlaybackFailure(ex))
+            {
+                Trace.TraceWarning($"Audio volume change failed ({ex.GetType().Name}).");
+            }
+        }
+        shell?.SetMediaVolume(mediaVolume);
     }
 
     private void RequestMediaSeek(TimeSpan position)
@@ -115,7 +422,27 @@ public sealed partial class AccountHost
 
     private async Task StopMediaPlaybackAsync()
     {
-        IMediaPlayback? playback = Interlocked.Exchange(ref mediaPlayback, null);
+        CancelActiveMediaLoad();
+        await mediaGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            mediaSessionVersion++;
+            mediaRequestedIndex = -1;
+            mediaQueue = [];
+            mediaChatId = null;
+            mediaIndex = -1;
+            await StopCurrentPlaybackCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            mediaGate.Release();
+        }
+        if (Dispatcher.UIThread.CheckAccess()) shell?.HideMediaBar();
+        else await Dispatcher.UIThread.InvokeAsync(() => shell?.HideMediaBar());
+    }
+
+    private async Task StopCurrentPlaybackCoreAsync()
+    {
         CancellationTokenSource? polling = Interlocked.Exchange(ref mediaPlaybackPolling, null);
         polling?.Cancel();
         Task? pollTask = mediaPlaybackPollTask;
@@ -126,20 +453,31 @@ public sealed partial class AccountHost
             catch (OperationCanceledException) { }
         }
         polling?.Dispose();
-        if (playback is not null)
+
+        IMediaPlayback? playback = Interlocked.Exchange(ref mediaPlayback, null);
+        if (playback is null) return;
+        Action? stateHandler = mediaPlaybackStateHandler;
+        Action? endedHandler = mediaPlaybackEndedHandler;
+        mediaPlaybackStateHandler = null;
+        mediaPlaybackEndedHandler = null;
+        if (stateHandler is not null) playback.StateChanged -= stateHandler;
+        if (endedHandler is not null) playback.PlaybackEnded -= endedHandler;
+        try { await playback.StopAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (IsMediaPlaybackFailure(ex))
         {
-            Action? handler = mediaPlaybackStateHandler;
-            mediaPlaybackStateHandler = null;
-            if (handler is not null) playback.StateChanged -= handler;
-            try { await playback.StopAsync().ConfigureAwait(false); }
-            catch (Exception ex) when (IsMediaPlaybackFailure(ex))
-            {
-                Trace.TraceWarning($"Audio stop failed ({ex.GetType().Name}).");
-            }
-            await playback.DisposeAsync().ConfigureAwait(false);
+            Trace.TraceWarning($"Audio stop failed ({ex.GetType().Name}).");
         }
-        if (Dispatcher.UIThread.CheckAccess()) shell?.HideMediaBar();
-        else await Dispatcher.UIThread.InvokeAsync(() => shell?.HideMediaBar());
+        try { await playback.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (IsMediaPlaybackFailure(ex))
+        {
+            Trace.TraceWarning($"Audio dispose failed ({ex.GetType().Name}).");
+        }
+    }
+
+    private void CancelActiveMediaLoad()
+    {
+        var active = Interlocked.Exchange(ref mediaActiveLoad, null);
+        active?.Cancel();
     }
 
     private static bool IsMediaPlaybackFailure(Exception ex) =>

@@ -77,6 +77,7 @@ internal static class Program
         await ExerciseCallSurfaceAsync(window, captures);
         await ExerciseCompactCallBannerAsync(window, captures);
         await ExerciseMediaBarAsync(window, captures);
+        await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
@@ -968,29 +969,153 @@ internal static class Program
         shell.SetMediaPlaybackAvailable(true);
         window.SetView(shell);
         await SettleAsync(window);
-        int toggles = 0, closes = 0;
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        int toggles = 0, closes = 0, previous = 0, next = 0, rates = 0, repeats = 0;
         shell.MediaTogglePlaybackRequested += () => toggles++;
         shell.MediaCloseRequested += () => closes++;
-        shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3));
+        shell.MediaPreviousRequested += () => previous++;
+        shell.MediaNextRequested += () => next++;
+        shell.MediaPlaybackRateRequested += () => rates++;
+        shell.MediaRepeatRequested += () => repeats++;
+        shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
+            playbackRate: 1.25, repeat: true, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         Require(shell.MediaBarVisible, "The now-playing bar appears for audio.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
-            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Playing") &&
-            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 3:00"),
-            "The now-playing bar exposes title, state and elapsed/duration text.");
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42") &&
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1.25×"),
+            "The now-playing bar exposes title, elapsed time and real playback speed.");
+        var chatPane = shell.GetVisualDescendants().OfType<ChatPane>().Single();
+        var bar = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Audio player");
+        var chatOrigin = chatPane.TranslatePoint(default, window)!.Value;
+        var barOrigin = bar.TranslatePoint(default, window)!.Value;
+        Require(barOrigin.Y > chatOrigin.Y && barOrigin.Y < chatOrigin.Y + 90,
+            "The now-playing bar sits below the chat header instead of floating over the app.");
+        Require(barOrigin.X >= chatOrigin.X - 0.5 &&
+            barOrigin.X + bar.Bounds.Width <= chatOrigin.X + chatPane.Bounds.Width + 0.5,
+            "The now-playing bar spans its chat pane.");
         Capture(window, captures, "now-playing-bar.png");
         var pause = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Pause audio");
         var close = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close audio player");
+        var previousButton = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Previous track");
+        var nextButton = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next track");
+        var speed = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Playback speed 1.25×");
+        var repeat = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Repeat one on");
+        Require(previousButton.IsEnabled && nextButton.IsEnabled,
+            "Queue navigation is available only when the track has neighbours.");
+        previousButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        nextButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        speed.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        repeat.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(previous == 1 && next == 1 && rates == 1 && repeats == 1,
+            "Queue, speed and repeat controls raise playback actions.");
+        var openPlayer = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open audio player");
+        openPlayer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(shell.FullMediaPlayerVisible, "Opening the bar shows the full audio player.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 5 · 4.2 MiB") &&
+            shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3:00"),
+            "The full player shows queue position, file size and total duration.");
+        Capture(window, captures, "now-playing-full.png");
+        shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close full player")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!shell.FullMediaPlayerVisible && shell.MediaBarVisible,
+            "Closing the full player returns to the docked bar without stopping audio.");
         pause.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         close.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(toggles == 1 && closes == 1, "Now-playing controls raise playback actions.");
-        shell.SetCallMuted(false);
         shell.HideMediaBar();
         Require(!shell.MediaBarVisible, "Closing the player hides the now-playing bar.");
+        window.Width = 420;
+        window.Height = 760;
+        await SettleAsync(window);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
+            playbackRate: 1, repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(19), TimeSpan.FromMinutes(3), playing: true);
+        await SettleAsync(window);
+        var narrowBar = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Audio player");
+        var narrowOrigin = narrowBar.TranslatePoint(default, window)!.Value;
+        Require(narrowBar.IsVisible && narrowOrigin.X >= -0.5 &&
+            narrowOrigin.X + narrowBar.Bounds.Width <= window.Bounds.Width + 0.5,
+            "The compact player fits the narrow chat width without clipping.");
+        Require(shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Playback speed 1×")
+            .IsEffectivelyVisible,
+            "Compact playback keeps the speed control reachable.");
+        Capture(window, captures, "now-playing-bar-narrow.png");
+        shell.HideMediaBar();
         shell.SetMediaPlaybackAvailable(false);
         shell.ShowMediaBar("Should hide", TimeSpan.FromSeconds(10));
         Require(!shell.MediaBarVisible, "Unavailable playback hides the now-playing bar.");
+    }
+
+    private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
+    {
+        var albumId = Guid.NewGuid();
+        var images = new List<byte[]>();
+        for (int i = 0; i < 5; i++)
+        {
+            using var bitmap = new SKBitmap(360, 260);
+            using var canvas = new SKCanvas(bitmap);
+            var shade = (byte)(44 + i * 26);
+            canvas.Clear(new SKColor(shade, (byte)(shade + 8), (byte)(shade + 18)));
+            using var paint = new SKPaint { Color = new SKColor(210, 216, 224), IsAntialias = true };
+            canvas.DrawCircle(90 + i * 38, 130, 56, paint);
+            using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 88);
+            images.Add(encoded.ToArray());
+        }
+
+        var messages = new List<MessageEntry>();
+        for (int i = 0; i < 5; i++)
+        {
+            messages.Add(new MessageEntry($"album-{i}", "Mira", "", "12:30", false, false,
+                MessageDeliveryState.Delivered, "Today",
+                Attachment: new AttachmentInfo($"Photo {i + 1}.png", AttachmentKind.Image, images[i].Length,
+                    i == 0 ? "Weekend set" : null),
+                Album: new AttachmentAlbumItem(albumId, i, 6)));
+        }
+        var chat = MakeChat("mira", "Mira", messages);
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        pane.CachedImageReader = (chatId, eventId, ct) =>
+        {
+            if (!eventId.StartsWith("album-", StringComparison.Ordinal)) return Task.FromResult<byte[]?>(null);
+            int index = int.Parse(eventId["album-".Length..]);
+            return Task.FromResult<byte[]?>(images[index]);
+        };
+        string? opened = null;
+        pane.AttachmentOpenRequested += (_, message) => opened = message.Id;
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+        for (int i = 0; i < 40 && pane.GetVisualDescendants().OfType<Image>().Count(image => image.Source is not null) < 4; i++)
+            await Task.Delay(25);
+        await SettleAsync(window);
+
+        var tiles = pane.GetVisualDescendants().OfType<Button>()
+            .Where(b => AutomationProperties.GetName(b)?.StartsWith("Open Photo ", StringComparison.Ordinal) == true)
+            .ToArray();
+        Require(tiles.Length == 4, $"An album renders one grouped grid of four visible tiles, found {tiles.Length} buttons.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "+2"),
+            "Albums with more than four items show the remaining count on the last tile.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Weekend set"),
+            "The album caption sits below the grouped grid once.");
+        Require(pane.GetVisualDescendants().OfType<Image>().Count(image => image.Source is not null) >= 4,
+            "Album tiles load their cached thumbnails.");
+        tiles[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(opened == "album-0", "Tapping a tile opens that exact album item.");
+        Capture(window, captures, "attachment-album.png");
+        pane.ClearPrivateText();
     }
     private static async Task ExerciseLazyHistoryAsync(MainWindow window, string? captures)
     {
@@ -1149,13 +1274,15 @@ internal static class Program
             new MessageEntry("doc", "You", "Plan", "12:31", true, false, MessageDeliveryState.Delivered,
                 Attachment: new AttachmentInfo("roadmap.pdf", AttachmentKind.File, 120000)),
             new MessageEntry("vid", "Mira", "", "12:32", false, false, MessageDeliveryState.Delivered,
-                Attachment: new AttachmentInfo("walk.mov", AttachmentKind.Video, 4200000))
+                Attachment: new AttachmentInfo("walk.mov", AttachmentKind.Video, 4200000)),
+            new MessageEntry("aud", "You", "", "12:33", true, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("Night walk.m4a", AttachmentKind.Audio, 2400000))
         ]);
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
         pane.CachedImageReader = (chatId, eventId, ct) => Task.FromResult<byte[]?>(eventId == "img" ? png : null);
         window.Width = 1120;
-        window.Height = 740;
+        window.Height = 1000;
         window.SetView(pane);
         await SettleAsync(window);
         pane.LoadConversation(chat, "", null, false);
@@ -1183,6 +1310,15 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "Open walk.mov");
         Require(videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · 4 MiB"),
             "Video attachments show their kind and size.");
+        var audioButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night walk") &&
+            audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Audio · 2.3 MiB"),
+            "Audio attachments use the compact music card with title and size.");
+        string? openedAudio = null;
+        pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
+        audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(openedAudio == "aud", "Tapping an audio card opens it in the player.");
         Capture(window, captures, "attachment-bubbles.png");
         pane.ClearPrivateText();
     }

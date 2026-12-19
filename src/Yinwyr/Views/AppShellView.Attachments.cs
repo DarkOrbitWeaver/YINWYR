@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
@@ -66,6 +67,11 @@ public sealed partial class AppShellView
     private void ShowAttachmentActions(string chatId, MessageEntry message)
     {
         if (message.IsWithdrawn || message.Attachment is not { } info) return;
+        if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
+        {
+            RequestAudioQueue(chatId, message.Id, info);
+            return;
+        }
         if (AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages && localVault is { } vault)
         {
             IReadOnlyList<SharedAttachmentEntry> entries = [new(message.Id, info, 0)];
@@ -91,6 +97,55 @@ public sealed partial class AppShellView
         }
         ShowAttachmentActions(chatId, message.Id, info);
     }
+
+    private void RequestAudioQueue(string chatId, string eventId, AttachmentInfo fallback)
+    {
+        var items = new List<AudioPlaybackItem>();
+        int start = -1;
+        if (localVault is { } vault && chatId.Length == 64)
+        {
+            try
+            {
+                var shared = vault.ReadSharedAttachments(chatId, SharedAttachmentFilter.Audio, 0, 51);
+                for (int i = shared.Count - 1; i >= 0; i--)
+                {
+                    var entry = shared[i];
+                    if (entry.Info.Kind != AttachmentKind.Audio) continue;
+                    if (entry.EventId == eventId) start = items.Count;
+                    items.Add(new AudioPlaybackItem(entry.EventId, entry.Info.Name, AudioTitle(entry.Info.Name), entry.Info.Size));
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                items.Clear();
+                start = -1;
+            }
+        }
+        if (start < 0)
+        {
+            items.Clear();
+            start = -1;
+            var chat = conversations.FirstOrDefault(c => c.Id == chatId);
+            if (chat is not null)
+            {
+                foreach (var message in chat.Messages)
+                {
+                    if (message.IsWithdrawn || message.Attachment is not { Kind: AttachmentKind.Audio } attachment) continue;
+                    if (message.Id == eventId) start = items.Count;
+                    items.Add(new AudioPlaybackItem(message.Id, attachment.Name, AudioTitle(attachment.Name), attachment.Size));
+                }
+            }
+        }
+        if (start < 0)
+        {
+            items.Add(new AudioPlaybackItem(eventId, fallback.Name, AudioTitle(fallback.Name), fallback.Size));
+            start = 0;
+        }
+        AudioQueueRequested?.Invoke(chatId, items, start);
+    }
+
+    private static string AudioTitle(string name) =>
+        Path.GetFileNameWithoutExtension(name) is { Length: > 0 } title ? title : name;
 
     // Chat bubbles only decode bytes already verified and cached in the vault. No transport call.
     private static async Task<byte[]?> ReadCachedAttachmentImageAsync(EncryptedVault vault, string chatId, string eventId,
@@ -167,6 +222,8 @@ public sealed partial class AppShellView
                 CloseSheet();
                 if (info.Kind == AttachmentKind.Image && AccountAvailability.CanPreviewImages)
                     AttachmentGalleryRequested?.Invoke(chatId, [new SharedAttachmentEntry(eventId, info, 0)], 0);
+                else if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
+                    RequestAudioQueue(chatId, eventId, info);
                 else AttachmentPreviewRequested?.Invoke(chatId, eventId);
             };
             ShowSheet("Attachment", body, close, preview, export);

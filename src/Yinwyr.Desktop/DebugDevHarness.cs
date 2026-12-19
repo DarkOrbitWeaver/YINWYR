@@ -1,11 +1,15 @@
 #if DEBUG
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Yinwyr.Core;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
 using Yinwyr.Views;
@@ -221,6 +225,7 @@ internal static class DebugDevHarness
             await WaitUiAsync(40);
 
             await CaptureAttachmentStageAsync(captureDir, window, shell, lifecycle, chatId);
+            await CaptureLiveMediaAuditAsync(options, captureDir, window, shell, host, chatId, CancellationToken.None);
 
             chatPane.DebugOpenDetails();
             await WaitUiAsync(80);
@@ -303,6 +308,155 @@ internal static class DebugDevHarness
             await lifecycle.DiscardDirectAttachmentDraftAsync(chatId, first.Id);
             await shell.RefreshLocalWorkspaceAsync();
         }
+    }
+
+    private static async Task CaptureLiveMediaAuditAsync(
+        DevLaunchOptions options,
+        string captureDir,
+        MainWindow window,
+        AppShellView shell,
+        AccountHost host,
+        string chatId,
+        CancellationToken ct)
+    {
+        string? mediaDir = Environment.GetEnvironmentVariable("YINWYR_AUDIT_MEDIA_DIR");
+        if (string.IsNullOrWhiteSpace(mediaDir) || !Directory.Exists(mediaDir)) return;
+        string[] photos = Directory.GetFiles(mediaDir, "photo*.*").OrderBy(path => path, StringComparer.Ordinal).Take(5).ToArray();
+        string song = Path.Combine(mediaDir, "song.m4a");
+        string song2 = Path.Combine(mediaDir, "song2.m4a");
+        string clip = Path.Combine(mediaDir, "clip.mp4");
+        if (photos.Length < 2 || !File.Exists(song) || !File.Exists(clip)) return;
+
+        var lifecycle = host.DebugLifecycle ?? throw new InvalidOperationException("The demo session is unavailable.");
+        var (witnessSeed, witnessPub) = LoadOrCreateWitnessKeys(options.DevRoot);
+        using var alice = await OpenOrEnrollProfileAsync(options.DevRoot, options.Endpoint, options.ServiceOrigin,
+            options.StagingAccessKey, witnessSeed, witnessPub, "alice", "alice_w", "Alice", ct);
+        byte[] peer = alice.AccountId;
+
+        await SendAuditAttachmentAsync(lifecycle, peer, chatId, clip, null, ct);
+        await SendAuditAttachmentAsync(lifecycle, peer, chatId, song, null, ct);
+        if (File.Exists(song2)) await SendAuditAttachmentAsync(lifecycle, peer, chatId, song2, null, ct);
+        var albumDrafts = new List<AttachmentDraft>();
+        foreach (string photo in photos)
+        {
+            await using var stream = File.OpenRead(photo);
+            albumDrafts.Add(await lifecycle.StageDirectFileAsync(chatId, Path.GetFileName(photo), stream, ct));
+        }
+        await lifecycle.BindDirectDraftAlbumAsync(chatId, albumDrafts.Select(draft => draft.Id).ToArray(), ct);
+        await lifecycle.SetDirectAttachmentCaptionAsync(chatId, albumDrafts[0].Id, "Weekend set", ct);
+        foreach (var draft in albumDrafts)
+        {
+            var sent = await lifecycle.SendDirectAttachmentAsync(peer, chatId, draft.Id, null, ct: ct);
+            if (sent.EventId.Length == 0) throw new InvalidOperationException($"The live album draft {draft.Info.Name} was not sent.");
+        }
+
+        await shell.RefreshLocalWorkspaceAsync();
+        if (!shell.DebugOpenConversationWith("alice_w")) throw new InvalidOperationException("Alice's chat is missing.");
+        await WaitUiAsync(350);
+        for (int i = 0; i < 40; i++)
+        {
+            bool tilesReady = shell.GetVisualDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetName(button)?.StartsWith("Open photo", StringComparison.Ordinal) == true);
+            if (tilesReady) break;
+            await WaitUiAsync(75);
+        }
+        if (!shell.GetVisualDescendants().OfType<Button>().Any(button =>
+            AutomationProperties.GetName(button)?.StartsWith("Open photo", StringComparison.Ordinal) == true))
+            throw new InvalidOperationException("The live album tiles were not rendered.");
+        await WaitUiAsync(350);
+        CaptureWindow(window, Path.Combine(captureDir, "14-live-album.png"));
+        WriteLog(options.DevRoot, "Media audit: album captured.");
+
+        var albumTile = shell.GetVisualDescendants().OfType<Button>().First(button =>
+            AutomationProperties.GetName(button)?.StartsWith("Open photo", StringComparison.Ordinal) == true);
+        albumTile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(550);
+        CaptureWindow(window, Path.Combine(captureDir, "15-live-album-viewer.png"));
+        WriteLog(options.DevRoot, "Media audit: viewer captured.");
+        var closeViewer = window.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Close");
+        if (closeViewer is null) throw new InvalidOperationException("The live album viewer did not open.");
+        closeViewer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(300);
+        WriteLog(options.DevRoot, "Media audit: viewer closed.");
+
+        var timeline = shell.GetVisualDescendants().OfType<ItemsControl>()
+            .FirstOrDefault(control => control.ItemsPanelRoot is VirtualizingStackPanel);
+        var scroll = timeline?.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault();
+        if (scroll is not null)
+        {
+            scroll.Offset = new Vector(0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
+            await WaitUiAsync(250);
+        }
+        WriteLog(options.DevRoot, "Media audit: timeline scrolled.");
+        var play = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Play song.m4a");
+        if (play is null) throw new InvalidOperationException("The live audio card was not rendered.");
+        CaptureWindow(window, Path.Combine(captureDir, "16-live-media-cards.png"));
+        WriteLog(options.DevRoot, "Media audit: media cards captured.");
+        play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 40 && !shell.MediaBarVisible; i++) await WaitUiAsync(100);
+        if (!shell.MediaBarVisible) throw new InvalidOperationException("The live audio player did not open.");
+        WriteLog(options.DevRoot, "Media audit: audio player opened.");
+        await WaitUiAsync(1350);
+        CaptureWindow(window, Path.Combine(captureDir, "17-live-now-playing.png"));
+        bool BarTitleIs(string title)
+        {
+            var bar = shell.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(border => AutomationProperties.GetName(border) == "Audio player");
+            return bar is not null && bar.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == title);
+        }
+        if (File.Exists(song2))
+        {
+            var nextTrack = shell.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(button => AutomationProperties.GetName(button) == "Next track");
+            if (nextTrack is null || !nextTrack.IsEnabled) throw new InvalidOperationException("The live audio queue has no next track.");
+            nextTrack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 30 && !BarTitleIs("song2"); i++) await WaitUiAsync(100);
+            if (!BarTitleIs("song2") || !shell.MediaBarVisible) throw new InvalidOperationException("The live player did not advance to the next track.");
+            await WaitUiAsync(650);
+            CaptureWindow(window, Path.Combine(captureDir, "18-live-next-track.png"));
+            var previousTrack = shell.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(button => AutomationProperties.GetName(button) == "Previous track");
+            if (previousTrack is null || !previousTrack.IsEnabled) throw new InvalidOperationException("The live audio queue has no previous track.");
+            previousTrack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 30 && !BarTitleIs("song"); i++) await WaitUiAsync(100);
+            if (!BarTitleIs("song")) throw new InvalidOperationException("The live player did not return to the previous track.");
+            await WaitUiAsync(500);
+        }
+        var pause = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Pause audio");
+        if (pause is null) throw new InvalidOperationException("The live audio did not report playing.");
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(200);
+        var resume = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Play audio");
+        if (resume is null) throw new InvalidOperationException("The live audio did not pause.");
+        resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(200);
+        var openPlayer = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Open audio player");
+        if (openPlayer is null) throw new InvalidOperationException("The audio bar did not expose the full player.");
+        openPlayer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(200);
+        CaptureWindow(window, Path.Combine(captureDir, "19-live-player-full.png"));
+        var closePlayer = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Close full player");
+        closePlayer?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(100);
+        var closeAudio = shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetName(button) == "Close audio player");
+        closeAudio?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUiAsync(250);
+    }
+
+    private static async Task SendAuditAttachmentAsync(AccountLifecycle lifecycle, byte[] peer, string chatId,
+        string path, string? caption, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        var draft = await lifecycle.StageDirectFileAsync(chatId, Path.GetFileName(path), stream, ct, caption);
+        var sent = await lifecycle.SendDirectAttachmentAsync(peer, chatId, draft.Id, null, ct: ct);
+        if (sent.EventId.Length == 0) throw new InvalidOperationException($"The live attachment {draft.Info.Name} was not sent.");
     }
 
     private static async Task WaitUiAsync(int ms)

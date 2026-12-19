@@ -77,6 +77,7 @@ internal sealed partial class ChatPane : UserControl
     private MediaPicker? mediaPicker;
     private readonly Border mobilePickerHost;
     private readonly Grid chatSurface;
+    internal ContentControl MediaBarHost { get; } = new();
     private IInputPane? pickerInputPane;
     private double mobilePickerHeight;
     private MediaPicker? mobileReactionPicker;
@@ -687,17 +688,19 @@ internal sealed partial class ChatPane : UserControl
             Child = new StackPanel { Children = { composerColumn, mobilePickerHost } }
         };
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto") };
         chatSurface = root;
         root.Children.Add(header);
+        Grid.SetRow(MediaBarHost, 1);
+        root.Children.Add(MediaBarHost);
         var interactionBars = new StackPanel { Children = { searchBar, CreateSelectionBar() } };
-        Grid.SetRow(interactionBars, 1);
+        Grid.SetRow(interactionBars, 2);
         root.Children.Add(interactionBars);
-        Grid.SetRow(statusBanner, 2);
+        Grid.SetRow(statusBanner, 3);
         root.Children.Add(statusBanner);
-        Grid.SetRow(historyArea, 3);
+        Grid.SetRow(historyArea, 4);
         root.Children.Add(historyArea);
-        Grid.SetRow(composerBar, 4);
+        Grid.SetRow(composerBar, 5);
         root.Children.Add(composerBar);
         InitializeAttachmentDrop(root);
         if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
@@ -989,7 +992,7 @@ internal sealed partial class ChatPane : UserControl
 
     private sealed record TimelineRow(MessageEntry? Message, bool NewDate = false, bool FirstUnread = false,
         bool JoinedAbove = false, bool JoinedBelow = false, bool ShowFooter = false, double TopGap = 0, bool First = false,
-        bool ShowInfo = false);
+        bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null);
 
     private IEnumerable<Border> RealizedBubbles() =>
         timelineHost.GetRealizedContainers().SelectMany(c => c.GetVisualDescendants().OfType<Border>())
@@ -1003,6 +1006,20 @@ internal sealed partial class ChatPane : UserControl
         var messages = current?.Messages;
         if (messages is { Count: > 0 })
         {
+            var albumGroups = new Dictionary<Guid, List<MessageEntry>>();
+            foreach (var message in messages)
+            {
+                if (message.IsWithdrawn || message.Album is not { } album) continue;
+                if (!albumGroups.TryGetValue(album.Id, out var group))
+                {
+                    group = [];
+                    albumGroups[album.Id] = group;
+                }
+                group.Add(message);
+            }
+            foreach (var group in albumGroups.Values)
+                group.Sort((left, right) => (left.Album?.Index ?? 0).CompareTo(right.Album?.Index ?? 0));
+
             string? lastDate = null;
             firstUnreadMessageId ??= messages.FirstOrDefault(message => message.IsUnread)?.Id;
             for (int i = 0; i < messages.Count; i++)
@@ -1013,13 +1030,24 @@ internal sealed partial class ChatPane : UserControl
                 bool newDate = msg.DateGroup != lastDate;
                 lastDate = msg.DateGroup;
                 bool firstUnread = msg.Id == firstUnreadMessageId;
-                bool joinedAbove = prev is not null && prev.IsOwn == msg.IsOwn &&
+                IReadOnlyList<MessageEntry>? albumMessages = null;
+                bool suppressedByAlbum = false;
+                if (!msg.IsWithdrawn && msg.Album is { } album &&
+                    albumGroups.TryGetValue(album.Id, out var group) && group.Count > 1)
+                {
+                    if (group[0].Id == msg.Id) albumMessages = group;
+                    else suppressedByAlbum = true;
+                }
+                bool joins = albumMessages is null && !suppressedByAlbum;
+                bool joinedAbove = joins && prev is not null && prev.IsOwn == msg.IsOwn &&
                     prev.Author == msg.Author && prev.DateGroup == msg.DateGroup && prev.IsUnread == msg.IsUnread && msg.ReplyPreview is null;
-                bool joinedBelow = next is not null && next.IsOwn == msg.IsOwn &&
+                bool joinedBelow = joins && next is not null && next.IsOwn == msg.IsOwn &&
                     next.Author == msg.Author && next.DateGroup == msg.DateGroup && next.IsUnread == msg.IsUnread && next.ReplyPreview is null;
                 rows.Add(new TimelineRow(msg, newDate, firstUnread, joinedAbove, joinedBelow,
-                    !joinedBelow || msg.IsEdited || msg.IsWithdrawn || msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
-                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id));
+                    albumMessages is not null || !joinedBelow || msg.IsEdited || msg.IsWithdrawn ||
+                    msg.Reactions is { Count: > 0 } || msg.IsOwn && msg.Delivery != next?.Delivery,
+                    joinedAbove ? 3 : newDate ? 6 : 9, i == 0, ShowInfo: expandedInfoMessageId == msg.Id,
+                    SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages));
             }
         }
         else if (current is not null) rows.Add(new TimelineRow(null));
@@ -1058,6 +1086,7 @@ internal sealed partial class ChatPane : UserControl
     private Control? CreateTimelineRow(TimelineRow? row)
     {
         if (row is null) return null;
+        if (row.SuppressedByAlbum) return new Border { IsVisible = false, Height = 0 };
         if (row.Message is not { } msg)
         {
             return new StackPanel
@@ -1082,8 +1111,9 @@ internal sealed partial class ChatPane : UserControl
         var panel = new StackPanel();
         if (row.NewDate) panel.Children.Add(CreateDateDivider(msg.DateGroup, row.First ? 0 : 20));
         if (row.FirstUnread) panel.Children.Add(CreateUnreadDivider());
-        var bubble = CreateMessageBubble(msg, row.JoinedAbove, row.JoinedBelow, row.ShowFooter,
-            maxBubbleWidth, IsMatch(msg));
+        var bubble = CreateMessageBubble(msg, row.AlbumMessages is null && row.JoinedAbove,
+            row.AlbumMessages is null && row.JoinedBelow, row.ShowFooter,
+            maxBubbleWidth, IsMatch(msg), row.AlbumMessages);
         bubble.Tag = msg;
         ApplyMatch(bubble, msg);
         AttachMessageSelection(bubble, msg);
@@ -1205,7 +1235,8 @@ internal sealed partial class ChatPane : UserControl
         bool joinedBelow,
         bool showFooter,
         double maxBubbleWidth,
-        bool isSearchMatch)
+        bool isSearchMatch,
+        IReadOnlyList<MessageEntry>? albumMessages = null)
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
         double outer = 14;
@@ -1257,7 +1288,7 @@ internal sealed partial class ChatPane : UserControl
                 TextWrapping = TextWrapping.Wrap
             }
             : attachmentAccess && msg.Attachment is { } info
-                ? AttachmentMessageBody(msg, info)
+                ? AttachmentMessageBody(msg, info, albumMessages)
                 : largeEmoji ? CreateLargeEmojiText(msg.Body.Trim(), emojiCount) : CreateMessageText(msg.Body);
 
         if (showFooter)
