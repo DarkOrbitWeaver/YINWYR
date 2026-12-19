@@ -233,14 +233,28 @@ internal sealed class AndroidCallAudio(MainActivity activity) : ICallAudio
         if (cancellation is not null)
         {
             cancellation.Cancel();
-            try { await Task.WhenAll(captureTask ?? Task.CompletedTask, playbackTask ?? Task.CompletedTask).ConfigureAwait(false); }
+            try
+            {
+                Task loops = Task.WhenAll(captureTask ?? Task.CompletedTask, playbackTask ?? Task.CompletedTask);
+                await loops.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { }
-            cancellation.Dispose();
-            captureTask = null;
-            playbackTask = null;
+            catch (TimeoutException) { }
+            catch (IOException) { }
+            catch (Java.Lang.Exception) { }
+            finally
+            {
+                cancellation.Dispose();
+                captureTask = null;
+                playbackTask = null;
+            }
         }
         playback.Clear();
-        if (Interlocked.Exchange(ref foregroundStarted, 0) != 0) await activity.StopCallForegroundServiceAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref foregroundStarted, 0) != 0)
+        {
+            try { await activity.StopCallForegroundServiceAsync().ConfigureAwait(false); }
+            catch (Java.Lang.Exception) { }
+        }
     }
 
     public void Dispose()

@@ -12,6 +12,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const string ConnectionChannel = "yinwyr_connection";
     internal const string CallChannel = "yinwyr_calls_v2";
     internal const string CallSilentChannel = "yinwyr_calls_silent_v2";
+    internal const string CallOngoingChannel = "yinwyr_calls_ongoing_v2";
     private const string LegacyCallChannel = "yinwyr_call";
     internal const int CallNotificationId = 1702;
     internal const int IncomingCallNotificationId = 1703;
@@ -73,13 +74,25 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
         var callSilent = new NotificationChannel(CallSilentChannel, "Calls without sound", NotificationImportance.High)
         {
-            Description = "Incoming calls and active call updates without sound."
+            Description = "Incoming calls without sound."
         };
         callSilent.SetSound(null, null);
         callSilent.EnableVibration(false);
         callSilent.SetShowBadge(false);
         callSilent.LockscreenVisibility = NotificationVisibility.Private;
         manager.CreateNotificationChannel(callSilent);
+
+        // The in-app call banner is the active-call UI. A default-importance
+        // channel updates the shade without covering the banner with a heads-up.
+        var ongoing = new NotificationChannel(CallOngoingChannel, "Active calls", NotificationImportance.Default)
+        {
+            Description = "Keeps the active call visible in the notification shade."
+        };
+        ongoing.SetSound(null, null);
+        ongoing.EnableVibration(false);
+        ongoing.SetShowBadge(false);
+        ongoing.LockscreenVisibility = NotificationVisibility.Private;
+        manager.CreateNotificationChannel(ongoing);
 
         var quiet = new NotificationChannel(QuietChannel, "Messages", NotificationImportance.High)
         {

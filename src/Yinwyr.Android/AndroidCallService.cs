@@ -18,9 +18,12 @@ public sealed class AndroidCallService : Service
     private bool foreground;
     private string? callerName;
 
+    internal static AndroidCallService? Current { get; private set; }
+
     public override void OnCreate()
     {
         base.OnCreate();
+        Current = this;
         AndroidNotificationPresenter.EnsureChannels(this);
     }
 
@@ -52,21 +55,28 @@ public sealed class AndroidCallService : Service
 
     public override void OnDestroy()
     {
+        if (ReferenceEquals(Current, this)) Current = null;
         foreground = false;
         StopForeground(StopForegroundFlags.Remove);
+        try
+        {
+            var manager = (NotificationManager)GetSystemService(NotificationService)!;
+            manager.Cancel(AndroidNotificationPresenter.CallNotificationId);
+        }
+        catch (Java.Lang.Exception) { }
         base.OnDestroy();
     }
 
     internal Notification BuildCallNotification()
     {
         string label = string.IsNullOrWhiteSpace(callerName) ? "YINWYR" : callerName!;
-        var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.CallSilentChannel)
+        var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.CallOngoingChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle("YINWYR")
             .SetContentText("Call in progress")
             .SetCategory(Notification.CategoryCall)
             .Build();
-        var builder = new Notification.Builder(this, AndroidNotificationPresenter.CallSilentChannel)
+        var builder = new Notification.Builder(this, AndroidNotificationPresenter.CallOngoingChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle(label)
             .SetContentText("Call in progress")

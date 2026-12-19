@@ -198,7 +198,11 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     internal Task StopCallForegroundServiceAsync() =>
         RunOnUiThreadAsync(() =>
         {
-            try { StopService(new Intent(this, typeof(AndroidCallService))); }
+            try
+            {
+                AndroidCallService.Current?.StopSelf();
+                StopService(new Intent(this, typeof(AndroidCallService)));
+            }
             catch (Java.Lang.Exception ex)
             {
                 global::Android.Util.Log.Warn("Yinwyr", "Call audio service could not stop: " + ex.GetType().Name);

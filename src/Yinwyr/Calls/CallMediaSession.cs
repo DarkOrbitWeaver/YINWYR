@@ -125,10 +125,13 @@ public sealed class CallMediaSession : ICallMedia
 
     public async Task<bool> HangUpAsync()
     {
+        // Local capture and the call service must stop even when the network is slow or gone.
+        await StopAsync().ConfigureAwait(false);
         bool left = true;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
-            left = await lifecycle.LeaveCallAsync(call.CallId).ConfigureAwait(false);
+            left = await lifecycle.LeaveCallAsync(call.CallId, timeout.Token).ConfigureAwait(false);
         }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Gone)
         {
@@ -138,7 +141,10 @@ public sealed class CallMediaSession : ICallMedia
         {
             left = false;
         }
-        await StopAsync().ConfigureAwait(false);
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            left = false;
+        }
         return left;
     }
 
@@ -630,26 +636,26 @@ public sealed class CallMediaSession : ICallMedia
     {
         lifetime.Cancel();
         Task monitor = monitorTask ?? Task.CompletedTask;
-        try { await monitor.ConfigureAwait(false); }
-        catch (OperationCanceledException) { }
+        // A monitor failure is reported elsewhere; local audio must still tear down.
+        try { await monitor.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        catch (Exception) { }
         await TeardownMediaAsync().ConfigureAwait(false);
     }
 
     private async Task TeardownMediaAsync()
     {
         try { await StopLocalVideoAsync(unpublish: false).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or CryptographicException)
-        { Trace.TraceWarning($"Local video stop failed ({ex.GetType().Name})."); }
+        catch (Exception ex) { Trace.TraceWarning($"Local video stop failed ({ex.GetType().Name})."); }
         try { await StopRemoteVideoAsync().ConfigureAwait(false); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or CryptographicException)
-        { Trace.TraceWarning($"Remote video stop failed ({ex.GetType().Name})."); }
+        catch (Exception ex) { Trace.TraceWarning($"Remote video stop failed ({ex.GetType().Name})."); }
 
         ICallAudio? device = Interlocked.Exchange(ref audio, null);
         if (device is not null)
         {
             device.FrameCaptured -= OnCapturedFrame;
             device.Failed -= OnAudioDeviceFailed;
-            await device.StopAsync().ConfigureAwait(false);
+            try { await device.StopAsync().ConfigureAwait(false); }
+            catch (Exception ex) { Trace.TraceWarning($"Call audio stop failed ({ex.GetType().Name})."); }
             device.Dispose();
         }
         RTCPeerConnection? publishPeer = Interlocked.Exchange(ref publisher, null);
