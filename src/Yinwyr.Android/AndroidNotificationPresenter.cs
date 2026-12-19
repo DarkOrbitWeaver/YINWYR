@@ -26,6 +26,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     private readonly NotificationManager manager;
     private readonly HashSet<int> shown = [];
     private readonly object gate = new();
+    private bool incomingCallOnService;
 
     public AndroidNotificationPresenter(Context context)
     {
@@ -133,6 +134,36 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         if (!manager.AreNotificationsEnabled()) return;
         bool generic = string.IsNullOrWhiteSpace(caller);
         string title = generic ? "YINWYR" : caller!;
+        bool actionable = !generic && !string.IsNullOrWhiteSpace(chatId);
+
+        // Android rejects CallStyle unless the notification belongs to a foreground
+        // service or has a full-screen intent. The inbox service is already alive
+        // while notifications are enabled, so it owns the ringing notification.
+        if (actionable && AndroidInboxService.Current is { } inbox)
+        {
+            Notification call = BuildIncomingNotification(chatId!, title, generic: false, playSound, callStyle: true);
+            if (inbox.ShowIncomingCallNotification(call))
+            {
+                incomingCallOnService = true;
+                lock (gate) shown.Add(IncomingCallNotificationId);
+                return;
+            }
+        }
+
+        try
+        {
+            Notification plain = BuildIncomingNotification(chatId, title, generic, playSound, callStyle: false);
+            manager.Notify(IncomingCallNotificationId, plain);
+            lock (gate) shown.Add(IncomingCallNotificationId);
+        }
+        catch (Java.Lang.Exception)
+        {
+            // A notification failure must never take down a ringing call.
+        }
+    }
+
+    private Notification BuildIncomingNotification(string? chatId, string title, bool generic, bool playSound, bool callStyle)
+    {
         string channel = playSound ? CallChannel : CallSilentChannel;
         var publicVersion = new Notification.Builder(context, CallSilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
@@ -144,13 +175,17 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetContentTitle(title)
             .SetContentText("Incoming call")
-            .SetAutoCancel(true)
-            .SetOnlyAlertOnce(true)
             .SetCategory(Notification.CategoryCall)
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
+            .SetOnlyAlertOnce(true)
             .SetContentIntent(CreateOpenAppIntent(context, generic ? null : chatId));
-        if (!generic && !string.IsNullOrWhiteSpace(chatId))
+        if (generic || string.IsNullOrWhiteSpace(chatId))
+        {
+            builder.SetAutoCancel(true);
+            return builder.Build()!;
+        }
+        if (callStyle)
         {
             var personBuilder = new Person.Builder();
             personBuilder.SetName(title);
@@ -160,19 +195,34 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             PendingIntent answer = CreateCallPendingIntent(context, CallNotificationActions.Accept, chatId, 1704, openApp: true);
             builder.SetStyle(Notification.CallStyle.ForIncomingCall(person, decline, answer));
             builder.AddPerson(person);
+            builder.SetOngoing(true);
+            builder.SetAutoCancel(false);
+            return builder.Build()!;
         }
-        manager.Notify(IncomingCallNotificationId, builder.Build()!);
-        lock (gate) shown.Add(IncomingCallNotificationId);
+        builder.SetAutoCancel(true);
+        builder.AddAction(CreateCallAction(context, "Answer", CallNotificationActions.Accept, chatId, 1704, openApp: true));
+        builder.AddAction(CreateCallAction(context, "Decline", CallNotificationActions.Decline, chatId, 1705, openApp: false));
+        return builder.Build()!;
     }
 
     public void ClearCall()
     {
+        if (incomingCallOnService)
+        {
+            incomingCallOnService = false;
+            AndroidInboxService.Current?.RestoreConnectionNotification();
+        }
         manager.Cancel(IncomingCallNotificationId);
         lock (gate) shown.Remove(IncomingCallNotificationId);
     }
 
     public void ClearAll()
     {
+        if (incomingCallOnService)
+        {
+            incomingCallOnService = false;
+            AndroidInboxService.Current?.RestoreConnectionNotification();
+        }
         int[] ids;
         lock (gate)
         {

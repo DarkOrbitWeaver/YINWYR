@@ -14,6 +14,7 @@ namespace Yinwyr.Android;
 [Activity(Label = AndroidApp.AppLabel, Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
     LaunchMode = LaunchMode.SingleTask,
     Theme = "@style/YinwyrTheme",
+    ScreenOrientation = global::Android.Content.PM.ScreenOrientation.Portrait,
     // Keep resize, font/display-size and locale changes in place. Recreating the activity
     // would lock the vault and lose focus, caret and scroll position.
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize |
@@ -293,10 +294,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
-        // Phones stay upright; tablets keep the wider two-pane layout in any rotation.
-        if (Resources?.Configuration is { } configuration && configuration.SmallestScreenWidthDp < 600)
-            RequestedOrientation = ScreenOrientation.Portrait;
-        // Let content draw into a landscape camera cutout instead of letterboxing it.
+        // Let content draw into the camera cutout instead of letterboxing it.
         if (Window?.Attributes is { } attributes)
         {
             attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.Always;
