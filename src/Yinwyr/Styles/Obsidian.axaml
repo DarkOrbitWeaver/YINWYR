@@ -15,7 +15,7 @@
     <SolidColorBrush x:Key="StrongBorderBrush" Color="#484848"/>
     <SolidColorBrush x:Key="PrimaryBrush" Color="#F5F5F5"/>
     <SolidColorBrush x:Key="SecondaryBrush" Color="#AAAAAA"/>
-    <SolidColorBrush x:Key="MutedBrush" Color="#787878"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#8A8A8A"/>
     <SolidColorBrush x:Key="DisabledSurfaceBrush" Color="#1E1E1E"/>
     <SolidColorBrush x:Key="DisabledBorderBrush" Color="#2A2A2A"/>
     <SolidColorBrush x:Key="DisabledTextBrush" Color="#8A8A8A"/>

@@ -32,7 +32,7 @@ internal static class Palette
     public static readonly IBrush StrongBorder = Brush("#484848");
     public static readonly IBrush FocusBorder = Brush("#4A4A4A");
     public static readonly IBrush WarningBorder = Brush("#594A2E");
-    public static readonly IBrush Muted = Brush("#787878");
+    public static readonly IBrush Muted = Brush("#8A8A8A");
     public static readonly IBrush Meta = Brush("#969696");
     public static readonly IBrush SubtleText = Brush("#A8A8A8");
     public static readonly IBrush Secondary = Brush("#AAAAAA");

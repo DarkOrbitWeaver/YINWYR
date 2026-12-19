@@ -70,6 +70,11 @@ public sealed partial class AppShellView
         if (message.IsWithdrawn || message.Attachment is not { } info) return;
         if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
         {
+            if (CurrentMediaEventId == message.Id && mediaBar.IsVisible)
+            {
+                RequestMediaPlayOrRetry();
+                return;
+            }
             RequestAudioQueue(chatId, message.Id, info);
             return;
         }
@@ -99,15 +104,34 @@ public sealed partial class AppShellView
         ShowAttachmentActions(chatId, message.Id, info);
     }
 
-    private void RequestAudioQueue(string chatId, string eventId, AttachmentInfo fallback)
+    private int audioQueueRequestVersion;
+
+    private void RequestAudioQueue(string chatId, string eventId, AttachmentInfo fallback) =>
+        _ = RequestAudioQueueAsync(chatId, eventId, fallback);
+
+    private async Task RequestAudioQueueAsync(string chatId, string eventId, AttachmentInfo fallback)
     {
+        int version = ++audioQueueRequestVersion;
         var items = new List<AudioPlaybackItem>();
         int start = -1;
         if (localVault is { } vault && chatId.Length == 64)
         {
             try
             {
-                var shared = vault.ReadSharedAttachments(chatId, SharedAttachmentFilter.Audio, 0, 51);
+                // Load metadata in bounded pages so older songs are not cut off at the first 51 records.
+                var shared = await Task.Run(() =>
+                {
+                    var all = new List<SharedAttachmentEntry>();
+                    const int pageSize = 51;
+                    for (int offset = 0; ; offset += pageSize)
+                    {
+                        var page = vault.ReadSharedAttachments(chatId, SharedAttachmentFilter.Audio, offset, pageSize);
+                        all.AddRange(page);
+                        if (page.Count < pageSize) break;
+                    }
+                    return all;
+                });
+                if (version != audioQueueRequestVersion) return;
                 for (int i = shared.Count - 1; i >= 0; i--)
                 {
                     var entry = shared[i];
@@ -142,7 +166,11 @@ public sealed partial class AppShellView
             items.Add(new AudioPlaybackItem(eventId, fallback.Name, AudioTitle(fallback.Name), fallback.Size));
             start = 0;
         }
-        AudioQueueRequested?.Invoke(chatId, items, start);
+        if (version != audioQueueRequestVersion) return;
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            AudioQueueRequested?.Invoke(chatId, items, start);
+        else
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => AudioQueueRequested?.Invoke(chatId, items, start));
     }
 
     private static string AudioTitle(string name) =>

@@ -79,6 +79,8 @@ internal static class Program
         await ExerciseCallSurfaceAsync(window, captures);
         await ExerciseCompactCallBannerAsync(window, captures);
         await ExerciseMediaBarAsync(window, captures);
+        await ExerciseStatusBannerAsync(window, captures);
+        await ExerciseAudioCardActionAsync(window, captures);
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
@@ -305,7 +307,7 @@ internal static class Program
         var selectionDelete = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete for me"));
         var selectionText = pane.GetVisualDescendants().OfType<TextBlock>()
-            .Single(t => t.IsEffectivelyVisible && t.Text == "2 of 100 selected");
+            .Single(t => t.IsEffectivelyVisible && t.Text == "2 selected");
         var selectionDeleteCenter = selectionDelete.TranslatePoint(default, pane)!.Value.Y + selectionDelete.Bounds.Height / 2;
         var selectionTextCenter = selectionText.TranslatePoint(default, pane)!.Value.Y + selectionText.Bounds.Height / 2;
         Require(Math.Abs(selectionDeleteCenter - selectionTextCenter) <= 12 && selectionDelete.Classes.Contains("danger"),
@@ -321,7 +323,7 @@ internal static class Program
         var saveBubble = pane.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is MessageEntry m && m.Id == "edited");
         bool saveRequested = false;
         pane.SaveMessageRequested += (_, m, saved) => saveRequested = m.Id == "edited" && saved;
-        saveBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Save on this device"))
+        saveBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Add to Saved"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         Require(saveRequested, "Saving a message requests a local bookmark for the selected message.");
         var linkChat = states with { Messages =
@@ -451,7 +453,7 @@ internal static class Program
         composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
         Require(reviewed is null && composer.Text == oversized, "Enter does not convert an oversized draft.");
         var limit = pane.GetVisualDescendants().OfType<TextBlock>()
-            .Single(t => t.Text == $"{oversized.Length:N0} chars · {oversized.Length - AuthenticatedAppEvent.MaxBodyUtf8Bytes:N0} B over");
+            .Single(t => t.Text == $"{oversized.Length - AuthenticatedAppEvent.MaxBodyUtf8Bytes:N0} bytes over limit");
         Require(limit.TranslatePoint(default, pane)!.Value.Y >=
             composer.TranslatePoint(default, pane)!.Value.Y + composer.Bounds.Height, "The limit sits below the text field.");
         Capture(window, captures, "over-limit-composer.png");
@@ -838,14 +840,14 @@ internal static class Program
 
         var ownBubble = Bubble("own-long");
         var glyphHost = ownBubble.GetVisualDescendants().OfType<Label>()
-            .SingleOrDefault(l => AutomationProperties.GetName(l) == "Delivered to recipient");
+            .SingleOrDefault(l => AutomationProperties.GetName(l) == "Delivered");
         Require(glyphHost is not null, "Delivered message glyph has a peer-backed accessible host.");
         Require(glyphHost!.GetVisualDescendants().OfType<Viewbox>().Any(),
             "Delivered state host still contains the drawn double-check glyph.");
         Require(AutomationProperties.GetAccessibilityView(glyphHost!) == AccessibilityView.Content,
             "Delivered glyph is exposed to automation as content.");
         var glyphPeer = ControlAutomationPeer.CreatePeerForElement(glyphHost!);
-        Require(glyphPeer is not null && glyphPeer.GetName() == "Delivered to recipient",
+        Require(glyphPeer is not null && glyphPeer.GetName() == "Delivered",
             "Delivered glyph automation peer exposes its state.");
 
         ownBubble.Focus(NavigationMethod.Tab);
@@ -996,7 +998,7 @@ internal static class Program
         shell.MediaRepeatRequested += () => repeats++;
         shell.MediaQueueIndexRequested += index => queuePick = index;
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
-            playbackRate: 1.25, repeat: true, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
+            playbackRate: 1.25, repeat: true, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         Require(shell.MediaBarVisible, "The now-playing bar appears for audio.");
@@ -1039,7 +1041,7 @@ internal static class Program
         openPlayer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         Require(shell.FullMediaPlayerVisible, "Opening the bar shows the full audio player.");
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 5 · 4.2 MiB") &&
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 5 · 4.2 MB") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3:00"),
             "The full player shows queue position, file size and total duration.");
         var openQueue = shell.GetVisualDescendants().OfType<Button>()
@@ -1086,7 +1088,7 @@ internal static class Program
         shell.SelectConversation("mira");
         await SettleAsync(window);
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3), hasPrevious: true, hasNext: true,
-            playbackRate: 1, repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
+            playbackRate: 1, repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaBar(TimeSpan.FromSeconds(19), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         var narrowBar = shell.GetVisualDescendants().OfType<Border>()
@@ -1112,14 +1114,14 @@ internal static class Program
         int retries = 0;
         shell.MediaRetryRequested += () => retries++;
         shell.ShowMediaLoading("Night track", hasPrevious: true, hasNext: true, playbackRate: 1,
-            repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MiB");
+            repeat: false, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaLoadingProgress(1024 * 1024, 4 * 1024 * 1024);
         await SettleAsync(window);
         var downloadProgress = shell.GetVisualDescendants().OfType<ProgressBar>()
             .Single(p => p.IsEffectivelyVisible && p.Bounds.Width > 100);
         Require(!downloadProgress.IsIndeterminate && Math.Abs(downloadProgress.Value - 1024 * 1024) < 1,
             "A remote audio download shows determinate byte progress.");
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MiB of 4 MiB"),
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MB of 4 MB"),
             "The full player shows downloaded bytes while fetching audio.");
         Require(!shell.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Play audio").IsEnabled,
@@ -1138,12 +1140,91 @@ internal static class Program
         Capture(window, captures, "now-playing-error.png");
         retryAudio.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(retries == 1, "Retry asks the host to load the same queued track again.");
+        shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3));
+        shell.Navigate(AppRoute.Friends);
+        await SettleAsync(window);
+        var rootBar = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Audio player");
+        Require(shell.MediaBarVisible && rootBar.IsEffectivelyVisible,
+            "Playback stays docked on non-Messages root screens.");
+        shell.Navigate(AppRoute.Messages);
+        await SettleAsync(window);
         shell.HideMediaBar();
         shell.SetMediaPlaybackAvailable(false);
         shell.ShowMediaBar("Should hide", TimeSpan.FromSeconds(10));
         Require(!shell.MediaBarVisible, "Unavailable playback hides the now-playing bar.");
     }
 
+    private static async Task ExerciseStatusBannerAsync(MainWindow window, string? captures)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+        var shell = PreviewWorkspace.Create();
+        window.SetView(shell);
+        await SettleAsync(window);
+        shell.ShowOperationError("Couldn't save this setting.");
+        await SettleAsync(window);
+        var banner = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Status");
+        Require(!shell.SheetVisible && banner.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text == "Couldn't save this setting."),
+            "Recoverable failures use a non-blocking status banner instead of a modal sheet.");
+        Capture(window, captures, "status-banner.png");
+        banner.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Dismiss")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!banner.IsVisible, "The status banner dismisses without blocking the workspace.");
+    }
+
+    private static async Task ExerciseAudioCardActionAsync(MainWindow window, string? captures)
+    {
+        var audio = new MessageEntry("aud", "You", "", "12:33", true, false, MessageDeliveryState.Delivered,
+            Attachment: new AttachmentInfo("Night walk.m4a", AttachmentKind.Audio, 2400000));
+        var chat = MakeChat("mira", "Mira", [audio]) with { PeerAccountId = new string('a', 64) };
+        var snapshot = WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            AccountDisplayName = "Layout preview",
+            Conversations = [chat],
+            Friends = [new FriendEntry(chat.ContactId, "Mira", chat.Handle, "M", FriendTrustState.Verified,
+                "fixture", null, true)]
+        };
+        var shell = new AppShellView(snapshot);
+        shell.SetPreviewMessagingAccess(true);
+        shell.SetMediaPlaybackAvailable(true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(shell);
+        await SettleAsync(window);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        shell.DebugChatPane.SetMessagingAccess(true, false, true);
+        await SettleAsync(window);
+        int toggles = 0, queueStarts = 0;
+        shell.MediaTogglePlaybackRequested += () => toggles++;
+        shell.AudioQueueRequested += (_, _, _) => queueStarts++;
+        shell.UpdateMediaQueue([new AudioPlaybackItem("aud", "Night walk.m4a", "Night walk", 2400000)], 0);
+        shell.ShowMediaBar("Night walk", TimeSpan.FromSeconds(290), detail: "4:50 · 2.3 MB");
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(290), playing: true);
+        await SettleAsync(window);
+        var pauseCard = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Pause Night walk.m4a");
+        pauseCard.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(toggles == 1 && queueStarts == 0,
+            "Clicking the active audio card pauses instead of restarting its queue.");
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(290), playing: false);
+        await SettleAsync(window);
+        var playCard = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
+        playCard.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(toggles == 2 && queueStarts == 0,
+            "Clicking a paused audio card resumes instead of starting another queue.");
+        shell.SetPreviewMessagingAccess(false);
+        shell.HideMediaBar();
+    }
     private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
     {
         var albumId = Guid.NewGuid();
@@ -1396,16 +1477,24 @@ internal static class Program
             "Non-image attachments use the file tile with kind and size.");
         Require(!fileButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
             "Non-image attachments never render an image preview.");
+        Border MessageBubble(string id) => pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == id);
+        Require(MessageBubble("img").Classes.Contains("inline-media") &&
+            ReferenceEquals(MessageBubble("img").Background, Brushes.Transparent) &&
+            MessageBubble("vid").Classes.Contains("inline-media") &&
+            ReferenceEquals(MessageBubble("vid").Background, Brushes.Transparent) &&
+            !MessageBubble("aud").Classes.Contains("inline-media"),
+            "Image and video previews do not inherit text-bubble chrome; audio keeps its card surface.");
         var videoButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open walk.mov");
-        Require(videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · 4 MiB"),
+        Require(videoButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · 4 MB"),
             "Video attachments show their kind and size.");
         var audioButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Play Night walk.m4a");
         for (int i = 0; i < 30 && !audioButton.GetVisualDescendants().OfType<TextBlock>()
-            .Any(t => t.Text == "4:50 · 2.3 MiB"); i++) await Task.Delay(20);
+            .Any(t => t.Text == "4:50 · 2.3 MB"); i++) await Task.Delay(20);
         Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night walk") &&
-            audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB") &&
+            audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MB") &&
             ReferenceEquals(audioButton.Background, Brushes.Transparent),
             "Audio attachments use one unified bubble with title, duration and size.");
         var audioArtwork = audioButton.GetVisualDescendants().OfType<Border>()
@@ -1423,7 +1512,7 @@ internal static class Program
         Capture(window, captures, "attachment-audio-playing.png");
         pane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         await SettleAsync(window);
-        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MiB"),
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MB"),
             "Leaving playback restores the chat audio card's idle metadata.");
         string? openedAudio = null;
         pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
@@ -1441,6 +1530,12 @@ internal static class Program
         Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tap to load"),
             "A remote-only image clearly says it needs loading instead of looking like a broken preview.");
         Capture(window, captures, "attachment-remote-image.png");
+        pane.SetMessagingAccess(false, false);
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Video · Unavailable") &&
+            pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Audio · Unavailable"),
+            "Stored attachments use an honest unavailable row when the profile cannot open them.");
         pane.ClearPrivateText();
     }
 
@@ -1507,12 +1602,12 @@ internal static class Program
             .Single(b => b.Tag is MessageEntry m && m.Id == id);
         var queuedBubble = Bubble("p1");
         Require(queuedBubble.GetVisualDescendants().OfType<Viewbox>().Any(v =>
-            AutomationProperties.GetName(v) == "Queued offline"), "Pending bubble shows the accessible clock state.");
+            AutomationProperties.GetName(v) == "Waiting for network"), "Pending bubble shows the accessible clock state.");
         var queuedHeaders = queuedBubble.ContextMenu!.Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
         Require(queuedHeaders.Contains("Cancel send") && queuedHeaders.Contains("Info") && !queuedHeaders.Contains("Retry send"),
             "Queued message menu offers Cancel and Info only.");
         Require(!queuedHeaders.Any(h => h is "Reply" or "Edit message" or "Delete for everyone" or "Forward" or
-            "Save on this device" or "Select messages" or "Delete for me"),
+            "Add to Saved" or "Select messages" or "Delete for me"),
             "Pending messages hide actions that require a committed event.");
         var failedBubble = Bubble("p2");
         Require(failedBubble.GetVisualDescendants().OfType<Viewbox>().Any(v =>
@@ -1532,7 +1627,7 @@ internal static class Program
         queuedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Info"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Queued offline") &&
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Waiting for network") &&
             !pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "This message is no longer available on this device."),
             "Pending message info shows its queued status instead of a missing-event warning.");
         failedBubble = Bubble("p2");
@@ -1972,6 +2067,37 @@ internal static class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await galleryClosed;
 
+            var switchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var retaining = new AttachmentImageView(
+                [new AttachmentGalleryItem("a", "Retained A", null),
+                 new AttachmentGalleryItem("b", "Retained B", null)], 0,
+                async (itemIndex, progress, ct) =>
+                {
+                    if (itemIndex == 1) await switchGate.Task.WaitAsync(ct);
+                    return AttachmentImageDecoder.Decode(encoded, ct);
+                });
+            window.SetView(retaining);
+            await SettleAsync(window);
+            for (int i = 0; i < 30 && !retaining.GetVisualDescendants().OfType<Image>()
+                .Any(image => image.Source is not null && image.IsVisible); i++) await Task.Delay(20);
+            var retainingImage = retaining.GetVisualDescendants().OfType<Image>().Single(image => image.Source is not null && image.IsVisible);
+            var retainedSource = retainingImage.Source;
+            retaining.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Next photo")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(250);
+            window.UpdateLayout();
+            Require(retainingImage.IsVisible && retainingImage.Source is not null && ReferenceEquals(retainingImage.Source, retainedSource),
+                "Gallery navigation keeps the current frame visible while the next image loads.");
+            switchGate.SetResult();
+            for (int i = 0; i < 30 && !retaining.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text == "2 of 2"); i++) await Task.Delay(20);
+            Require(retaining.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
+                "Gallery header advances after the next frame is ready.");
+            Task retainingClosed = retaining.WaitForCloseAsync(default);
+            retaining.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await retainingClosed;
             var downloadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int attempts = 0;
             using var remote = new AttachmentImageView(
@@ -1991,9 +2117,9 @@ internal static class Program
             window.SetView(remote);
             await SettleAsync(window);
             for (int i = 0; i < 30 && !remote.GetVisualDescendants().OfType<TextBlock>()
-                .Any(t => t.Text == "Downloading 1 MiB of 4 MiB"); i++) await Task.Delay(20);
+                .Any(t => t.Text == "Downloading 1 MB of 4 MB"); i++) await Task.Delay(20);
             var remoteBar = remote.GetVisualDescendants().OfType<ProgressBar>().Single();
-            Require(remote.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MiB of 4 MiB") &&
+            Require(remote.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Downloading 1 MB of 4 MB") &&
                 !remoteBar.IsIndeterminate && Math.Abs(remoteBar.Value - 1024 * 1024) < 1,
                 "The photo viewer shows real download progress instead of an indefinite spinner.");
             Capture(window, captures, "photo-download-progress.png");
@@ -2233,14 +2359,17 @@ internal static class Program
             "Active camera state is reflected in the button name.");
         Require(shell.GetVisualDescendants().OfType<Image>().Any(image => Shown(image) && image.Source is not null),
             "A remote video frame is displayed in the call surface.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) &&
+                text.Text is { } visualStatus && visualStatus.StartsWith("Mira · Connected", StringComparison.Ordinal)),
+            "Video calls keep the caller name and state visible over the frame.");
         Capture(window, captures, "call-surface-video.png");
         shell.SetCallVideoState(CallVideoSourceKind.Screen, CallTrackKind.Screen);
         shell.ShowCallVideoFrame(new CallVideoFrame(CallVideoFrameKind.RemoteScreen, 32, 24, samplePixels));
         await SettleAsync(window);
         Require(AutomationProperties.GetName(VisibleButton("Stop sharing")) == "Stop sharing",
             "Active screen share state is reflected in the button name.");
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Stop stream"),
-            "The active screen share label reads Stop stream.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Stop sharing"),
+            "The active screen share label reads Stop sharing.");
         Capture(window, captures, "call-surface-screen.png");
         shell.SetCallVideoState(null, null);
         shell.SetCallVideoCapabilities(false, false);

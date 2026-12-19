@@ -468,15 +468,16 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         LoadThumbnailIfMissing(index);
     }
 
-    private async Task LoadCurrentAsync(int slideFrom = 0)
+    private async Task LoadCurrentAsync(int slideFrom = 0, int? requestedIndex = null)
     {
         if (loader is null || disposed) return;
+        int loadIndex = requestedIndex ?? index;
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         loadCancellation = cancellation;
-        UpdateHeader();
+        bool hasVisibleFrame = image.Source is not null && image.IsVisible;
         loadingText.Text = "Loading photo…";
         loadingBar.IsIndeterminate = true;
         loadingBar.Minimum = 0;
@@ -485,7 +486,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadingBar.IsVisible = true;
         loadingPanel.IsVisible = true;
         retryButton.IsVisible = false;
-        image.IsVisible = false;
+        if (hasVisibleFrame)
+        {
+            // Keep the current frame dimmed behind the progress until the next image is ready.
+            scroll.Opacity = 0.45;
+        }
+        else
+        {
+            image.IsVisible = false;
+        }
         zoomBar.IsVisible = false;
         try
         {
@@ -494,7 +503,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 if (token.IsCancellationRequested || disposed) return;
                 UpdateLoadingProgress(update);
             });
-            var decoded = await loader(index, progress, token);
+            var decoded = await loader(loadIndex, progress, token);
             if (token.IsCancellationRequested || disposed)
             {
                 decoded?.Dispose();
@@ -515,6 +524,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 }
                 ReplaceBitmap(next, decoded.Width, decoded.Height);
             }
+            if (loadIndex != index)
+            {
+                index = loadIndex;
+                UpdateHeader();
+            }
+            scroll.Opacity = 1;
             loadingPanel.IsVisible = false;
             image.IsVisible = true;
             zoomBar.IsVisible = !OperatingSystem.IsAndroid();
@@ -567,6 +582,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadingBar.IsVisible = false;
         loadingPanel.IsVisible = true;
         retryButton.IsVisible = true;
+        scroll.Opacity = 1;
         image.IsVisible = false;
         zoomBar.IsVisible = false;
     }
@@ -576,9 +592,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         if (target < 0 || target >= items.Count || target == index || loader is null) return;
         int direction = target > index ? 1 : -1;
         if (!reduceMotion && image.IsVisible) await AnimateOutAsync(direction);
-        index = target;
-        UpdateHeader();
-        await LoadCurrentAsync(direction);
+        await LoadCurrentAsync(direction, target);
     }
 
     private async Task AnimateOutAsync(int direction)

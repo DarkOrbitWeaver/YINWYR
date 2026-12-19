@@ -103,7 +103,7 @@ internal sealed partial class ChatPane
             text = text.Replace("\0", "", StringComparison.Ordinal);
             if (text.Length > AttachmentDraft.MaxFileBytes || Encoding.UTF8.GetByteCount(text) > AttachmentDraft.MaxFileBytes)
             {
-                AttachmentError?.Invoke("That paste is over 8 MiB. The draft was kept.");
+                AttachmentError?.Invoke("That paste is over 8 MB. The draft was kept.");
                 return;
             }
             long combined = (long)Encoding.UTF8.GetByteCount(text) + Encoding.UTF8.GetByteCount(original.AsSpan(0, first)) +

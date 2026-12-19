@@ -105,7 +105,7 @@ internal sealed partial class ChatPane
     private void UpdateMessageSelection()
     {
         if (selectionBar is not null) selectionBar.IsVisible = selectedMessages.Count > 0;
-        if (selectionCount is not null) selectionCount.Text = $"{selectedMessages.Count} of 100 selected";
+        if (selectionCount is not null) selectionCount.Text = selectedMessages.Count >= 100 ? "100 selected · limit reached" : $"{selectedMessages.Count} selected";
         if (deleteSelection is not null) deleteSelection.IsEnabled = !workspaceBusy && selectedMessages.Count > 0;
         foreach (var bubble in RealizedBubbles())
         {

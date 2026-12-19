@@ -391,19 +391,21 @@ internal sealed partial class ChatPane : UserControl
             Margin = new Thickness(6, 0)
         };
 
+        // 30 px suits a mouse. Android needs a 44 px touch target for next/previous/close.
+        double searchButtonSize = OperatingSystem.IsAndroid() ? 44 : 30;
         var prevMatchBtn = IconActionButton(Icons.ChevronUp, "Previous match", 15);
-        prevMatchBtn.Width = 30;
-        prevMatchBtn.Height = 30;
+        prevMatchBtn.Width = searchButtonSize;
+        prevMatchBtn.Height = searchButtonSize;
         prevMatchBtn.Click += (_, _) => StepMatch(-1);
 
         var nextMatchBtn = IconActionButton(Icons.ChevronDown, "Next match", 15);
-        nextMatchBtn.Width = 30;
-        nextMatchBtn.Height = 30;
+        nextMatchBtn.Width = searchButtonSize;
+        nextMatchBtn.Height = searchButtonSize;
         nextMatchBtn.Click += (_, _) => StepMatch(1);
 
         var closeSearchBtn = IconActionButton(Icons.Close, "Close search", 15);
-        closeSearchBtn.Width = 30;
-        closeSearchBtn.Height = 30;
+        closeSearchBtn.Width = searchButtonSize;
+        closeSearchBtn.Height = searchButtonSize;
         closeSearchBtn.Click += (_, _) => CloseSearch();
 
         var searchFieldGrid = new Grid
@@ -778,7 +780,10 @@ internal sealed partial class ChatPane : UserControl
             FriendTrustState.Blocked => "Blocked",
             _ => ""
         };
-        subtitleText.Text = string.Join(" · ", new[] { string.IsNullOrEmpty(entry.Handle) ? "" : $"@{entry.Handle}", trustLabel }.Where(t => t.Length > 0));
+        string handleLabel = string.IsNullOrEmpty(entry.Handle) ||
+            string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}";
+        subtitleText.Text = string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0));
+        subtitleText.IsVisible = subtitleText.Text.Length > 0;
 
         UpdateStatusBanner(entry);
 
@@ -1240,6 +1245,9 @@ internal sealed partial class ChatPane : UserControl
         IReadOnlyList<MessageEntry>? albumMessages = null)
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
+        bool inlineMedia = attachmentAccess && !msg.IsWithdrawn && !msg.IsPendingSend &&
+            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video;
+        bool transparentChrome = largeEmoji || inlineMedia;
         double outer = 14;
         double inner = 5;
         CornerRadius radius = msg.IsOwn
@@ -1290,6 +1298,7 @@ internal sealed partial class ChatPane : UserControl
             }
             : attachmentAccess && msg.Attachment is { } info
                 ? AttachmentMessageBody(msg, info, albumMessages)
+                : msg.Attachment is { } unavailable ? GatedAttachmentRow(unavailable)
                 : largeEmoji ? CreateLargeEmojiText(msg.Body.Trim(), emojiCount) : CreateMessageText(msg.Body);
 
         if (showFooter)
@@ -1340,15 +1349,16 @@ internal sealed partial class ChatPane : UserControl
         var bubble = new Border
         {
             Child = contentStack,
-            Background = largeEmoji ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush,
-            BorderBrush = largeEmoji ? Brushes.Transparent : isSearchMatch ? MatchBorder : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
-            BorderThickness = new Thickness(isSearchMatch ? 1.5 : 1),
+            Background = transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush,
+            BorderBrush = isSearchMatch ? MatchBorder : transparentChrome ? Brushes.Transparent : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
+            BorderThickness = new Thickness(1),
             CornerRadius = radius,
-            Padding = largeEmoji ? new Thickness(6, 3) : new Thickness(11, 6),
+            Padding = inlineMedia ? new Thickness(2) : largeEmoji ? new Thickness(6, 3) : new Thickness(11, 6),
             MaxWidth = maxBubbleWidth,
             HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
         };
         if (largeEmoji) bubble.Classes.Add("emoji-only");
+        if (inlineMedia) bubble.Classes.Add("inline-media");
 
         AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
 
@@ -1382,9 +1392,7 @@ internal sealed partial class ChatPane : UserControl
             if (!OperatingSystem.IsAndroid())
             {
                 var quickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                (string Glyph, string Name)[] quickReactions =
-                    [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
-                foreach (var (glyph, name) in quickReactions)
+                foreach (var (glyph, name) in QuickReactions)
                 {
                     bool own = glyph == msg.OwnReaction;
                     var react = new Button
@@ -1444,7 +1452,7 @@ internal sealed partial class ChatPane : UserControl
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.CanSave && localWorkspace)
-                AddAction(msg.IsSaved ? "Remove from saved" : "Save on this device", Icons.Bookmark,
+                AddAction(msg.IsSaved ? "Remove from Saved" : "Add to Saved", Icons.Bookmark,
                     () => SaveMessageRequested?.Invoke(current!, msg, !msg.IsSaved), () => !workspaceBusy && IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
             {
@@ -1542,6 +1550,17 @@ internal sealed partial class ChatPane : UserControl
     }
 
 
+    // One quick-reaction set for the desktop context menu, the hover picker and the Android sheet.
+    internal static readonly (string Glyph, string Name)[] QuickReactions =
+    [
+        ("\u2764\uFE0F", "Heart"),
+        ("\U0001F44D", "Thumbs up"),
+        ("\U0001F602", "Laugh"),
+        ("\U0001F62E", "Surprised"),
+        ("\U0001F622", "Sad"),
+        ("\U0001F525", "Fire")
+    ];
+
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn && !message.IsPendingSend &&
         current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
@@ -1587,9 +1606,7 @@ internal sealed partial class ChatPane : UserControl
         }
 
         var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        (string Glyph, string Name)[] reactions =
-            [("❤️", "Heart"), ("👍", "Thumbs up"), ("😂", "Laugh"), ("😮", "Surprised"), ("😢", "Sad")];
-        foreach (var (glyph, name) in reactions)
+        foreach (var (glyph, name) in QuickReactions)
         {
             bool own = glyph == message.OwnReaction;
             var button = new Button
@@ -1865,56 +1882,30 @@ internal sealed partial class ChatPane : UserControl
                 grid.Children.Add(val);
                 return grid;
             }
-            lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
+            // An incoming message's status is always "Received", which the time row already says.
+            bool ownMessage = info?.IsOwn ?? msg.IsOwn;
+            bool withdrawn = info?.IsWithdrawn ?? msg.IsWithdrawn;
+            if (ownMessage || withdrawn)
+                lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
             lines.Children.Add(InfoRow(msg.IsOwn ? "Sent" : "Received", time, PrimaryBrush));
             if (msg.IsPendingSend && !string.IsNullOrWhiteSpace(msg.DeliveryNote))
                 lines.Children.Add(InfoRow("Details", msg.DeliveryNote!, SecondaryBrush));
+            // The bubble already says "Edited"; add a row only when the edit time is known.
             if (info is { IsWithdrawn: false, EditedAt: { } edited })
                 lines.Children.Add(InfoRow("Edited", LocalMessageTime(edited), SecondaryBrush));
-            else if (info is null && msg.IsEdited && !msg.IsWithdrawn)
-                lines.Children.Add(InfoRow("Edited", "Yes", SecondaryBrush));
             if (info?.ExpiresAt is { } expires)
                 lines.Children.Add(InfoRow("Expires", LocalMessageTime(expires), SecondaryBrush));
-            if (info is { CanSave: true } && !workspaceBusy && current is { } ownerChat)
-            {
-                var saveContent = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    Children =
-                    {
-                        Icons.Stroke(Icons.Pin, 13, SecondaryBrush),
-                        new TextBlock
-                        {
-                            Text = info.IsSaved ? "Saved on this device" : "Save on this device",
-                            FontSize = 12,
-                            Foreground = PrimaryBrush,
-                            VerticalAlignment = VerticalAlignment.Center
-                        }
-                    }
-                };
-                var save = new Button
-                {
-                    Content = saveContent,
-                    Padding = new Thickness(6, 4),
-                    Margin = new Thickness(-6, 0, 0, 0),
-                    MinHeight = 28,
-                    HorizontalAlignment = HorizontalAlignment.Left
-                };
-                save.Classes.Add("link");
-                save.Click += (_, _) =>
-                {
-                    if (!workspaceBusy && IsCurrentMessage(msg))
-                        SaveMessageRequested?.Invoke(ownerChat, msg with { CanSave = true, IsSaved = info.IsSaved }, !info.IsSaved);
-                };
-                lines.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 2, 0, 2) });
-                lines.Children.Add(save);
-            }
+            // Info stays read-only. Saving lives in the message menu and sheet ("Add to Saved"),
+            // so the card no longer repeats a second "Save on this device" control.
         }
 
         var close = IconActionButton(Icons.Close, "Hide message info", 12);
-        close.Width = close.Height = 24;
-        close.MinWidth = close.MinHeight = 24;
+        // 28 px on desktop and a 44 px touch target on Android; negative margins keep the
+        // header row as compact as before.
+        double closeSize = OperatingSystem.IsAndroid() ? 44 : 28;
+        close.Width = close.Height = closeSize;
+        close.MinWidth = close.MinHeight = closeSize;
+        close.Margin = OperatingSystem.IsAndroid() ? new Thickness(0, -12, -10, -12) : new Thickness(0, -3, -4, -3);
         close.VerticalAlignment = VerticalAlignment.Center;
         close.Click += (_, _) =>
         {
@@ -1949,7 +1940,8 @@ internal sealed partial class ChatPane : UserControl
 
     private static string LocalMessageTime(long seconds)
     {
-        try { return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("f", CultureInfo.CurrentCulture); }
+        // One short line that matches the 24-hour bubble time, e.g. "19 Dec 2026, 14:27".
+        try { return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("d MMM yyyy, HH':'mm", CultureInfo.CurrentCulture); }
         catch (ArgumentOutOfRangeException) { return "Time unavailable"; }
     }
 
@@ -2154,15 +2146,16 @@ internal sealed partial class ChatPane : UserControl
 
     internal static string DeliveryLabel(bool isOwn, MessageDeliveryState delivery) => !isOwn ? "Received" : delivery switch
     {
-        MessageDeliveryState.Delivered => "Delivered to recipient",
-        MessageDeliveryState.Sent => "Accepted by service",
-        MessageDeliveryState.Synced => "From your other device; recipient delivery unknown",
-        MessageDeliveryState.Queued => "Queued offline",
-        MessageDeliveryState.WaitingProof => "Waiting to check devices",
+        // Short status words. The glyph and the inline info card both use these labels.
+        MessageDeliveryState.Delivered => "Delivered",
+        MessageDeliveryState.Sent => "Sent",
+        MessageDeliveryState.Synced => "Sent from your other device",
+        MessageDeliveryState.Queued => "Waiting for network",
+        MessageDeliveryState.WaitingProof => "Checking devices",
         MessageDeliveryState.Sending => "Sending",
         MessageDeliveryState.Uncertain => "Delivery unknown",
-        MessageDeliveryState.Cancelled => "Cancelled before sending",
-        MessageDeliveryState.Expired => "Delivery window expired",
+        MessageDeliveryState.Cancelled => "Cancelled",
+        MessageDeliveryState.Expired => "Expired before delivery",
         MessageDeliveryState.Failed => "Couldn't send",
         _ => "Draft"
     };
@@ -2181,12 +2174,12 @@ internal sealed partial class ChatPane : UserControl
         bool match = IsMatch(msg);
         bool active = match && msg.Id == ActiveMatchId();
         bool selected = selectedMessages.Contains(msg.Id) || ReferenceEquals(bubble, touchActionTarget);
-        bool emojiOnly = bubble.Classes.Contains("emoji-only");
+        bool transparentChrome = bubble.Classes.Contains("emoji-only") || bubble.Classes.Contains("inline-media");
         bool highlighted = selected || active || bubble.IsFocused &&
             (selectedMessages.Count > 0 || ReferenceEquals(bubble, keyboardFocusedBubble));
-        bubble.Background = selected ? SelectedMessageBrush : emojiOnly ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush;
+        bubble.Background = selected ? SelectedMessageBrush : transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush;
         bubble.BorderBrush = highlighted ? PrimaryBrush : match ? MatchBorder :
-            emojiOnly ? Brushes.Transparent : msg.IsOwn ? OutgoingBorder : IncomingBorder;
+            transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBorder : IncomingBorder;
         // A search result must not alter row measurement or the current scroll anchor.
         bubble.BorderThickness = new Thickness(1);
     }
@@ -2226,16 +2219,10 @@ internal sealed partial class ChatPane : UserControl
         composerLimit.IsVisible = composerFrame.IsVisible && composerBox.IsVisible && bytes >= MaxUtf8Bytes - 1024;
         if (!composerLimit.IsVisible) return;
         byteCounterText.IsVisible = true;
-        int characters = text.Length;
-        if (bytes != text.Length)
-        {
-            characters = 0;
-            foreach (var _ in text.EnumerateRunes()) characters++;
-        }
+        // The limit is in UTF-8 bytes, so say bytes plainly instead of mixing chars and bytes.
         int remaining = MaxUtf8Bytes - bytes;
-        string budget = remaining >= 0 ? $"{remaining:N0} B left" : $"{-remaining:N0} B over";
-        byteCounterText.Text = $"{characters:N0} chars · {budget}";
-        AutomationProperties.SetName(byteCounterText, $"{characters:N0} characters, {Math.Abs(remaining):N0} bytes {(remaining >= 0 ? "left" : "over limit")}");
+        byteCounterText.Text = remaining >= 0 ? $"{remaining:N0} bytes left" : $"{-remaining:N0} bytes over limit";
+        AutomationProperties.SetName(byteCounterText, byteCounterText.Text);
         byteCounterText.Foreground = remaining >= 0 ? SecondaryBrush : ComposerLimitBrush;
     }
 
@@ -2652,7 +2639,7 @@ internal sealed partial class ChatPane : UserControl
     private static Button IconActionButton(string iconData, string name, double iconSize)
     {
         bool android = OperatingSystem.IsAndroid();
-        double buttonSize = android ? iconSize >= 16 ? 48 : 42 : 40;
+        double buttonSize = android ? iconSize >= 16 ? 48 : 44 : 40;
         double renderedIcon = android && iconSize >= 16 ? iconSize + 4 : iconSize;
         var button = new Button
         {

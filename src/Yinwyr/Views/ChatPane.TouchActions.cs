@@ -88,16 +88,7 @@ internal sealed partial class ChatPane
                 Spacing = 2,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
-            (string Glyph, string Name)[] choices =
-            [
-                ("\u2764\uFE0F", "Heart"),
-                ("\U0001F44D", "Thumbs up"),
-                ("\U0001F602", "Laugh"),
-                ("\U0001F62E", "Surprised"),
-                ("\U0001F622", "Sad"),
-                ("\U0001F525", "Fire")
-            ];
-            foreach (var (glyph, name) in choices)
+            foreach (var (glyph, name) in QuickReactions)
             {
                 bool own = glyph == message.OwnReaction;
                 var choice = new Button

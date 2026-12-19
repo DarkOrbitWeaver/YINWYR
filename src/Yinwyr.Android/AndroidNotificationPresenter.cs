@@ -21,6 +21,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const int MediaNotificationId = 1704;
     internal const string ChatExtra = "yinwyr.chat_id";
     internal const int ConnectionNotificationId = 1701;
+    // Android draws the small icon as a white mask on this colour. Without it, Android 12+
+    // fills the icon circle with the wallpaper accent, which is not part of the YINWYR palette.
+    internal const int AccentColor = unchecked((int)0xFF2E2E2E);
     private const string QuietChannel = "yinwyr_messages_v2_quiet";
     private const string SilentChannel = "yinwyr_messages_v2_silent";
     private const string LegacyQuietChannel = "yinwyr_messages_quiet";
@@ -159,12 +162,14 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
         var publicVersion = new Notification.Builder(context, SilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(LargeIcon(context))
             .SetContentTitle("YINWYR")
             .SetContentText("New message")
             .Build()!;
         var builder = new Notification.Builder(context, channel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(LargeIcon(context))
             .SetContentTitle(title)
             .SetContentText(body)
@@ -216,6 +221,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         string channel = playSound ? CallChannel : CallSilentChannel;
         var publicVersion = new Notification.Builder(context, CallSilentChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(LargeIcon(context))
             .SetContentTitle("YINWYR")
             .SetContentText("Incoming call")
@@ -223,6 +229,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             .Build()!;
         var builder = new Notification.Builder(context, channel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(LargeIcon(context))
             .SetContentTitle(title)
             .SetContentText("Incoming call")

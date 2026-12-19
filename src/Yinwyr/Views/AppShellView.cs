@@ -41,6 +41,9 @@ public sealed partial class AppShellView : UserControl
 
     private readonly Grid rootOverlayGrid = new();
     private readonly Grid shellGrid = new();
+    private readonly TextBlock statusBannerText = new();
+    private readonly Border statusBanner;
+    private CancellationTokenSource? statusBannerHide;
     private readonly bool UseCompactCallBanner;
     private bool callBannerHidden;
     private readonly Grid workspaceGrid = new();
@@ -374,6 +377,7 @@ public sealed partial class AppShellView : UserControl
             privacyHasPin = privacyConfigurable = false;
             previewMessagingAccess = false;
             CloseSheet();
+            HideStatusBanner();
             searchBox.Text = "";
             sheetTitle.Text = "";
             LoadSnapshot(WorkspaceSnapshot.Empty);
@@ -768,11 +772,13 @@ public sealed partial class AppShellView : UserControl
 
         InitializeCallUi();
         InitializeMediaBar();
+        statusBanner = CreateStatusBanner();
         rootOverlayGrid.Children.Add(shellGrid);
         rootOverlayGrid.Children.Add(profileScrim);
         rootOverlayGrid.Children.Add(sharedScrim);
         rootOverlayGrid.Children.Add(mediaPlayerOverlay);
         rootOverlayGrid.Children.Add(sheetScrim);
+        rootOverlayGrid.Children.Add(statusBanner);
         rootOverlayGrid.Children.Add(callSurface);
         Content = rootOverlayGrid;
 
@@ -2116,12 +2122,91 @@ public sealed partial class AppShellView : UserControl
         return true;
     }
 
+    // Recoverable failures use a quiet inline banner instead of a modal sheet. It never takes
+    // focus, is announced to screen readers, stays while hovered and hides on its own.
+    // Confirmations and security warnings keep using ShowSheet.
     private void ShowLocalError(string message)
     {
-        var close = new Button { Content = "Close" };
-        close.Click += (_, _) => CloseSheet();
-        ShowSheet("Couldn’t complete action", new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, close);
-        close.Focus();
+        statusBannerText.Text = message;
+        statusBanner.IsVisible = true;
+        if (!reduceMotion && !platformReducedMotion)
+            _ = ViewMotion.EnterAsync(statusBanner, MotionPrefs.DialogIn(false), y: 8);
+        ScheduleStatusBannerHide(message);
+    }
+
+    private Border CreateStatusBanner()
+    {
+        var close = new Button
+        {
+            Width = OperatingSystem.IsAndroid() ? 44 : 32,
+            Height = OperatingSystem.IsAndroid() ? 44 : 32,
+            Content = Icons.Stroke(Icons.Close, 14, SecondaryBrush),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        close.Classes.Add("icon-btn");
+        AutomationProperties.SetName(close, "Dismiss");
+        ToolTip.SetTip(close, "Dismiss");
+        close.Click += (_, _) => HideStatusBanner();
+
+        statusBannerText.TextWrapping = TextWrapping.Wrap;
+        statusBannerText.FontSize = 13.5;
+        statusBannerText.Foreground = PrimaryBrush;
+        statusBannerText.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetLiveSetting(statusBannerText, AutomationLiveSetting.Assertive);
+
+        var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
+        // Neutral glyph: a few callers report success here too ("Nickname saved"), and the text
+        // carries the meaning instead of colour.
+        var icon = Icons.Stroke(Icons.Info, 16, SecondaryBrush);
+        layout.Children.Add(icon);
+        Grid.SetColumn(statusBannerText, 1);
+        layout.Children.Add(statusBannerText);
+        Grid.SetColumn(close, 2);
+        layout.Children.Add(close);
+
+        var banner = new Border
+        {
+            IsVisible = false,
+            Background = RaisedBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 6, 6, 6),
+            MinHeight = 44,
+            MaxWidth = 480,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            // Float above the composer and the bottom navigation instead of covering them.
+            Margin = new Thickness(16, 0, 16, OperatingSystem.IsAndroid() ? 88 : 76),
+            Child = layout
+        };
+        banner.PointerPressed += (_, e) => e.Handled = true;
+        AutomationProperties.SetName(banner, "Status");
+        return banner;
+    }
+
+    private async void ScheduleStatusBannerHide(string message)
+    {
+        statusBannerHide?.Cancel();
+        using var hide = new CancellationTokenSource();
+        statusBannerHide = hide;
+        try
+        {
+            // Long enough to read: 5 s plus 60 ms per character, capped at 12 s.
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(5000 + message.Length * 60, 5000, 12000)), hide.Token);
+            while (statusBanner.IsPointerOver) await Task.Delay(500, hide.Token);
+            statusBanner.IsVisible = false;
+            statusBannerText.Text = "";
+        }
+        catch (OperationCanceledException) { }
+        finally { if (ReferenceEquals(statusBannerHide, hide)) statusBannerHide = null; }
+    }
+
+    private void HideStatusBanner()
+    {
+        statusBannerHide?.Cancel();
+        statusBanner.IsVisible = false;
+        statusBannerText.Text = "";
     }
 
     private void RefreshInspectorIfOpen(string id)
@@ -2916,18 +3001,18 @@ public sealed partial class AppShellView : UserControl
             listCol.Width = new GridLength(listWidth);
             detailCol.Width = GridLength.Star;
         }
-        if (route == AppRoute.Messages)
+        // Keep the mini player reachable on every root screen: under the chat header while a chat
+        // is open, otherwise docked at the bottom of the list column (Messages, Friends, Settings).
+        // Before, wide desktop windows hid it whenever no chat was open or another tab was active.
+        bool chatPlayer = route == AppRoute.Messages && showDetailPane;
+        Panel targetHost = chatPlayer ? chatMediaBarHost : listMediaHost;
+        if (!ReferenceEquals(mediaBarHost, targetHost))
         {
-            bool listPlayer = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
-            Panel targetHost = listPlayer ? listMediaHost : chatMediaBarHost;
-            if (!ReferenceEquals(mediaBarHost, targetHost))
-            {
-                mediaBarHost?.Children.Remove(mediaBar);
-                targetHost.Children.Add(mediaBar);
-                mediaBarHost = targetHost;
-            }
-            mediaBar.BorderThickness = listPlayer ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
+            mediaBarHost?.Children.Remove(mediaBar);
+            targetHost.Children.Add(mediaBar);
+            mediaBarHost = targetHost;
         }
+        mediaBar.BorderThickness = chatPlayer ? new Thickness(0, 0, 0, 1) : new Thickness(0, 1, 0, 0);
         QueueVisibleRead();
     }
 

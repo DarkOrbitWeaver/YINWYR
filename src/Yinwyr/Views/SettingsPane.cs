@@ -317,11 +317,8 @@ internal sealed class SettingsPane : UserControl
             actions.Children.Add(ActionButton("Sign out", () => SignOutRequested?.Invoke()));
         if (actions.Children.Count > 0) body.Children.Add(actions);
 
-        body.Children.Add(new Expander
-        {
-            Header = "Recovery key",
-            Content = Note("Shown once at sign-up.")
-        });
+        // A plain row: an expander that only reveals "it can't be shown" is a dead control.
+        body.Children.Add(KeyValueRow("Recovery key", "Shown once at sign-up"));
     }
 
     private static string Initials(string displayName, string handle)
@@ -574,18 +571,23 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildStorage()
     {
+        // Show what is really stored. No static "Encrypted" claim and no disabled button with nothing to clear.
         if (storageUsage is not { } usage)
         {
-            body.Children.Add(KeyValueRow("Local data", "Encrypted"));
+            body.Children.Add(KeyValueRow("Downloads", "Unavailable"));
             return;
         }
-        body.Children.Add(KeyValueRow("Downloads", $"{usage.DownloadCount} · {FormatBytes(usage.DownloadBytes)}"));
-        var clear = ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke());
-        clear.IsEnabled = usage.DownloadCount > 0;
-        body.Children.Add(clear);
+        if (usage.DownloadCount == 0)
+        {
+            body.Children.Add(KeyValueRow("Downloads", "None"));
+            return;
+        }
+        string files = usage.DownloadCount == 1 ? "1 file" : $"{usage.DownloadCount:N0} files";
+        body.Children.Add(KeyValueRow("Downloads", $"{files} · {FormatBytes(usage.DownloadBytes)}"));
+        body.Children.Add(ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke()));
     }
-    internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MiB"
-        : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KiB" : $"{bytes} B";
+    internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MB"
+        : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes} B";
 
     private void BuildAbout()
     {

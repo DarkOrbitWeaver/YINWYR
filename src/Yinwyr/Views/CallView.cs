@@ -44,6 +44,8 @@ internal sealed class CallView : UserControl
     };
     private readonly Border identityCard;
     private readonly Border videoHost;
+    private readonly Border visualStatusPill;
+    private readonly TextBlock visualStatusText;
     private readonly Border dock;
     private readonly Button minimizeButton;
     private readonly Button cameraButton;
@@ -54,7 +56,7 @@ internal sealed class CallView : UserControl
     private readonly Button acceptButton;
     private readonly Button declineButton;
     private readonly TextBlock cameraLabel = ControlLabel("Video");
-    private readonly TextBlock screenLabel = ControlLabel("Stream");
+    private readonly TextBlock screenLabel = ControlLabel("Share");
     private readonly TextBlock muteLabel = ControlLabel("Mute");
     private readonly TextBlock deafenLabel = ControlLabel("Deafen");
     private readonly TextBlock endLabel = ControlLabel("End");
@@ -98,6 +100,20 @@ internal sealed class CallView : UserControl
     {
         Background = Palette.Canvas;
         AutomationProperties.SetName(this, "Call");
+        visualStatusText = new TextBlock
+        {
+            FontSize = 13, FontWeight = FontWeight.Medium, Foreground = Palette.Primary,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 280
+        };
+        visualStatusPill = new Border
+        {
+            IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(18, 14, 0, 0), Padding = new Thickness(12, 6),
+            CornerRadius = new CornerRadius(16),
+            Background = new SolidColorBrush(Color.FromArgb(196, 14, 14, 14)),
+            BorderBrush = Palette.Divider, BorderThickness = new Thickness(1), Child = visualStatusText
+        };
 
         minimizeButton = new Button
         {
@@ -194,10 +210,13 @@ internal sealed class CallView : UserControl
         var header = new Grid { Margin = new Thickness(16, 12, 16, 0) };
         header.Children.Add(minimizeButton);
 
+        var stageLayer = new Grid();
+        stageLayer.Children.Add(stageScroll);
+        stageLayer.Children.Add(visualStatusPill);
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         root.Children.Add(header);
-        Grid.SetRow(stageScroll, 1);
-        root.Children.Add(stageScroll);
+        Grid.SetRow(stageLayer, 1);
+        root.Children.Add(stageLayer);
         Grid.SetRow(dock, 2);
         root.Children.Add(dock);
         Content = root;
@@ -216,6 +235,7 @@ internal sealed class CallView : UserControl
         incomingDock.IsVisible = true;
         stateText.Text = "";
         ResetVideo();
+        UpdateVisualStatus();
     }
 
     internal void ShowActive(string displayName, CallConnectionState state)
@@ -233,7 +253,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
         CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
         cameraLabel.Text = "Video";
-        screenLabel.Text = "Stream";
+        screenLabel.Text = "Share";
         muteLabel.Text = "Mute";
         deafenLabel.Text = "Deafen";
         ResetVideo();
@@ -286,7 +306,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, cameraOn ? "Turn camera off" : "Turn camera on", selected: cameraOn);
         CallVisuals.SetButton(screenButton, Icons.Monitor, screenOn ? "Stop sharing" : "Share screen", selected: screenOn);
         cameraLabel.Text = cameraOn ? "Stop video" : "Video";
-        screenLabel.Text = screenOn ? "Stop stream" : "Stream";
+        screenLabel.Text = screenOn ? "Stop sharing" : "Share";
         if (remote is null && shownVideoKind is CallVideoFrameKind.RemoteCamera or CallVideoFrameKind.RemoteScreen)
             ClearVideoSurface();
         if (local is null && remote is null)
@@ -321,6 +341,7 @@ internal sealed class CallView : UserControl
         identityCard.IsVisible = false;
         videoHost.IsVisible = true;
         videoImage.InvalidateVisual();
+        UpdateVisualStatus();
     }
 
     internal void ResetVideo()
@@ -332,7 +353,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
         CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
         cameraLabel.Text = "Video";
-        screenLabel.Text = "Stream";
+        screenLabel.Text = "Share";
     }
 
     private void ClearVideoSurface()
@@ -343,6 +364,7 @@ internal sealed class CallView : UserControl
         videoImage.Source = null;
         videoBitmap?.Dispose();
         videoBitmap = null;
+        UpdateVisualStatus();
     }
 
     private void SetCompact(bool value)
@@ -376,6 +398,17 @@ internal sealed class CallView : UserControl
     {
         string time = string.IsNullOrEmpty(durationText) ? "" : " · " + durationText;
         statusText.Text = messageStatus + time;
+        UpdateVisualStatus();
+    }
+
+    private void UpdateVisualStatus()
+    {
+        bool visible = videoHost?.IsVisible == true;
+        if (visualStatusPill is null) return;
+        visualStatusPill.IsVisible = visible;
+        if (!visible) return;
+        string status = string.IsNullOrWhiteSpace(statusText.Text) ? "" : $" · {statusText.Text}";
+        visualStatusText.Text = $"{displayName}{status}";
     }
 
 #if DEBUG

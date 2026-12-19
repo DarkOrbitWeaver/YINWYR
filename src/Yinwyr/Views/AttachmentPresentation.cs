@@ -20,8 +20,9 @@ internal static class AttachmentPresentation
         _ => Icons.File
     };
 
+    // 1024-based like Windows Explorer, with the familiar KB/MB labels.
     internal static string Size(int bytes) => bytes < 1024 ? $"{bytes:N0} B" :
-        bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KiB" : $"{bytes / (1024d * 1024):0.#} MiB";
+        bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes / (1024d * 1024):0.#} MB";
 
     internal static bool IsPreviewableImage(AttachmentInfo info) => info.Kind == AttachmentKind.Image &&
         Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp";

@@ -73,6 +73,7 @@ internal sealed class AndroidPlaybackControls : IDisposable
             .Build() ?? throw new InvalidOperationException("Playback action is unavailable.");
         var notificationBuilder = new Notification.Builder(context, AndroidNotificationPresenter.MediaPlaybackChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(context))
             .SetContentTitle(title)
             .SetContentText(playing ? "Playing" : "Paused")

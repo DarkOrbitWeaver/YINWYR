@@ -72,6 +72,7 @@ public sealed class AndroidCallService : Service
         string label = string.IsNullOrWhiteSpace(callerName) ? "YINWYR" : callerName!;
         var publicVersion = new Notification.Builder(this, AndroidNotificationPresenter.CallOngoingChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(this))
             .SetContentTitle("YINWYR")
             .SetContentText("Call in progress")
@@ -79,6 +80,7 @@ public sealed class AndroidCallService : Service
             .Build();
         var builder = new Notification.Builder(this, AndroidNotificationPresenter.CallOngoingChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(this))
             .SetContentTitle(label)
             .SetContentText("Call in progress")

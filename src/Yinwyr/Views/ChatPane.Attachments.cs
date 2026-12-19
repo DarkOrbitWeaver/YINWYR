@@ -100,6 +100,44 @@ internal sealed partial class ChatPane
     private AttachmentDraft? SpecialAttachment =>
         current?.StagedFiles is [var draft] && !draft.IsRegularFile ? draft : null;
 
+    private Control GatedAttachmentRow(AttachmentInfo info)
+    {
+        var icon = new Border
+        {
+            Width = 36, Height = 36, CornerRadius = new CornerRadius(10),
+            Background = Palette.DarkSurface, BorderBrush = Palette.IncomingBorder, BorderThickness = new Thickness(1),
+            Child = Icons.Stroke(AttachmentPresentation.Icon(info.Kind), 18, SecondaryBrush)
+        };
+        var text = new StackPanel
+        {
+            Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = info.Name, Foreground = PrimaryBrush, FontSize = 13.5 * textScale,
+                    FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
+                },
+                new TextBlock
+                {
+                    Text = $"{AttachmentKindLabel(info.Kind)} · Unavailable",
+                    Foreground = SecondaryBrush, FontSize = 11.5
+                }
+            }
+        };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10,
+            Children = { icon, text }
+        };
+        Grid.SetColumn(text, 1);
+        return new Border
+        {
+            Background = Palette.Inset, BorderBrush = Palette.IncomingBorder, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8), MaxWidth = 292,
+            HorizontalAlignment = HorizontalAlignment.Left, Child = grid
+        };
+    }
     private static string AttachmentKindLabel(AttachmentKind kind) => kind switch
     {
         AttachmentKind.Image => "Photo",
@@ -302,9 +340,10 @@ internal sealed partial class ChatPane
         }
         if (showMore)
         {
+            // A light scrim keeps the last photo visible behind the +N count.
             content.Children.Add(new Border
             {
-                Background = Palette.Overlay,
+                Background = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)),
                 Child = new TextBlock
                 {
                     Text = $"+{hiddenCount}",
@@ -588,7 +627,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Play {info.Name}");
         card.Click += (_, _) => open();
-        var visuals = new AudioCardVisuals(playIcon, metadataText, sizeText, fallbackMeta);
+        var visuals = new AudioCardVisuals(card, info.Name, playIcon, metadataText, sizeText, fallbackMeta);
         RegisterAudioCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);
@@ -634,6 +673,7 @@ internal sealed partial class ChatPane
         {
             visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 19, PrimaryBrush, 2);
             visuals.ShowingPause = showingPause;
+            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} {visuals.Name}");
         }
         string staticText = visuals.Duration is { } cached
             ? $"{FormatAudioTime(cached)} · {visuals.SizeText}"
@@ -715,8 +755,11 @@ internal sealed partial class ChatPane
         ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
         : $"{value.Minutes}:{value.Seconds:00}";
 
-    private sealed class AudioCardVisuals(ContentControl playIcon, TextBlock metadata, string sizeText, string fallbackMeta)
+    private sealed class AudioCardVisuals(Button owner, string name, ContentControl playIcon, TextBlock metadata,
+        string sizeText, string fallbackMeta)
     {
+        public Button Owner { get; } = owner;
+        public string Name { get; } = name;
         public ContentControl PlayIcon { get; } = playIcon;
         public TextBlock Metadata { get; } = metadata;
         public string SizeText { get; } = sizeText;
@@ -958,7 +1001,7 @@ internal sealed partial class ChatPane
             string phase = progress.Phase == AttachmentPhase.Uploading ? "Uploading" : "Verifying";
             string position = transferCount > 1 ? $" {transferNumber} of {transferCount}" : "";
             string file = transferFileName is { } name ? $" · {name}" : "";
-            progressText = $"{phase}{position}{file} · {progress.CompletedBytes:N0} / {progress.TotalBytes:N0} bytes";
+            progressText = $"{phase}{position}{file} · {AttachmentPresentation.Size(progress.CompletedBytes)} of {AttachmentPresentation.Size(progress.TotalBytes)}";
         }
         fileTransferStatus.IsVisible = draft is null && progressText is not null;
         fileTransferStatus.Text = fileTransferStatus.IsVisible ? progressText : "";

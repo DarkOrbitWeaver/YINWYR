@@ -137,7 +137,7 @@ public sealed partial class AccountHost
                 count += read;
             }
             if (count == limit && await source.ReadAsync(buffer.AsMemory(limit, 1), ct) != 0)
-                throw new InvalidDataException("The image exceeds 8 MiB.");
+                throw new InvalidDataException("The image is over 8 MB.");
             if (count == 0) throw new InvalidDataException("The image is empty.");
             return buffer.AsSpan(0, count).ToArray();
         }

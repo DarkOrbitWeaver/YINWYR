@@ -154,7 +154,7 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
                 if (encoded.Length > AttachmentDraft.MaxFileBytes)
                 {
-                    shell.ShowOperationError("The copied image exceeds 8 MiB. The draft was kept.");
+                    shell.ShowOperationError("The copied image is over 8 MB. The draft was kept.");
                     return;
                 }
                 encoded.Position = 0;
