@@ -1487,6 +1487,16 @@ internal static class Program
             await SettleAsync(window);
             Require(recording.GetVisualDescendants().OfType<VoiceWaveform>().Single().Bounds.Height > 0,
                 "The recording waveform is visible.");
+            var buttons = recording.GetVisualDescendants().OfType<Button>().ToArray();
+            var discard = buttons.Single(b => AutomationProperties.GetName(b) == "Discard recording");
+            var pause = buttons.Single(b => AutomationProperties.GetName(b) == "Pause recording");
+            var send = buttons.Single(b => AutomationProperties.GetName(b) == "Send voice note");
+            Require(!buttons.Any(b => AutomationProperties.GetName(b) == "Stop recording"),
+                "Recording has no separate stop square.");
+            Require(send.Classes.Contains("primary"), "The recording send control is the primary action.");
+            Require(discard.TranslatePoint(default, recording)!.Value.X < pause.TranslatePoint(default, recording)!.Value.X &&
+                pause.TranslatePoint(default, recording)!.Value.X < send.TranslatePoint(default, recording)!.Value.X,
+                "Delete is left of pause and send is rightmost.");
             Capture(window, captures, "voice-recording-fixture.png");
             recording.RequestPause();
             Require(await recording.NextAction == VoiceRecordingAction.Pause, "Interruption requests a pause.");
@@ -1495,26 +1505,29 @@ internal static class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Require(await recording.NextAction == VoiceRecordingAction.Resume, "Resuming requires an explicit action.");
             recording.SetPaused(false);
-            recording.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Stop recording")
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            Require(await recording.NextAction == VoiceRecordingAction.Stop, "Stop keeps the recording for review.");
+            send.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(await recording.NextAction == VoiceRecordingAction.Send, "Send finishes the recording for delivery.");
         }
         using var note = buffer.Finish();
         using var review = new VoiceNoteReviewView(note, draft: true);
         var audio = new FixtureVoiceAudio();
         pane.SetVoiceComposer(review);
         await SettleAsync(window);
+        var reviewButtons = review.GetVisualDescendants().OfType<Button>().ToArray();
+        var reviewDiscard = reviewButtons.Single(b => AutomationProperties.GetName(b) == "Discard recording");
+        var keep = reviewButtons.Single(b => AutomationProperties.GetName(b) == "Keep voice note draft");
+        Require(reviewDiscard.TranslatePoint(default, review)!.Value.X < keep.TranslatePoint(default, review)!.Value.X,
+            "Draft discard stays on the left, away from keep.");
+        Require(keep.Classes.Contains("primary"), "Keeping a draft is the primary review action.");
         Capture(window, captures, "voice-review-fixture.png");
         Task<bool> result = review.RunAsync(audio, note, default);
         review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Play voice note")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(audio.Started, "Review starts playback only on request.");
-        review.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Keep voice note draft")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        keep.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(await result && audio.Stopped, "Leaving review stops playback before releasing the note.");
         pane.SetVoiceComposer(null);
     }
-
     private sealed class FixtureVoiceAudio : IVoiceNoteAudio
     {
         public bool Started { get; private set; }
@@ -1724,9 +1737,25 @@ internal static class Program
         Require(shell.CallSurfaceVisible && !shell.CallStripVisible, "Return to call restores the full call surface.");
 
         shell.ShowOutgoingCall("mira", "Mira", CallConnectionState.Connected);
+        shell.SetCallState("mira", CallConnectionState.Connected);
         await SettleAsync(window);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Connected"),
             "Active call status is explicit.");
+        await Task.Delay(1100);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text is { } header &&
+                header.StartsWith("Mira · Connected · 0:0", StringComparison.Ordinal)),
+            "The call header shows the active call timer.");
+        foreach (string controlName in new[] { "Mute microphone", "Deafen", "End call" })
+        {
+            var control = VisibleButton(controlName);
+            var stack = control.GetVisualParent() as StackPanel ?? throw new InvalidOperationException("Call control label stack missing.");
+            var label = stack.Children.OfType<TextBlock>().First();
+            var controlCenter = control.TranslatePoint(new Point(control.Bounds.Width / 2, 0), shell)!.Value.X;
+            var labelCenter = label.TranslatePoint(new Point(label.Bounds.Width / 2, 0), shell)!.Value.X;
+            Require(Math.Abs(controlCenter - labelCenter) <= 1,
+                $"Call control {controlName} is centered over its label.");
+        }
         Require(!shell.GetVisualDescendants().OfType<Button>().Any(button =>
                 Shown(button) && AutomationProperties.GetName(button) == "Turn camera on"),
             "Call video controls stay hidden without a video source.");
@@ -1752,6 +1781,8 @@ internal static class Program
         await SettleAsync(window);
         Require(AutomationProperties.GetName(VisibleButton("Stop sharing")) == "Stop sharing",
             "Active screen share state is reflected in the button name.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Stop stream"),
+            "The active screen share label reads Stop stream.");
         Capture(window, captures, "call-surface-screen.png");
         shell.SetCallVideoState(null, null);
         shell.SetCallVideoCapabilities(false, false);

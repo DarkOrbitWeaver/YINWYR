@@ -35,6 +35,11 @@ internal sealed class CallView : UserControl
         FontSize = 44, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly TextBlock headerInfo = new()
+    {
+        FontSize = 12.5, Foreground = Palette.Secondary, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+    };
     private readonly Image videoImage = new()
     {
         Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center,
@@ -52,12 +57,14 @@ internal sealed class CallView : UserControl
     private readonly Button acceptButton;
     private readonly Button declineButton;
     private readonly TextBlock cameraLabel = ControlLabel("Video");
-    private readonly TextBlock screenLabel = ControlLabel("Share");
+    private readonly TextBlock screenLabel = ControlLabel("Stream");
     private readonly TextBlock muteLabel = ControlLabel("Mute");
     private readonly TextBlock deafenLabel = ControlLabel("Deafen");
     private readonly TextBlock endLabel = ControlLabel("End");
     private readonly TextBlock acceptLabel = ControlLabel("Accept");
     private readonly TextBlock declineLabel = ControlLabel("Decline");
+    private readonly StackPanel cameraSlot;
+    private readonly StackPanel screenSlot;
     private readonly StackPanel activeDock = new()
     {
         Orientation = Orientation.Horizontal, Spacing = 14,
@@ -72,7 +79,9 @@ internal sealed class CallView : UserControl
     private CallVideoFrameKind? shownVideoKind;
     private CallVideoSourceKind? localVideoKind;
     private CallTrackKind? remoteVideoKind;
+    private string displayName = "Call";
     private string messageStatus = "";
+    private string durationText = "";
     private string diagnostics = "";
     private bool muted;
     private bool deafened;
@@ -112,8 +121,6 @@ internal sealed class CallView : UserControl
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 52, destructive: true);
         acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 52, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 52, destructive: true);
-        cameraButton.IsVisible = false;
-        screenButton.IsVisible = false;
 
         cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
         screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
@@ -123,8 +130,12 @@ internal sealed class CallView : UserControl
         acceptButton.Click += (_, _) => AcceptRequested?.Invoke();
         declineButton.Click += (_, _) => DeclineRequested?.Invoke();
 
-        activeDock.Children.Add(LabeledControl(cameraButton, cameraLabel));
-        activeDock.Children.Add(LabeledControl(screenButton, screenLabel));
+        cameraSlot = LabeledControl(cameraButton, cameraLabel);
+        screenSlot = LabeledControl(screenButton, screenLabel);
+        cameraSlot.IsVisible = false;
+        screenSlot.IsVisible = false;
+        activeDock.Children.Add(cameraSlot);
+        activeDock.Children.Add(screenSlot);
         activeDock.Children.Add(LabeledControl(muteButton, muteLabel));
         activeDock.Children.Add(LabeledControl(deafenButton, deafenLabel));
         activeDock.Children.Add(LabeledControl(endButton, endLabel));
@@ -185,9 +196,14 @@ internal sealed class CallView : UserControl
 
         var header = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"), Margin = new Thickness(16, 12, 16, 0)
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(16, 12, 16, 0)
         };
         header.Children.Add(minimizeButton);
+        Grid.SetColumn(headerInfo, 1);
+        header.Children.Add(headerInfo);
+        var headerSpacer = new Border { Width = 40 };
+        Grid.SetColumn(headerSpacer, 2);
+        header.Children.Add(headerSpacer);
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         root.Children.Add(header);
@@ -202,20 +218,25 @@ internal sealed class CallView : UserControl
     internal void ShowIncoming(string displayName)
     {
         diagnostics = "";
-        titleText.Text = DisplayName(displayName);
+        this.displayName = DisplayName(displayName);
+        titleText.Text = this.displayName;
         statusText.Text = "Incoming voice call";
         messageStatus = "Incoming voice call";
+        durationText = "";
         avatarInitial.Text = Initial(titleText.Text);
         activeDock.IsVisible = false;
         incomingDock.IsVisible = true;
         stateText.Text = "";
         ResetVideo();
+        UpdateHeaderInfo();
     }
 
     internal void ShowActive(string displayName, CallConnectionState state)
     {
         diagnostics = "";
-        titleText.Text = DisplayName(displayName);
+        this.displayName = DisplayName(displayName);
+        titleText.Text = this.displayName;
+        durationText = "";
         avatarInitial.Text = Initial(titleText.Text);
         activeDock.IsVisible = true;
         incomingDock.IsVisible = false;
@@ -226,7 +247,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
         CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
         cameraLabel.Text = "Video";
-        screenLabel.Text = "Share";
+        screenLabel.Text = "Stream";
         muteLabel.Text = "Mute";
         deafenLabel.Text = "Deafen";
         ResetVideo();
@@ -238,6 +259,13 @@ internal sealed class CallView : UserControl
     {
         messageStatus = CallVisuals.StatusText(state);
         ApplyStatus();
+        UpdateHeaderInfo();
+    }
+
+    internal void SetDuration(TimeSpan elapsed)
+    {
+        durationText = elapsed > TimeSpan.Zero ? CallVisuals.FormatDuration(elapsed) : "";
+        UpdateHeaderInfo();
     }
 
     internal void SetMuted(bool value)
@@ -260,8 +288,8 @@ internal sealed class CallView : UserControl
 
     internal void SetVideoCapabilities(bool camera, bool screen)
     {
-        if (cameraButton.IsVisible != camera) cameraButton.IsVisible = camera;
-        if (screenButton.IsVisible != screen) screenButton.IsVisible = screen;
+        cameraSlot.IsVisible = camera;
+        screenSlot.IsVisible = screen;
     }
 
     internal void SetVideoState(CallVideoSourceKind? local, CallTrackKind? remote)
@@ -273,7 +301,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, cameraOn ? "Turn camera off" : "Turn camera on", selected: cameraOn);
         CallVisuals.SetButton(screenButton, Icons.Monitor, screenOn ? "Stop sharing" : "Share screen", selected: screenOn);
         cameraLabel.Text = cameraOn ? "Stop video" : "Video";
-        screenLabel.Text = screenOn ? "Stop share" : "Share";
+        screenLabel.Text = screenOn ? "Stop stream" : "Stream";
         if (remote is null && shownVideoKind is CallVideoFrameKind.RemoteCamera or CallVideoFrameKind.RemoteScreen)
             ClearVideoSurface();
         if (local is null && remote is null)
@@ -319,7 +347,7 @@ internal sealed class CallView : UserControl
         CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
         CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
         cameraLabel.Text = "Video";
-        screenLabel.Text = "Share";
+        screenLabel.Text = "Stream";
     }
 
     private void ClearVideoSurface()
@@ -364,6 +392,13 @@ internal sealed class CallView : UserControl
         statusText.Text = messageStatus + diagnostics;
     }
 
+    private void UpdateHeaderInfo()
+    {
+        string status = string.IsNullOrEmpty(messageStatus) ? "" : " · " + messageStatus;
+        string time = string.IsNullOrEmpty(durationText) ? "" : " · " + durationText;
+        headerInfo.Text = displayName + status + time;
+    }
+
 #if DEBUG
     internal void DebugSetDiagnostics(int transmitFrames, int receiveFrames, int decryptFailures)
     {
@@ -372,8 +407,10 @@ internal sealed class CallView : UserControl
     }
 #endif
 
-    private static Control LabeledControl(Button button, TextBlock label)
+    private static StackPanel LabeledControl(Button button, TextBlock label)
     {
+        button.HorizontalAlignment = HorizontalAlignment.Center;
+        label.HorizontalAlignment = HorizontalAlignment.Center;
         return new StackPanel
         {
             Spacing = 7, MinWidth = 72, HorizontalAlignment = HorizontalAlignment.Center,
@@ -384,7 +421,7 @@ internal sealed class CallView : UserControl
     private static TextBlock ControlLabel(string text) => new()
     {
         Text = text, FontSize = 11.5, Foreground = Palette.Secondary,
-        HorizontalAlignment = HorizontalAlignment.Stretch, TextAlignment = TextAlignment.Center
+        HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center
     };
 
     private static string DisplayName(string value) => string.IsNullOrWhiteSpace(value) ? "Call" : value.Trim();
@@ -421,6 +458,9 @@ internal sealed class CallStripView : UserControl
     private readonly Button declineButton;
     private readonly StackPanel activeActions = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
     private readonly StackPanel incomingActions = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
+    private string displayName = "Call";
+    private string baseStatus = "";
+    private string durationText = "";
     private bool isIncoming;
 
     internal event Action? RestoreRequested;
@@ -441,8 +481,6 @@ internal sealed class CallStripView : UserControl
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 42, destructive: true);
         acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 42, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 42, destructive: true);
-        cameraButton.IsVisible = false;
-        screenButton.IsVisible = false;
         cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
         screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
         muteButton.Click += (_, _) => ToggleMuteRequested?.Invoke();
@@ -504,8 +542,11 @@ internal sealed class CallStripView : UserControl
     internal void ShowIncoming(string displayName)
     {
         isIncoming = true;
-        titleText.Text = DisplayName(displayName);
-        statusText.Text = "Incoming voice call";
+        this.displayName = DisplayName(displayName);
+        titleText.Text = this.displayName;
+        baseStatus = "Incoming voice call";
+        durationText = "";
+        UpdateStatus();
         avatarInitial.Text = Initial(titleText.Text);
         activeActions.IsVisible = false;
         incomingActions.IsVisible = true;
@@ -515,10 +556,12 @@ internal sealed class CallStripView : UserControl
     internal void ShowActive(string displayName, CallConnectionState state)
     {
         isIncoming = false;
-        titleText.Text = DisplayName(displayName);
+        this.displayName = DisplayName(displayName);
+        titleText.Text = this.displayName;
         avatarInitial.Text = Initial(titleText.Text);
         activeActions.IsVisible = true;
         incomingActions.IsVisible = false;
+        durationText = "";
         SetMuted(false);
         SetDeafened(false);
         SetState(state);
@@ -526,7 +569,21 @@ internal sealed class CallStripView : UserControl
 
     internal void SetState(CallConnectionState state)
     {
-        if (!isIncoming) statusText.Text = CallVisuals.StatusText(state);
+        if (isIncoming) return;
+        baseStatus = CallVisuals.StatusText(state);
+        UpdateStatus();
+    }
+
+    internal void SetDuration(TimeSpan elapsed)
+    {
+        durationText = !isIncoming && elapsed > TimeSpan.Zero ? CallVisuals.FormatDuration(elapsed) : "";
+        UpdateStatus();
+    }
+
+    private void UpdateStatus()
+    {
+        string time = string.IsNullOrEmpty(durationText) ? "" : " · " + durationText;
+        statusText.Text = baseStatus + time;
     }
 
     internal void SetMuted(bool muted)
@@ -576,6 +633,7 @@ internal static class CallVisuals
         {
             Width = diameter, Height = diameter, Padding = new Thickness(0),
             CornerRadius = new CornerRadius(diameter / 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -594,6 +652,11 @@ internal static class CallVisuals
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
     }
+
+    internal static string FormatDuration(TimeSpan elapsed) =>
+        elapsed.TotalHours >= 1
+            ? $"{(int)elapsed.TotalHours}:{elapsed.Minutes:00}:{elapsed.Seconds:00}"
+            : $"{elapsed.Minutes}:{elapsed.Seconds:00}";
 
     internal static string StatusText(CallConnectionState state) => state switch
     {

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Avalonia.Threading;
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
 using Yinwyr.Core.Platform;
@@ -8,6 +10,8 @@ public sealed partial class AppShellView
 {
     private readonly CallView callSurface = new();
     private readonly CallStripView callStrip = new();
+    private readonly Stopwatch callClock = new();
+    private readonly DispatcherTimer callClockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string? callChatId;
 
     internal event Action<string>? StartCallRequested;
@@ -41,6 +45,7 @@ public sealed partial class AppShellView
         callStrip.ToggleScreenShareRequested += () => ToggleScreenShareRequested?.Invoke();
         callStrip.EndRequested += () => HangUpCallRequested?.Invoke();
 
+        callClockTimer.Tick += (_, _) => UpdateCallClock();
         callSurface.IsVisible = false;
         callStrip.IsVisible = false;
     }
@@ -56,6 +61,7 @@ public sealed partial class AppShellView
     internal void ShowIncomingCall(string chatId, string displayName)
     {
         CloseTransientCallOverlays();
+        ResetCallClock();
         callChatId = chatId;
         callSurface.ShowIncoming(displayName);
         callStrip.ShowIncoming(displayName);
@@ -67,6 +73,7 @@ public sealed partial class AppShellView
     internal void ShowOutgoingCall(string chatId, string displayName, CallConnectionState state)
     {
         CloseTransientCallOverlays();
+        ResetCallClock();
         callChatId = chatId;
         callSurface.ShowActive(displayName, state);
         callStrip.ShowActive(displayName, state);
@@ -80,6 +87,17 @@ public sealed partial class AppShellView
         if (callChatId != chatId) return;
         callSurface.SetState(state);
         callStrip.SetState(state);
+        if (state == CallConnectionState.Connected && !callClock.IsRunning)
+        {
+            callClock.Restart();
+            callClockTimer.Start();
+            UpdateCallClock();
+        }
+        else if (state is CallConnectionState.Ended or CallConnectionState.Failed)
+        {
+            callClockTimer.Stop();
+            callClock.Stop();
+        }
     }
 
     internal void SetCallMuted(bool muted)
@@ -110,12 +128,29 @@ public sealed partial class AppShellView
 
     internal void HideCallUi()
     {
+        ResetCallClock();
         callSurface.ResetVideo();
         callStrip.SetVideoCapabilities(false, false);
         callSurface.IsVisible = false;
         callStrip.IsVisible = false;
         callChatId = null;
         shellGrid.IsEnabled = true;
+    }
+
+    private void ResetCallClock()
+    {
+        callClockTimer.Stop();
+        callClock.Reset();
+        callSurface.SetDuration(TimeSpan.Zero);
+        callStrip.SetDuration(TimeSpan.Zero);
+    }
+
+    private void UpdateCallClock()
+    {
+        if (!callClock.IsRunning) return;
+        TimeSpan elapsed = callClock.Elapsed;
+        callSurface.SetDuration(elapsed);
+        callStrip.SetDuration(elapsed);
     }
 
     private void MinimizeCall()

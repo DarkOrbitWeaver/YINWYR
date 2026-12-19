@@ -11,6 +11,8 @@ public sealed partial class AccountHost
     private VoiceNoteRecordingView? activeVoiceRecording;
     private VoiceNoteReviewView? activeVoiceReview;
 
+    private enum VoiceCaptureOutcome { Discard, KeepDraft, Send }
+
     public void PauseVoiceOnInterruption() => activeVoiceRecording?.RequestPause();
 
     private void StopVoiceForNavigation()
@@ -57,10 +59,10 @@ public sealed partial class AccountHost
                 using var recording = new VoiceNoteRecordingView(buffer, gesture is not null);
                 activeVoiceRecording = recording;
                 if (!shell!.ShowVoiceComposer(chatId, recording)) return;
-                bool keep;
+                VoiceCaptureOutcome outcome;
                 try
                 {
-                    keep = await CaptureVoiceAsync(buffer, recording, gesture, ct);
+                    outcome = await CaptureVoiceAsync(buffer, recording, gesture, ct);
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
                 {
@@ -75,7 +77,7 @@ public sealed partial class AccountHost
                 }
                 finally { activeVoiceRecording = null; }
 
-                if (!keep || buffer.Duration == TimeSpan.Zero) return;
+                if (outcome == VoiceCaptureOutcome.Discard || buffer.Duration == TimeSpan.Zero) return;
                 using var note = buffer.Finish();
                 var draft = await SaveVoiceDraftAsync(chatId, note, ct);
                 ct.ThrowIfCancellationRequested();
@@ -85,18 +87,26 @@ public sealed partial class AccountHost
                     shell.CompleteVoiceNavigation();
                     return;
                 }
-
-                using var review = new VoiceNoteReviewView(note, draft: true);
-                activeVoiceReview = review;
-                if (!shell.ShowVoiceComposer(chatId, review)) return;
-                bool keepDraft = await review.RunAsync(voiceAudio, note, ct);
-                ct.ThrowIfCancellationRequested();
-                if (!keepDraft)
+                if (outcome == VoiceCaptureOutcome.KeepDraft) return;
+                if (vault is null || lifecycle is null) return;
+                var conversation = vault.LoadConversation(chatId)
+                    ?? throw new InvalidOperationException("Conversation is unavailable.");
+                byte[] peer = conversation.PeerAccountId.ToArray();
+                try
                 {
-                    await lifecycle!.DiscardDirectAttachmentDraftAsync(chatId, draft.Id, ct);
+                    var progress = new Progress<AttachmentProgress>(value =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                            shell.ShowAttachmentProgress(chatId, value, draft.Info.Name, 1, 1);
+                    });
+                    SendOutcome result = await lifecycle.SendDirectAttachmentAsync(peer, chatId, draft.Id, null,
+                        progress, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
                     await shell.RefreshLocalWorkspaceAsync();
+                    if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                        shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the voice note. It remains an unsent draft.");
                 }
-                if (shell.HasPendingVoiceNavigation) shell.CompleteVoiceNavigation();
+                finally { CryptographicOperations.ZeroMemory(peer); }
             }
             finally
             {
@@ -122,7 +132,7 @@ public sealed partial class AccountHost
         }
     }
 
-    private async Task<bool> CaptureVoiceAsync(VoiceNoteCaptureBuffer buffer, VoiceNoteRecordingView recording,
+    private async Task<VoiceCaptureOutcome> CaptureVoiceAsync(VoiceNoteCaptureBuffer buffer, VoiceNoteRecordingView recording,
         VoiceRecordingGesture? gesture, CancellationToken ct)
     {
         while (true)
@@ -137,20 +147,21 @@ public sealed partial class AccountHost
                         Task completed = gesture is null
                             ? await Task.WhenAny(capture, recording.NextAction)
                             : await Task.WhenAny(capture, recording.NextAction, gesture.Result);
-                        if (completed == capture) { await capture; return true; }
+                        if (completed == capture) { await capture; return VoiceCaptureOutcome.KeepDraft; }
                         if (gesture is not null && completed == gesture.Result)
                         {
                             var touch = await gesture.Result;
                             gesture.Dispose();
                             gesture = null;
                             if (touch == VoiceGestureResult.Lock) { recording.ShowHandsFree(); continue; }
-                            if (touch == VoiceGestureResult.Interrupted) break;
-                            return touch == VoiceGestureResult.Stop;
+                            if (touch == VoiceGestureResult.Interrupted) return VoiceCaptureOutcome.KeepDraft;
+                            return touch == VoiceGestureResult.Stop ? VoiceCaptureOutcome.Send : VoiceCaptureOutcome.Discard;
                         }
                         var action = await recording.NextAction;
                         if (action == VoiceRecordingAction.Pause) break;
-                        if (action == VoiceRecordingAction.Stop) return true;
-                        if (action == VoiceRecordingAction.Discard) return false;
+                        if (action == VoiceRecordingAction.Send) return VoiceCaptureOutcome.Send;
+                        if (action == VoiceRecordingAction.Stop) return VoiceCaptureOutcome.KeepDraft;
+                        if (action == VoiceRecordingAction.Discard) return VoiceCaptureOutcome.Discard;
                     }
                 }
                 finally
@@ -167,8 +178,9 @@ public sealed partial class AccountHost
             recording.ShowHandsFree();
             recording.SetPaused(true);
             var next = await recording.NextAction.WaitAsync(ct);
-            if (next == VoiceRecordingAction.Stop) return true;
-            if (next == VoiceRecordingAction.Discard) return false;
+            if (next == VoiceRecordingAction.Send) return VoiceCaptureOutcome.Send;
+            if (next == VoiceRecordingAction.Stop) return VoiceCaptureOutcome.KeepDraft;
+            if (next == VoiceRecordingAction.Discard) return VoiceCaptureOutcome.Discard;
             recording.SetPaused(false);
         }
     }
@@ -179,11 +191,13 @@ public sealed partial class AccountHost
             throw new InvalidOperationException("Voice playback is unavailable.");
         using var note = VoiceNotePcm.DecodeWave(wave);
         using var review = new VoiceNoteReviewView(note, draft: false);
+        activeVoiceReview = review;
         voiceSessionActive = true;
         Content = review;
         try { await review.RunAsync(voiceAudio, note, ct); }
         finally
         {
+            activeVoiceReview = null;
             voiceSessionActive = false;
             ShowShellContent();
         }

@@ -72,7 +72,7 @@ public sealed partial class AccountHost
 
     private async Task RefreshPendingCallsAsync(AccountLifecycle owner, CancellationToken ct)
     {
-        if (callMediaFactory is null || !AccountAvailability.CanUseCalls || activeCall is not null || incomingCall is not null)
+        if (callMediaFactory is null || !AccountAvailability.CanUseCalls)
             return;
         if (Interlocked.Exchange(ref pendingCallRefreshBusy, 1) != 0) return;
         try
@@ -81,6 +81,21 @@ public sealed partial class AccountHost
             if (calls.Count == 0)
             {
                 pendingCallNotificationAction = null;
+                return;
+            }
+            if (activeCall is not null || incomingCall is not null || callBusy)
+            {
+                // A second caller gets a prompt decline instead of ringing until timeout.
+                string? currentChatId = activeCallChatId ?? incomingCall?.ChatId;
+                foreach (IncomingDirectCall pending in calls)
+                {
+                    if (currentChatId is not null && pending.ChatId == currentChatId) continue;
+                    try { await owner.DeclineDirectCallAsync(pending.ChatId, pending.Pending, ct).ConfigureAwait(false); }
+                    catch (Exception ex) when (IsCallFailure(ex))
+                    {
+                        Trace.TraceWarning($"Busy call decline failed ({ex.GetType().Name}).");
+                    }
+                }
                 return;
             }
             IncomingDirectCall next = calls[0];

@@ -39,7 +39,7 @@ internal sealed class VoiceWaveform : Control, IDisposable
     public void Dispose() => SetPeaks([]);
 }
 
-internal enum VoiceRecordingAction { Pause, Resume, Stop, Discard }
+internal enum VoiceRecordingAction { Pause, Resume, Send, Stop, Discard }
 
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
@@ -48,7 +48,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     private readonly TextBlock elapsed = new() { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock hint = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
-    private readonly Button pause = VoiceNoteControls.Button(Icons.Pause, "Pause recording");
+    private readonly Button pause = VoiceNoteControls.ActionButton(Icons.Pause, "Pause recording");
     private readonly Border indicator = new()
     {
         Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
@@ -63,14 +63,14 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     public VoiceNoteRecordingView(VoiceNoteCaptureBuffer buffer, bool touchGesture)
     {
         this.buffer = buffer;
-        var stop = VoiceNoteControls.Button(Icons.Stop, "Stop recording");
-        stop.Click += (_, _) => RequestStop();
-        var cancel = VoiceNoteControls.Button(Icons.Trash, "Discard recording");
+        var send = VoiceNoteControls.ActionButton(Icons.Send, "Send voice note", primary: true);
+        send.Click += (_, _) => action.TrySetResult(VoiceRecordingAction.Send);
+        var cancel = VoiceNoteControls.ActionButton(Icons.Trash, "Discard recording", destructive: true);
         cancel.Click += (_, _) => action.TrySetResult(VoiceRecordingAction.Discard);
         pause.Click += (_, _) => action.TrySetResult(paused ? VoiceRecordingAction.Resume : VoiceRecordingAction.Pause);
         AutomationProperties.SetName(indicator, "Recording");
         var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { indicator, elapsed } };
-        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { pause, stop } };
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { pause, send } };
         hint.Text = "Slide left to discard · Slide up to lock";
         hint.IsVisible = touchGesture;
         Content = new StackPanel
@@ -115,7 +115,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 {
     private readonly VoiceWaveform waveform = new() { Height = 24 };
-    private readonly Button play = VoiceNoteControls.Button(Icons.Play, "Play voice note");
+    private readonly Button play = VoiceNoteControls.ActionButton(Icons.Play, "Play voice note");
     private readonly TextBlock error = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? playbackStop;
@@ -127,17 +127,20 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
     public VoiceNoteReviewView(VoiceNotePcm note, bool draft)
     {
         waveform.SetPeaks(note.Waveform());
-        var finish = VoiceNoteControls.Button(draft ? Icons.Check : Icons.Close, draft ? "Keep voice note draft" : "Close");
+        var finish = draft
+            ? VoiceNoteControls.ActionButton(Icons.Check, "Keep voice note draft", primary: true)
+            : VoiceNoteControls.ActionButton(Icons.Close, "Close");
         finish.Click += (_, _) => result.TrySetResult(true);
         var duration = new TextBlock { Text = FormatDuration(note.Duration), VerticalAlignment = VerticalAlignment.Center };
-        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { finish } };
+        Control first = play;
         if (draft)
         {
-            var cancel = VoiceNoteControls.Button(Icons.Trash, "Discard recording");
+            var cancel = VoiceNoteControls.ActionButton(Icons.Trash, "Discard recording", destructive: true);
             cancel.Click += (_, _) => result.TrySetResult(false);
-            trailing.Children.Insert(0, cancel);
+            first = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { cancel, play } };
         }
-        var player = VoiceNoteControls.Row(play, waveform, duration, trailing);
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { finish } };
+        var player = VoiceNoteControls.Row(first, waveform, duration, trailing);
         Content = draft ? new StackPanel { Children = { player, error } } : AccountHost.Page("Voice note", "", player, error);
     }
 
@@ -183,17 +186,26 @@ internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 
 internal static class VoiceNoteControls
 {
-    public static Button Button(string icon, string name)
+    public static Button Button(string icon, string name, bool destructive = false) =>
+        ActionButton(icon, name, destructive: destructive);
+
+    public static Button ActionButton(string icon, string name, bool primary = false, bool destructive = false)
     {
-        var button = new Button { MinWidth = 44, MinHeight = 44, Padding = new Thickness(6) };
-        button.Classes.Add("icon-btn");
-        SetAction(button, icon, name);
+        var button = new Button
+        {
+            Width = 44, Height = 44, MinWidth = 44, MinHeight = 44, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(22), HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        button.Classes.Add(primary ? "primary" : "icon-btn");
+        SetAction(button, icon, name, primary, destructive);
         return button;
     }
 
-    public static void SetAction(Button button, string icon, string name)
+    public static void SetAction(Button button, string icon, string name, bool primary = false, bool destructive = false)
     {
-        button.Content = Icons.Stroke(icon, 18, Brushes.White);
+        IBrush color = primary ? Palette.Canvas : destructive ? Palette.ErrorText : Brushes.White;
+        button.Content = Icons.Stroke(icon, 18, color);
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
     }
