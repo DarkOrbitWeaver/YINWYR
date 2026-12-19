@@ -11,6 +11,7 @@
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="SIPSorcery" Version="10.0.23" />
     <PackageVersion Include="SIPSorceryMedia.Abstractions" Version="10.0.23" />
+    <PackageVersion Include="SIPSorcery.VP8" Version="10.0.23" />
     <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" />
     <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.1" />

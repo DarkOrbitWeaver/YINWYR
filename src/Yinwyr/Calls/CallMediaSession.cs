@@ -20,6 +20,9 @@ public sealed class CallMediaSession : ICallMedia
     private readonly DirectCallSession call;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim subscribeGate = new(1, 1);
+    private readonly SemaphoreSlim sfuSessionGate = new(1, 1);
+    private readonly SemaphoreSlim videoGate = new(1, 1);
+    private readonly Dictionary<CallTrackKind, SfuSessionInfo> sfuSessions = [];
     private readonly RTCConfiguration rtcConfiguration = new()
     {
         iceServers = [new RTCIceServer { urls = "stun:stun.cloudflare.com:3478" }],
@@ -30,15 +33,20 @@ public sealed class CallMediaSession : ICallMedia
     private readonly AudioEncoder playbackEncoder = new(false, true);
     private readonly AudioFormat opusFormat;
     private readonly Func<ICallAudio> createAudio;
+    private readonly Func<CallVideoSourceKind, ICallVideoSource?>? createVideoSource;
     private ICallAudio? audio;
     private RTCPeerConnection? publisher;
     private RTCPeerConnection? receiver;
     private CallMediaKey? outboundKey;
     private CallMediaKey? inboundKey;
-    private SfuSessionInfo? sfu;
+    private CallVideoPublisher? localVideo;
+    private CallVideoReceiver? remoteVideo;
+    private CallTrackInfo? remoteVideoTarget;
+    private Stopwatch? remoteVideoDetectedAt;
+    private CallVideoSourceKind? activeLocalVideoKind;
+    private CallTrackKind? activeRemoteVideoKind;
     private Task? monitorTask;
     private CallConnectionState state = CallConnectionState.Connecting;
-    private byte[]? remoteDeviceId;
     private int transmitFrames;
     private int receiveFrames;
     private int decryptFailures;
@@ -50,12 +58,17 @@ public sealed class CallMediaSession : ICallMedia
 
     public event Action<CallConnectionState>? StateChanged;
     public event Action<string>? Failed;
+    public event Action? VideoStateChanged;
+    public event Action<CallVideoFrame>? VideoFrame;
+    public event Action<string>? VideoFailed;
 
-    public CallMediaSession(AccountLifecycle lifecycle, DirectCallSession call, Func<ICallAudio> createAudio)
+    public CallMediaSession(AccountLifecycle lifecycle, DirectCallSession call, Func<ICallAudio> createAudio,
+        Func<CallVideoSourceKind, ICallVideoSource?>? createVideoSource = null)
     {
         this.lifecycle = lifecycle;
         this.call = call;
         this.createAudio = createAudio;
+        this.createVideoSource = createVideoSource;
         opusFormat = captureEncoder.SupportedFormats.First(format => format.Codec == AudioCodecsEnum.OPUS);
     }
 
@@ -63,6 +76,10 @@ public sealed class CallMediaSession : ICallMedia
     public CallConnectionState State => state;
     public bool IsMuted => Volatile.Read(ref muted) != 0;
     public bool IsDeafened => Volatile.Read(ref deafened) != 0;
+    public bool CanUseVideo => createVideoSource is not null;
+    public bool CanUseScreenShare => createVideoSource is not null;
+    public CallVideoSourceKind? ActiveLocalVideoKind => activeLocalVideoKind;
+    public CallTrackKind? ActiveRemoteVideoKind => activeRemoteVideoKind;
     public int TransmitFrames => Volatile.Read(ref transmitFrames);
     public int ReceiveFrames => Volatile.Read(ref receiveFrames);
     public int DecryptFailures => Volatile.Read(ref decryptFailures);
@@ -92,8 +109,8 @@ public sealed class CallMediaSession : ICallMedia
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
         try
         {
-            sfu = await lifecycle.OpenSfuSessionAsync(call, linked.Token).ConfigureAwait(false);
-            await StartPublisherAsync(sfu, linked.Token).ConfigureAwait(false);
+            SfuSessionInfo audioSession = await GetSfuSessionAsync(CallTrackKind.Audio, linked.Token).ConfigureAwait(false);
+            await StartPublisherAsync(audioSession, linked.Token).ConfigureAwait(false);
             SetState(call.Snapshot.Phase == CallPhase.Ringing && call.IsCaller
                 ? CallConnectionState.Ringing
                 : CallConnectionState.Connecting);
@@ -125,6 +142,84 @@ public sealed class CallMediaSession : ICallMedia
         return left;
     }
 
+    public async Task SetVideoSourceAsync(CallVideoSourceKind? source, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+        await videoGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            CallTrackKind? requestedKind = source switch
+            {
+                CallVideoSourceKind.Camera => CallTrackKind.Video,
+                CallVideoSourceKind.Screen => CallTrackKind.Screen,
+                _ => null
+            };
+            if (localVideo is not null && localVideo.Kind == requestedKind) return;
+            await StopLocalVideoAsync(unpublish: true).ConfigureAwait(false);
+            if (source is null || requestedKind is null) return;
+            if (createVideoSource is null)
+                throw new NotSupportedException("Video is unavailable on this device.");
+            ICallVideoSource? capture = createVideoSource(source.Value);
+            if (capture is null) throw new NotSupportedException("Video capture is unavailable.");
+            SfuSessionInfo session = await GetSfuSessionAsync(requestedKind.Value, ct).ConfigureAwait(false);
+            var video = new CallVideoPublisher(lifecycle, call, session, requestedKind.Value, capture,
+                rtcConfiguration, OnVideoFrame, OnLocalVideoFailed);
+            try
+            {
+                await video.StartAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                await video.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+            localVideo = video;
+            activeLocalVideoKind = source;
+            VideoStateChanged?.Invoke();
+        }
+        finally
+        {
+            videoGate.Release();
+        }
+    }
+
+    private async Task<SfuSessionInfo> GetSfuSessionAsync(CallTrackKind kind, CancellationToken ct)
+    {
+        await sfuSessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (sfuSessions.TryGetValue(kind, out SfuSessionInfo? existing)) return existing;
+            SfuSessionInfo opened = await lifecycle.OpenSfuSessionAsync(call, kind, ct).ConfigureAwait(false);
+            sfuSessions[kind] = opened;
+            return opened;
+        }
+        finally
+        {
+            sfuSessionGate.Release();
+        }
+    }
+
+    private async Task<SfuSessionInfo> RotateReceiveSessionAsync(CallTrackKind kind, CancellationToken ct)
+    {
+        await sfuSessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!sfuSessions.TryGetValue(kind, out SfuSessionInfo? existing))
+                throw new InvalidOperationException("The call has no SFU session for this track.");
+            SfuReceiveSessionInfo rotated = await lifecycle.RotateSfuReceiveSessionAsync(call, kind, ct).ConfigureAwait(false);
+            SfuSessionInfo updated = existing with
+            {
+                ReceiveSessionId = rotated.ReceiveSessionId,
+                ExpiresAtUnixSeconds = rotated.ExpiresAtUnixSeconds
+            };
+            sfuSessions[kind] = updated;
+            return updated;
+        }
+        finally
+        {
+            sfuSessionGate.Release();
+        }
+    }
     private async Task StartPublisherAsync(SfuSessionInfo sessionInfo, CancellationToken ct)
     {
         var peer = new RTCPeerConnection(rtcConfiguration);
@@ -134,7 +229,7 @@ public sealed class CallMediaSession : ICallMedia
         var offer = peer.createOffer();
         await peer.setLocalDescription(offer).ConfigureAwait(false);
         string offerSdp = offer.sdp.ToString();
-        string mid = ExtractFirstAudioMid(offerSdp);
+        string mid = CallRtc.ExtractMid(offerSdp, "audio");
         SfuCallDescription answer = await lifecycle.PublishCallTrackAsync(call, sessionInfo, mid,
             CallTrackKind.Audio, offerSdp, ct).ConfigureAwait(false);
         SetDescriptionResultEnum set = peer.setRemoteDescription(new RTCSessionDescriptionInit
@@ -145,7 +240,7 @@ public sealed class CallMediaSession : ICallMedia
         if (set != SetDescriptionResultEnum.OK)
             throw new IOException("The call media answer was rejected.");
 
-        await WaitForConnectionAsync(peer, "publisher", ct).ConfigureAwait(false);
+        await CallRtc.WaitForConnectionAsync(peer, "publisher", ct).ConfigureAwait(false);
         outboundKey = await lifecycle.CreateOutboundCallMediaKeyAsync(call, CallTrackKind.Audio, ct).ConfigureAwait(false);
         var device = createAudio();
         device.SetMuted(IsMuted);
@@ -196,23 +291,21 @@ public sealed class CallMediaSession : ICallMedia
                         return;
                     }
 
-                    CallParticipant? remote = receiver is null
-                        ? snapshot.Participants.FirstOrDefault(participant =>
-                            participant.AccountId.AsSpan().SequenceEqual(call.PeerAccountId) &&
-                            participant.SfuSessionId.Length > 0)
-                        : null;
-                    if (receiver is null && remote is not null)
+                    CallParticipant? remote = snapshot.Participants.FirstOrDefault(participant =>
+                        participant.AccountId.AsSpan().SequenceEqual(call.PeerAccountId));
+                    bool remoteAudioReady = remote?.Tracks.Any(track => track.Kind == CallTrackKind.Audio) == true;
+                    if (receiver is null && remote is not null && remoteAudioReady)
                     {
                         SetState(CallConnectionState.Connecting);
                         await EnsureSubscribedAsync(remote, ct).ConfigureAwait(false);
                     }
-                    else if (receiver is not null &&
-                             snapshot.Participants.All(participant => !participant.AccountId.AsSpan().SequenceEqual(call.PeerAccountId)))
+                    else if (receiver is not null && remote is null)
                     {
                         await FinishEndedAsync().ConfigureAwait(false);
                         return;
                     }
-                    delay = state == CallConnectionState.Connected ? 2000 : 500;
+                    await UpdateRemoteVideoAsync(remote, ct).ConfigureAwait(false);
+                    delay = state == CallConnectionState.Connected && remoteVideoTarget is null ? 2000 : 500;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Gone)
@@ -223,6 +316,7 @@ public sealed class CallMediaSession : ICallMedia
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
                     InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
                 {
+                    Trace.TraceWarning($"Call monitor error ({ex.GetType().Name}: {ex.Message})");
                     if (!ct.IsCancellationRequested && state is not (CallConnectionState.Ended or CallConnectionState.Failed))
                         SetState(CallConnectionState.Reconnecting);
                     delay = 1000;
@@ -238,58 +332,81 @@ public sealed class CallMediaSession : ICallMedia
         await subscribeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (receiver is not null || sfu is null) return;
-            remoteDeviceId = remote.DeviceId.ToArray();
-            inboundKey = await lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId,
+            if (receiver is not null) return;
+            CallTrackInfo audioTrack = remote.Tracks.First(track => track.Kind == CallTrackKind.Audio);
+            SfuSessionInfo audioSession = await GetSfuSessionAsync(CallTrackKind.Audio, ct).ConfigureAwait(false);
+            CallMediaKey key = await lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId,
                 CallTrackKind.Audio, ct).ConfigureAwait(false);
-            // The SFU track row is visible before the remote publisher finishes ICE
-            // and starts capture. Let RTP warm up before asking for the remote track.
-            await Task.Delay(500, ct).ConfigureAwait(false);
-            SfuCallDescription? offer = null;
-            var deadline = Stopwatch.StartNew();
-            while (offer is null)
+            inboundKey = key;
+            RTCPeerConnection? peer = null;
+            try
             {
-                try
+                // The SFU track row appears before the remote publisher finishes ICE
+                // and starts capture. Let RTP warm up before asking for the remote track.
+                await Task.Delay(700, ct).ConfigureAwait(false);
+                SfuCallDescription? offer = null;
+                int failures = 0;
+                var deadline = Stopwatch.StartNew();
+                while (offer is null)
                 {
-                    offer = await lifecycle.SubscribeCallTrackAsync(call, sfu, remote.SfuSessionId,
-                        remote.DeviceId, CallTrackKind.Audio, ct).ConfigureAwait(false);
+                    try
+                    {
+                        offer = await lifecycle.SubscribeCallTrackAsync(call, audioSession, audioTrack.PublishSessionId,
+                            remote.DeviceId, CallTrackKind.Audio, ct).ConfigureAwait(false);
+                    }
+                    catch (HttpRequestException ex) when (deadline.Elapsed < TimeSpan.FromSeconds(20) &&
+                        IsRetryableSubscribe(ex.StatusCode))
+                    {
+                        Trace.TraceWarning($"Audio subscribe retry ({(int)ex.StatusCode!.Value}).");
+                        failures++;
+                        if (failures >= 1)
+                            audioSession = await RotateReceiveSessionAsync(CallTrackKind.Audio, ct).ConfigureAwait(false);
+                        await Task.Delay(500, ct).ConfigureAwait(false);
+                    }
                 }
-                catch (HttpRequestException ex) when (deadline.Elapsed < TimeSpan.FromSeconds(15) &&
-                    ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound or HttpStatusCode.BadGateway)
-                {
-                    await Task.Delay(500, ct).ConfigureAwait(false);
-                }
-            }
 
-            var peer = new RTCPeerConnection(rtcConfiguration);
-            receiver = peer;
-            peer.addTrack(new MediaStreamTrack(playbackEncoder.SupportedFormats, MediaStreamStatusEnum.SendRecv));
-            peer.OnAudioFrameReceived += OnRemoteAudioFrame;
-            peer.onconnectionstatechange += OnReceiverConnectionChanged;
-            var type = offer.Type == "offer" ? RTCSdpType.offer : RTCSdpType.answer;
-            SetDescriptionResultEnum set = peer.setRemoteDescription(new RTCSessionDescriptionInit
-            {
-                type = type,
-                sdp = offer.Sdp
-            });
-            if (set != SetDescriptionResultEnum.OK)
-                throw new IOException("The receive media offer was rejected.");
-            if (type == RTCSdpType.offer)
-            {
-                var answer = peer.createAnswer(new RTCAnswerOptions());
-                await peer.setLocalDescription(answer).ConfigureAwait(false);
-                await lifecycle.RenegotiateCallAsync(call, sfu, answer.sdp.ToString(), ct).ConfigureAwait(false);
+                peer = new RTCPeerConnection(rtcConfiguration);
+                receiver = peer;
+                peer.addTrack(new MediaStreamTrack(playbackEncoder.SupportedFormats, MediaStreamStatusEnum.SendRecv));
+                peer.OnAudioFrameReceived += OnRemoteAudioFrame;
+                peer.onconnectionstatechange += OnReceiverConnectionChanged;
+                var type = offer.Type == "offer" ? RTCSdpType.offer : RTCSdpType.answer;
+                SetDescriptionResultEnum set = peer.setRemoteDescription(new RTCSessionDescriptionInit
+                {
+                    type = type,
+                    sdp = offer.Sdp
+                });
+                if (set != SetDescriptionResultEnum.OK)
+                    throw new IOException("The receive media offer was rejected.");
+                if (type == RTCSdpType.offer)
+                {
+                    var answer = peer.createAnswer(new RTCAnswerOptions());
+                    await peer.setLocalDescription(answer).ConfigureAwait(false);
+                    await lifecycle.RenegotiateCallAsync(call, audioSession, answer.sdp.ToString(), ct).ConfigureAwait(false);
+                }
+                await CallRtc.WaitForConnectionAsync(peer, "receiver", ct).ConfigureAwait(false);
+                if (publisher?.connectionState == RTCPeerConnectionState.connected)
+                    SetState(CallConnectionState.Connected);
             }
-            await WaitForConnectionAsync(peer, "receiver", ct).ConfigureAwait(false);
-            if (publisher?.connectionState == RTCPeerConnectionState.connected)
-                SetState(CallConnectionState.Connected);
+            catch
+            {
+                if (peer is not null)
+                {
+                    peer.OnAudioFrameReceived -= OnRemoteAudioFrame;
+                    peer.onconnectionstatechange -= OnReceiverConnectionChanged;
+                    peer.close();
+                    if (ReferenceEquals(receiver, peer)) receiver = null;
+                }
+                if (ReferenceEquals(inboundKey, key))
+                    Interlocked.Exchange(ref inboundKey, null)?.Dispose();
+                throw;
+            }
         }
         finally
         {
             subscribeGate.Release();
         }
     }
-
     private void OnRemoteAudioFrame(EncodedAudioFrame frame)
     {
         CallMediaKey? key = inboundKey;
@@ -308,6 +425,154 @@ public sealed class CallMediaSession : ICallMedia
             // Invalid media frames are dropped by design; the counter stays available for qualification.
             Interlocked.Increment(ref decryptFailures);
         }
+    }
+
+    private async Task UpdateRemoteVideoAsync(CallParticipant? remote, CancellationToken ct)
+    {
+        CallTrackInfo? target = null;
+        if (remote is not null)
+        {
+            target = remote.Tracks.FirstOrDefault(track => track.Kind == CallTrackKind.Screen)
+                ?? remote.Tracks.FirstOrDefault(track => track.Kind == CallTrackKind.Video);
+        }
+        if (target is null)
+        {
+            await StopRemoteVideoAsync().ConfigureAwait(false);
+            return;
+        }
+        if (remoteVideo is not null && remoteVideo.Kind == target.Kind &&
+            string.Equals(remoteVideo.RemotePublishSessionId, target.PublishSessionId, StringComparison.Ordinal))
+            return;
+        if (remoteVideo is not null)
+            await StopRemoteVideoAsync().ConfigureAwait(false);
+        if (remoteVideoTarget != target)
+        {
+            remoteVideoTarget = target;
+            remoteVideoDetectedAt = Stopwatch.StartNew();
+        }
+        if (remoteVideoDetectedAt is null || remoteVideoDetectedAt.Elapsed < TimeSpan.FromMilliseconds(700))
+            return;
+        CallVideoReceiver? next = null;
+        try
+        {
+            SfuSessionInfo session = await GetSfuSessionAsync(target.Kind, ct).ConfigureAwait(false);
+            next = new CallVideoReceiver(lifecycle, call, session, target.Kind, remote!.DeviceId,
+                target.PublishSessionId, rtcConfiguration, OnVideoFrame, OnRemoteVideoFailed,
+                token => RotateReceiveSessionAsync(target.Kind, token));
+            await next.StartAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+            {
+                await next.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+            remoteVideo = next;
+            next = null;
+            remoteVideoTarget = null;
+            remoteVideoDetectedAt = null;
+            if (activeRemoteVideoKind != target.Kind)
+            {
+                activeRemoteVideoKind = target.Kind;
+                VideoStateChanged?.Invoke();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            if (next is not null) await next.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound or
+            HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable)
+        {
+            if (next is not null) await next.DisposeAsync().ConfigureAwait(false);
+            if (remoteVideoDetectedAt is not null && remoteVideoDetectedAt.Elapsed > TimeSpan.FromSeconds(20))
+            {
+                remoteVideoTarget = null;
+                remoteVideoDetectedAt = null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or CryptographicException)
+        {
+            if (next is not null) await next.DisposeAsync().ConfigureAwait(false);
+            if (remoteVideoDetectedAt is not null && remoteVideoDetectedAt.Elapsed > TimeSpan.FromSeconds(20))
+            {
+                remoteVideoTarget = null;
+                remoteVideoDetectedAt = null;
+            }
+            Trace.TraceWarning($"Remote video setup failed ({ex.GetType().Name}).");
+        }
+    }
+
+    private async Task StopRemoteVideoAsync()
+    {
+        remoteVideoTarget = null;
+        remoteVideoDetectedAt = null;
+        CallVideoReceiver? current = Interlocked.Exchange(ref remoteVideo, null);
+        if (current is not null)
+            await current.DisposeAsync().ConfigureAwait(false);
+        if (activeRemoteVideoKind is not null)
+        {
+            activeRemoteVideoKind = null;
+            VideoStateChanged?.Invoke();
+        }
+    }
+
+    private async Task StopLocalVideoAsync(bool unpublish)
+    {
+        CallVideoPublisher? current = Interlocked.Exchange(ref localVideo, null);
+        if (current is null) return;
+        activeLocalVideoKind = null;
+        try
+        {
+            if (unpublish) await current.StopAndUnpublishAsync(CancellationToken.None).ConfigureAwait(false);
+            else await current.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            VideoStateChanged?.Invoke();
+        }
+    }
+
+    private void OnVideoFrame(CallVideoFrame frame) => VideoFrame?.Invoke(frame);
+
+    private void OnLocalVideoFailed(string message)
+    {
+        if (lifetime.IsCancellationRequested) return;
+        _ = Task.Run(async () =>
+        {
+            await videoGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await StopLocalVideoAsync(unpublish: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or
+                CryptographicException or ObjectDisposedException)
+            {
+                Trace.TraceWarning($"Video stop failed ({ex.GetType().Name}).");
+            }
+            finally
+            {
+                videoGate.Release();
+            }
+            VideoFailed?.Invoke(message);
+        });
+    }
+
+    private void OnRemoteVideoFailed(string message)
+    {
+        if (lifetime.IsCancellationRequested) return;
+        remoteVideoTarget = null;
+        remoteVideoDetectedAt = null;
+        _ = Task.Run(async () =>
+        {
+            CallVideoReceiver? current = Interlocked.Exchange(ref remoteVideo, null);
+            if (current is not null) await current.DisposeAsync().ConfigureAwait(false);
+            if (activeRemoteVideoKind is not null)
+            {
+                activeRemoteVideoKind = null;
+                VideoStateChanged?.Invoke();
+            }
+            VideoFailed?.Invoke(message);
+        });
     }
 
     private void OnPublisherConnectionChanged(RTCPeerConnectionState connection)
@@ -345,42 +610,9 @@ public sealed class CallMediaSession : ICallMedia
         await TeardownMediaAsync().ConfigureAwait(false);
     }
 
-    private static async Task WaitForConnectionAsync(RTCPeerConnection peer, string role, CancellationToken ct)
-    {
-        var timeout = Stopwatch.StartNew();
-        while (peer.connectionState is not (RTCPeerConnectionState.connected or
-               RTCPeerConnectionState.failed or RTCPeerConnectionState.closed))
-        {
-            if (timeout.Elapsed > TimeSpan.FromSeconds(15))
-                throw new IOException($"The call {role} connection timed out.");
-            await Task.Delay(50, ct).ConfigureAwait(false);
-        }
-        if (peer.connectionState != RTCPeerConnectionState.connected)
-            throw new IOException($"The call {role} connection failed.");
-    }
-
-    private static string ExtractFirstAudioMid(string sdp)
-    {
-        bool audio = false;
-        foreach (string line in sdp.Split('\n'))
-        {
-            string trimmed = line.Trim();
-            if (trimmed.StartsWith("m=", StringComparison.Ordinal))
-            {
-                if (audio) break;
-                audio = trimmed.StartsWith("m=audio ", StringComparison.Ordinal);
-                continue;
-            }
-            if (audio && trimmed.StartsWith("a=mid:", StringComparison.Ordinal))
-            {
-                string mid = trimmed[6..].Trim();
-                if (mid.Length is > 0 and <= 32) return mid;
-                break;
-            }
-        }
-        throw new InvalidDataException("The call offer has no audio media ID.");
-    }
-
+    private static bool IsRetryableSubscribe(System.Net.HttpStatusCode? status) =>
+        status is HttpStatusCode.Conflict or HttpStatusCode.NotFound or HttpStatusCode.BadGateway or
+            HttpStatusCode.ServiceUnavailable or HttpStatusCode.Gone;
     private void SetState(CallConnectionState next)
     {
         if (state == next) return;
@@ -405,6 +637,13 @@ public sealed class CallMediaSession : ICallMedia
 
     private async Task TeardownMediaAsync()
     {
+        try { await StopLocalVideoAsync(unpublish: false).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or CryptographicException)
+        { Trace.TraceWarning($"Local video stop failed ({ex.GetType().Name})."); }
+        try { await StopRemoteVideoAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or CryptographicException)
+        { Trace.TraceWarning($"Remote video stop failed ({ex.GetType().Name})."); }
+
         ICallAudio? device = Interlocked.Exchange(ref audio, null);
         if (device is not null)
         {
@@ -438,5 +677,7 @@ public sealed class CallMediaSession : ICallMedia
         playbackEncoder.Dispose();
         lifetime.Dispose();
         subscribeGate.Dispose();
+        sfuSessionGate.Dispose();
+        videoGate.Dispose();
     }
 }

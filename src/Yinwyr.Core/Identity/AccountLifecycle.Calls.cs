@@ -140,11 +140,28 @@ public sealed partial class AccountLifecycle
             return Task.FromResult(CallMediaKey.CreateInbound(group, call.CallId, leaf, senderDeviceId, track));
         }, ct);
 
-    public Task<SfuSessionInfo> OpenSfuSessionAsync(DirectCallSession call, CancellationToken ct = default) =>
+    public Task<SfuSessionInfo> OpenSfuSessionAsync(DirectCallSession call, CallTrackKind track,
+        CancellationToken ct = default) =>
         RunAsync(async token =>
         {
             RequireServiceSession();
-            return await wire.OpenSfuSessionAsync(call.CallId, token).ConfigureAwait(false);
+            return await wire.OpenSfuSessionAsync(call.CallId, track, token).ConfigureAwait(false);
+        }, ct);
+
+    public Task<SfuReceiveSessionInfo> RotateSfuReceiveSessionAsync(DirectCallSession call, CallTrackKind track,
+        CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            RequireServiceSession();
+            return await wire.RotateSfuReceiveSessionAsync(call.CallId, track, token).ConfigureAwait(false);
+        }, ct);
+    public Task UnpublishCallTrackAsync(DirectCallSession call, CallTrackKind track,
+        CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            RequireServiceSession();
+            await wire.UnpublishCallTrackAsync(call.CallId, track, token).ConfigureAwait(false);
+            return true;
         }, ct);
 
     public Task<SfuCallDescription> PublishCallTrackAsync(DirectCallSession call, SfuSessionInfo sfu,

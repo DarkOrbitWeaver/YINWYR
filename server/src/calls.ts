@@ -33,6 +33,17 @@ type MemberRow = {
   updated_at: number;
 };
 
+type TrackSessionRow = {
+  call_id: string;
+  account_id: string;
+  device_id: string;
+  track_kind: 2 | 3;
+  publish_session_id: string | null;
+  receive_session_id: string;
+  created_at: number;
+  updated_at: number;
+};
+
 type SfuConfig = { appId: string; secret: string };
 type SessionDescription = { type: "offer" | "answer"; sdp: string };
 
@@ -65,6 +76,10 @@ export async function handleCallRoute(
       return await sfuSubscribe(env, sfu, session, body, nowSec);
     case "sfu/renegotiate":
       return await sfuRenegotiate(env, sfu, session, body, nowSec);
+    case "sfu/unpublish":
+      return await sfuUnpublish(env, session, body, nowSec);
+    case "sfu/rotate-receive":
+      return await sfuRotateReceive(env, sfu, session, body, nowSec);
     default:
       throw new ApiError(404, "not_found", "Unknown call route.");
   }
@@ -259,25 +274,82 @@ async function leaveCall(env: Env, session: SessionContext, body: Uint8Array, no
 }
 
 async function sfuSession(env: Env, sfu: SfuConfig, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
-  const callIdHex = readCallId(body, 1);
+  const fields = decodeExact(body, 2);
+  const callIdHex = toHex(readBytes(fields.get(1), 32, "call_id"));
+  const trackKind = readTrackKind(fields.get(2));
   const call = await requireUsableCall(env, callIdHex, nowSec);
   const member = await requireJoinedMember(env, callIdHex, session, nowSec);
-  let publishSessionId = member.sfu_session_id;
-  let receiveSessionId = member.sfu_receive_session_id;
-  if (!publishSessionId) publishSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
-  if (!receiveSessionId) receiveSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
-
-  const updated = await env.YINWYR_ACCOUNTS.prepare(
-    `UPDATE call_members SET sfu_session_id = ?, sfu_receive_session_id = ?
-      WHERE call_id = ? AND account_id = ? AND device_id = ? AND state = 'joined'`
-  ).bind(publishSessionId, receiveSessionId, callIdHex, session.accountId, session.deviceId).run();
-  if ((updated.meta?.changes ?? 0) !== 1)
-    throw new ApiError(409, "call_membership_changed", "Call membership changed; rejoin before continuing.");
+  let publishSessionId: string;
+  let receiveSessionId: string;
+  if (trackKind === 1) {
+    let currentPublish = member.sfu_session_id;
+    let currentReceive = member.sfu_receive_session_id;
+    if (!currentPublish) currentPublish = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+    if (!currentReceive) currentReceive = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+    const updated = await env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE call_members SET sfu_session_id = ?, sfu_receive_session_id = ?
+        WHERE call_id = ? AND account_id = ? AND device_id = ? AND state = 'joined'`
+    ).bind(currentPublish, currentReceive, callIdHex, session.accountId, session.deviceId).run();
+    if ((updated.meta?.changes ?? 0) !== 1)
+      throw new ApiError(409, "call_membership_changed", "Call membership changed; rejoin before continuing.");
+    publishSessionId = currentPublish;
+    receiveSessionId = currentReceive;
+  } else {
+    let row = await loadTrackSession(env, callIdHex, session.accountId, session.deviceId, trackKind);
+    if (!row) {
+      publishSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+      receiveSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+      try {
+        await env.YINWYR_ACCOUNTS.prepare(
+          `INSERT INTO call_track_sessions(call_id, account_id, device_id, track_kind,
+             publish_session_id, receive_session_id, created_at, updated_at)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(callIdHex, session.accountId, session.deviceId, trackKind,
+          publishSessionId, receiveSessionId, nowSec, nowSec).run();
+      } catch {
+        row = await loadTrackSession(env, callIdHex, session.accountId, session.deviceId, trackKind);
+        if (!row) throw new ApiError(409, "call_track_changed", "Call track changed; try again.");
+        receiveSessionId = row.receive_session_id;
+        if (row.publish_session_id === null) {
+          publishSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+          await storeTrackPublishSession(env, callIdHex, session.accountId, session.deviceId, trackKind,
+            publishSessionId, nowSec);
+        } else publishSessionId = row.publish_session_id;
+      }
+    } else if (row.publish_session_id === null) {
+      publishSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+      receiveSessionId = row.receive_session_id;
+      await storeTrackPublishSession(env, callIdHex, session.accountId, session.deviceId, trackKind,
+        publishSessionId, nowSec);
+    } else {
+      publishSessionId = row.publish_session_id;
+      receiveSessionId = row.receive_session_id;
+    }
+  }
   return encodeCbor(new Map<number, CborValue>([
     [1, publishSessionId],
     [2, receiveSessionId],
     [3, call.expires_at],
   ]));
+}
+
+async function loadTrackSession(env: Env, callIdHex: string, accountId: string, deviceId: string,
+  trackKind: 2 | 3): Promise<TrackSessionRow | null> {
+  return await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT call_id, account_id, device_id, track_kind, publish_session_id, receive_session_id, created_at, updated_at
+       FROM call_track_sessions
+      WHERE call_id = ? AND account_id = ? AND device_id = ? AND track_kind = ?`
+  ).bind(callIdHex, accountId, deviceId, trackKind).first<TrackSessionRow>();
+}
+
+async function storeTrackPublishSession(env: Env, callIdHex: string, accountId: string, deviceId: string,
+  trackKind: 2 | 3, publishSessionId: string, nowSec: number): Promise<void> {
+  const updated = await env.YINWYR_ACCOUNTS.prepare(
+    `UPDATE call_track_sessions SET publish_session_id = ?, updated_at = ?
+      WHERE call_id = ? AND account_id = ? AND device_id = ? AND track_kind = ?`
+  ).bind(publishSessionId, nowSec, callIdHex, accountId, deviceId, trackKind).run();
+  if ((updated.meta?.changes ?? 0) !== 1)
+    throw new ApiError(409, "call_track_changed", "Call track changed; try again.");
 }
 
 async function sfuPublish(env: Env, sfu: SfuConfig, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
@@ -289,14 +361,21 @@ async function sfuPublish(env: Env, sfu: SfuConfig, session: SessionContext, bod
   const offerSdp = readSdp(fields.get(5));
   await requireUsableCall(env, callIdHex, nowSec);
   const member = await requireJoinedMember(env, callIdHex, session, nowSec);
-  if (member.sfu_session_id !== sessionId)
-    throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  if (trackKind === 1) {
+    if (member.sfu_session_id !== sessionId)
+      throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  } else {
+    const own = await loadTrackSession(env, callIdHex, session.accountId, session.deviceId, trackKind);
+    if (!own || own.publish_session_id !== sessionId)
+      throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  }
 
   const trackName = makeTrackName(callIdHex, session.deviceId, trackKind);
   const result = await sfuFetch(sfu, `/sessions/${sessionId}/tracks/new`, "POST", {
     sessionDescription: { type: "offer", sdp: offerSdp },
     tracks: [{ location: "local", mid, trackName }],
   });
+  rejectSfuTrackErrors(result, 502, "sfu_rejected", "Realtime service rejected the track.");
   const description = readSfuDescription(result);
   const requiresRenegotiation = readSfuRenegotiation(result);
   await env.YINWYR_ACCOUNTS.prepare(
@@ -322,17 +401,31 @@ async function sfuSubscribe(env: Env, sfu: SfuConfig, session: SessionContext, b
   const trackKind = readTrackKind(fields.get(5));
   await requireUsableCall(env, callIdHex, nowSec);
   const member = await requireJoinedMember(env, callIdHex, session, nowSec);
-  if (member.sfu_receive_session_id !== sessionId)
-    throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  if (trackKind === 1) {
+    if (member.sfu_receive_session_id !== sessionId)
+      throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  } else {
+    const own = await loadTrackSession(env, callIdHex, session.accountId, session.deviceId, trackKind);
+    if (!own || own.receive_session_id !== sessionId)
+      throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
+  }
   if (remoteDeviceHex === session.deviceId)
     throw new ApiError(400, "self_subscribe", "A participant cannot subscribe to its own track.");
 
   const remote = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT device_id, sfu_session_id FROM call_members
+    `SELECT account_id, device_id, sfu_session_id FROM call_members
       WHERE call_id = ? AND device_id = ? AND state = 'joined'`
-  ).bind(callIdHex, remoteDeviceHex).first<{ device_id: string; sfu_session_id: string | null }>();
-  if (!remote || remote.sfu_session_id !== remoteSessionId)
+  ).bind(callIdHex, remoteDeviceHex).first<{ account_id: string; device_id: string; sfu_session_id: string | null }>();
+  if (!remote)
     throw new ApiError(404, "remote_track_unavailable", "Remote participant session was not found.");
+  if (trackKind === 1) {
+    if (remote.sfu_session_id !== remoteSessionId)
+      throw new ApiError(404, "remote_track_unavailable", "Remote participant session was not found.");
+  } else {
+    const remoteSessions = await loadTrackSession(env, callIdHex, remote.account_id, remote.device_id, trackKind);
+    if (!remoteSessions || remoteSessions.publish_session_id !== remoteSessionId)
+      throw new ApiError(404, "remote_track_unavailable", "Remote participant session was not found.");
+  }
 
   const published = await env.YINWYR_ACCOUNTS.prepare(
     "SELECT track_name FROM call_tracks WHERE call_id = ? AND device_id = ? AND track_kind = ?"
@@ -343,6 +436,7 @@ async function sfuSubscribe(env: Env, sfu: SfuConfig, session: SessionContext, b
   const result = await sfuFetch(sfu, `/sessions/${sessionId}/tracks/new`, "POST", {
     tracks: [{ location: "remote", sessionId: remoteSessionId, trackName: published.track_name }],
   });
+  rejectSfuTrackErrors(result, 409, "remote_track_unavailable", "The remote track has no media yet.");
   const description = readSfuDescription(result);
   return encodeCbor(new Map<number, CborValue>([
     [1, description.type],
@@ -358,7 +452,15 @@ async function sfuRenegotiate(env: Env, sfu: SfuConfig, session: SessionContext,
   const answerSdp = readSdp(fields.get(3));
   await requireUsableCall(env, callIdHex, nowSec);
   const member = await requireJoinedMember(env, callIdHex, session, nowSec);
-  if (member.sfu_receive_session_id !== sessionId)
+  let ownsSession = member.sfu_receive_session_id === sessionId;
+  if (!ownsSession) {
+    const trackSession = await env.YINWYR_ACCOUNTS.prepare(
+      `SELECT 1 AS ok FROM call_track_sessions
+        WHERE call_id = ? AND account_id = ? AND device_id = ? AND receive_session_id = ?`
+    ).bind(callIdHex, session.accountId, session.deviceId, sessionId).first<{ ok: number }>();
+    ownsSession = trackSession !== null;
+  }
+  if (!ownsSession)
     throw new ApiError(403, "sfu_session_mismatch", "SFU session does not belong to this device.");
   await sfuFetch(sfu, `/sessions/${sessionId}/renegotiate`, "PUT", {
     sessionDescription: { type: "answer", sdp: answerSdp },
@@ -366,19 +468,94 @@ async function sfuRenegotiate(env: Env, sfu: SfuConfig, session: SessionContext,
   return ok();
 }
 
+async function sfuUnpublish(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const fields = decodeExact(body, 2);
+  const callIdHex = toHex(readBytes(fields.get(1), 32, "call_id"));
+  const trackKind = readTrackKind(fields.get(2));
+  if (trackKind === 1)
+    throw new ApiError(400, "invalid_track_kind", "The audio track stays active for the call.");
+  await requireUsableCall(env, callIdHex, nowSec);
+  await requireJoinedMember(env, callIdHex, session, nowSec);
+  await env.YINWYR_ACCOUNTS.batch([
+    env.YINWYR_ACCOUNTS.prepare(
+      "DELETE FROM call_tracks WHERE call_id = ? AND device_id = ? AND track_kind = ?"
+    ).bind(callIdHex, session.deviceId, trackKind),
+    env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE call_track_sessions SET publish_session_id = NULL, updated_at = ?
+        WHERE call_id = ? AND account_id = ? AND device_id = ? AND track_kind = ?`
+    ).bind(nowSec, callIdHex, session.accountId, session.deviceId, trackKind),
+  ]);
+  return ok();
+}
+
+async function sfuRotateReceive(env: Env, sfu: SfuConfig, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const fields = decodeExact(body, 2);
+  const callIdHex = toHex(readBytes(fields.get(1), 32, "call_id"));
+  const trackKind = readTrackKind(fields.get(2));
+  const call = await requireUsableCall(env, callIdHex, nowSec);
+  await requireJoinedMember(env, callIdHex, session, nowSec);
+  const receiveSessionId = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+  if (trackKind === 1) {
+    const updated = await env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE call_members SET sfu_receive_session_id = ?
+        WHERE call_id = ? AND account_id = ? AND device_id = ? AND state = 'joined'`
+    ).bind(receiveSessionId, callIdHex, session.accountId, session.deviceId).run();
+    if ((updated.meta?.changes ?? 0) !== 1)
+      throw new ApiError(409, "call_membership_changed", "Call membership changed; rejoin before continuing.");
+  } else {
+    let updated = await env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE call_track_sessions SET receive_session_id = ?, updated_at = ?
+        WHERE call_id = ? AND account_id = ? AND device_id = ? AND track_kind = ?`
+    ).bind(receiveSessionId, nowSec, callIdHex, session.accountId, session.deviceId, trackKind).run();
+    if ((updated.meta?.changes ?? 0) !== 1) {
+      await env.YINWYR_ACCOUNTS.prepare(
+        `INSERT INTO call_track_sessions(call_id, account_id, device_id, track_kind,
+           publish_session_id, receive_session_id, created_at, updated_at)
+         VALUES(?, ?, ?, ?, NULL, ?, ?, ?)`
+      ).bind(callIdHex, session.accountId, session.deviceId, trackKind,
+        receiveSessionId, nowSec, nowSec).run();
+    }
+  }
+  return encodeCbor(new Map<number, CborValue>([
+    [1, receiveSessionId],
+    [2, call.expires_at],
+  ]));
+}
 async function encodeState(env: Env, call: CallRow): Promise<Uint8Array> {
   const members = await env.YINWYR_ACCOUNTS.prepare(
     `SELECT call_id, account_id, role, state, device_id, sfu_session_id, sfu_receive_session_id, joined_at, updated_at
        FROM call_members WHERE call_id = ? AND state = 'joined' ORDER BY joined_at, account_id`
   ).bind(call.call_id).all<MemberRow>();
+  const tracks = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT t.device_id, t.track_kind,
+            CASE WHEN t.track_kind = 1 THEN m.sfu_session_id ELSE ts.publish_session_id END AS publish_session_id
+       FROM call_tracks t
+       JOIN call_members m ON m.call_id = t.call_id AND m.device_id = t.device_id AND m.state = 'joined'
+       LEFT JOIN call_track_sessions ts ON ts.call_id = t.call_id AND ts.account_id = m.account_id AND ts.device_id = t.device_id AND ts.track_kind = t.track_kind
+      WHERE t.call_id = ?`
+  ).bind(call.call_id).all<{ device_id: string; track_kind: number; publish_session_id: string | null }>();
+  const tracksByDevice = new Map<string, Map<number, string>>();
+  for (const track of tracks.results ?? []) {
+    if (!track.publish_session_id) continue;
+    let list = tracksByDevice.get(track.device_id);
+    if (!list) {
+      list = new Map();
+      tracksByDevice.set(track.device_id, list);
+    }
+    list.set(track.track_kind, track.publish_session_id);
+  }
   const participants: CborValue[] = [];
   for (const member of members.results ?? []) {
     if (!member.device_id) continue;
+    const published: CborValue[] = [];
+    for (const [kind, publishSessionId] of tracksByDevice.get(member.device_id) ?? [])
+      published.push(new Map<number, CborValue>([[1, kind], [2, publishSessionId]]));
     participants.push(new Map<number, CborValue>([
       [1, fromHex(member.account_id)],
       [2, fromHex(member.device_id)],
       [3, member.state],
       [4, member.sfu_session_id ?? ""],
+      [5, published],
     ]));
   }
   return encodeCbor(new Map<number, CborValue>([
@@ -388,7 +565,6 @@ async function encodeState(env: Env, call: CallRow): Promise<Uint8Array> {
     [4, participants],
   ]));
 }
-
 async function requireUsableCall(env: Env, callIdHex: string, nowSec: number): Promise<CallRow> {
   const call = await loadCall(env, callIdHex);
   if (!call) throw new ApiError(404, "call_not_found", "Call session was not found.");
@@ -548,6 +724,13 @@ function readSfuDescription(result: unknown): SessionDescription {
   return { type, sdp };
 }
 
+function rejectSfuTrackErrors(result: unknown, status: number, code: string, message: string): void {
+  if (!isRecord(result) || !Array.isArray(result.tracks)) return;
+  for (const track of result.tracks) {
+    if (isRecord(track) && typeof track.errorCode === "string" && track.errorCode.length > 0)
+      throw new ApiError(status, code, message);
+  }
+}
 function readSfuRenegotiation(result: unknown): boolean {
   if (!isRecord(result)) return false;
   return result.requiresImmediateRenegotiation === true;

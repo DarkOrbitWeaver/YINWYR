@@ -39,7 +39,7 @@ function directory(db) {
 function loadDirectory(db) {
   for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
     "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql"]) {
+    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0012_call_track_sessions.sql"]) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
     for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) db.exec(statement);
   }
@@ -92,7 +92,7 @@ it("brokers a device-bound call and keeps SFU credentials server-side", async ()
     }
     if (String(url).endsWith("/tracks/new")) {
       return new Response(JSON.stringify({
-        sessionDescription: { type: body.tracks?.[0]?.location === "local" ? "answer" : "offer", sdp: sdp("audio") },
+        sessionDescription: { type: body.tracks?.[0]?.location === "local" ? "answer" : "offer", sdp: sdp(body.tracks?.[0]?.trackName?.endsWith(":2") || body.tracks?.[0]?.trackName?.endsWith(":3") ? "video" : "audio") },
         requiresImmediateRenegotiation: true,
       }), { status: 200 });
     }
@@ -142,8 +142,8 @@ it("brokers a device-bound call and keeps SFU credentials server-side", async ()
     await expect(handleCallRoute(env, carol.session, "join", fields(callId), now))
       .rejects.toMatchObject({ status: 404 });
 
-    const aliceSfu = decodeCborIntMap(await handleCallRoute(env, alice.session, "sfu/session", fields(callId), now));
-    const bobSfu = decodeCborIntMap(await handleCallRoute(env, bob.session, "sfu/session", fields(callId), now));
+    const aliceSfu = decodeCborIntMap(await handleCallRoute(env, alice.session, "sfu/session", fields(callId, 1), now));
+    const bobSfu = decodeCborIntMap(await handleCallRoute(env, bob.session, "sfu/session", fields(callId, 1), now));
     const aliceSession = aliceSfu.get(1);
     const aliceReceive = aliceSfu.get(2);
     const bobSession = bobSfu.get(1);
@@ -184,6 +184,10 @@ it("brokers a device-bound call and keeps SFU credentials server-side", async ()
     await expect(handleCallRoute(env, bob.session, "sfu/subscribe", fields(callId, bobReceive, aliceSession, carol.device, 1), now))
       .rejects.toMatchObject({ status: 404, code: "remote_track_unavailable" });
 
+    const rotatedReceive = decodeCborIntMap(await handleCallRoute(env, alice.session, "sfu/rotate-receive",
+      fields(callId, 1), now));
+    expect(rotatedReceive.get(1)).not.toBe(aliceReceive);
+    expect(rotatedReceive.get(2)).toBe(now + 4 * 3600);
     const renegotiate = decodeCborIntMap(await handleCallRoute(env, bob.session, "sfu/renegotiate",
       fields(callId, bobReceive, sdp("audio")), now));
     expect(renegotiate.get(1)).toBe(true);
@@ -191,6 +195,29 @@ it("brokers a device-bound call and keeps SFU credentials server-side", async ()
     expect(renegotiateCall.method).toBe("PUT");
     expect(renegotiateCall.body.sessionDescription.type).toBe("answer");
 
+    const aliceVideoSfu = decodeCborIntMap(await handleCallRoute(env, alice.session, "sfu/session", fields(callId, 2), now));
+    const bobVideoSfu = decodeCborIntMap(await handleCallRoute(env, bob.session, "sfu/session", fields(callId, 2), now));
+    expect(aliceVideoSfu.get(1)).not.toBe(aliceSession);
+    expect(aliceVideoSfu.get(2)).not.toBe(aliceVideoSfu.get(1));
+    const videoPublish = decodeCborIntMap(await handleCallRoute(env, alice.session, "sfu/publish",
+      fields(callId, aliceVideoSfu.get(1), "0", 2, sdp("video")), now));
+    const expectedVideoTrack = `w:${callIdHex}:${deviceAHex}:2`;
+    expect(videoPublish.get(4)).toBe(expectedVideoTrack);
+    const videoSubscribeCall = fetchCalls.filter(call => call.url.endsWith("/tracks/new")).at(-1);
+    const videoSubscribe = decodeCborIntMap(await handleCallRoute(env, bob.session, "sfu/subscribe",
+      fields(callId, bobVideoSfu.get(2), aliceVideoSfu.get(1), alice.device, 2), now));
+    expect(videoSubscribe.get(1)).toBe("offer");
+    const latestSubscribeCall = fetchCalls.filter(call => call.url.endsWith("/tracks/new")).at(-1);
+    expect(latestSubscribeCall.body.tracks[0]).toEqual({ location: "remote", sessionId: aliceVideoSfu.get(1), trackName: expectedVideoTrack });
+    expect(videoSubscribeCall.body.tracks[0].location).toBe("local");
+
+    const withVideo = decodeCborIntMap(await handleCallRoute(env, alice.session, "state", fields(callId), now));
+    const aliceState = withVideo.get(4).find(participant => participant.get(1).every((value, index) => value === alice.account[index]));
+    expect(aliceState.get(5)).toHaveLength(2);
+    await handleCallRoute(env, alice.session, "sfu/unpublish", fields(callId, 2), now);
+    const withoutVideo = decodeCborIntMap(await handleCallRoute(env, alice.session, "state", fields(callId), now));
+    const aliceAudioOnly = withoutVideo.get(4).find(participant => participant.get(1).every((value, index) => value === alice.account[index]));
+    expect(aliceAudioOnly.get(5)).toHaveLength(1);
     await handleCallRoute(env, alice.session, "leave", fields(callId), now);
     await expect(handleCallRoute(env, bob.session, "state", fields(callId), now))
       .rejects.toMatchObject({ status: 410, code: "call_ended" });

@@ -1,11 +1,15 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Yinwyr.Controls;
 using Yinwyr.Core.Calls;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Views;
 
@@ -31,12 +35,24 @@ internal sealed class CallView : UserControl
         FontSize = 44, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly Image videoImage = new()
+    {
+        Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
+    };
+    private readonly Border identityCard;
+    private readonly Border videoHost;
+    private readonly Border dock;
     private readonly Button minimizeButton;
+    private readonly Button cameraButton;
+    private readonly Button screenButton;
     private readonly Button muteButton;
     private readonly Button deafenButton;
     private readonly Button endButton;
     private readonly Button acceptButton;
     private readonly Button declineButton;
+    private readonly TextBlock cameraLabel = ControlLabel("Video");
+    private readonly TextBlock screenLabel = ControlLabel("Share");
     private readonly TextBlock muteLabel = ControlLabel("Mute");
     private readonly TextBlock deafenLabel = ControlLabel("Deafen");
     private readonly TextBlock endLabel = ControlLabel("End");
@@ -44,7 +60,7 @@ internal sealed class CallView : UserControl
     private readonly TextBlock declineLabel = ControlLabel("Decline");
     private readonly StackPanel activeDock = new()
     {
-        Orientation = Orientation.Horizontal, Spacing = 22,
+        Orientation = Orientation.Horizontal, Spacing = 14,
         HorizontalAlignment = HorizontalAlignment.Center
     };
     private readonly StackPanel incomingDock = new()
@@ -52,16 +68,24 @@ internal sealed class CallView : UserControl
         Orientation = Orientation.Horizontal, Spacing = 28,
         HorizontalAlignment = HorizontalAlignment.Center
     };
+    private WriteableBitmap? videoBitmap;
+    private CallVideoFrameKind? shownVideoKind;
+    private CallVideoSourceKind? localVideoKind;
+    private CallTrackKind? remoteVideoKind;
     private string messageStatus = "";
     private string diagnostics = "";
     private bool muted;
     private bool deafened;
+    private bool compact;
+    private bool compactLayoutSet;
 
     internal event Action? MinimizeRequested;
     internal event Action? AcceptRequested;
     internal event Action? DeclineRequested;
     internal event Action? ToggleMuteRequested;
     internal event Action? ToggleDeafenRequested;
+    internal event Action? ToggleCameraRequested;
+    internal event Action? ToggleScreenShareRequested;
     internal event Action? EndRequested;
 
     internal CallView()
@@ -81,18 +105,26 @@ internal sealed class CallView : UserControl
         ToolTip.SetTip(minimizeButton, "Minimize call");
         minimizeButton.Click += (_, _) => MinimizeRequested?.Invoke();
 
+        cameraButton = CallVisuals.CreateButton(Icons.Video, "Turn camera on", 52);
+        screenButton = CallVisuals.CreateButton(Icons.Monitor, "Share screen", 52);
         muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", 52);
         deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", 52);
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 52, destructive: true);
         acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 52, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 52, destructive: true);
+        cameraButton.IsVisible = false;
+        screenButton.IsVisible = false;
 
+        cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
+        screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
         muteButton.Click += (_, _) => ToggleMuteRequested?.Invoke();
         deafenButton.Click += (_, _) => ToggleDeafenRequested?.Invoke();
         endButton.Click += (_, _) => EndRequested?.Invoke();
         acceptButton.Click += (_, _) => AcceptRequested?.Invoke();
         declineButton.Click += (_, _) => DeclineRequested?.Invoke();
 
+        activeDock.Children.Add(LabeledControl(cameraButton, cameraLabel));
+        activeDock.Children.Add(LabeledControl(screenButton, screenLabel));
         activeDock.Children.Add(LabeledControl(muteButton, muteLabel));
         activeDock.Children.Add(LabeledControl(deafenButton, deafenLabel));
         activeDock.Children.Add(LabeledControl(endButton, endLabel));
@@ -103,10 +135,10 @@ internal sealed class CallView : UserControl
         var dockContent = new Grid();
         dockContent.Children.Add(activeDock);
         dockContent.Children.Add(incomingDock);
-        var dock = new Border
+        dock = new Border
         {
             Background = Palette.Panel, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(28), Padding = new Thickness(24, 12, 24, 10),
+            CornerRadius = new CornerRadius(28), Padding = new Thickness(20, 12, 20, 10),
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 24),
             Child = dockContent
         };
@@ -118,7 +150,7 @@ internal sealed class CallView : UserControl
             BorderThickness = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Center,
             Child = avatarInitial
         };
-        var identityCard = new Border
+        identityCard = new Border
         {
             Background = Palette.Panel, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(20), Padding = new Thickness(30, 34), Margin = new Thickness(20, 16),
@@ -130,9 +162,22 @@ internal sealed class CallView : UserControl
                 Children = { avatar, titleText, statusText, stateText }
             }
         };
+        videoHost = new Border
+        {
+            Background = Palette.Panel, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16), Margin = new Thickness(16), Padding = new Thickness(2),
+            MaxWidth = 860, MaxHeight = 440, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true, IsVisible = false, Child = videoImage
+        };
+        var stageContent = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center
+        };
+        stageContent.Children.Add(identityCard);
+        stageContent.Children.Add(videoHost);
         var stageScroll = new ScrollViewer
         {
-            Content = identityCard, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = stageContent, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Center
@@ -151,6 +196,7 @@ internal sealed class CallView : UserControl
         Grid.SetRow(dock, 2);
         root.Children.Add(dock);
         Content = root;
+        SizeChanged += (_, e) => SetCompact(e.NewSize.Width < 480);
     }
 
     internal void ShowIncoming(string displayName)
@@ -163,6 +209,7 @@ internal sealed class CallView : UserControl
         activeDock.IsVisible = false;
         incomingDock.IsVisible = true;
         stateText.Text = "";
+        ResetVideo();
     }
 
     internal void ShowActive(string displayName, CallConnectionState state)
@@ -176,8 +223,13 @@ internal sealed class CallView : UserControl
         deafened = false;
         CallVisuals.SetButton(muteButton, Icons.Mic, "Mute microphone", selected: false);
         CallVisuals.SetButton(deafenButton, Icons.Headphones, "Deafen", selected: false);
+        CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
+        CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
+        cameraLabel.Text = "Video";
+        screenLabel.Text = "Share";
         muteLabel.Text = "Mute";
         deafenLabel.Text = "Deafen";
+        ResetVideo();
         UpdateStateText();
         SetState(state);
     }
@@ -204,6 +256,94 @@ internal sealed class CallView : UserControl
             value ? "Undeafen" : "Deafen", selected: value);
         deafenLabel.Text = value ? "Undeafen" : "Deafen";
         UpdateStateText();
+    }
+
+    internal void SetVideoCapabilities(bool camera, bool screen)
+    {
+        if (cameraButton.IsVisible != camera) cameraButton.IsVisible = camera;
+        if (screenButton.IsVisible != screen) screenButton.IsVisible = screen;
+    }
+
+    internal void SetVideoState(CallVideoSourceKind? local, CallTrackKind? remote)
+    {
+        localVideoKind = local;
+        remoteVideoKind = remote;
+        bool cameraOn = local == CallVideoSourceKind.Camera;
+        bool screenOn = local == CallVideoSourceKind.Screen;
+        CallVisuals.SetButton(cameraButton, Icons.Video, cameraOn ? "Turn camera off" : "Turn camera on", selected: cameraOn);
+        CallVisuals.SetButton(screenButton, Icons.Monitor, screenOn ? "Stop sharing" : "Share screen", selected: screenOn);
+        cameraLabel.Text = cameraOn ? "Stop video" : "Video";
+        screenLabel.Text = screenOn ? "Stop share" : "Share";
+        if (remote is null && shownVideoKind is CallVideoFrameKind.RemoteCamera or CallVideoFrameKind.RemoteScreen)
+            ClearVideoSurface();
+        if (local is null && remote is null)
+            ClearVideoSurface();
+    }
+
+    internal void ShowVideoFrame(CallVideoFrame frame)
+    {
+        if (frame.Kind == CallVideoFrameKind.LocalPreview)
+        {
+            if (localVideoKind is null || remoteVideoKind is not null) return;
+        }
+        else
+        {
+            if (remoteVideoKind is null) return;
+        }
+        if (frame.Width <= 0 || frame.Height <= 0 || frame.BgraPixels.Length < frame.Width * frame.Height * 4) return;
+        var size = new PixelSize(frame.Width, frame.Height);
+        if (videoBitmap is null || videoBitmap.PixelSize != size)
+        {
+            videoBitmap?.Dispose();
+            videoBitmap = new WriteableBitmap(size, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+            videoImage.Source = videoBitmap;
+        }
+        using (ILockedFramebuffer locked = videoBitmap.Lock())
+        {
+            int rowBytes = frame.Width * 4;
+            for (int y = 0; y < frame.Height; y++)
+                Marshal.Copy(frame.BgraPixels, y * rowBytes, IntPtr.Add(locked.Address, y * locked.RowBytes), rowBytes);
+        }
+        shownVideoKind = frame.Kind;
+        identityCard.IsVisible = false;
+        videoHost.IsVisible = true;
+        videoImage.InvalidateVisual();
+    }
+
+    internal void ResetVideo()
+    {
+        ClearVideoSurface();
+        localVideoKind = null;
+        remoteVideoKind = null;
+        SetVideoCapabilities(false, false);
+        CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
+        CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
+        cameraLabel.Text = "Video";
+        screenLabel.Text = "Share";
+    }
+
+    private void ClearVideoSurface()
+    {
+        shownVideoKind = null;
+        videoHost.IsVisible = false;
+        identityCard.IsVisible = true;
+        videoImage.Source = null;
+        videoBitmap?.Dispose();
+        videoBitmap = null;
+    }
+
+    private void SetCompact(bool value)
+    {
+        if (compactLayoutSet && compact == value) return;
+        compactLayoutSet = true;
+        compact = value;
+        activeDock.Spacing = compact ? 8 : 14;
+        dock.Padding = compact ? new Thickness(14, 10, 14, 8) : new Thickness(20, 12, 20, 10);
+        cameraLabel.IsVisible = !compact;
+        screenLabel.IsVisible = !compact;
+        muteLabel.IsVisible = !compact;
+        deafenLabel.IsVisible = !compact;
+        endLabel.IsVisible = !compact;
     }
 
     private void UpdateStateText()
@@ -272,6 +412,8 @@ internal sealed class CallStripView : UserControl
         FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly Button cameraButton;
+    private readonly Button screenButton;
     private readonly Button muteButton;
     private readonly Button deafenButton;
     private readonly Button endButton;
@@ -286,21 +428,31 @@ internal sealed class CallStripView : UserControl
     internal event Action? DeclineRequested;
     internal event Action? ToggleMuteRequested;
     internal event Action? ToggleDeafenRequested;
+    internal event Action? ToggleCameraRequested;
+    internal event Action? ToggleScreenShareRequested;
     internal event Action? EndRequested;
 
     internal CallStripView()
     {
+        cameraButton = CallVisuals.CreateButton(Icons.Video, "Turn camera on", 42);
+        screenButton = CallVisuals.CreateButton(Icons.Monitor, "Share screen", 42);
         muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", 42);
         deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", 42);
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 42, destructive: true);
         acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 42, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 42, destructive: true);
+        cameraButton.IsVisible = false;
+        screenButton.IsVisible = false;
+        cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
+        screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
         muteButton.Click += (_, _) => ToggleMuteRequested?.Invoke();
         deafenButton.Click += (_, _) => ToggleDeafenRequested?.Invoke();
         endButton.Click += (_, _) => EndRequested?.Invoke();
         acceptButton.Click += (_, _) => AcceptRequested?.Invoke();
         declineButton.Click += (_, _) => DeclineRequested?.Invoke();
 
+        activeActions.Children.Add(cameraButton);
+        activeActions.Children.Add(screenButton);
         activeActions.Children.Add(muteButton);
         activeActions.Children.Add(deafenButton);
         activeActions.Children.Add(endButton);
@@ -357,6 +509,7 @@ internal sealed class CallStripView : UserControl
         avatarInitial.Text = Initial(titleText.Text);
         activeActions.IsVisible = false;
         incomingActions.IsVisible = true;
+        SetVideoCapabilities(false, false);
     }
 
     internal void ShowActive(string displayName, CallConnectionState state)
@@ -386,6 +539,24 @@ internal sealed class CallStripView : UserControl
     {
         CallVisuals.SetButton(deafenButton, deafened ? Icons.HeadphonesOff : Icons.Headphones,
             deafened ? "Undeafen" : "Deafen", selected: deafened);
+    }
+
+    internal void SetVideoCapabilities(bool camera, bool screen)
+    {
+        if (cameraButton.IsVisible != camera) cameraButton.IsVisible = camera;
+        if (screenButton.IsVisible != screen) screenButton.IsVisible = screen;
+        if (!camera)
+            CallVisuals.SetButton(cameraButton, Icons.Video, "Turn camera on", selected: false);
+        if (!screen)
+            CallVisuals.SetButton(screenButton, Icons.Monitor, "Share screen", selected: false);
+    }
+
+    internal void SetVideoState(CallVideoSourceKind? local, CallTrackKind? remote)
+    {
+        bool cameraOn = local == CallVideoSourceKind.Camera;
+        bool screenOn = local == CallVideoSourceKind.Screen;
+        CallVisuals.SetButton(cameraButton, Icons.Video, cameraOn ? "Turn camera off" : "Turn camera on", selected: cameraOn);
+        CallVisuals.SetButton(screenButton, Icons.Monitor, screenOn ? "Stop sharing" : "Share screen", selected: screenOn);
     }
 
     private static string DisplayName(string value) => string.IsNullOrWhiteSpace(value) ? "Call" : value.Trim();

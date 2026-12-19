@@ -19,6 +19,12 @@ public sealed partial class AccountHost
     private string? activeCallChatId;
     private Action<CallConnectionState>? activeCallStateHandler;
     private Action<string>? activeCallFailedHandler;
+    private Action? activeCallVideoStateHandler;
+    private Action<CallVideoFrame>? activeCallVideoHandler;
+    private Action<string>? activeCallVideoFailedHandler;
+    private CallVideoFrame? pendingVideoFrame;
+    private int videoFramePostBusy;
+    private bool videoToggleBusy;
     private CancellationTokenSource? callSetupCancellation;
     private Task? callShutdown;
     private bool callBusy;
@@ -32,6 +38,8 @@ public sealed partial class AccountHost
         workspace.DeclineCallRequested += RequestDeclineCall;
         workspace.ToggleCallMuteRequested += RequestToggleCallMute;
         workspace.ToggleCallDeafenRequested += RequestToggleCallDeafen;
+        workspace.ToggleCameraRequested += RequestToggleCamera;
+        workspace.ToggleScreenShareRequested += RequestToggleScreenShare;
         workspace.HangUpCallRequested += RequestHangUpCall;
     }
 
@@ -42,6 +50,8 @@ public sealed partial class AccountHost
         workspace.DeclineCallRequested -= RequestDeclineCall;
         workspace.ToggleCallMuteRequested -= RequestToggleCallMute;
         workspace.ToggleCallDeafenRequested -= RequestToggleCallDeafen;
+        workspace.ToggleCameraRequested -= RequestToggleCamera;
+        workspace.ToggleScreenShareRequested -= RequestToggleScreenShare;
         workspace.HangUpCallRequested -= RequestHangUpCall;
     }
 
@@ -275,9 +285,22 @@ public sealed partial class AccountHost
         activeCallChatId = call.ChatId;
         activeCallStateHandler = next => Dispatcher.UIThread.Post(() => OnCallStateChanged(media, next));
         activeCallFailedHandler = message => Dispatcher.UIThread.Post(() => OnCallFailed(media, message));
+        activeCallVideoStateHandler = () => Dispatcher.UIThread.Post(() => { if (ReferenceEquals(activeCall, media)) SyncCallVideoState(media); });
+        activeCallVideoHandler = frame => QueueCallVideoFrame(media, frame);
+        activeCallVideoFailedHandler = message => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(activeCall, media)) return;
+            SyncCallVideoState(media);
+            shell?.ShowOperationError(message);
+        });
         media.StateChanged += activeCallStateHandler;
         media.Failed += activeCallFailedHandler;
+        media.VideoStateChanged += activeCallVideoStateHandler;
+        media.VideoFrame += activeCallVideoHandler;
+        media.VideoFailed += activeCallVideoFailedHandler;
         shell?.ShowOutgoingCall(call.ChatId, shell.ConversationDisplayName(call.ChatId), media.State);
+        shell?.SetCallVideoCapabilities(media.CanUseVideo, media.CanUseScreenShare);
+        SyncCallVideoState(media);
         _ = RunCallMediaAsync(media);
 #if DEBUG
         _ = DebugRunCallDiagnosticsAsync(media);
@@ -294,6 +317,7 @@ public sealed partial class AccountHost
         catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
             CryptographicException or InvalidDataException or NotSupportedException)
         {
+            Trace.TraceWarning($"Call media failed ({ex.GetType().Name}: {ex.Message})");
             await Dispatcher.UIThread.InvokeAsync(() => { if (ReferenceEquals(activeCall, media)) OnCallFailed(media, "Call failed."); });
         }
     }
@@ -350,6 +374,84 @@ public sealed partial class AccountHost
         if (activeCall is not { } media) return;
         media.SetDeafened(!media.IsDeafened);
         shell?.SetCallDeafened(media.IsDeafened);
+    }
+
+    private void RequestToggleCamera() => ToggleVideoSource(CallVideoSourceKind.Camera);
+
+    private void RequestToggleScreenShare() => ToggleVideoSource(CallVideoSourceKind.Screen);
+
+    private void ToggleVideoSource(CallVideoSourceKind source)
+    {
+        if (activeCall is not { } media || videoToggleBusy) return;
+        CallVideoSourceKind? next = media.ActiveLocalVideoKind == source ? null : source;
+        _ = ToggleVideoSourceAsync(media, next);
+    }
+
+    private async Task ToggleVideoSourceAsync(ICallMedia media, CallVideoSourceKind? source)
+    {
+        videoToggleBusy = true;
+        try
+        {
+            await media.SetVideoSourceAsync(source, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsCallFailure(ex) || ex is NotSupportedException)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(activeCall, media)) return;
+                SyncCallVideoState(media);
+                shell?.ShowOperationError(VideoFailureMessage(ex));
+            });
+        }
+        finally
+        {
+            videoToggleBusy = false;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(activeCall, media)) SyncCallVideoState(media);
+            });
+        }
+    }
+
+    private void QueueCallVideoFrame(ICallMedia media, CallVideoFrame frame)
+    {
+        if (!ReferenceEquals(activeCall, media)) return;
+        Interlocked.Exchange(ref pendingVideoFrame, frame);
+        if (Interlocked.Exchange(ref videoFramePostBusy, 1) == 0)
+            Dispatcher.UIThread.Post(() => DeliverCallVideoFrame(media), DispatcherPriority.Render);
+    }
+
+    private void DeliverCallVideoFrame(ICallMedia media)
+    {
+        try
+        {
+            while (true)
+            {
+                CallVideoFrame? frame = Interlocked.Exchange(ref pendingVideoFrame, null);
+                if (frame is null) break;
+                if (!ReferenceEquals(activeCall, media) || shell is null) continue;
+                bool current = frame.Kind switch
+                {
+                    CallVideoFrameKind.LocalPreview => media.ActiveLocalVideoKind is not null,
+                    CallVideoFrameKind.RemoteCamera => media.ActiveRemoteVideoKind == CallTrackKind.Video,
+                    CallVideoFrameKind.RemoteScreen => media.ActiveRemoteVideoKind == CallTrackKind.Screen,
+                    _ => false
+                };
+                if (current) shell.ShowCallVideoFrame(frame);
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref videoFramePostBusy, 0);
+            if (Volatile.Read(ref pendingVideoFrame) is not null && ReferenceEquals(activeCall, media) &&
+                Interlocked.Exchange(ref videoFramePostBusy, 1) == 0)
+                Dispatcher.UIThread.Post(() => DeliverCallVideoFrame(media), DispatcherPriority.Render);
+        }
+    }
+
+    private void SyncCallVideoState(ICallMedia media)
+    {
+        shell?.SetCallVideoState(media.ActiveLocalVideoKind, media.ActiveRemoteVideoKind);
     }
 
     private void RequestHangUpCall()
@@ -409,8 +511,16 @@ public sealed partial class AccountHost
     {
         if (activeCallStateHandler is not null) media.StateChanged -= activeCallStateHandler;
         if (activeCallFailedHandler is not null) media.Failed -= activeCallFailedHandler;
+        if (activeCallVideoStateHandler is not null) media.VideoStateChanged -= activeCallVideoStateHandler;
+        if (activeCallVideoHandler is not null) media.VideoFrame -= activeCallVideoHandler;
+        if (activeCallVideoFailedHandler is not null) media.VideoFailed -= activeCallVideoFailedHandler;
         activeCallStateHandler = null;
         activeCallFailedHandler = null;
+        activeCallVideoStateHandler = null;
+        activeCallVideoHandler = null;
+        activeCallVideoFailedHandler = null;
+        Interlocked.Exchange(ref pendingVideoFrame, null);
+        Interlocked.Exchange(ref videoFramePostBusy, 0);
     }
 
     private void FailCallSetup(CancellationTokenSource cancellation, Exception ex)
@@ -424,6 +534,14 @@ public sealed partial class AccountHost
     private static bool IsCallFailure(Exception ex) =>
         ex is HttpRequestException or IOException or CryptographicException or InvalidOperationException or
             InvalidDataException or OperationCanceledException or ObjectDisposedException or NotSupportedException;
+
+    private static string VideoFailureMessage(Exception ex) => ex switch
+    {
+        NotSupportedException => "This call cannot use video here.",
+        IOException => "Camera or screen capture is unavailable.",
+        HttpRequestException => "Video could not connect right now.",
+        _ => "Video could not start."
+    };
 
     private static string CallFailureMessage(Exception ex) => ex switch
     {

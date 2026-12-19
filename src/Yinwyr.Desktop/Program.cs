@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Yinwyr.Core;
 using Yinwyr.Calls;
@@ -26,6 +27,9 @@ internal static class Program
                     File.Delete(Path.Combine(captureDir, "audit-error.txt"));
                 }
                 AccountAvailability.SetDebugOverride(true);
+                Directory.CreateDirectory(dev.DevRoot);
+                Trace.Listeners.Add(new TextWriterTraceListener(Path.Combine(dev.DevRoot, "trace.log")));
+                Trace.AutoFlush = true;
                 if (dev.SeedDemo)
                     DebugDevHarness.SeedDemoNetworkAsync(dev).GetAwaiter().GetResult();
                 if (dev.SeedOnly)
@@ -80,7 +84,7 @@ internal static class Program
                         notifications: notifications,
                         deviceKeyProtector: () => deviceKeyProtector,
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
-                        callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()),
+                        callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -92,7 +96,7 @@ internal static class Program
                     _ => null, captureProtected && lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
-                    callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio()));
+                    callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create));
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

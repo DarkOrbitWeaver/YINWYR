@@ -1,5 +1,6 @@
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Views;
 
@@ -14,6 +15,8 @@ public sealed partial class AppShellView
     internal event Action<string>? DeclineCallRequested;
     internal event Action? ToggleCallMuteRequested;
     internal event Action? ToggleCallDeafenRequested;
+    internal event Action? ToggleCameraRequested;
+    internal event Action? ToggleScreenShareRequested;
     internal event Action? HangUpCallRequested;
     internal bool CallSurfaceVisible => callSurface.IsVisible;
     internal bool CallStripVisible => callStrip.IsVisible;
@@ -25,6 +28,8 @@ public sealed partial class AppShellView
         callSurface.DeclineRequested += () => { if (callChatId is not null) DeclineCallRequested?.Invoke(callChatId); };
         callSurface.ToggleMuteRequested += () => ToggleCallMuteRequested?.Invoke();
         callSurface.ToggleDeafenRequested += () => ToggleCallDeafenRequested?.Invoke();
+        callSurface.ToggleCameraRequested += () => ToggleCameraRequested?.Invoke();
+        callSurface.ToggleScreenShareRequested += () => ToggleScreenShareRequested?.Invoke();
         callSurface.EndRequested += () => HangUpCallRequested?.Invoke();
 
         callStrip.RestoreRequested += RestoreCall;
@@ -32,6 +37,8 @@ public sealed partial class AppShellView
         callStrip.DeclineRequested += () => { if (callChatId is not null) DeclineCallRequested?.Invoke(callChatId); };
         callStrip.ToggleMuteRequested += () => ToggleCallMuteRequested?.Invoke();
         callStrip.ToggleDeafenRequested += () => ToggleCallDeafenRequested?.Invoke();
+        callStrip.ToggleCameraRequested += () => ToggleCameraRequested?.Invoke();
+        callStrip.ToggleScreenShareRequested += () => ToggleScreenShareRequested?.Invoke();
         callStrip.EndRequested += () => HangUpCallRequested?.Invoke();
 
         callSurface.IsVisible = false;
@@ -52,6 +59,8 @@ public sealed partial class AppShellView
         callChatId = chatId;
         callSurface.ShowIncoming(displayName);
         callStrip.ShowIncoming(displayName);
+        callSurface.SetVideoCapabilities(false, false);
+        callStrip.SetVideoCapabilities(false, false);
         ShowCallSurface();
     }
 
@@ -61,6 +70,8 @@ public sealed partial class AppShellView
         callChatId = chatId;
         callSurface.ShowActive(displayName, state);
         callStrip.ShowActive(displayName, state);
+        callSurface.SetVideoCapabilities(false, false);
+        callStrip.SetVideoCapabilities(false, false);
         ShowCallSurface();
     }
 
@@ -83,8 +94,24 @@ public sealed partial class AppShellView
         callStrip.SetDeafened(deafened);
     }
 
+    internal void SetCallVideoCapabilities(bool camera, bool screen)
+    {
+        callSurface.SetVideoCapabilities(camera, screen);
+        callStrip.SetVideoCapabilities(camera, screen);
+    }
+
+    internal void SetCallVideoState(CallVideoSourceKind? local, CallTrackKind? remote)
+    {
+        callSurface.SetVideoState(local, remote);
+        callStrip.SetVideoState(local, remote);
+    }
+
+    internal void ShowCallVideoFrame(CallVideoFrame frame) => callSurface.ShowVideoFrame(frame);
+
     internal void HideCallUi()
     {
+        callSurface.ResetVideo();
+        callStrip.SetVideoCapabilities(false, false);
         callSurface.IsVisible = false;
         callStrip.IsVisible = false;
         callChatId = null;

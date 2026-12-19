@@ -1,9 +1,10 @@
 # Third-party notices
 
-## SIPSorcery 10.0.23 and SIPSorceryMedia.Abstractions 10.0.23
+## SIPSorcery 10.0.23, SIPSorceryMedia.Abstractions 10.0.23 and SIPSorcery.VP8 10.0.23
 
 SIPSorcery: Copyright (c) 2006-2026 Aaron Clauson. All rights reserved.
 SIPSorceryMedia.Abstractions: Copyright (c) 2020-2026 Aaron Clauson. All rights reserved.
+SIPSorcery.VP8: Copyright (c) 2006-2026 Aaron Clauson. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
 

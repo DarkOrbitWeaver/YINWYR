@@ -1685,11 +1685,13 @@ internal static class Program
         window.SetView(shell);
         await SettleAsync(window);
 
-        int accepted = 0, declined = 0, muted = 0, deafened = 0, ended = 0;
+        int accepted = 0, declined = 0, muted = 0, deafened = 0, ended = 0, cameraToggles = 0, screenToggles = 0;
         shell.AcceptCallRequested += _ => accepted++;
         shell.DeclineCallRequested += _ => declined++;
         shell.ToggleCallMuteRequested += () => muted++;
         shell.ToggleCallDeafenRequested += () => deafened++;
+        shell.ToggleCameraRequested += () => cameraToggles++;
+        shell.ToggleScreenShareRequested += () => screenToggles++;
         shell.HangUpCallRequested += () => ended++;
 
         bool Shown(Control control) =>
@@ -1725,6 +1727,37 @@ internal static class Program
         await SettleAsync(window);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Connected"),
             "Active call status is explicit.");
+        Require(!shell.GetVisualDescendants().OfType<Button>().Any(button =>
+                Shown(button) && AutomationProperties.GetName(button) == "Turn camera on"),
+            "Call video controls stay hidden without a video source.");
+        shell.SetCallVideoCapabilities(true, true);
+        await SettleAsync(window);
+        var camera = VisibleButton("Turn camera on");
+        var share = VisibleButton("Share screen");
+        camera.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        share.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(cameraToggles == 1 && screenToggles == 1, "Video and screen controls raise their callbacks.");
+        var samplePixels = new byte[32 * 24 * 4];
+        for (int i = 0; i < samplePixels.Length; i += 4) { samplePixels[i] = 40; samplePixels[i + 1] = 90; samplePixels[i + 2] = 140; samplePixels[i + 3] = 255; }
+        shell.SetCallVideoState(CallVideoSourceKind.Camera, CallTrackKind.Video);
+        shell.ShowCallVideoFrame(new CallVideoFrame(CallVideoFrameKind.RemoteCamera, 32, 24, samplePixels));
+        await SettleAsync(window);
+        Require(AutomationProperties.GetName(VisibleButton("Turn camera off")) == "Turn camera off",
+            "Active camera state is reflected in the button name.");
+        Require(shell.GetVisualDescendants().OfType<Image>().Any(image => Shown(image) && image.Source is not null),
+            "A remote video frame is displayed in the call surface.");
+        Capture(window, captures, "call-surface-video.png");
+        shell.SetCallVideoState(CallVideoSourceKind.Screen, CallTrackKind.Screen);
+        shell.ShowCallVideoFrame(new CallVideoFrame(CallVideoFrameKind.RemoteScreen, 32, 24, samplePixels));
+        await SettleAsync(window);
+        Require(AutomationProperties.GetName(VisibleButton("Stop sharing")) == "Stop sharing",
+            "Active screen share state is reflected in the button name.");
+        Capture(window, captures, "call-surface-screen.png");
+        shell.SetCallVideoState(null, null);
+        shell.SetCallVideoCapabilities(false, false);
+        await SettleAsync(window);
+        Require(!shell.GetVisualDescendants().OfType<Image>().Any(image => Shown(image) && image.Source is not null),
+            "Ending video returns the stage to the caller card.");
         var mute = VisibleButton("Mute microphone");
         var deafen = VisibleButton("Deafen");
         var hangUp = VisibleButton("End call");

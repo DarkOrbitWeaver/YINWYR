@@ -28,11 +28,18 @@ public sealed record PendingCall(
     long CreatedAtUnixSeconds,
     long ExpiresAtUnixSeconds);
 
-public sealed record CallParticipant(byte[] AccountId, byte[] DeviceId, string SfuSessionId);
+public sealed record CallTrackInfo(CallTrackKind Kind, string PublishSessionId);
+
+public sealed record CallParticipant(
+    byte[] AccountId,
+    byte[] DeviceId,
+    string SfuSessionId,
+    IReadOnlyList<CallTrackInfo> Tracks);
 
 public sealed record CallSnapshot(byte[] CallId, byte[] ContextHash, CallPhase Phase, IReadOnlyList<CallParticipant> Participants);
 
 public sealed record SfuSessionInfo(string PublishSessionId, string ReceiveSessionId, long ExpiresAtUnixSeconds);
+public sealed record SfuReceiveSessionInfo(string ReceiveSessionId, long ExpiresAtUnixSeconds);
 
 public sealed record SfuCallDescription(string Type, string Sdp, bool RequiresImmediateRenegotiation, string? TrackName = null);
 

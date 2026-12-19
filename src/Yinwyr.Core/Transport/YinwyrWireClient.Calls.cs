@@ -76,9 +76,14 @@ public sealed partial class YinwyrWireClient
         ParseAck(response);
     }
 
-    public async Task<SfuSessionInfo> OpenSfuSessionAsync(byte[] callId, CancellationToken ct = default)
+    public async Task<SfuSessionInfo> OpenSfuSessionAsync(byte[] callId, CallTrackKind track, CancellationToken ct = default)
     {
-        byte[] response = await SendCallRequestAsync("sfu/session", CallOnly(callId), 4096, ct).ConfigureAwait(false);
+        ValidateCallTrack(track);
+        using var writer = new CborCanonicalWriter(16);
+        writer.WriteMapHeader(2);
+        writer.WriteUInt(1); writer.WriteBytes(callId);
+        writer.WriteUInt(2); writer.WriteInt((int)track);
+        byte[] response = await SendCallRequestAsync("sfu/session", writer.ToArray(), 4096, ct).ConfigureAwait(false);
         var reader = new CborCanonicalReader(response);
         if (reader.ReadMapHeader(3) != 3) throw new InvalidDataException("Invalid SFU session response.");
         byte[]? previousKey = null;
@@ -129,6 +134,37 @@ public sealed partial class YinwyrWireClient
         return ParseSfuDescription(response, includeTrackName: false);
     }
 
+    public async Task<SfuReceiveSessionInfo> RotateSfuReceiveSessionAsync(byte[] callId, CallTrackKind track,
+        CancellationToken ct = default)
+    {
+        ValidateCallTrack(track);
+        using var writer = new CborCanonicalWriter(16);
+        writer.WriteMapHeader(2);
+        writer.WriteUInt(1); writer.WriteBytes(callId);
+        writer.WriteUInt(2); writer.WriteInt((int)track);
+        byte[] response = await SendCallRequestAsync("sfu/rotate-receive", writer.ToArray(), 4096, ct).ConfigureAwait(false);
+        var reader = new CborCanonicalReader(response);
+        if (reader.ReadMapHeader(2) != 2) throw new InvalidDataException("Invalid SFU receive session response.");
+        byte[]? previousKey = null;
+        ReadCallKey(ref reader, 1, ref previousKey); string receiveSessionId = reader.ReadText(128);
+        ReadCallKey(ref reader, 2, ref previousKey); long expires = reader.ReadInt64();
+        reader.EnsureConsumed();
+        if (receiveSessionId.Length is < 8 or > 128 || expires < 0)
+            throw new InvalidDataException("Invalid SFU receive session.");
+        return new SfuReceiveSessionInfo(receiveSessionId, expires);
+    }
+    public async Task UnpublishCallTrackAsync(byte[] callId, CallTrackKind track, CancellationToken ct = default)
+    {
+        if (track is not (CallTrackKind.Video or CallTrackKind.Screen))
+            throw new ArgumentOutOfRangeException(nameof(track));
+        using var writer = new CborCanonicalWriter(16);
+        writer.WriteMapHeader(2);
+        writer.WriteUInt(1); writer.WriteBytes(callId);
+        writer.WriteUInt(2); writer.WriteInt((int)track);
+        byte[] response = await SendCallRequestAsync("sfu/unpublish", writer.ToArray(), 1024, ct).ConfigureAwait(false);
+        ParseAck(response);
+    }
+
     public async Task RenegotiateCallAsync(byte[] callId, string sessionId, string answerSdp,
         CancellationToken ct = default)
     {
@@ -177,15 +213,31 @@ public sealed partial class YinwyrWireClient
         var participants = new List<CallParticipant>(count);
         for (int i = 0; i < count; i++)
         {
-            if (reader.ReadMapHeader(4) != 4) throw new InvalidDataException("Invalid call participant.");
+            if (reader.ReadMapHeader(5) != 5) throw new InvalidDataException("Invalid call participant.");
             byte[]? participantKey = null;
             ReadCallKey(ref reader, 1, ref participantKey); byte[] account = reader.ReadBytes(32).ToArray();
             ReadCallKey(ref reader, 2, ref participantKey); byte[] device = reader.ReadBytes(16).ToArray();
             ReadCallKey(ref reader, 3, ref participantKey); string state = reader.ReadText(16);
             ReadCallKey(ref reader, 4, ref participantKey); string sfuSession = reader.ReadText(128);
+            ReadCallKey(ref reader, 5, ref participantKey);
+            int trackCount = reader.ReadArrayHeader(4);
+            var tracks = new List<CallTrackInfo>(trackCount);
+            for (int t = 0; t < trackCount; t++)
+            {
+                if (reader.ReadMapHeader(2) != 2) throw new InvalidDataException("Invalid call track.");
+                byte[]? trackKey = null;
+                ReadCallKey(ref reader, 1, ref trackKey); int kindValue = reader.ReadInt32();
+                ReadCallKey(ref reader, 2, ref trackKey); string publishSession = reader.ReadText(128);
+                if (kindValue is < 1 or > 3 || publishSession.Length is < 8 or > 128)
+                    throw new InvalidDataException("Invalid call track binding.");
+                CallTrackKind kind = (CallTrackKind)kindValue;
+                if (tracks.Any(existing => existing.Kind == kind))
+                    throw new InvalidDataException("Duplicate call track kind.");
+                tracks.Add(new CallTrackInfo(kind, publishSession));
+            }
             if (state != "joined" || sfuSession.Length > 128)
                 throw new InvalidDataException("Invalid call participant state.");
-            participants.Add(new CallParticipant(account, device, sfuSession));
+            participants.Add(new CallParticipant(account, device, sfuSession, tracks));
         }
         reader.EnsureConsumed();
         if (!callId.AsSpan().SequenceEqual(expectedCallId) ||
