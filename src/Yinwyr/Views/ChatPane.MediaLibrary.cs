@@ -236,6 +236,7 @@ internal sealed partial class ChatPane
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             IsScrollChainingEnabled = false
         };
+        var handle = CreateLibraryScrollHandle(mediaLibraryScroll);
         mediaLibraryScroll.ScrollChanged += (_, _) =>
         {
             if (!mediaLibraryLayer.IsVisible || !mediaLibraryReady || mediaLibraryLoading || mediaLibraryAtEnd ||
@@ -255,7 +256,7 @@ internal sealed partial class ChatPane
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             IsVisible = false, IsHitTestVisible = false, Child = mediaLibraryStatus
         };
-        var body = new Grid { Children = { mediaLibraryScroll, mediaLibraryStatusFrame } };
+        var body = new Grid { Children = { mediaLibraryScroll, handle, mediaLibraryStatusFrame } };
         mediaLibraryLayer.SizeChanged += (_, e) => UpdateMediaLibraryTileSize(e.NewSize.Width);
 
         mediaLibraryCountText = new TextBlock
@@ -287,6 +288,66 @@ internal sealed partial class ChatPane
         mediaLibraryLayer.Children.Add(body);
         Grid.SetRow(footerFrame, 2);
         mediaLibraryLayer.Children.Add(footerFrame);
+    }
+
+    private static Control CreateLibraryScrollHandle(ScrollViewer scroll)
+    {
+        const double height = 56;
+        var offset = new TranslateTransform();
+        var grip = new Border
+        {
+            Width = 10, Height = 40, CornerRadius = new CornerRadius(5), Background = Brushes.White,
+            BorderBrush = Brushes.Black, BorderThickness = new Thickness(2),
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 5, 0)
+        };
+        var handle = new Border
+        {
+            Width = 36, Height = height, Background = Brushes.Transparent, Child = grip,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            RenderTransform = offset, IsVisible = false
+        };
+        AutomationProperties.SetName(handle, "Scroll through photos and videos");
+        IPointer? pointer = null;
+        double grab = 0;
+        double Track() => Math.Max(1, scroll.Bounds.Height - height);
+        double Range() => Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        void Position()
+        {
+            handle.IsVisible = Range() > 0 && scroll.Bounds.Height > height;
+            if (pointer is null && handle.IsVisible)
+                offset.Y = Track() * Math.Clamp(scroll.Offset.Y / Range(), 0, 1);
+        }
+        scroll.ScrollChanged += (_, _) => Position();
+        scroll.SizeChanged += (_, _) => Position();
+        handle.PointerPressed += (_, e) =>
+        {
+            if (pointer is not null) return;
+            pointer = e.Pointer;
+            grab = e.GetPosition(scroll).Y - offset.Y;
+            pointer.Capture(handle);
+            grip.Width = 16;
+            e.Handled = true;
+        };
+        handle.PointerMoved += (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            offset.Y = Math.Clamp(e.GetPosition(scroll).Y - grab, 0, Track());
+            scroll.Offset = new Vector(0, Range() * offset.Y / Track());
+            e.Handled = true;
+        };
+        handle.PointerReleased += (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        };
+        handle.PointerCaptureLost += (_, _) =>
+        {
+            pointer = null;
+            grip.Width = 10;
+            Position();
+        };
+        return handle;
     }
 
     private async Task LoadMediaLibraryPageAsync(int generation)
@@ -496,10 +557,12 @@ internal sealed partial class ChatPane
                 if (!mediaLibraryCells.TryGetValue(item.Id, out var bound) || bound.Image.Tag as string != item.Id)
                     return;
                 var thumbnail = await library.LoadThumbnailAsync(item, 220, token);
-                if (thumbnail is null || token.IsCancellationRequested || !ReferenceEquals(mediaLibraryLoad, load) ||
-                    !mediaLibraryLayer.IsVisible || mediaLibraryThumbs.ContainsKey(item.Id))
-                    return;
+                if (thumbnail is null) return;
                 using var decoded = new DecodedAttachmentImage(thumbnail.Width, thumbnail.Height, thumbnail.Pixels);
+                if (token.IsCancellationRequested || !ReferenceEquals(mediaLibraryLoad, load) ||
+                    !mediaLibraryLayer.IsVisible || mediaLibraryThumbs.ContainsKey(item.Id) ||
+                    !mediaLibraryCells.ContainsKey(item.Id))
+                    return;
                 var bitmap = AttachmentBitmap.Create(decoded);
                 if (token.IsCancellationRequested || !ReferenceEquals(mediaLibraryLoad, load) || !mediaLibraryLayer.IsVisible)
                 {
@@ -522,7 +585,7 @@ internal sealed partial class ChatPane
         {
             System.Diagnostics.Trace.TraceWarning("Couldn't load a media thumbnail.");
         }
-        finally { mediaLibraryThumbLoading.Remove(item.Id); }
+        finally { if (ReferenceEquals(mediaLibraryLoad, load)) mediaLibraryThumbLoading.Remove(item.Id); }
     }
 
     private void TouchMediaLibraryThumb(string id)

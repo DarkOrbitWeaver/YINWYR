@@ -145,6 +145,8 @@ public sealed partial class AppShellView
         if (!available) HideMediaBar();
     }
 
+    internal void SetVideoPlaybackAvailable(bool available) => chatPane.VideoPlaybackAvailable = available;
+
     private void InitializeMediaBar()
     {
         mediaTitle.FontSize = 13.5;

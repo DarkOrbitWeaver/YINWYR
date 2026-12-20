@@ -99,7 +99,8 @@ internal sealed partial class ChatPane
     internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader { get; set; }
     internal Func<string, StickerAction, Guid, Task>? StickerActionHandler { get; set; }
     internal event Action<ConversationEntry, AttachmentDraft>? StickerDraftReviewRequested;
-    internal event Action<ConversationEntry, AttachmentDraft>? ImageDraftReviewRequested;
+    internal bool VideoPlaybackAvailable { get; set; }
+    internal event Action<ConversationEntry, AttachmentDraft>? MediaDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
     internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
@@ -211,7 +212,7 @@ internal sealed partial class ChatPane
             return BuildAlbumAttachment(message, info, album, caption);
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption);
+        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, voiceFooter);
         return BuildFileAttachment(message, info, caption, open);
@@ -247,7 +248,7 @@ internal sealed partial class ChatPane
             };
             return info.Kind == AttachmentKind.Image
                 ? BuildImageAttachment(anchor, info, caption, openOne)
-                : BuildVideoAttachment(anchor, info, caption);
+                : BuildVideoAttachment(anchor, info, caption, openOne);
         }
 
         double albumWidth = Math.Clamp(maxBubbleWidth - 24, 216, 336);
@@ -332,7 +333,8 @@ internal sealed partial class ChatPane
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
         bool video = info.Kind == AttachmentKind.Video;
-        AutomationProperties.SetName(button, video ? $"Download {info.Name}" : $"Open {info.Name}");
+        bool download = video && !VideoPlaybackAvailable;
+        AutomationProperties.SetName(button, download ? $"Download {info.Name}" : $"Open {info.Name}");
 
         var placeholder = new ContentControl
         {
@@ -376,7 +378,7 @@ internal sealed partial class ChatPane
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = Icons.Stroke(Icons.Download, 16, PrimaryBrush)
+                Child = Icons.Stroke(download ? Icons.Download : Icons.Play, 16, PrimaryBrush)
             });
         }
         if (showMore)
@@ -400,7 +402,7 @@ internal sealed partial class ChatPane
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
             if (!CanViewAttachments || current is not { } chat) return;
-            if (video) AttachmentDownloadRequested?.Invoke(chat.Id, message);
+            if (download) AttachmentDownloadRequested?.Invoke(chat.Id, message);
             else AttachmentOpenRequested?.Invoke(chat.Id, message);
         });
 
@@ -509,31 +511,42 @@ internal sealed partial class ChatPane
         if (owner.IsAttachedToVisualTree()) Start();
     }
 
-    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption)
+    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
-        var size = AttachmentPresentation.Size(info.Size);
-        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-        content.Children.Add(AttachmentPresentation.Row(info, PrimaryBrush, SecondaryBrush, $"Video · {size}"));
-        var download = Icons.Stroke(Icons.Download, 18, SecondaryBrush);
-        Grid.SetColumn(download, 1);
-        content.Children.Add(download);
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
+        var action = new Border
+        {
+            Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+            Background = Palette.VoicePlaySurface, VerticalAlignment = VerticalAlignment.Center,
+            Child = Icons.Stroke(VideoPlaybackAvailable ? Icons.Play : Icons.Download, 19, Palette.VoicePlayInk)
+        };
+        var details = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, Spacing = 2,
+            Children =
+            {
+                new TextBlock { Text = info.Name, FontSize = 13, FontWeight = FontWeight.SemiBold,
+                    Foreground = PrimaryBrush, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis },
+                new TextBlock { Text = $"Video · {AttachmentPresentation.Size(info.Size)}", FontSize = 12,
+                    Foreground = SecondaryBrush }
+            }
+        };
+        Grid.SetColumn(details, 1);
+        content.Children.Add(action);
+        content.Children.Add(details);
         var button = new Button
         {
-            Content = content,
-            Background = InsetBrush,
-            Padding = new Thickness(10, 4),
-            CornerRadius = new CornerRadius(10),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            MinWidth = 0
+            Content = content, Background = InsetBrush, Padding = new Thickness(9, 7),
+            CornerRadius = new CornerRadius(14), HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            MaxWidth = maxBubbleWidth, MinWidth = 0
         };
         button.Classes.Add("link");
         button.Classes.Add("attachment-body");
-        AutomationProperties.SetName(button, $"Download {info.Name}");
+        AutomationProperties.SetName(button, VideoPlaybackAvailable ? $"Open video {info.Name}" : $"Download {info.Name}");
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (CanViewAttachments && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
+            if (VideoPlaybackAvailable) open();
+            else if (CanViewAttachments && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
         });
         var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(button);
@@ -1169,23 +1182,11 @@ internal sealed partial class ChatPane
         Grid.SetColumn(details, 1);
         specialAttachmentTile.Children.Add(details);
         fileTray.Content = desktopFileTiles;
-        mobileFileSummary.Classes.Add("link");
-        mobileFileSummary.HorizontalAlignment = HorizontalAlignment.Left;
-        mobileFileSummary.Click += (_, _) =>
-        {
-            if (!CanUseAttachments() || current is not { } chat) return;
-            ShowMobileAttachmentReview(chat.Id);
-            if (!AccountAvailability.CanPreviewImages) return;
-            var missing = chat.StagedFiles.Where(d => !fileThumbnails.ContainsKey(d.Id) &&
-                AttachmentPresentation.IsPreviewableImage(d.Info)).ToArray();
-            if (missing.Length > 0) DraftThumbnailsRequested?.Invoke(chat.Id, missing);
-        };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(attachmentReview);
         actions.Children.Add(attachmentRemove);
         var grid = new StackPanel { Spacing = 8 };
         grid.Children.Add(specialAttachmentTile);
-        grid.Children.Add(mobileFileSummary);
         grid.Children.Add(desktopStageHost);
         grid.Children.Add(desktopCaptionHost);
         grid.Children.Add(fileTray);
@@ -1214,7 +1215,6 @@ internal sealed partial class ChatPane
             voiceButton.IsVisible = false;
             sendButton.IsVisible = true;
             attachmentBar.IsVisible = false;
-            mobileFileSummary.IsVisible = false;
             if (dropOverlay is not null) dropOverlay.IsVisible = false;
             return;
         }
@@ -1240,7 +1240,8 @@ internal sealed partial class ChatPane
         bool uploadActive = workspaceBusy && files.Count > 0 &&
             (attachmentProgress is not null || transferFileName is not null);
         UpdatePendingUploadCard(current, uploadActive);
-        attachmentBar.IsVisible = CanShowAttachments && files.Count > 0;
+        bool hasFiles = CanShowAttachments && files.Count > 0;
+        attachmentBar.IsVisible = hasFiles && (!HasMobileFiles || uploadActive || replies.ContainsKey(current!.Id));
         if (dropOverlay is not null && !CanAddFiles()) dropOverlay.IsVisible = false;
         specialAttachmentTile.IsVisible = draft is not null;
         bool showDesktopStage = !OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
@@ -1252,14 +1253,12 @@ internal sealed partial class ChatPane
             desktopCaptionHost.IsVisible = false;
             desktopCaptionHost.Child = null;
         }
-        mobileFileSummary.IsVisible = OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
-        mobileFileSummary.IsEnabled = CanUseAttachmentsForDisplay;
         RefreshFileTray();
         foreach (var file in files.Where(d => d.IsPastedText))
             if (pasteInsertButtons.TryGetValue(file.Id, out var insert)) insert.IsVisible = CanInsertPastedText(file);
         foreach (Guid id in pendingCaptions.Keys.Where(id => files.All(d => d.Id != id)).ToArray())
             pendingCaptions.Remove(id);
-        foreach (Guid id in fileThumbnails.Keys.Where(id => !attachmentBar.IsVisible || files.All(d => d.Id != id)).ToArray())
+        foreach (Guid id in fileThumbnails.Keys.Where(id => !hasFiles || files.All(d => d.Id != id)).ToArray())
         {
             AttachmentBitmap.ClearAndDispose(fileThumbnails[id]);
             fileThumbnails.Remove(id);
@@ -1430,16 +1429,7 @@ internal sealed partial class ChatPane
         var chat = current;
         IReadOnlyList<AttachmentDraft> files = attachmentBar.IsVisible && SpecialAttachment is null && chat is not null
             ? chat.StagedFiles : [];
-        if (OperatingSystem.IsAndroid())
-        {
-            if (thumbnailChanged || !files.SequenceEqual(renderedFiles))
-            {
-                renderedFiles = files;
-                renderedTrayChat = chat?.Id;
-                RefreshMobileFileSummary(files);
-            }
-            return;
-        }
+        if (OperatingSystem.IsAndroid()) return;
         desktopFileTiles.IsEnabled = CanUseAttachmentsForDisplay;
         if (chat?.Id != renderedTrayChat)
         {
@@ -1592,7 +1582,7 @@ internal sealed partial class ChatPane
             previewBtn.Click += (_, _) =>
             {
                 if (!CanUseAttachments() || current?.Id != chat.Id || !current.StagedFiles.Contains(selected)) return;
-                if (image) ImageDraftReviewRequested?.Invoke(current, selected);
+                if (image) MediaDraftReviewRequested?.Invoke(current, selected);
                 else TextDraftPreviewRequested?.Invoke(current, selected);
             };
             stageActions.Children.Add(previewBtn);
@@ -1704,13 +1694,14 @@ internal sealed partial class ChatPane
             pendingCaptions[draft.Id] = "";
             AttachmentCaptionRequested?.Invoke(chat, draft, null);
         };
+        bool committed = false;
         box.TextChanged += (_, _) =>
         {
+            committed = false;
             pendingCaptions[draft.Id] = box.Text ?? "";
             clear.IsVisible = !string.IsNullOrEmpty(box.Text);
         };
         box.GotFocus += (_, _) => focusedCaptionBox = box;
-        bool committed = false;
         bool Commit()
         {
             if (committed) return true;
@@ -1898,7 +1889,7 @@ internal sealed partial class ChatPane
 
     internal bool SetFileThumbnail(string chatId, Guid id, WriteableBitmap bitmap)
     {
-        if (!attachmentBar.IsVisible || current?.Id != chatId || current.StagedFiles.All(d => d.Id != id)) return false;
+        if (!CanShowAttachments || current?.Id != chatId || current.StagedFiles.All(d => d.Id != id)) return false;
         fileThumbnails.Remove(id, out var previous);
         fileThumbnails.Add(id, bitmap);
         RefreshFileTray(thumbnailChanged: true);

@@ -2251,6 +2251,15 @@ internal static class Program
         Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tap to load"),
             "A remote-only image clearly says it needs loading instead of looking like a broken preview.");
         Capture(window, captures, "attachment-remote-image.png");
+        pane.VideoPlaybackAvailable = true;
+        pane.LoadConversation(chat, "", null, false);
+        await SettleAsync(window);
+        videoDownload = attachmentOpened = null;
+        pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open video walk.mov")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(attachmentOpened == "vid" && videoDownload is null,
+            "A playback-capable host opens the selected video without exporting it.");
         pane.SetMessagingAccess(false, false);
         pane.LoadConversation(chat, "", null, false);
         await SettleAsync(window);

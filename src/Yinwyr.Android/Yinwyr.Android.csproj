@@ -18,6 +18,10 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">
     <ApplicationId>com.darkorbitweaver.yinwyr.localworker</ApplicationId>
     <ApplicationTitle>YINWYR Local Worker</ApplicationTitle>
+    <UseInterpreter>false</UseInterpreter>
+    <AndroidUseInterpreter>false</AndroidUseInterpreter>
+    <Optimize>true</Optimize>
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
     <DefineConstants>$(DefineConstants);YINWYR_LOCAL_WORKER</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">

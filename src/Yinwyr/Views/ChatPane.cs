@@ -807,7 +807,7 @@ internal sealed partial class ChatPane : UserControl
         UpdateComposerHint();
         AttachedToVisualTree += (_, _) =>
         {
-            UiTextScale.Apply(this, textScale);
+            if (textScale != 1) UiTextScale.Apply(this, textScale);
             if (OperatingSystem.IsAndroid() && mediaPicker is null && Content is Grid)
                 DispatcherTimer.RunOnce(PrewarmPicker, TimeSpan.FromMilliseconds(700));
         };
@@ -992,7 +992,7 @@ internal sealed partial class ChatPane : UserControl
         if (focusedCaptionBox is not null)
         {
             CommitFocusedCaption();
-            if (mobileReviewSend is not null) mobileReviewSend.Focus();
+            if (mobileAttachmentReview.IsVisible) mobileAttachmentReview.Focus();
             else emojiButton.Focus();
             return true;
         }
@@ -1318,7 +1318,7 @@ internal sealed partial class ChatPane : UserControl
                 await ViewMotion.EnterAsync(panel, MotionPrefs.TabSwap(false), y: 8, initialOpacity: 0.55);
             };
         }
-        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(panel, textScale);
+        if (textScale != 1 && this.IsAttachedToVisualTree()) UiTextScale.Apply(panel, textScale);
         return panel;
     }
 
@@ -2602,11 +2602,12 @@ internal sealed partial class ChatPane : UserControl
             1 => "Send attachment",
             _ => "Send message"
         };
+        if (HasMobileFiles && !mobileAttachmentReview.IsVisible) label = "Review attachments";
         AutomationProperties.SetName(sendButton, label);
         ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
         UpdateMobileReviewSend(canSend, label);
         int countLabel = !editing && current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
-        bool reviewAction = !editing && current?.StagedFiles.Count == 1 && reviewChangedText;
+        bool reviewAction = !editing && (HasMobileFiles || reviewChangedText);
         if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction ||
             displayedEditing != editing)
         {
@@ -2906,7 +2907,7 @@ internal sealed partial class ChatPane : UserControl
         mediaPicker?.ShowNotice(null);
     }
 
-    private void RequestSend()
+    private void RequestSend(bool reviewed = false)
     {
         if (workspaceBusy || !sendButton.IsEnabled || current is null) return;
         string text = composerBox.Text ?? "";
@@ -2919,6 +2920,11 @@ internal sealed partial class ChatPane : UserControl
         if (current.StagedFiles.Count > 0)
         {
             if (!CanUseAttachments() || replies.ContainsKey(current.Id)) return;
+            if (HasMobileFiles && !reviewed)
+            {
+                ShowMobileAttachmentReview(current.Id);
+                return;
+            }
             bool textFile = SpecialAttachment?.IsTextDraft == true;
             if (textFile && !string.Equals(reviewedText, text, StringComparison.Ordinal))
             {

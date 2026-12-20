@@ -21,7 +21,7 @@ namespace Yinwyr.Android;
         ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Density |
         ConfigChanges.FontScale | ConfigChanges.Locale | ConfigChanges.LayoutDirection |
         ConfigChanges.UiMode | ConfigChanges.KeyboardHidden)]
-public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
+public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 {
     private const int MicrophoneRequest = 7421;
     private const int NotificationRequest = 7422;
@@ -402,7 +402,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
                 isForeground: () => resumed,
-                mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this),
+                mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection,
                 androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),
@@ -448,7 +448,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
             isForeground: () => resumed,
-            mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this),
+            mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
             androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),

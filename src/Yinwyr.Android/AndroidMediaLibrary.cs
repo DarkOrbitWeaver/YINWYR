@@ -101,43 +101,7 @@ internal sealed class AndroidMediaLibrary(MainActivity activity) : IMediaLibrary
             using var loaded = resolver.LoadThumbnail(uri, new global::Android.Util.Size(edge, edge), signal);
             if (loaded is null || loaded.Width <= 0 || loaded.Height <= 0) return null;
 
-            Bitmap? software = null;
-            if (loaded.GetConfig() == Bitmap.Config.Hardware)
-            {
-                software = loaded.Copy(Bitmap.Config.Argb8888!, false);
-                if (software is null) return null;
-            }
-            var bitmap = software ?? loaded;
-            try
-            {
-                int width = bitmap.Width, height = bitmap.Height;
-                int[] pixels = new int[width * height];
-                bitmap.GetPixels(pixels, 0, width, 0, 0, width, height);
-                byte[] bgra = new byte[width * height * 4];
-                for (int i = 0; i < pixels.Length; i++)
-                {
-                    int color = pixels[i];
-                    int alpha = color >>> 24;
-                    int offset = i * 4;
-                    if (alpha == 255)
-                    {
-                        bgra[offset] = (byte)color;
-                        bgra[offset + 1] = (byte)(color >> 8);
-                        bgra[offset + 2] = (byte)(color >> 16);
-                        bgra[offset + 3] = 255;
-                    }
-                    else if (alpha != 0)
-                    {
-                        // GetPixels returns straight alpha. The shared bitmap surface expects premultiplied BGRA.
-                        bgra[offset] = (byte)(((color & 0xFF) * alpha + 127) / 255);
-                        bgra[offset + 1] = (byte)((((color >> 8) & 0xFF) * alpha + 127) / 255);
-                        bgra[offset + 2] = (byte)((((color >> 16) & 0xFF) * alpha + 127) / 255);
-                        bgra[offset + 3] = (byte)alpha;
-                    }
-                }
-                return new MediaLibraryThumbnail(width, height, bgra);
-            }
-            finally { software?.Dispose(); }
+            return CopyThumbnail(loaded);
         }
         catch (OperationCanceledException) { throw; }
         catch (Java.Lang.SecurityException ex)
@@ -148,5 +112,47 @@ internal sealed class AndroidMediaLibrary(MainActivity activity) : IMediaLibrary
         {
             throw new IOException("Couldn't load a media thumbnail.", ex);
         }
+    }
+
+    internal static MediaLibraryThumbnail? CopyThumbnail(Bitmap loaded)
+    {
+        Bitmap? software = null;
+        if (loaded.GetConfig() == Bitmap.Config.Hardware)
+        {
+            software = loaded.Copy(Bitmap.Config.Argb8888!, false);
+            if (software is null) return null;
+        }
+        var bitmap = software ?? loaded;
+        try
+        {
+            int width = bitmap.Width, height = bitmap.Height;
+            int[] pixels = new int[width * height];
+            bitmap.GetPixels(pixels, 0, width, 0, 0, width, height);
+            byte[] bgra = new byte[width * height * 4];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                int color = pixels[i];
+                int alpha = color >>> 24;
+                int offset = i * 4;
+                if (alpha == 255)
+                {
+                    bgra[offset] = (byte)color;
+                    bgra[offset + 1] = (byte)(color >> 8);
+                    bgra[offset + 2] = (byte)(color >> 16);
+                    bgra[offset + 3] = 255;
+                }
+                else if (alpha != 0)
+                {
+                    // GetPixels returns straight alpha. The shared bitmap surface expects premultiplied BGRA.
+                    bgra[offset] = (byte)(((color & 0xFF) * alpha + 127) / 255);
+                    bgra[offset + 1] = (byte)((((color >> 8) & 0xFF) * alpha + 127) / 255);
+                    bgra[offset + 2] = (byte)((((color >> 16) & 0xFF) * alpha + 127) / 255);
+                    bgra[offset + 3] = (byte)alpha;
+                }
+            }
+            Array.Clear(pixels);
+            return new MediaLibraryThumbnail(width, height, bgra);
+        }
+        finally { software?.Dispose(); }
     }
 }

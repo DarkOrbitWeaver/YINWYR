@@ -274,6 +274,7 @@ public sealed partial class AccountHost
     public void HandleAppBackground()
     {
         if (stopped || stopping || vault is null) return;
+        if (shell?.ActiveViewer is VideoPlayerView video) video.PauseForBackground();
         if (lockMode == AppLockMode.Pin && shell is not null)
         {
             pinLocked = true;

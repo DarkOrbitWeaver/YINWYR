@@ -44,6 +44,29 @@ public sealed partial class AppShellView : UserControl
     private readonly Dictionary<string, ChatPane.HistoryPosition> scrolls = new(StringComparer.Ordinal);
 
     private readonly Grid rootOverlayGrid = new();
+    private readonly Border mediaViewer = new() { IsVisible = false };
+
+    internal Control? ActiveViewer => mediaViewer.Child;
+
+    internal async Task ShowViewerAsync(Control view, Func<CancellationToken, Task> waitForClose, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (closed || mediaViewer.Child is not null) throw new InvalidOperationException("Viewer unavailable.");
+        mediaViewer.Child = view;
+        try
+        {
+            rootOverlayGrid.IsVisible = false;
+            mediaViewer.IsVisible = true;
+            await waitForClose(ct);
+        }
+        finally
+        {
+            mediaViewer.IsVisible = false;
+            mediaViewer.Child = null;
+            rootOverlayGrid.IsVisible = true;
+        }
+    }
+
     private readonly Grid shellGrid = new();
     private readonly TextBlock statusBannerText = new();
     private readonly Border statusBanner;
@@ -180,7 +203,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, string>? AttachmentPreviewRequested;
     internal event Action<string, IReadOnlyList<SharedAttachmentEntry>, int>? AttachmentGalleryRequested;
-    internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
+    internal event Action<string, string, AttachmentInfo>? AttachmentVideoRequested;
+    internal event Action<string, AttachmentDraft>? MediaDraftReviewRequested;
     internal event Action<string, IReadOnlyList<AttachmentDraft>>? DraftThumbnailsRequested
     {
         add => chatPane.DraftThumbnailsRequested += value;
@@ -312,6 +336,7 @@ public sealed partial class AppShellView : UserControl
             !ReferenceEquals(vault, localVault)) return;
         if (!reconciled) throw new IOException("Could not reconcile durable drafts.");
 
+        inactiveTabs.Clear();
         snapshot = next;
         readInCurrentWindow.Clear();
         conversations.Clear();
@@ -364,7 +389,7 @@ public sealed partial class AppShellView : UserControl
 
     public bool Compact { get; private set; }
     public AppRoute CurrentRoute => route;
-    public bool ChatVisible => detailContainer.IsVisible && detailContainer.Child == chatPane;
+    public bool ChatVisible => !mediaViewer.IsVisible && detailContainer.IsVisible && detailContainer.Child == chatPane;
     public bool ListVisible => listContainer.IsVisible;
     public bool InspectorVisible => inspectorOpen && profileScrim.IsVisible;
     public bool SheetVisible => sheetScrim.IsVisible;
@@ -447,6 +472,7 @@ public sealed partial class AppShellView : UserControl
         IsEnabled = false;
         IsVisible = false;
         closed = true;
+        inactiveTabs.Clear();
         StopNavigationMotion();
         CancelHistorySearch();
 
@@ -781,11 +807,11 @@ public sealed partial class AppShellView : UserControl
         rootOverlayGrid.Children.Add(sheetScrim);
         rootOverlayGrid.Children.Add(statusBanner);
         rootOverlayGrid.Children.Add(callSurface);
-        Content = rootOverlayGrid;
+        Content = new Grid { Children = { rootOverlayGrid, mediaViewer } };
 
         WireEvents();
         LoadSnapshot(initial ?? WorkspaceSnapshot.Empty);
-        AttachedToVisualTree += (_, _) => UiTextScale.Apply(this, textScale);
+        AttachedToVisualTree += (_, _) => { if (textScale != 1) UiTextScale.Apply(this, textScale); };
     }
 
     private void WireEvents()
@@ -831,7 +857,7 @@ public sealed partial class AppShellView : UserControl
         };
         chatPane.VoiceDraftReviewRequested += (c, draft) => VoiceDraftReviewRequested?.Invoke(c.Id, draft.Id);
         chatPane.StickerDraftReviewRequested += (c, draft) => StickerDraftReviewRequested?.Invoke(c.Id, draft.Id);
-        chatPane.ImageDraftReviewRequested += (c, draft) => ImageDraftReviewRequested?.Invoke(c.Id, draft);
+        chatPane.MediaDraftReviewRequested += (c, draft) => MediaDraftReviewRequested?.Invoke(c.Id, draft);
         chatPane.TextAttachmentReviewRequested += (c, text) => TextAttachmentReviewRequested?.Invoke(c.Id, text);
         chatPane.PastedTextRequested += (c, text) => PastedTextRequested?.Invoke(c.Id, text);
         chatPane.PastedTextInsertRequested += (c, id) => PastedTextInsertRequested?.Invoke(c.Id, id);
@@ -930,6 +956,7 @@ public sealed partial class AppShellView : UserControl
     public void LoadSnapshot(WorkspaceSnapshot next)
     {
         if (draftSession is not null) throw new InvalidOperationException("Close this workspace before changing accounts.");
+        inactiveTabs.Clear();
         snapshot = next;
         conversations.Clear();
         conversations.AddRange(next.Conversations);
@@ -957,6 +984,7 @@ public sealed partial class AppShellView : UserControl
 
     public void SetPreferences(double scale, bool enterToSend, bool motion, string? nextTheme = null)
     {
+        if (scale != textScale || nextTheme is not null && theme != nextTheme) inactiveTabs.Clear();
         textScale = scale;
         enterSends = enterToSend;
         reduceMotion = motion;
@@ -1191,6 +1219,7 @@ public sealed partial class AppShellView : UserControl
         if (incoming is not null)
         {
             pages.Children.Remove(page.View);
+            RetainTab(previous, page);
             page = incoming;
         }
         route = next;
@@ -1793,7 +1822,7 @@ public sealed partial class AppShellView : UserControl
         if (destination == AppRoute.Settings) BuildSettingsList(target);
         else if (destination == AppRoute.Friends) BuildFriendsList(target, term);
         else BuildMessagesList(target, term);
-        if (target == page && this.IsAttachedToVisualTree()) UiTextScale.Apply(target.Rows, textScale);
+        if (target == page && textScale != 1 && this.IsAttachedToVisualTree()) UiTextScale.Apply(target.Rows, textScale);
     }
 
     private sealed record ChatListEntry(string Id, string ContactId, string Name, string Handle, string Initial,

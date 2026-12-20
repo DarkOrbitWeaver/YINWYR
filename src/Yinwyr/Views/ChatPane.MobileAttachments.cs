@@ -14,8 +14,9 @@ namespace Yinwyr.Views;
 internal sealed partial class ChatPane
 {
     internal event Action<string, IReadOnlyList<AttachmentDraft>>? DraftThumbnailsRequested;
-    private readonly Border mobileAttachmentReview = new() { IsVisible = false, Background = Palette.Canvas };
-    private readonly Button mobileFileSummary = new();
+    private readonly Border mobileAttachmentReview = new() { IsVisible = false, Focusable = true, Background = Palette.Canvas };
+    private bool HasMobileFiles => OperatingSystem.IsAndroid() && current is { StagedFiles.Count: > 0 } &&
+        SpecialAttachment is null;
     private IReadOnlyList<AttachmentDraft> mobileReviewFiles = [];
     private Guid? mobileReviewSelection;
     private Button? mobileReviewSend;
@@ -64,35 +65,21 @@ internal sealed partial class ChatPane
         TouchActionsRequested?.Invoke(choices);
     }
 
-    private void RefreshMobileFileSummary(IReadOnlyList<AttachmentDraft> files)
-    {
-        if (!OperatingSystem.IsAndroid()) return;
-        var previews = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
-        foreach (var file in files.Take(3))
-        {
-            Control art = fileThumbnails.TryGetValue(file.Id, out var bitmap)
-                ? new Image { Source = bitmap, Stretch = Stretch.UniformToFill }
-                : Icons.Stroke(AttachmentPresentation.Icon(file.Info.Kind), 18, SecondaryBrush);
-            previews.Children.Add(new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(5),
-                Background = Palette.NestedSurface, ClipToBounds = true, Child = art });
-        }
-        var label = new TextBlock { Text = files.Count == 1 ? "1 attachment" : $"{files.Count} attachments",
-            Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
-            Children = { previews, label, Icons.Stroke(Icons.ChevronRight, 16, SecondaryBrush) } };
-        mobileFileSummary.Content = row;
-        AutomationProperties.SetName(mobileFileSummary, files.Count == 1 ? "Review 1 attachment" : $"Review {files.Count} attachments");
-    }
-
     internal void ShowMobileAttachmentReview(string chatId)
     {
         if (!OperatingSystem.IsAndroid() || current?.Id != chatId || current.StagedFiles.Count == 0) return;
         if (mobileAttachmentReview.IsVisible) return;
         ClosePicker();
-        mobileReviewSelection = current.StagedFiles.Count == 1 ? current.StagedFiles[0].Id : null;
+        mobileReviewSelection = current.StagedFiles[0].Id;
         mobileAttachmentReview.IsVisible = true;
         RefreshMobileAttachmentReview(force: true);
         chatSurface.IsEnabled = false;
+        if (AccountAvailability.CanPreviewImages && !workspaceBusy)
+        {
+            var missing = current.StagedFiles.Where(d => !fileThumbnails.ContainsKey(d.Id) &&
+                (d.Info.Kind == AttachmentKind.Video || AttachmentPresentation.IsPreviewableImage(d.Info))).ToArray();
+            if (missing.Length > 0) DraftThumbnailsRequested?.Invoke(chatId, missing);
+        }
         if (!reducedMotion)
             _ = ViewMotion.EnterAsync(mobileAttachmentReview, MotionPrefs.Panel(false), y: 22, initialOpacity: 0.85);
     }
@@ -112,6 +99,7 @@ internal sealed partial class ChatPane
     private void UpdateMobileReviewSend(bool enabled, string label)
     {
         if (mobileReviewSend is not { } send) return;
+        if (send.IsEnabled == enabled && send.Content is not null && AutomationProperties.GetName(send) == label) return;
         send.IsEnabled = enabled;
         AutomationProperties.SetName(send, label);
         send.Content = Icons.Stroke(Icons.Send, 18, enabled ? Palette.Canvas : MutedBrush);
@@ -126,55 +114,53 @@ internal sealed partial class ChatPane
         var previous = mobileReviewFiles;
         mobileReviewFiles = chat.StagedFiles;
         var selected = mobileReviewFiles.FirstOrDefault(d => d.Id == mobileReviewSelection);
-        if (selected is null && mobileReviewSelection is { } removed)
+        if (selected is null)
         {
-            int position = Array.FindIndex(previous.ToArray(), d => d.Id == removed);
+            int position = Array.FindIndex(previous.ToArray(), d => d.Id == mobileReviewSelection);
             selected = mobileReviewFiles[Math.Clamp(position, 0, mobileReviewFiles.Count - 1)];
             mobileReviewSelection = selected.Id;
         }
 
         var close = IconActionButton(Icons.ChevronLeft, "Back to composer", 21);
         close.Click += (_, _) => CloseMobileAttachmentReview();
-        var title = new TextBlock { Text = selected?.Info.Name ?? $"{chat.StagedFiles.Count} attachments", FontSize = 17, FontWeight = FontWeight.SemiBold,
-            Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        var browse = IconActionButton(Icons.Grid, "Show all attachments", 19);
-        browse.IsVisible = selected is not null && chat.StagedFiles.Count > 1;
-        browse.Click += (_, _) => SelectMobileReviewFile(null);
-        var add = new Button
+        var title = new TextBlock
         {
-            Content = "Add files", MinHeight = 48, Padding = new Thickness(10, 4),
-            VerticalContentAlignment = VerticalAlignment.Center
+            Text = chat.DisplayName, FontSize = 16, FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
         };
-        add.Classes.Add("link");
-        add.IsEnabled = chat.StagedFiles.Count < AttachmentDraft.MaxFiles && chat.StagedFiles.All(d => d.IsRegularFile);
+        var add = IconActionButton(Icons.Plus, "Add files", 21);
+        add.IsVisible = chat.StagedFiles.Count < AttachmentDraft.MaxFiles && chat.StagedFiles.All(d => d.IsRegularFile);
         add.Click += (_, _) => ShowAttachmentSources();
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 4,
-            Margin = new Thickness(8, 4), Children = { close, title, browse, add } };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 6,
+            Margin = new Thickness(8, 4), Children = { close, title, add } };
         Grid.SetColumn(title, 1);
-        Grid.SetColumn(browse, 2);
-        Grid.SetColumn(add, 3);
+        Grid.SetColumn(add, 2);
 
-        Control stage = selected is null ? CreateMobileReviewGrid(chat) : CreateMobileReviewStage(chat, selected);
+        Control stage = CreateMobileReviewStage(chat, selected);
         mobileReviewSend = IconActionButton(Icons.Send, "Send attachments", 18);
+        mobileReviewSend.Focusable = false;
         mobileReviewSend.Classes.Remove("icon-btn");
         mobileReviewSend.Classes.Add("primary");
         mobileReviewSend.MinWidth = mobileReviewSend.MinHeight = 48;
         mobileReviewSend.Click += (_, _) =>
         {
-            if (mobileReviewSend?.IsEnabled != true) return;
-            if (focusedCaptionBox is not null && !CommitFocusedCaption()) return;
-            if (!sendButton.IsEnabled) return;
-            CloseMobileAttachmentReview();
-            RequestSend();
-        };
-        UpdateMobileReviewSend(sendButton.IsEnabled, AutomationProperties.GetName(sendButton) ?? "Send attachments");
-        Control summary = selected is not null && chat.StagedFiles.Count > 1
-            ? CreateReviewStrip(chat, selected)
-            : new TextBlock
+            if (workspaceBusy || current?.Id != chat.Id || mobileReviewSend?.IsEnabled != true || !sendButton.IsEnabled) return;
+            if (focusedCaptionBox is { } box) pendingCaptions[selected.Id] = box.Text ?? "";
+            foreach (var file in WithPendingCaptions(current.StagedFiles))
             {
-                Text = chat.DisplayName, Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
+                if (file.Info.Caption is not { } caption ||
+                    System.Text.Encoding.UTF8.GetByteCount(caption) <= AttachmentDraft.MaxCaptionBytes) continue;
+                SelectMobileReviewFile(file.Id);
+                AttachmentError?.Invoke("That caption is too long.");
+                return;
+            }
+            // The send transaction writes captions. Starting a separate save first would block the send.
+            RequestSend(reviewed: true);
+            CloseMobileAttachmentReview();
+        };
+        UpdateMobileReviewSend(sendButton.IsEnabled, $"Send {chat.StagedFiles.Count} to {chat.DisplayName}");
+        Control summary = CreateReviewStrip(chat, selected);
         var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10,
             Margin = new Thickness(16, 8), Children = { summary, mobileReviewSend } };
         Grid.SetColumn(mobileReviewSend, 1);
@@ -191,14 +177,33 @@ internal sealed partial class ChatPane
         Button? active = null;
         foreach (var file in chat.StagedFiles)
         {
-            var tile = new Button { Content = MobileReviewArt(file, Stretch.UniformToFill, 21), Width = 52, Height = 52,
+            var tile = new Button { Width = 52, Height = 52,
                 Padding = new Thickness(0), ClipToBounds = true, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Stretch };
             tile.Classes.Add("secondary");
-            tile.Classes.Set("source-selected", file.Id == selected.Id);
-            AutomationProperties.SetName(tile, file.Info.Name);
-            if (file.Id == selected.Id) active = tile;
-            tile.Click += (_, _) => SelectMobileReviewFile(file.Id);
+            if (file.Id == selected.Id)
+            {
+                active = tile;
+                tile.Content = new Grid
+                {
+                    Children =
+                    {
+                        MobileReviewArt(file, Stretch.UniformToFill, 21),
+                        new Border { Background = new SolidColorBrush(Color.FromArgb(155, 0, 0, 0)),
+                            Child = Icons.Stroke(Icons.Trash, 21, Brushes.White) }
+                    }
+                };
+                tile.BorderBrush = PrimaryBrush;
+                tile.BorderThickness = new Thickness(2);
+                AutomationProperties.SetName(tile, $"Remove {file.Info.Name}");
+                tile.Click += (_, _) => RemoveFileTile(chat, file, tile);
+            }
+            else
+            {
+                tile.Content = MobileReviewArt(file, Stretch.UniformToFill, 21);
+                AutomationProperties.SetName(tile, file.Info.Name);
+                tile.Click += (_, _) => SelectMobileReviewFile(file.Id);
+            }
             filmstrip.Children.Add(tile);
         }
         var stripScroll = new ScrollViewer { Content = filmstrip, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
@@ -208,28 +213,11 @@ internal sealed partial class ChatPane
         return stripScroll;
     }
 
-    private void SelectMobileReviewFile(Guid? id)
+    private void SelectMobileReviewFile(Guid id)
     {
         if (mobileReviewSelection == id) return;
         mobileReviewSelection = id;
         RefreshMobileAttachmentReview(force: true);
-    }
-
-    private ScrollViewer CreateMobileReviewGrid(ConversationEntry chat)
-    {
-        var tiles = new WrapPanel { Margin = new Thickness(8) };
-        foreach (var draft in chat.StagedFiles) tiles.Children.Add(CreateMobileReviewTile(chat, draft));
-        void ResizeTiles(double width)
-        {
-            int columns = Math.Clamp((int)(width / 112), 2, 5);
-            double size = Math.Max(80, (width - 16) / columns);
-            tiles.ItemWidth = size;
-            tiles.ItemHeight = size + 28;
-        }
-        var scroll = new ScrollViewer { Content = tiles, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        scroll.SizeChanged += (_, e) => ResizeTiles(e.NewSize.Width);
-        ResizeTiles(Math.Max(240, Bounds.Width));
-        return scroll;
     }
 
     private Control MobileReviewArt(AttachmentDraft draft, Stretch stretch, double size) =>
@@ -241,14 +229,27 @@ internal sealed partial class ChatPane
     {
         int position = Array.FindIndex(chat.StagedFiles.ToArray(), d => d.Id == draft.Id);
         string size = AttachmentPresentation.Size(draft.Info.Size);
-        var metadata = new TextBlock
-        {
-            Text = chat.StagedFiles.Count == 1 ? size : $"{position + 1} of {chat.StagedFiles.Count} · {size}",
-            FontSize = 12, Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center
-        };
         bool image = AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(draft.Info);
         Control art;
-        if (image && fileThumbnails.TryGetValue(draft.Id, out var thumbnail))
+        if (draft.Info.Kind == AttachmentKind.Video)
+        {
+            var play = new Button
+            {
+                Width = 64, Height = 64, CornerRadius = new CornerRadius(32),
+                Background = new SolidColorBrush(Color.FromArgb(155, 0, 0, 0)),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+                Content = Icons.Stroke(Icons.Play, 28, Brushes.White)
+            };
+            AutomationProperties.SetName(play, "Preview video");
+            play.Click += (_, _) => MediaDraftReviewRequested?.Invoke(chat, draft);
+            var poster = new Border { Background = Brushes.Black };
+            if (fileThumbnails.TryGetValue(draft.Id, out var frame))
+                poster.Child = new Image { Source = frame, Stretch = Stretch.Uniform };
+            BindMobileReviewSwipe(poster, chat.StagedFiles, position);
+            art = new Grid { Children = { poster, play } };
+        }
+        else if (image && fileThumbnails.TryGetValue(draft.Id, out var thumbnail))
         {
             var preview = new DraftImagePreview(thumbnail, position, chat.StagedFiles.Count, reducedMotion);
             preview.SwipeRequested += direction =>
@@ -260,8 +261,7 @@ internal sealed partial class ChatPane
             };
             art = new Border
             {
-                Background = Palette.DeepSurface, CornerRadius = new CornerRadius(16), ClipToBounds = true,
-                Margin = new Thickness(0, 8, 0, 8), Child = preview
+                Background = Brushes.Black, ClipToBounds = true, Child = preview
             };
         }
         else
@@ -298,17 +298,14 @@ internal sealed partial class ChatPane
             };
             actions.Children.Add(insert);
         }
-        var remove = IconActionButton(Icons.Trash, $"Remove {draft.Info.Name}", 18);
-        remove.Click += (_, _) => RemoveFileTile(chat, draft, remove);
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        var details = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
-            Children = { metadata, actions, remove }
-        };
-        Grid.SetColumn(actions, 1);
-        Grid.SetColumn(remove, 2);
-        var detailsPanel = new StackPanel { Spacing = 6, Children = { details } };
+        var detailsPanel = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 0) };
+        if (!image && draft.Info.Kind != AttachmentKind.Video)
+            detailsPanel.Children.Add(new TextBlock
+            {
+                Text = $"{draft.Info.Name} · {size}", Foreground = SecondaryBrush, FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        if (actions.Children.Count > 0) detailsPanel.Children.Add(actions);
         if (CanCaption(draft))
         {
             var caption = CreateCaptionBox(chat, draft, touch: true);
@@ -317,12 +314,13 @@ internal sealed partial class ChatPane
         }
         var stage = new Grid
         {
-            RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(12, 0),
+            RowDefinitions = new RowDefinitions("*,Auto"),
             Children = { art, detailsPanel }
         };
         Grid.SetRow(detailsPanel, 1);
         return stage;
     }
+
     private void BindMobileReviewSwipe(Border art, IReadOnlyList<AttachmentDraft> files, int position)
     {
         IPointer? pointer = null;
@@ -347,31 +345,5 @@ internal sealed partial class ChatPane
             if ((uint)next < files.Count) SelectMobileReviewFile(files[next].Id);
         };
         art.PointerCaptureLost += (_, _) => pointer = null;
-    }
-
-    private Control CreateMobileReviewTile(ConversationEntry chat, AttachmentDraft draft)
-    {
-        var preview = new Border { Background = InsetBrush, CornerRadius = new CornerRadius(8), ClipToBounds = true,
-            Child = MobileReviewArt(draft, Stretch.UniformToFill, 30) };
-        var open = new Button { Content = preview, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-        open.Classes.Add("link");
-        AutomationProperties.SetName(open, $"Review {draft.Info.Name}");
-        open.Click += (_, _) => SelectMobileReviewFile(draft.Id);
-        var remove = new Button { Width = 48, Height = 48, Padding = new Thickness(0),
-            Content = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
-                Background = Palette.Overlay, Child = Icons.Stroke(Icons.Close, 14, PrimaryBrush) },
-            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
-        remove.Classes.Add("link");
-        AutomationProperties.SetName(remove, $"Remove {draft.Info.Name}");
-        remove.HorizontalAlignment = HorizontalAlignment.Right;
-        remove.VerticalAlignment = VerticalAlignment.Top;
-        remove.Click += (_, _) => RemoveFileTile(chat, draft, remove);
-        var imageArea = new Grid { Children = { open, remove } };
-        var name = new TextBlock { Text = draft.IsPastedText ? "Pasted text" : draft.Info.Name, FontSize = 12,
-            Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 4, 2, 0) };
-        var tile = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(3), Children = { imageArea, name } };
-        Grid.SetRow(name, 1);
-        return tile;
     }
 }

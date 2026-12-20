@@ -93,6 +93,14 @@ public sealed partial class AppShellView
         if (selectedConversationId == chatId) OpenContactDetails();
     }
 
+    private readonly Dictionary<AppRoute, RootPage> inactiveTabs = [];
+
+    private void RetainTab(AppRoute tab, RootPage previous)
+    {
+        if (closed || previous.Rows.Children.Count > 64 || !string.IsNullOrEmpty(previous.Search.Text)) return;
+        inactiveTabs[tab] = previous;
+    }
+
     private RootPage? neighbor;
     private AppRoute? neighborRoute;
     private readonly TranslateTransform pageOffset = new(), neighborOffset = new();
@@ -105,7 +113,11 @@ public sealed partial class AppShellView
         pages.IsHitTestVisible = true;
         if (compactTabHost is not null) ApplyCompactTabState(route, null, 0);
         if (neighbor is null) return;
-        if (neighbor != keep) pages.Children.Remove(neighbor.View);
+        if (neighbor != keep)
+        {
+            pages.Children.Remove(neighbor.View);
+            if (neighborRoute is { } tab) RetainTab(tab, neighbor);
+        }
         neighbor.View.RenderTransform = null;
         neighbor.View.IsHitTestVisible = true;
         neighbor.View.ClearValue(KeyboardNavigation.TabNavigationProperty);
@@ -140,7 +152,9 @@ public sealed partial class AppShellView
         neighbor = null;
         if (destination is not { } next) return;
 
-        var incoming = CreateRootPage(next);
+        var incoming = inactiveTabs.Remove(next, out var cached) ? cached : CreateRootPage(next);
+        incoming.AddFriend.IsVisible = next == AppRoute.Friends && CanShowAddFriend;
+        incoming.Lock.IsVisible = next == AppRoute.Settings && AppLockEnabled && !railContainer.IsVisible;
         incoming.View.IsHitTestVisible = false;
         KeyboardNavigation.SetTabNavigation(incoming.View, KeyboardNavigationMode.None);
         AutomationProperties.SetAccessibilityView(incoming.View, AccessibilityView.Raw);

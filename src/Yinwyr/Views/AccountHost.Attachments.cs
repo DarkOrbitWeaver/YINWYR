@@ -135,8 +135,23 @@ public sealed partial class AccountHost
 
     private async Task LoadDraftThumbnailsAsync(string chatId, IReadOnlyList<AttachmentDraft> drafts, CancellationToken ct)
     {
-        foreach (var draft in drafts.Where(d => AttachmentPresentation.IsPreviewableImage(d.Info)))
+        foreach (var draft in drafts)
         {
+            if (draft.Info.Kind == AttachmentKind.Video && videoPlaybackHost is { } host)
+            {
+                byte[] video = await lifecycle!.OpenDirectVideoDraftAsync(chatId, draft.Id, ct);
+                try
+                {
+                    var poster = await Task.Run(() => host.ReadPoster(video), ct);
+                    if (poster is null) continue;
+                    using var frame = new DecodedAttachmentImage(poster.Width, poster.Height, poster.Pixels);
+                    ct.ThrowIfCancellationRequested();
+                    SetDraftThumbnail(chatId, draft.Id, frame);
+                }
+                finally { CryptographicOperations.ZeroMemory(video); }
+                continue;
+            }
+            if (!AttachmentPresentation.IsPreviewableImage(draft.Info)) continue;
             ct.ThrowIfCancellationRequested();
             byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
             try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
@@ -360,10 +375,20 @@ public sealed partial class AccountHost
 
     private void CancelAttachmentTransfer() => operationCancellation?.Cancel();
 
-    private void RequestImageDraftReview(string chatId, AttachmentDraft draft)
+    private void RequestMediaDraftReview(string chatId, AttachmentDraft draft)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanPreviewImages ||
-            draft.Info.Kind != AttachmentKind.Image) return;
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        if (draft.Info.Kind == AttachmentKind.Video && videoPlaybackHost is { } host)
+        {
+            BeginWorkspace(async ct =>
+            {
+                byte[] video = await lifecycle!.OpenDirectVideoDraftAsync(chatId, draft.Id, ct);
+                try { await ReviewVideoAsync(host, draft.Info.Name, video, ct, playOnOpen: true); }
+                finally { CryptographicOperations.ZeroMemory(video); }
+            });
+            return;
+        }
+        if (!AccountAvailability.CanPreviewImages || draft.Info.Kind != AttachmentKind.Image) return;
         BeginWorkspace(async ct =>
         {
             byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
@@ -382,13 +407,18 @@ public sealed partial class AccountHost
         {
             using var thumbnail = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, OperatingSystem.IsAndroid() ? 640 : 160), ct);
             ct.ThrowIfCancellationRequested();
-            var bitmap = AttachmentBitmap.Create(thumbnail);
-            if (!shell!.SetFileThumbnail(chatId, id, bitmap)) AttachmentBitmap.ClearAndDispose(bitmap);
+            SetDraftThumbnail(chatId, id, thumbnail);
         }
         catch (InvalidDataException)
         {
             // A file can still be sent when its local image preview is unsupported.
         }
+    }
+
+    private void SetDraftThumbnail(string chatId, Guid id, DecodedAttachmentImage thumbnail)
+    {
+        var bitmap = AttachmentBitmap.Create(thumbnail);
+        if (!shell!.SetFileThumbnail(chatId, id, bitmap)) AttachmentBitmap.ClearAndDispose(bitmap);
     }
 
     private void RequestAttachmentPreview(string chatId, string eventId)
@@ -501,8 +531,7 @@ public sealed partial class AccountHost
                 view.EnableDownloads();
                 view.DownloadRequested += itemIndex => { downloadIndex = itemIndex; view.Close(); };
                 view.DownloadAllRequested += () => { downloadAll = true; view.Close(); };
-                Content = view;
-                await view.WaitForCloseAsync(ct);
+                await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
                 ct.ThrowIfCancellationRequested();
                 if (downloadAll)
                     await DownloadAttachmentsAsync(chatId, gallery.Select(item => item.EventId).ToArray(), ct);
@@ -517,6 +546,42 @@ public sealed partial class AccountHost
         });
     }
 
+    private void RequestAttachmentVideo(string chatId, string eventId, AttachmentInfo info)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        if (videoPlaybackHost is null)
+        {
+            RequestAttachmentDownload(chatId, [eventId]);
+            return;
+        }
+        BeginWorkspace(async ct =>
+        {
+            byte[] bytes = await Task.Run(() => lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct), ct);
+            try
+            {
+                await ReviewVideoAsync(videoPlaybackHost, info.Name, bytes, ct);
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        });
+    }
+
+    private async Task ReviewVideoAsync(IVideoPlaybackHost host, string name, byte[] bytes, CancellationToken ct, bool playOnOpen = false)
+    {
+        ct.ThrowIfCancellationRequested();
+        attachmentPreviewActive = true;
+        try
+        {
+            await using var view = new VideoPlayerView(name, host, bytes, ct, playOnOpen);
+            CryptographicOperations.ZeroMemory(bytes);
+            await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
+        }
+        finally
+        {
+            attachmentPreviewActive = false;
+            ShowShellContent();
+        }
+    }
+
     private async Task ReviewAttachmentImageAsync(string name, byte[] bytes, CancellationToken ct)
     {
         attachmentPreviewActive = true;
@@ -526,8 +591,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             using var view = new AttachmentImageView(name, decoded, shell?.MotionReduced == true);
             decoded.Dispose();
-            Content = view;
-            await view.WaitForCloseAsync(ct);
+            await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
         }
         finally
         {

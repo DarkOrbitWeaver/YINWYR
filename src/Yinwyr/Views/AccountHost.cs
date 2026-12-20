@@ -42,6 +42,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
+    private readonly IVideoPlaybackHost? videoPlaybackHost;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -99,7 +100,8 @@ public sealed partial class AccountHost : UserControl
         Func<bool, bool>? applyScreenProtection = null,
         Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave = null,
         Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
-        IMediaLibrary? mediaLibrary = null
+        IMediaLibrary? mediaLibrary = null,
+        IVideoPlaybackHost? videoPlaybackHost = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -120,6 +122,7 @@ public sealed partial class AccountHost : UserControl
         this.androidGallerySave = androidGallerySave;
         this.verifyDevice = verifyDevice;
         this.mediaLibrary = mediaLibrary;
+        this.videoPlaybackHost = videoPlaybackHost;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
@@ -696,6 +699,7 @@ public sealed partial class AccountHost : UserControl
         shell = await AppShellView.OpenLocalWorkspaceAsync(vault, ct);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
+        shell.SetVideoPlaybackAvailable(videoPlaybackHost is not null);
         WireMediaEvents(shell);
         WireCallEvents(shell);
         shell.LockRequested += RequestLock;
@@ -732,7 +736,8 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
         shell.AttachmentPreviewRequested += RequestAttachmentPreview;
         shell.AttachmentGalleryRequested += RequestAttachmentGallery;
-        shell.ImageDraftReviewRequested += RequestImageDraftReview;
+        shell.AttachmentVideoRequested += RequestAttachmentVideo;
+        shell.MediaDraftReviewRequested += RequestMediaDraftReview;
         shell.DraftThumbnailsRequested += RequestDraftThumbnails;
         shell.AttachmentDownloadRequested += RequestAttachmentDownload;
         shell.SendEditRequested += RequestMessageEdit;
@@ -1011,7 +1016,9 @@ public sealed partial class AccountHost : UserControl
                 StopVoiceForNavigation();
                 return true;
             }
-            if (voiceSessionActive || attachmentPreviewActive) operationCancellation?.Cancel();
+            if (shell?.ActiveViewer is VideoPlayerView video) video.RequestClose();
+            else if (shell?.ActiveViewer is AttachmentImageView image) image.Close();
+            else if (voiceSessionActive || attachmentPreviewActive) operationCancellation?.Cancel();
             else _ = LockAsync();
             return true;
         }
@@ -1237,7 +1244,8 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
                 closingShell.AttachmentPreviewRequested -= RequestAttachmentPreview;
                 closingShell.AttachmentGalleryRequested -= RequestAttachmentGallery;
-                closingShell.ImageDraftReviewRequested -= RequestImageDraftReview;
+                closingShell.AttachmentVideoRequested -= RequestAttachmentVideo;
+                closingShell.MediaDraftReviewRequested -= RequestMediaDraftReview;
                 closingShell.DraftThumbnailsRequested -= RequestDraftThumbnails;
                 closingShell.AttachmentDownloadRequested -= RequestAttachmentDownload;
                 closingShell.SendEditRequested -= RequestMessageEdit;

@@ -133,7 +133,8 @@ public sealed partial class AppShellView
             case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
                 PlayVoiceMessage(chatId, eventId, info);
                 return;
-            case AttachmentKind.Video:
+            case AttachmentKind.Video when chatPane.VideoPlaybackAvailable:
+                AttachmentVideoRequested?.Invoke(chatId, eventId, info);
                 return;
             default:
                 AttachmentDownloadRequested?.Invoke(chatId, [eventId]);
