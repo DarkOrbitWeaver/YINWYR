@@ -117,6 +117,12 @@ public sealed partial class AccountHost
         {
             string normalized;
             try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+            catch (ReservedNameException ex)
+            {
+                error.Text = ex.Message;
+                handle.Focus();
+                return;
+            }
             catch (ArgumentException)
             {
                 error.Text = "Use 3-32 letters, numbers or underscores.";
@@ -543,7 +549,7 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct=>
         {
             var peers=vault!.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations
-                .Where(c=>!c.IsSelfConversation&&!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
+                .Where(c=>c.Kind==ConversationKind.Direct&&!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
                 .Select(c=>Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray();
             bool synchronized=await SynchronizeOwnDevicesAsync(ct);
             foreach(var peer in peers)

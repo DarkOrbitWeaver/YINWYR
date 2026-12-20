@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeCbor, decodeCborIntMap, encodeCbor } from "../src/cbor.js";
-import { parseCoseControlStructure, verifyP256Signature } from "../src/crypto.js";
+import { isReservedHandle, parseCoseControlStructure, verifyP256Signature } from "../src/crypto.js";
 import worker from "../src/index.js";
 import { checkAndIncrementDailyBudget } from "../src/quota.js";
 import { ApiError, Env } from "../src/types.js";
@@ -22,6 +22,15 @@ describe("Canonical CBOR codec", () => {
     trailing.set(encoded);
     expect(() => decodeCbor(trailing)).toThrowError(ApiError);
     expect(() => decodeCbor(new Uint8Array([0x18, 0x05]))).toThrowError(ApiError);
+  });
+});
+
+describe("Reserved handles", () => {
+  it("reserves the YINWYR namespace and official role names", () => {
+    for (const handle of ["yinwyr", "yinwyr_support", "savedmessages", "saved_messages", "support", "admin"])
+      expect(isReservedHandle(handle)).toBe(true);
+    for (const handle of ["alice", "yin", "supportive", "saved_notes"])
+      expect(isReservedHandle(handle)).toBe(false);
   });
 });
 

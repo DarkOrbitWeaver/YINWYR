@@ -54,7 +54,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         string handle = HandleRules.NormalizeAndValidate(rawHandle);
         string label = HandleRules.SanitizeDisplayText(deviceLabel, 64);
         if (label.Length == 0) throw new ArgumentException("A device label is required.", nameof(deviceLabel));
-        string name = HandleRules.SanitizeDisplayText(displayName, 64);
+        string name = HandleRules.ValidateDisplayName(displayName, 64);
         if (name.Length == 0) name = handle;
         byte[] accountId = RandomNumberGenerator.GetBytes(32);
         byte[] deviceId = RandomNumberGenerator.GetBytes(16);

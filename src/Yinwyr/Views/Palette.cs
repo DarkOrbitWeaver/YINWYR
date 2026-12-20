@@ -53,6 +53,7 @@ internal static class Palette
     public static readonly SolidColorBrush OpaqueCanvas = new(Color.FromArgb(255, 8, 8, 8));
     public static readonly SolidColorBrush MediaBackground = Brush("#34444F");
     public static readonly SolidColorBrush MediaSelection = new(Color.FromArgb(48, 245, 245, 245));
+    public static readonly SolidColorBrush PressOverlay = new(Color.FromArgb(31, 255, 255, 255));
 
     internal static void Apply(bool snow)
     {
@@ -72,15 +73,15 @@ internal static class Palette
         Set(Divider, snow ? "#E2E2DE" : "#222222");
         Set(Selected, snow ? "#E6E6E2" : "#242424");
         Set(IncomingBorder, snow ? "#DDDDD8" : "#252525");
-        Set(Outgoing, snow ? "#E8EDF2" : "#262626");
-        Set(SelectedAvatar, snow ? "#E2E8EE" : "#2C2C2C");
-        Set(AvatarBorder, snow ? "#D8DEE4" : "#2D2D2D");
+        Set(Outgoing, snow ? "#E9E9E6" : "#262626");
+        Set(SelectedAvatar, snow ? "#E3E3DF" : "#2C2C2C");
+        Set(AvatarBorder, snow ? "#D9D9D4" : "#2D2D2D");
         Set(Stroke, snow ? "#D4D4D0" : "#2E2E2E");
         Set(InputBorder, snow ? "#CBCBC6" : "#303030");
         Set(NestedBorder, snow ? "#C9C9C4" : "#343434");
-        Set(Selection, snow ? "#D8E0E8" : "#353535");
-        Set(OutgoingBorder, snow ? "#CDD7E0" : "#363636");
-        Set(SelectedBorder, snow ? "#BFC8D0" : "#3E3E3E");
+        Set(Selection, snow ? "#E0E0DC" : "#353535");
+        Set(OutgoingBorder, snow ? "#D3D3CE" : "#363636");
+        Set(SelectedBorder, snow ? "#C4C4BF" : "#3E3E3E");
         Set(StrongBorder, snow ? "#9C9C96" : "#484848");
         Set(FocusBorder, snow ? "#777772" : "#4A4A4A");
         Set(WarningBorder, snow ? "#D8B469" : "#594A2E");
@@ -101,8 +102,9 @@ internal static class Palette
         Scrim.Color = snow ? Color.FromArgb(96, 0, 0, 0) : Color.FromArgb(168, 0, 0, 0);
         TransparentCanvas.Color = snow ? Color.FromArgb(0, 247, 247, 245) : Color.FromArgb(0, 8, 8, 8);
         OpaqueCanvas.Color = snow ? Color.FromArgb(255, 247, 247, 245) : Color.FromArgb(255, 8, 8, 8);
-        MediaBackground.Color = snow ? Color.Parse("#DCE4EA") : Color.Parse("#34444F");
+        MediaBackground.Color = snow ? Color.Parse("#E4E4E0") : Color.Parse("#34444F");
         MediaSelection.Color = snow ? Color.FromArgb(34, 20, 20, 19) : Color.FromArgb(48, 245, 245, 245);
+        PressOverlay.Color = snow ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(31, 255, 255, 255);
     }
 
     private static SolidColorBrush Brush(string color) => new(Color.Parse(color));

@@ -58,9 +58,20 @@ internal static class TouchActionList
 
             body.Children.Remove(more);
             Button? first = null;
+            bool destructiveDividerAdded = false;
             foreach (var action in actions.OrderBy(action => action.Destructive))
             {
                 if (common.Contains(action) || !IsAvailable(action)) continue;
+                if (action.Destructive && !destructiveDividerAdded)
+                {
+                    destructiveDividerAdded = true;
+                    if (body.Children.OfType<Button>().Any())
+                        body.Children.Add(new Border
+                        {
+                            Height = 1, Background = Palette.Divider, Margin = new Thickness(12, 4, 12, 6),
+                            IsHitTestVisible = false
+                        });
+                }
                 var button = CreateActionButton(action, close);
                 first ??= button;
                 body.Children.Add(button);

@@ -225,7 +225,7 @@ public static class PairingCeremony
     {
         byte[] inviteId = RandomNumberGenerator.GetBytes(16);
         string normHandle = HandleRules.NormalizeAndValidate(handle);
-        string safeName = HandleRules.SanitizeDisplayText(displayName, 64);
+        string safeName = HandleRules.SanitizeContactDisplayName(displayName, normHandle);
 
         using var tbs = new TlsWriter(8192);
         tbs.WriteBytes("YINWYR-INVITE-V1"u8);
@@ -266,7 +266,8 @@ public static class PairingCeremony
 
         byte[] recoveryPub = r.ReadVector(SignaturePrimitives.MlDsa44PublicKeySize).ToArray();
         string handle = HandleRules.NormalizeAndValidate(System.Text.Encoding.UTF8.GetString(r.ReadVector(64)));
-        string displayName = HandleRules.SanitizeDisplayText(System.Text.Encoding.UTF8.GetString(r.ReadVector(256)), 64);
+        string displayName = HandleRules.SanitizeContactDisplayName(
+            System.Text.Encoding.UTF8.GetString(r.ReadVector(256)), handle);
         byte[] senderDevId = r.ReadOpaque(16).ToArray();
         byte[] senderSigPub = r.ReadVector(SignaturePrimitives.MlDsa44PublicKeySize).ToArray();
         byte[] writeCap = r.ReadOpaque(32).ToArray();

@@ -61,8 +61,7 @@ internal sealed partial class ChatPane
         voiceHoldHint.IsVisible = false;
         var gesture = new VoiceRecordingGesture(top, e);
         pendingVoiceHold = gesture;
-        double opacity = voiceButton.Opacity;
-        voiceButton.Opacity = opacity * 0.82;
+        voiceButton.Classes.Add("holding");
         bool transferred = false;
         try
         {
@@ -81,7 +80,7 @@ internal sealed partial class ChatPane
         }
         finally
         {
-            voiceButton.Opacity = opacity;
+            voiceButton.Classes.Remove("holding");
             pendingVoiceHold = null;
             if (!transferred) gesture.Dispose();
         }

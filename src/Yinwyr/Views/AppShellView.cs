@@ -6,6 +6,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -96,6 +97,8 @@ public sealed partial class AppShellView : UserControl
     private readonly TextBlock sheetTitle;
     private readonly StackPanel sheetBody;
     private readonly StackPanel sheetActions;
+    private readonly Grid sheetLayout;
+    private Control? sheetHeader;
 
     private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
     private readonly List<(string Id, Button RowButton)> visibleRowButtons = [];
@@ -189,13 +192,13 @@ public sealed partial class AppShellView : UserControl
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
-        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages,workspaceBusy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments);
     }
 
     internal void SetWorkspaceBusy(bool busy)
     {
         workspaceBusy=busy;
-        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages,busy, serviceAuthenticated && AccountAvailability.CanSendAttachments);
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, busy, AccountAvailability.CanSendAttachments);
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
@@ -745,7 +748,7 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(0, 6, 0, 0)
         };
         var bodyScroll = new ScrollViewer { Content = sheetBody, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var sheetLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto"), RowSpacing = 8,
+        sheetLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto"), RowSpacing = 8,
             Children = { sheetTitle, bodyScroll, sheetActions } };
         Grid.SetRow(bodyScroll, 1);
         Grid.SetRow(sheetActions, 2);
@@ -1451,6 +1454,21 @@ public sealed partial class AppShellView : UserControl
         sheetMotion?.Cancel();
 
         sheetScrim.IsVisible = false;
+        sheetCard.Width = double.NaN;
+        sheetCard.Background = InsetBrush;
+        sheetCard.BorderBrush = StrokeBrush;
+        sheetCard.BorderThickness = new Thickness(1);
+        sheetCard.CornerRadius = new CornerRadius(14);
+        sheetCard.Padding = new Thickness(22, 20);
+        sheetCard.HorizontalAlignment = HorizontalAlignment.Center;
+        sheetCard.VerticalAlignment = VerticalAlignment.Center;
+        sheetCard.Margin = new Thickness(20);
+        sheetCard.MaxWidth = 400;
+        sheetActions.HorizontalAlignment = HorizontalAlignment.Right;
+        sheetActions.Orientation = Orientation.Horizontal;
+        sheetActions.Margin = new Thickness(0, 6, 0, 0);
+        RemoveSheetHeader();
+        sheetLayout.RowDefinitions = new RowDefinitions("Auto,Auto,Auto");
         workspaceGrid.IsEnabled = !inspectorOpen;
         compactNavigation.IsEnabled = !inspectorOpen;
         profileScrim.IsEnabled = !sharedScrim.IsVisible;
@@ -2550,116 +2568,306 @@ public sealed partial class AppShellView : UserControl
     {
         if (workspaceBusy || localVault is null || !message.CanForward) return;
         bool canSave = message.CanSave && !source.IsSelfConversation;
-        var targets = conversations.Where(c => c.Id != source.Id && !c.IsSelfConversation &&
+        var targets = conversations.Where(c => c.Id != source.Id && c.Kind == ConversationKind.Direct &&
                 c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         if (targets.Length == 0 && !canSave) { ShowLocalError("No other verified chat is available."); return; }
 
-        var rows = new StackPanel { Spacing = 2 };
-        var rowButtons = new List<Button>();
-        int savedIndex = canSave ? targets.Length : -1;
-        int selected = -1;
+        const string savedDestinationId = "__saved_messages";
+        bool android = OperatingSystem.IsAndroid();
+        string title = targets.Length == 0 ? "Save message" : "Forward message";
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
+
+        Control previewContent = message.Attachment is { } attachment
+            ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
+            : new TextBlock
+            {
+                Text = ChatPane.TextExcerpt(message.Body), FontSize = 15, LineHeight = 22, Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+        var previewRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10,
+            Children =
+            {
+                new Border
+                {
+                    Width = 2.5, CornerRadius = new CornerRadius(1.5), Background = Palette.StrongBorder,
+                    VerticalAlignment = VerticalAlignment.Stretch
+                },
+                previewContent
+            }
+        };
+        Grid.SetColumn(previewContent, 1);
+        var preview = new Border
+        {
+            Background = Palette.Inset, BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9), IsHitTestVisible = false,
+            Child = previewRow
+        };
+        var content = new StackPanel
+        {
+            Spacing = 10,
+            Margin = android ? new Thickness(16, 0, 16, 12) : new Thickness(0)
+        };
+        content.Children.Add(preview);
+
+        string? selectedDestinationId = null;
+        var destinationRows = new List<(Button Button, Control Check, string DestinationId)>();
         var send = new Button { Content = "Forward", IsEnabled = false };
         send.Classes.Add("primary");
-        void Select(int index)
+        void UpdateSelection()
         {
-            selected = index;
-            for (int i = 0; i < rowButtons.Count; i++) rowButtons[i].Classes.Set("active", i == selected);
-            send.IsEnabled = selected >= 0;
-            send.Content = selected == savedIndex ? "Save" : "Forward";
-        }
-        for (int i = 0; i < targets.Length; i++)
-        {
-            int index = i;
-            var destination = targets[i];
-            var avatar = new Border
+            bool exists = selectedDestinationId == savedDestinationId
+                ? canSave
+                : selectedDestinationId is not null && targets.Any(destination => destination.Id == selectedDestinationId);
+            if (!exists) selectedDestinationId = null;
+            foreach (var row in destinationRows)
             {
-                Width = 36, Height = 36, CornerRadius = new CornerRadius(18),
-                Background = Palette.Avatar, BorderBrush = Palette.AvatarBorder, BorderThickness = new Thickness(1),
-                Child = new TextBlock
-                {
-                    Text = destination.Initial, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                }
-            };
+                bool active = row.DestinationId == selectedDestinationId;
+                row.Button.Classes.Set("active", active);
+                row.Check.IsVisible = active;
+            }
+            send.IsEnabled = selectedDestinationId is not null;
+            if (selectedDestinationId == savedDestinationId)
+                send.Content = "Save to Saved messages";
+            else if (selectedDestinationId is { } selectedContact)
+            {
+                string name = targets.First(destination => destination.Id == selectedContact).DisplayName;
+                // Keep the destination named action on one line even for long display names.
+                string shown = name.Length <= 24 ? name : string.Concat(name.AsSpan(0, 23), "…");
+                send.Content = "Forward to " + shown;
+            }
+            else
+                send.Content = "Forward";
+        }
+        void AddDestinationRow(StackPanel parent, Control avatar, string name, string subtitle, string destinationId,
+            string automationName)
+        {
             var details = new StackPanel
             {
                 Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
                 Children =
                 {
-                    new TextBlock { Text = destination.DisplayName, FontSize = 13.5, FontWeight = FontWeight.SemiBold,
-                        Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 },
-                    new TextBlock { Text = $"@{destination.Handle}", FontSize = 12, Foreground = SecondaryBrush }
+                    new TextBlock { Text = name, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 },
+                    new TextBlock { Text = subtitle, FontSize = 13, Foreground = SecondaryBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 }
                 }
             };
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(10, 8) };
+            var check = Icons.Stroke(Icons.Check, 18, PrimaryBrush);
+            check.IsVisible = false;
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12,
+                Margin = new Thickness(12, 10)
+            };
             row.Children.Add(avatar);
             Grid.SetColumn(details, 1);
             row.Children.Add(details);
-            var button = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            button.Classes.Add("list-row");
-            AutomationProperties.SetName(button, $"Forward to {destination.DisplayName}");
-            button.Click += (_, _) => Select(index);
-            rows.Children.Add(button);
-            rowButtons.Add(button);
-        }
-        if (savedIndex >= 0)
-        {
-            int index = savedIndex;
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(10, 8) };
-            row.Children.Add(new Border
+            Grid.SetColumn(check, 2);
+            row.Children.Add(check);
+            var button = new Button
             {
-                Width = 36, Height = 36, CornerRadius = new CornerRadius(18),
-                Background = Palette.Raised, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
-                Child = Icons.Stroke(Icons.Bookmark, 16, PrimaryBrush)
-            });
-            var label = new TextBlock { Text = "Saved messages", FontSize = 13.5, FontWeight = FontWeight.SemiBold,
-                Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(label, 1);
-            row.Children.Add(label);
-            var button = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                MinHeight = android ? 68 : 60
+            };
             button.Classes.Add("list-row");
-            AutomationProperties.SetName(button, "Save to Saved messages");
-            button.Click += (_, _) => Select(index);
-            rows.Children.Add(button);
-            rowButtons.Add(button);
+            AutomationProperties.SetName(button, automationName);
+            button.Click += (_, _) =>
+            {
+                if (workspaceBusy) return;
+                selectedDestinationId = destinationId;
+                UpdateSelection();
+            };
+            parent.Children.Add(button);
+            destinationRows.Add((button, check, destinationId));
         }
 
-        var previewContent = message.Attachment is { } attachment
-            ? AttachmentPresentation.Row(attachment, PrimaryBrush, SecondaryBrush)
-            : new TextBlock
-            {
-                Text = ChatPane.TextExcerpt(message.Body), Foreground = PrimaryBrush,
-                TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis
-            };
-        var preview = new Border
+        bool showSearch = targets.Length + (canSave ? 1 : 0) > 4;
+        TextBox? filter = null;
+        Button? clearFilter = null;
+        if (showSearch)
         {
-            Background = Palette.Panel, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8), Child = previewContent
-        };
-        var list = new ScrollViewer { MaxHeight = 300, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = rows };
+            filter = new TextBox
+            {
+                PlaceholderText = "Search contacts", Margin = new Thickness(0), IsUndoEnabled = false
+            };
+            filter.Classes.Add("obsidian-inner");
+            AutomationProperties.SetName(filter, "Search contacts");
+            TextInputOptions.SetShowSuggestions(filter, false);
+            clearFilter = new Button
+            {
+                Width = 28, Height = 28, IsVisible = false,
+                Content = Icons.Stroke(Icons.Close, 13, SecondaryBrush), Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0), Padding = new Thickness(0)
+            };
+            clearFilter.Classes.Add("icon-btn");
+            AutomationProperties.SetName(clearFilter, "Clear search");
+            clearFilter.Click += (_, _) => { filter.Text = ""; filter.Focus(); };
+            var filterGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
+                Children = { Icons.Stroke(Icons.Search, 15, SecondaryBrush), filter, clearFilter }
+            };
+            Grid.SetColumn(filter, 1);
+            Grid.SetColumn(clearFilter, 2);
+            content.Children.Add(new Border
+            {
+                Background = Palette.Panel, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8), MinHeight = android ? 48 : 40, Padding = new Thickness(10, 5),
+                Child = filterGrid
+            });
+        }
+
+        var savedHost = new StackPanel();
+        var contactsLabel = GroupLabel("Send to");
+        var contactRows = new StackPanel { Spacing = 2 };
+        var separator = new Border { Height = 1, Background = Palette.Divider, Margin = new Thickness(0, 4, 0, 2) };
+        content.Children.Add(savedHost);
+        content.Children.Add(separator);
+        content.Children.Add(contactsLabel);
+        content.Children.Add(contactRows);
+
+        void RebuildDestinations()
+        {
+            destinationRows.Clear();
+            savedHost.Children.Clear();
+            contactRows.Children.Clear();
+            string term = filter?.Text?.Trim() ?? "";
+            bool showSaved = canSave && (term.Length == 0 || "Saved messages".Contains(term, StringComparison.OrdinalIgnoreCase));
+            if (showSaved)
+            {
+                var savedAvatar = new Border
+                {
+                    Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
+                    Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                    Child = Icons.Stroke(Icons.Bookmark, 18, PrimaryBrush)
+                };
+                AddDestinationRow(savedHost, savedAvatar, "Saved messages", "Private conversation",
+                    savedDestinationId, "Saved messages destination");
+            }
+            var visibleContacts = targets.Where(destination => term.Length == 0 ||
+                destination.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                destination.Handle.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+            foreach (var destination in visibleContacts)
+            {
+                var avatar = new Border
+                {
+                    Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
+                    Background = Palette.Avatar, BorderBrush = Palette.AvatarBorder, BorderThickness = new Thickness(1),
+                    Child = new TextBlock
+                    {
+                        Text = destination.Initial, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                AddDestinationRow(contactRows, avatar, destination.DisplayName, $"@{destination.Handle}",
+                    destination.Id, $"Forward to {destination.DisplayName}");
+            }
+            if (targets.Length > 0 && visibleContacts.Length == 0 && term.Length > 0)
+            {
+                contactRows.Children.Add(new TextBlock
+                {
+                    Text = "No contacts match this search.", FontSize = 13, Foreground = SecondaryBrush,
+                    Margin = new Thickness(12, 12)
+                });
+            }
+            separator.IsVisible = showSaved && visibleContacts.Length > 0;
+            contactsLabel.IsVisible = targets.Length > 0;
+            if (clearFilter is not null) clearFilter.IsVisible = term.Length > 0;
+            UpdateSelection();
+        }
+        if (filter is not null) filter.TextChanged += (_, _) => RebuildDestinations();
+        RebuildDestinations();
+
         send.Click += (_, _) =>
         {
-            if (closed || workspaceBusy || selected < 0) return;
-            if (selected == savedIndex)
+            if (closed || workspaceBusy || selectedDestinationId is null) return;
+            if (selectedDestinationId == savedDestinationId)
             {
                 CloseSheet();
                 SaveMessageToSavedRequested?.Invoke(source, message);
                 return;
             }
-            var destination = targets[selected];
-            if (destination.PeerAccountId is null) return;
+            var destination = targets.FirstOrDefault(chat => chat.Id == selectedDestinationId);
+            if (destination?.PeerAccountId is null)
+            {
+                ShowLocalError("That chat is no longer available to forward to.");
+                return;
+            }
             CloseSheet();
-            if (message.Attachment is { } attachment)
-                ForwardAttachmentRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, attachment);
+            if (message.Attachment is { } forwardedAttachment)
+                ForwardAttachmentRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, forwardedAttachment);
             else ForwardTextRequested?.Invoke(destination.PeerAccountId, destination.Id, source.Id, message.Id, message.Body);
         };
-        ShowSheet("Forward", new StackPanel { Spacing = 10, Children = { preview, list } }, cancel, send);
+
+        if (!android)
+        {
+            ShowSheet(title, content, cancel, send);
+            double width = Math.Clamp(Bounds.Width - 40, 360, 560);
+            sheetCard.Width = width;
+            sheetCard.MaxWidth = width;
+            sheetCard.Background = Palette.Raised;
+            sheetCard.Padding = new Thickness(24);
+            return;
+        }
+
+        var backButton = new Button
+        {
+            Width = 48, Height = 48, Padding = new Thickness(0),
+            Content = Icons.Stroke(Icons.ChevronLeft, 20, SecondaryBrush)
+        };
+        backButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(backButton, "Back");
+        ToolTip.SetTip(backButton, "Back");
+        backButton.Click += (_, _) => CloseSheet();
+        var headerTitle = new TextBlock
+        {
+            Text = title, FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
+            Height = 56, Margin = new Thickness(6, 4, 16, 4),
+            Children = { backButton, headerTitle }
+        };
+        Grid.SetColumn(headerTitle, 1);
+        ShowSheet("", content, send);
+        sheetLayout.RowDefinitions = new RowDefinitions("Auto,*,Auto");
+        Grid.SetRow(header, 0);
+        sheetLayout.Children.Add(header);
+        sheetHeader = header;
+        sheetScrim.Background = Palette.Canvas;
+        sheetCard.Background = Palette.Canvas;
+        sheetCard.BorderThickness = new Thickness(0);
+        sheetCard.CornerRadius = new CornerRadius(0);
+        sheetCard.Margin = new Thickness(0);
+        sheetCard.Padding = new Thickness(0);
+        sheetCard.MaxWidth = double.PositiveInfinity;
+        sheetCard.MaxHeight = double.PositiveInfinity;
+        sheetCard.Width = double.NaN;
+        sheetCard.HorizontalAlignment = HorizontalAlignment.Stretch;
+        sheetCard.VerticalAlignment = VerticalAlignment.Stretch;
+        sheetActions.Orientation = Orientation.Vertical;
+        sheetActions.HorizontalAlignment = HorizontalAlignment.Stretch;
+        sheetActions.Margin = new Thickness(16, 8, 16, 16);
+        send.HorizontalAlignment = HorizontalAlignment.Stretch;
+        send.HorizontalContentAlignment = HorizontalAlignment.Center;
+        send.MinHeight = 52;
+        backButton.Focus();
     }
 
+    private void RemoveSheetHeader()
+    {
+        if (sheetHeader is null) return;
+        sheetLayout.Children.Remove(sheetHeader);
+        sheetHeader = null;
+    }
     private void ShowLinkReview(IReadOnlyList<Uri> links)
     {
         if (links.Count is < 1 or > 8) return;
@@ -2987,6 +3195,15 @@ public sealed partial class AppShellView : UserControl
         sheetCard.Margin = bottom ? new Thickness(0) : new Thickness(20);
         sheetCard.Padding = bottom ? new Thickness(10, 0, 10, 6) : new Thickness(22, 20);
         sheetCard.CornerRadius = bottom ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(14);
+        sheetCard.Width = double.NaN;
+        sheetCard.Background = InsetBrush;
+        sheetCard.BorderBrush = StrokeBrush;
+        sheetCard.BorderThickness = new Thickness(1);
+        sheetActions.HorizontalAlignment = HorizontalAlignment.Right;
+        sheetActions.Orientation = Orientation.Horizontal;
+        sheetActions.Margin = new Thickness(0, 6, 0, 0);
+        RemoveSheetHeader();
+        sheetLayout.RowDefinitions = new RowDefinitions("Auto,Auto,Auto");
         sheetScrim.Background = bottom ? Brushes.Transparent : Palette.Scrim;
         sheetBody.Children.Clear();
         sheetBody.Children.Add(body);
@@ -3159,7 +3376,7 @@ public sealed partial class AppShellView : UserControl
 
         if (!hasDetail)
         {
-            detailContainer.Child = emptyDetailPane;
+            if (!ReferenceEquals(detailContainer.Child, emptyDetailPane)) detailContainer.Child = emptyDetailPane;
             (emptyDetailTitle.Text, emptyDetailSubtitle.Text) = route switch
             {
                 AppRoute.Friends => ("Select a contact", ""),
@@ -3170,12 +3387,12 @@ public sealed partial class AppShellView : UserControl
         }
         else if (route == AppRoute.Messages)
         {
-            detailContainer.Child = chatPane;
+            if (!ReferenceEquals(detailContainer.Child, chatPane)) detailContainer.Child = chatPane;
             chatPane.SetCompactMode(Compact);
         }
         else if (route == AppRoute.Settings)
         {
-            detailContainer.Child = settingsPane;
+            if (!ReferenceEquals(detailContainer.Child, settingsPane)) detailContainer.Child = settingsPane;
             settingsPane.SetCompactMode(Compact);
         }
 

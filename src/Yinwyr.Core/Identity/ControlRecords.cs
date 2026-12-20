@@ -1,5 +1,6 @@
 ﻿using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
+using System.Text;
 using Yinwyr.Core.Encoding;
 
 namespace Yinwyr.Core.Identity;
@@ -340,7 +341,7 @@ public static class ControlRecordCodec
                 prevDigest is null ||
                 recPub is null || recPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
                 adminPub is null || adminPub.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
-                handle is null || !HandleRules.IsValidNormalized(handle) ||
+                handle is null || !HandleRules.IsValidNormalized(handle) || HandleRules.IsReservedHandle(handle) ||
                 (op == ControlRecordType.AddDevice ? mailboxHash is not { Length: 32 } || mailboxHash.All(b => b == 0) : mailboxHash is not null))
                 return false;
 
@@ -438,8 +439,21 @@ public static class ControlRecordCodec
     }
 }
 
+public sealed class ReservedNameException(string message) : ArgumentException(message);
+
 public static class HandleRules
 {
+    private static readonly HashSet<string> ReservedHandles = new(StringComparer.Ordinal)
+    {
+        "support", "official", "admin", "administrator", "system", "help", "moderator",
+        "savedmessages", "saved_messages"
+    };
+
+    private static readonly HashSet<string> ReservedDisplayKeys = new(StringComparer.Ordinal)
+    {
+        "support", "official", "admin", "administrator", "system", "help", "moderator", "savedmessages"
+    };
+
     public static bool IsValidNormalized(string handle)
     {
         if (string.IsNullOrEmpty(handle) || handle.Length is < 3 or > 32)
@@ -453,12 +467,37 @@ public static class HandleRules
         return true;
     }
 
+    public static bool IsReservedHandle(string handle) =>
+        handle.StartsWith("yinwyr", StringComparison.Ordinal) || ReservedHandles.Contains(handle);
+
+    public static bool IsReservedDisplayName(string displayName)
+    {
+        string key = CompactDisplayKey(displayName);
+        return key.Length > 0 && (key.StartsWith("yinwyr", StringComparison.Ordinal) || ReservedDisplayKeys.Contains(key));
+    }
+
     public static string NormalizeAndValidate(string rawHandle)
     {
         string normalized = rawHandle.Trim().ToLowerInvariant();
         if (!IsValidNormalized(normalized))
             throw new ArgumentException("Handle must be 3-32 lowercase ASCII letters, digits, or underscores.", nameof(rawHandle));
+        if (IsReservedHandle(normalized))
+            throw new ReservedNameException("That username is reserved.");
         return normalized;
+    }
+
+    public static string ValidateDisplayName(string rawDisplayName, int maxLength)
+    {
+        string sanitized = SanitizeDisplayText(rawDisplayName, maxLength);
+        if (IsReservedDisplayName(sanitized))
+            throw new ReservedNameException("That display name is reserved.");
+        return sanitized;
+    }
+
+    public static string SanitizeContactDisplayName(string rawDisplayName, string handle)
+    {
+        string sanitized = SanitizeDisplayText(rawDisplayName, 64);
+        return sanitized.Length == 0 || IsReservedDisplayName(sanitized) ? handle : sanitized;
     }
 
     public static string SanitizeDisplayText(string input, int maxLength)
@@ -479,5 +518,20 @@ public static class HandleRules
             if (count == buf.Length) break;
         }
         return new string(buf[..count]).Trim();
+    }
+
+    private static string CompactDisplayKey(string input)
+    {
+        string normalized = input.Normalize(System.Text.NormalizationForm.FormKD);
+        var key = new StringBuilder(normalized.Length);
+        foreach (char c in normalized)
+        {
+            var category = char.GetUnicodeCategory(c);
+            if (char.IsLetterOrDigit(c) && category is not (System.Globalization.UnicodeCategory.NonSpacingMark or
+                    System.Globalization.UnicodeCategory.SpacingCombiningMark or
+                    System.Globalization.UnicodeCategory.EnclosingMark))
+                key.Append(char.ToLowerInvariant(c));
+        }
+        return key.ToString();
     }
 }

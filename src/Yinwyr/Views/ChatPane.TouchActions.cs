@@ -72,12 +72,16 @@ internal sealed partial class ChatPane
     {
         IPointer? pressed = null;
         Point pressAt = default;
-        double normalOpacity = 1;
+        var pressOverlay = (bubble as MessageBubble)?.PressOverlay;
+        void ShowPress()
+        {
+            if (pressOverlay is not null) pressOverlay.IsVisible = true;
+        }
         void ClearPress(IPointer? pointer = null)
         {
             if (pressed is null || (pointer is not null && pointer != pressed)) return;
             pressed = null;
-            bubble.Opacity = normalOpacity;
+            if (pressOverlay is not null) pressOverlay.IsVisible = false;
         }
 
         bubble.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
@@ -86,8 +90,7 @@ internal sealed partial class ChatPane
                 e.Source is Visual source && IsNestedMessageControl(source, bubble)) return;
             pressed = e.Pointer;
             pressAt = e.GetPosition(bubble);
-            normalOpacity = bubble.Opacity;
-            bubble.Opacity = normalOpacity * 0.83;
+            ShowPress();
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         bubble.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {

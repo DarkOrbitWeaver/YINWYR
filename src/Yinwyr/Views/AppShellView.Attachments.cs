@@ -111,7 +111,8 @@ public sealed partial class AppShellView
     private void OpenAttachmentItem(string chatId, string eventId, AttachmentInfo info)
     {
         bool saved = conversations.FirstOrDefault(c => c.Id == chatId)?.IsSelfConversation == true;
-        if ((!saved && !serviceAuthenticated) || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
+        bool local = saved || localVault is not null;
+        if ((!local && !serviceAuthenticated) || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
         switch (info.Kind)
         {
             case AttachmentKind.Image when AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages:

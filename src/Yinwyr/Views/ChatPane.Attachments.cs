@@ -96,15 +96,17 @@ internal sealed partial class ChatPane
         ? AccountAvailability.CanSendAttachments
         : attachmentAccess;
 
-    private bool CanShowAttachments => current?.IsSelfConversation == true
-        ? AccountAvailability.CanSendAttachments
-        : attachmentAccess && messagingAccess;
+    private bool CanShowAttachments => CanViewAttachments;
 
-    private bool CanUseAttachments() => CanViewAttachments && !workspaceBusy && current is { } chat &&
+    private bool CanUseAttachmentsForDisplay => CanViewAttachments && current is { } chat &&
         (chat.IsSelfConversation || messagingAccess && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
 
-    private bool CanAddFiles(int count = 1) => CanUseAttachments() && current is { } chat && count > 0 &&
+    private bool CanUseAttachments() => !workspaceBusy && CanUseAttachmentsForDisplay;
+
+    private bool CanAddFilesForDisplay(int count = 1) => CanUseAttachmentsForDisplay && current is { } chat && count > 0 &&
         count <= AttachmentDraft.MaxFiles - chat.StagedFiles.Count && chat.StagedFiles.All(d => d.IsRegularFile);
+
+    private bool CanAddFiles(int count = 1) => !workspaceBusy && CanAddFilesForDisplay(count);
 
     private AttachmentDraft? SpecialAttachment =>
         current?.StagedFiles is [var draft] && !draft.IsRegularFile ? draft : null;
@@ -942,12 +944,12 @@ internal sealed partial class ChatPane
             return;
         }
         attachButton.IsVisible = CanShowAttachments && current is not null;
-        attachButton.IsEnabled = CanAddFiles();
+        attachButton.IsEnabled = CanAddFilesForDisplay();
         var draft = SpecialAttachment;
         var files = current?.StagedFiles ?? [];
         voiceButton.IsVisible = CanShowAttachments && AccountAvailability.CanUseVoiceNotes &&
             current is not null && files.Count == 0 && string.IsNullOrWhiteSpace(composerBox.Text);
-        voiceButton.IsEnabled = CanUseAttachments();
+        voiceButton.IsEnabled = CanUseAttachmentsForDisplay;
         sendButton.IsVisible = !voiceButton.IsVisible;
         if (draft?.Id != reviewedId)
         {
@@ -972,7 +974,7 @@ internal sealed partial class ChatPane
             desktopCaptionHost.Child = null;
         }
         mobileFileSummary.IsVisible = OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;
-        mobileFileSummary.IsEnabled = CanUseAttachments();
+        mobileFileSummary.IsEnabled = CanUseAttachmentsForDisplay;
         RefreshFileTray();
         foreach (var file in files.Where(d => d.IsPastedText))
             if (pasteInsertButtons.TryGetValue(file.Id, out var insert)) insert.IsVisible = CanInsertPastedText(file);
@@ -1001,7 +1003,7 @@ internal sealed partial class ChatPane
             AutomationProperties.SetName(fileTransferProgress, $"{transfer.Phase} progress");
         }
         attachmentRemove.Content = progressText is not null && workspaceBusy ? "Cancel upload" : "Remove";
-        attachmentRemove.IsEnabled = CanUseAttachments() || progressText is not null && workspaceBusy;
+        attachmentRemove.IsEnabled = CanUseAttachmentsForDisplay || progressText is not null && workspaceBusy;
         attachmentRemove.IsVisible = draft is not null || progressText is not null && workspaceBusy;
         fileDraftNotice.Text = files.Count > 0 && current is { } chat && replies.ContainsKey(chat.Id)
             ? "Clear the reply to send these attachments." : "";
@@ -1023,7 +1025,7 @@ internal sealed partial class ChatPane
         attachmentReview.IsVisible = draft.Info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes ||
             draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
-        attachmentReview.IsEnabled = CanUseAttachments();
+        attachmentReview.IsEnabled = CanUseAttachmentsForDisplay;
         UpdateComposerSurface();
     }
 
@@ -1066,7 +1068,7 @@ internal sealed partial class ChatPane
             }
             return;
         }
-        desktopFileTiles.IsEnabled = CanUseAttachments();
+        desktopFileTiles.IsEnabled = CanUseAttachmentsForDisplay;
         if (chat?.Id != renderedTrayChat)
         {
             fileFocusAfterRemoval = null;
@@ -1316,7 +1318,7 @@ internal sealed partial class ChatPane
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            IsEnabled = CanUseAttachments()
+            IsEnabled = CanUseAttachmentsForDisplay
         };
         box.Classes.Add("obsidian-inner");
         AutomationProperties.SetName(box, $"Caption for {draft.Info.Name}");
@@ -1371,7 +1373,7 @@ internal sealed partial class ChatPane
             var emoji = IconActionButton(Icons.Smile, "Add emoji to caption", 15);
             emoji.Width = emoji.Height = 28;
             emoji.MinWidth = emoji.MinHeight = 28;
-            emoji.IsEnabled = CanUseAttachments();
+            emoji.IsEnabled = CanUseAttachmentsForDisplay;
             var captionEmojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedRight };
             captionEmojiFlyout.Opening += (_, _) =>
             {

@@ -322,10 +322,24 @@ public sealed partial class AccountHost : UserControl
         {
             string normalized;
             try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+            catch (ReservedNameException ex)
+            {
+                error.Text = ex.Message;
+                handle.Focus();
+                return;
+            }
             catch (ArgumentException)
             {
                 error.Text = "Use 3-32 letters, numbers or underscores.";
                 handle.Focus();
+                return;
+            }
+            string displayName;
+            try { displayName = HandleRules.ValidateDisplayName(name.Text ?? "", 64); }
+            catch (ReservedNameException ex)
+            {
+                error.Text = ex.Message;
+                name.Focus();
                 return;
             }
             AccountPasswordCheck check = AccountPassword.Validate(password.Text);
@@ -344,7 +358,6 @@ public sealed partial class AccountHost : UserControl
                 confirm.FocusInput();
                 return;
             }
-            string displayName = name.Text ?? "";
             string secret = password.Text;
             handle.Text = name.Text = "";
             password.Clear();

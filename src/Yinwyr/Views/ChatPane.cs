@@ -49,6 +49,8 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button headerIdentityButton;
     private readonly TextBlock avatarText;
     private readonly Border headerAvatar;
+    private readonly Control headerBookmarkIcon;
+    private readonly Border emptyHistoryState;
     private readonly TextBlock titleText;
     private readonly TextBlock subtitleText;
     private readonly Button searchToggleButton;
@@ -135,6 +137,8 @@ internal sealed partial class ChatPane : UserControl
     private bool localWorkspace;
     private bool rebuildingTimeline;
     private string? expandedInfoMessageId;
+    private bool? savedHeaderLayout;
+    private bool? statusBannerWarning;
     internal Func<string, string, MessageDetails?>? MessageDetailsReader;
 
     public event Action? BackRequested;
@@ -276,6 +280,7 @@ internal sealed partial class ChatPane : UserControl
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        headerBookmarkIcon = Icons.Stroke(Icons.Bookmark, 17, PrimaryBrush);
 
         headerAvatar = new Border
         {
@@ -517,12 +522,33 @@ internal sealed partial class ChatPane : UserControl
         olderHistoryIndicator.Margin = new Thickness(0, 6, 0, 2);
         newerHistoryIndicator = CreateHistoryIndicator("Loading newer messages");
         newerHistoryIndicator.Margin = new Thickness(0, 2, 0, 6);
+        emptyHistoryState = new Border
+        {
+            IsVisible = false, IsHitTestVisible = false, Background = CanvasBrush,
+            Child = new StackPanel
+            {
+                Spacing = 10, MaxWidth = 320,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(24),
+                Children =
+                {
+                    new WolfMark { Width = 64, Height = 64, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center },
+                    new TextBlock
+                    {
+                        Text = "No messages yet.", FontSize = 15, FontWeight = FontWeight.Medium,
+                        Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
+                    }
+                }
+            }
+        };
         var historyArea = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         Grid.SetRow(historyScroll, 1);
         Grid.SetRow(newerHistoryIndicator, 2);
         historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(historyScroll);
         historyArea.Children.Add(newerHistoryIndicator);
+        Grid.SetRow(emptyHistoryState, 1);
+        historyArea.Children.Add(emptyHistoryState);
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
@@ -808,20 +834,27 @@ internal sealed partial class ChatPane : UserControl
         current = entry;
         if (messagesChanged) PruneMessageSelection();
         UpdateReplyBar();
-        emojiButton.IsEnabled = !workspaceBusy;
+        bool emojiEnabled = current is not null;
+        if (emojiButton.IsEnabled != emojiEnabled) emojiButton.IsEnabled = emojiEnabled;
         compactMode = compact;
-        backButton.IsVisible = compact;
+        if (backButton.IsVisible != compact) backButton.IsVisible = compact;
         UpdateCallButton();
 
         bool savedConversation = entry.IsSelfConversation;
-        avatarText.Text = savedConversation ? "" : entry.Initial;
-        headerAvatar.Child = savedConversation ? Icons.Stroke(Icons.Bookmark, 17, PrimaryBrush) : avatarText;
-        headerIdentityButton.IsHitTestVisible = !savedConversation;
-        headerIdentityButton.Focusable = !savedConversation;
-        AutomationProperties.SetName(headerIdentityButton, savedConversation ? "Saved messages" : "Contact details");
-        ToolTip.SetTip(headerIdentityButton, savedConversation ? null : "Contact details");
-        moreButton.IsVisible = !savedConversation;
-        titleText.Text = entry.DisplayName;
+        string avatarInitial = savedConversation ? "" : entry.Initial;
+        if (!string.Equals(avatarText.Text, avatarInitial, StringComparison.Ordinal)) avatarText.Text = avatarInitial;
+        Control headerContent = savedConversation ? headerBookmarkIcon : avatarText;
+        if (!ReferenceEquals(headerAvatar.Child, headerContent)) headerAvatar.Child = headerContent;
+        if (savedHeaderLayout != savedConversation)
+        {
+            savedHeaderLayout = savedConversation;
+            headerIdentityButton.IsHitTestVisible = !savedConversation;
+            headerIdentityButton.Focusable = !savedConversation;
+            AutomationProperties.SetName(headerIdentityButton, savedConversation ? "Saved messages" : "Contact details");
+            ToolTip.SetTip(headerIdentityButton, savedConversation ? null : "Contact details");
+            moreButton.IsVisible = !savedConversation;
+        }
+        if (!string.Equals(titleText.Text, entry.DisplayName, StringComparison.Ordinal)) titleText.Text = entry.DisplayName;
 
         string trustLabel = entry.Trust switch
         {
@@ -833,15 +866,13 @@ internal sealed partial class ChatPane : UserControl
         };
         if (savedConversation)
         {
-            subtitleText.Text = "Saved on this device";
-            subtitleText.IsVisible = true;
+            SetSubtitle("Private conversation", true);
         }
         else
         {
             string handleLabel = string.IsNullOrEmpty(entry.Handle) ||
                 string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}";
-            subtitleText.Text = string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0));
-            subtitleText.IsVisible = subtitleText.Text.Length > 0;
+            SetSubtitle(string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0)), false);
         }
 
         UpdateStatusBanner(entry);
@@ -876,6 +907,13 @@ internal sealed partial class ChatPane : UserControl
         {
             RebuildTimeline(preserveMatch: sameChat, replaceAll: !sameChat, animateReactions: sameChat);
             RestoreHistoryPosition(savedPosition);
+        }
+
+        void SetSubtitle(string text, bool saved)
+        {
+            bool visible = saved || text.Length > 0;
+            if (!string.Equals(subtitleText.Text, text, StringComparison.Ordinal)) subtitleText.Text = text;
+            if (subtitleText.IsVisible != visible) subtitleText.IsVisible = visible;
         }
     }
 
@@ -1010,7 +1048,11 @@ internal sealed partial class ChatPane : UserControl
             return;
         }
         bool warning = entry.Trust == FriendTrustState.IdentityChanged || !string.IsNullOrWhiteSpace(entry.StatusNote);
-        statusBannerIcon.Content = Icons.Stroke(warning ? Icons.Alert : Icons.Info, 16, warning ? WarningText : SecondaryBrush);
+        if (statusBannerWarning != warning)
+        {
+            statusBannerWarning = warning;
+            statusBannerIcon.Content = Icons.Stroke(warning ? Icons.Alert : Icons.Info, 16, warning ? WarningText : SecondaryBrush);
+        }
         if (entry.Trust == FriendTrustState.IdentityChanged)
         {
             statusBanner.Background = WarningFill;
@@ -1065,6 +1107,11 @@ internal sealed partial class ChatPane : UserControl
         bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null)
     {
         public bool AnimateReactions { get; set; }
+    }
+
+    private sealed class MessageBubble : Border
+    {
+        internal Border? PressOverlay { get; init; }
     }
 
     private static bool SameReactions(MessageEntry left, MessageEntry right) =>
@@ -1154,7 +1201,7 @@ internal sealed partial class ChatPane : UserControl
                     SuppressedByAlbum: suppressedByAlbum, AlbumMessages: albumMessages));
             }
         }
-        else if (current is not null) rows.Add(new TimelineRow(null));
+        emptyHistoryState.IsVisible = current is not null && rows.Count == 0;
 
         messageIndices.Clear();
         for (int i = 0; i < rows.Count; i++)
@@ -1200,28 +1247,7 @@ internal sealed partial class ChatPane : UserControl
     {
         if (row is null) return null;
         if (row.SuppressedByAlbum) return new Border { IsVisible = false, Height = 0 };
-        if (row.Message is not { } msg)
-        {
-            var empty = new StackPanel
-            {
-                Spacing = 6,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 64, 0, 24),
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "No messages yet.",
-                        FontSize = 15,
-                        FontWeight = FontWeight.Medium,
-                        Foreground = SecondaryBrush,
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
-                }
-            };
-            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(empty, textScale);
-            return empty;
-        }
+        if (row.Message is not { } msg) return null;
 
         var panel = new StackPanel();
         if (row.NewDate) panel.Children.Add(CreateDateDivider(msg.DateGroup, row.First ? 0 : 20));
@@ -1465,16 +1491,23 @@ internal sealed partial class ChatPane : UserControl
             }
         }
 
-        var bubble = new Border
+        var pressOverlay = new Border
         {
-            Child = contentStack,
+            Background = Palette.PressOverlay, CornerRadius = radius, IsVisible = false,
+            IsHitTestVisible = false, Margin = new Thickness(-12, -8)
+        };
+        var bubble = new MessageBubble
+        {
+            Child = new Grid { Children = { contentStack, pressOverlay } },
             Background = transparentChrome ? Brushes.Transparent : msg.IsOwn ? OutgoingBrush : IncomingBrush,
             BorderBrush = isSearchMatch ? MatchBorder : transparentChrome ? Brushes.Transparent : (msg.IsOwn ? OutgoingBorder : IncomingBorder),
             BorderThickness = new Thickness(1),
             CornerRadius = radius,
             Padding = inlineMedia ? new Thickness(2) : largeEmoji ? new Thickness(6, 3) : new Thickness(11, 6),
             MaxWidth = maxBubbleWidth,
-            HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left
+            HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            ClipToBounds = true,
+            PressOverlay = pressOverlay
         };
         if (largeEmoji) bubble.Classes.Add("emoji-only");
         if (inlineMedia) bubble.Classes.Add("inline-media");
@@ -1562,19 +1595,10 @@ internal sealed partial class ChatPane : UserControl
             if (msg.Attachment is null)
                 AddAction("Copy", Icons.Copy, () => CopyMessageRequested?.Invoke(msg), () => IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
-                AddAction("Select text", Icons.Select, () => SelectTextRequested?.Invoke(msg), () => IsCurrentMessage(msg));
+                AddAction("Select text", Icons.TextSelect, () => SelectTextRequested?.Invoke(msg), () => IsCurrentMessage(msg));
             bool selfChat = current?.IsSelfConversation == true;
-            if (msg.IsOwn)
-            {
-                if (msg.Revision.HasValue)
-                    AddAction("Edit message", Icons.Edit, () => EditMessageRequested?.Invoke(current!, msg), () => CanChangeOwnMessage(msg));
-                if (selfChat)
-                    AddAction("Delete message", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
-                        () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
-                else
-                    AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
-                        () => CanChangeOwnMessage(msg), destructive: true);
-            }
+            if (msg.IsOwn && msg.Revision.HasValue)
+                AddAction("Edit message", Icons.Edit, () => EditMessageRequested?.Invoke(current!, msg), () => CanChangeOwnMessage(msg));
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.Attachment is not null)
@@ -1598,11 +1622,22 @@ internal sealed partial class ChatPane : UserControl
         if (localWorkspace && !msg.IsPendingSend)
             AddAction("Select messages", Icons.Select, () => ToggleMessageSelection(msg));
         AddAction("Info", Icons.Info, () => ToggleMessageInfo(msg), () => IsCurrentMessage(msg));
-        if (!msg.IsPendingSend && current?.IsSelfConversation != true)
+        if (!msg.IsPendingSend)
         {
             if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
-            AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
-                () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+            if (current?.IsSelfConversation == true)
+            {
+                AddAction("Delete message", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
+                    () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+            }
+            else
+            {
+                AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
+                    () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+                if (msg.IsOwn)
+                    AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
+                        () => CanChangeOwnMessage(msg), destructive: true);
+            }
         }
         if (OperatingSystem.IsAndroid()) BindTouchMessageActions(bubble, msg, touchActions);
         else
@@ -2415,7 +2450,7 @@ internal sealed partial class ChatPane : UserControl
         MessageDeliveryState.Delivered => "Delivered",
         MessageDeliveryState.Sent => "Sent",
         MessageDeliveryState.Synced => "Sent from your other device",
-        MessageDeliveryState.Saved => "Saved on this device",
+        MessageDeliveryState.Saved => "Saved",
         MessageDeliveryState.Queued => "Waiting for network",
         MessageDeliveryState.WaitingProof => "Checking devices",
         MessageDeliveryState.Sending => "Sending",
@@ -2507,12 +2542,12 @@ internal sealed partial class ChatPane : UserControl
             IsMessagingEnabled() && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
         bool canSend = editing
             ? messaging && current is not null && current.PeerAccountId is not null &&
-                !workspaceBusy && !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
+                !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
             : hasStagedFiles
-                ? CanUseAttachments() && persistentDrafts != false && !replies.ContainsKey(current!.Id) &&
+                ? CanUseAttachmentsForDisplay && persistentDrafts != false && !replies.ContainsKey(current!.Id) &&
                     (!reviewChangedText || byteCount is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes)
                 : messaging && current is not null && current.PeerAccountId is not null &&
-                           !workspaceBusy && persistentDrafts != false &&
+                           persistentDrafts != false &&
                            (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
                            !string.IsNullOrWhiteSpace(text) &&
                            byteCount <= MaxUtf8Bytes;
@@ -2569,35 +2604,40 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateCallButton()
     {
-        callButton.IsVisible = callAccess && IsMessagingEnabled() &&
+        bool visible = callAccess && IsMessagingEnabled() &&
             current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null };
-        callButton.IsEnabled = !workspaceBusy;
+        if (callButton.IsVisible != visible) callButton.IsVisible = visible;
+        if (callButton.IsEnabled != visible) callButton.IsEnabled = visible;
     }
 
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
     {
         if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed) return;
         bool attachmentViewChanged = attachmentAccess != attachmentsAllowed;
+        bool accessChanged = messagingAccess != allowed || attachmentViewChanged;
+        bool busyChanged = workspaceBusy != busy;
         messagingAccess = allowed;
         workspaceBusy = busy;
         if (deleteSelection is not null) deleteSelection.IsEnabled = !busy && selectedMessages.Count > 0;
         attachmentAccess = attachmentsAllowed;
         if (!busy) attachmentProgress = null;
         if (!busy) transferFileName = null;
-        if (attachmentViewChanged && current is not null)
+        if (accessChanged && attachmentViewChanged && current is not null)
         {
             var position = CaptureHistoryPosition();
             RebuildTimeline(preserveMatch: true, replaceAll: true);
             RestoreHistoryPosition(position);
         }
-        UpdateAttachmentBar();
+        // Busy changes only affect upload progress and the staged review, not the
+        // call icon or the composer controls. Refreshing those on every send is what
+        // made them blink while the operation ran.
+        if (accessChanged || busyChanged) UpdateAttachmentBar();
         composerBox.IsReadOnly = busy;
-        emojiButton.IsEnabled = !busy && current is not null;
-        UpdateCallButton();
+        if (accessChanged) UpdateCallButton();
         if (busy) { ClosePicker(); reactionPicker?.Hide(); }
-        if (current is not null) UpdateStatusBanner(current);
+        if (accessChanged && current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
-        UpdateSendButtonState();
+        if (accessChanged) UpdateSendButtonState();
     }
 
     private void ToggleMobilePicker()
@@ -2780,7 +2820,7 @@ internal sealed partial class ChatPane : UserControl
 
     private void RequestSend()
     {
-        if (!sendButton.IsEnabled || current is null) return;
+        if (workspaceBusy || !sendButton.IsEnabled || current is null) return;
         string text = composerBox.Text ?? "";
         if (editingMessage is { } editing && editingRevision is { } editRevision)
         {
@@ -2824,6 +2864,7 @@ internal sealed partial class ChatPane : UserControl
     internal void ClearPrivateText()
     {
         headerAvatar.Child = avatarText;
+        savedHeaderLayout = null;
         headerIdentityButton.IsHitTestVisible = true;
         headerIdentityButton.Focusable = true;
         moreButton.IsVisible = true;
@@ -2868,6 +2909,7 @@ internal sealed partial class ChatPane : UserControl
         timelineRows.Clear();
         messageIndices.Clear();
         searchMatchTargets.Clear();
+        emptyHistoryState.IsVisible = false;
     }
 
     internal void SetVoiceComposer(Control? controls)

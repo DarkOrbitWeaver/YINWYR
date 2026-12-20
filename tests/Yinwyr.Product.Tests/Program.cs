@@ -1461,6 +1461,35 @@ internal static class Program
         await SettleAsync(window);
         pane.LoadConversation(editChat, "Keep this draft", null, false);
         await SettleAsync(window);
+        var ownBubble = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Tag is MessageEntry m && m.Id == "own-edit");
+        var ownActionHeaders = ownBubble.ContextMenu!.Items.OfType<MenuItem>()
+            .Select(item => item.Header as string).Where(header => header is not null).ToArray();
+        int deleteForMe = Array.IndexOf(ownActionHeaders, "Delete for me");
+        int deleteForEveryone = Array.IndexOf(ownActionHeaders, "Delete for everyone");
+        Require(deleteForMe >= 0 && deleteForEveryone == deleteForMe + 1,
+            "Delete for everyone follows Delete for me in the destructive action group.");
+        pane.SetCallAccess(true);
+        var callButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Voice call");
+        var attachButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Attach file");
+        var emojiButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Insert emoji");
+        var sendButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Send message");
+        bool callEnabled = callButton.IsEnabled, attachEnabled = attachButton.IsEnabled;
+        bool emojiEnabled = emojiButton.IsEnabled, sendEnabled = sendButton.IsEnabled;
+        pane.SetMessagingAccess(true, true, true);
+        Require(callButton.IsEnabled == callEnabled && attachButton.IsEnabled == attachEnabled &&
+                emojiButton.IsEnabled == emojiEnabled && sendButton.IsEnabled == sendEnabled &&
+                ownBubble.IsAttachedToVisualTree(),
+            "A transient workspace operation does not flicker the call or composer controls.");
+        pane.SetMessagingAccess(true, false, true);
+        pane.SetMessagingAccess(false, false, true);
+        Require(ownBubble.IsAttachedToVisualTree(),
+            "Losing service access keeps local history attached without rebuilding the timeline.");
+        pane.SetMessagingAccess(true, false, true);
         var composer = pane.GetVisualDescendants().OfType<TextBox>()
             .Single(b => AutomationProperties.GetName(b) == "Message");
         Require(pane.BeginMessageEdit(editChat, ownMessage, "Original text", revision),
@@ -1559,6 +1588,71 @@ internal static class Program
                 cmd.Parameters.AddWithValue("$device", new byte[16]);
                 cmd.ExecuteNonQuery();
             });
+            byte[] renPeer = RandomNumberGenerator.GetBytes(32);
+            savedVault.UpsertContact(new StoredContact(renPeer, new byte[32], "ren", "Ren",
+                FriendTrustState.Verified, null, null, "fp-ren", null, 1));
+            savedVault.EnsureConversation(new StoredConversation("ren-chat", renPeer,
+                RandomNumberGenerator.GetBytes(32), false, false, false, 1700000300));
+            savedVault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('ren-note','ren-chat',$peer,$device,1,'text','Ready',5,1700000300,0);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", renPeer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            byte[] ayaPeer = RandomNumberGenerator.GetBytes(32);
+            savedVault.UpsertContact(new StoredContact(ayaPeer, new byte[32], "aya", "Aya",
+                FriendTrustState.Verified, null, null, "fp-aya", null, 1));
+            savedVault.EnsureConversation(new StoredConversation("aya-chat", ayaPeer,
+                RandomNumberGenerator.GetBytes(32), false, false, false, 1700000250));
+            savedVault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('aya-note','aya-chat',$peer,$device,1,'text','See you',5,1700000250,0);
+                    """;
+                cmd.Parameters.AddWithValue("$peer", ayaPeer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.ExecuteNonQuery();
+            });
+            foreach (var (handle, name, chatId, timestamp) in new[]
+            {
+                ("kai", "Kai", "kai-chat", 1700000240L),
+                ("lina", "Lina", "lina-chat", 1700000230L),
+                ("noor", "Noor", "noor-chat", 1700000220L)
+            })
+            {
+                byte[] extraPeer = RandomNumberGenerator.GetBytes(32);
+                savedVault.UpsertContact(new StoredContact(extraPeer, new byte[32], handle, name,
+                    FriendTrustState.Verified, null, null, "fp-" + handle, null, 1));
+                savedVault.EnsureConversation(new StoredConversation(chatId, extraPeer,
+                    RandomNumberGenerator.GetBytes(32), false, false, false, timestamp));
+                savedVault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                            body_text,delivery_state,created_at,is_unread)
+                        VALUES($event,$chat,$peer,$device,1,'text','Hello',5,$ts,0);
+                        """;
+                    cmd.Parameters.AddWithValue("$event", handle + "-note");
+                    cmd.Parameters.AddWithValue("$chat", chatId);
+                    cmd.Parameters.AddWithValue("$peer", extraPeer);
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.Parameters.AddWithValue("$ts", timestamp);
+                    cmd.ExecuteNonQuery();
+                });
+            }
             string savedEventId = savedVault.BuildWorkspaceSnapshot(false, false).Conversations
                 .Single(c => c.Id == saved.ChatId).Messages.Single().Id;
 
@@ -1574,7 +1668,7 @@ internal static class Program
             await SettleAsync(window);
             Capture(window, captures, "saved-messages-conversation.png");
             var savedPane = savedShell.GetVisualDescendants().OfType<ChatPane>().Single();
-            Require(savedPane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved on this device"),
+            Require(savedPane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Private conversation"),
                 "Saved Messages opens as a private conversation instead of a bookmark list.");
             Require(!savedPane.GetVisualDescendants().OfType<Button>()
                     .Single(b => AutomationProperties.GetName(b) == "More actions").IsEffectivelyVisible,
@@ -1603,6 +1697,70 @@ internal static class Program
             Require(savedMenu.Contains("Edit message") && savedMenu.Contains("Delete message") &&
                     !savedMenu.Contains("Delete for me") && !savedMenu.Contains("Save to Saved messages"),
                 "Saved Messages offers normal own-message edits and deletes without bookmark actions.");
+
+            savedShell.SetPreviewMessagingAccess(true);
+            savedShell.SelectConversation("direct-chat");
+            await SettleAsync(window);
+            Border MiraBubble() => savedShell.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is MessageEntry m && m.Id == "mira-note");
+            void OpenForward()
+            {
+                MiraBubble().ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Forward"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            OpenForward();
+            await SettleAsync(window);
+            var saveDestination = savedShell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Saved messages destination");
+            var renDestination = savedShell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Forward to Ren");
+            var forwardSend = savedShell.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("primary") && Equals(b.Content, "Forward"));
+            Require(saveDestination.TranslatePoint(default, savedShell)!.Value.Y <
+                    renDestination.TranslatePoint(default, savedShell)!.Value.Y,
+                "Saved Messages is the first forward destination above contacts.");
+            Require(!forwardSend.IsEnabled, "Forwarding waits for a destination selection.");
+            Capture(window, captures, "forward-sheet.png");
+            string? quickSavedEvent = null;
+            savedShell.SaveMessageToSavedRequested += (_, message) => quickSavedEvent = message.Id;
+            saveDestination.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(forwardSend.IsEnabled && Equals(forwardSend.Content, "Save to Saved messages"),
+                "Selecting Saved Messages names the primary save action.");
+            forwardSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(quickSavedEvent == "mira-note" && !savedShell.SheetVisible,
+                "Saving to Saved Messages needs no extra confirmation dialog.");
+
+            OpenForward();
+            await SettleAsync(window);
+            var contactFilter = savedShell.GetVisualDescendants().OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == "Search contacts");
+            contactFilter.Text = "zzz";
+            await SettleAsync(window);
+            Require(!savedShell.GetVisualDescendants().OfType<Button>()
+                    .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Forward to Ren"),
+                "Contact search filters forward destinations locally.");
+            contactFilter.Text = "";
+            await SettleAsync(window);
+            var forwardDestination = savedShell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Forward to Ren");
+            forwardSend = savedShell.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("primary") && Equals(b.Content, "Forward"));
+            Require(!forwardSend.IsEnabled, "Forwarding to another person waits for an explicit selection and send.");
+            string? forwardedChat = null, forwardedEvent = null;
+            savedShell.ForwardTextRequested += (_, chatId, _, eventId, _) =>
+            {
+                forwardedChat = chatId;
+                forwardedEvent = eventId;
+            };
+            forwardDestination.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(forwardSend.IsEnabled && Equals(forwardSend.Content, "Forward to Ren"),
+                "Selecting a contact names and enables the explicit Forward action.");
+            forwardSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(forwardedChat == "ren-chat" && forwardedEvent == "mira-note",
+                "Forwarding sends the selected message to the chosen contact.");
             savedPane.ClearPrivateText();
         }
         finally
@@ -1938,15 +2096,19 @@ internal static class Program
         Require(single.Classes.Contains("emoji-only") && ReferenceEquals(single.Background, Brushes.Transparent),
             "A single emoji message renders without a bubble surface.");
         pane.BindTouchMessageActions(single, (MessageEntry)single.Tag!, []);
+        Border PressOverlay(Border bubble) => bubble.GetVisualDescendants().OfType<Border>()
+            .Single(b => ReferenceEquals(b.Background, Palette.PressOverlay));
+        var singleOverlay = PressOverlay(single);
         var finger = new Pointer(495, PointerType.Touch, true);
         var touchAt = single.TranslatePoint(new Point(5, 5), window)!.Value;
         TouchPress(single, window, finger, touchAt);
-        Require(single.Opacity < 1 && Bubble("e2").Opacity == 1, "Touch feedback affects only the pressed bubble.");
+        Require(singleOverlay.IsVisible && !PressOverlay(Bubble("e2")).IsVisible,
+            "Touch feedback affects only the pressed bubble.");
         TouchRelease(single, window, finger, touchAt);
-        Require(single.Opacity == 1 && ReferenceEquals(single, Bubble("e1")), "A tap restores the same bubble.");
+        Require(!singleOverlay.IsVisible && ReferenceEquals(single, Bubble("e1")), "A tap restores the same bubble.");
         TouchPress(single, window, finger, touchAt);
         TouchMove(single, window, finger, touchAt + new Vector(0, 20));
-        Require(single.Opacity == 1, "Dragging to scroll clears the press feedback.");
+        Require(!singleOverlay.IsVisible, "Dragging to scroll clears the press feedback.");
         TouchRelease(single, window, finger, touchAt + new Vector(0, 20));
         double singleSize = single.GetVisualDescendants().OfType<TextBlock>().Max(t => t.FontSize);
         Require(Math.Abs(singleSize - 46) < 0.1, $"Single emoji size is {singleSize:F1}, expected 46.");
@@ -2955,12 +3117,16 @@ internal static class Program
             await SettleAsync(window);
             var pane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             Require(UiTheme.Current == UiTheme.Obsidian, "Appearance starts on the dark theme.");
+            var darkPressOverlay = Palette.PressOverlay.Color;
             Require(((ISolidColorBrush)pane.Background!).Color == Color.Parse("#080808"),
                 "The default theme paints the dark canvas.");
             pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Snow theme")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(UiTheme.Current == UiTheme.Snow, "Choosing Snow switches the live theme.");
+            Require(Palette.PressOverlay.Color != darkPressOverlay && Palette.PressOverlay.Color.R < 32 &&
+                    Palette.PressOverlay.Color.A is > 0 and < 90,
+                "Message press feedback uses a dark translucent tint on Snow instead of the dark-theme white tint.");
             Require(((ISolidColorBrush)pane.Background!).Color == Color.Parse("#F7F7F5"),
                 "Snow repaints the canvas brush, not just the stored preference.");
             var primary = pane.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary"));
@@ -2974,6 +3140,11 @@ internal static class Program
             var chat = shell.GetVisualDescendants().OfType<ChatPane>().Single();
             Require(((ISolidColorBrush)chat.Background!).Color == Color.Parse("#F7F7F5"),
                 "The chat canvas repaints with the Snow theme.");
+            var emptyLabel = chat.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "No messages yet.");
+            var emptyOverlay = emptyLabel.GetVisualAncestors().OfType<Border>().First();
+            Require(emptyOverlay.IsEffectivelyVisible && Grid.GetRow(emptyOverlay) == 1,
+                "The empty conversation state centers in the timeline area, not the indicator row.");
             Capture(window, captures, "chat-snow-theme.png");
             await shell.CloseLocalWorkspaceAsync();
             shell = null;

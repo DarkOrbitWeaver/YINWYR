@@ -1114,7 +1114,7 @@ public sealed partial class EncryptedVault
                     int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
-                    // Saved is local-only. Remote consumers must exclude IsSelfConversation before using Trust as contact verification.
+                    // Saved conversations carry no contact verification; remote consumers must check the conversation kind.
                     conversations.Add(new ConversationEntry(
                         chatId,
                         name,

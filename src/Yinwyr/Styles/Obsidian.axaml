@@ -50,6 +50,10 @@
     <Setter Property="FontFamily" Value="Segoe UI"/>
   </Style>
 
+  <Style Selector="Button:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource PressedBrush}"/>
+  </Style>
+
   <!-- Focus ring styling -->
   <Style Selector="Control:focus-visible">
     <Setter Property="FocusAdorner">
@@ -246,6 +250,9 @@
   </Style>
   <Style Selector="Button.icon-btn:pressed /template/ ContentPresenter">
     <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
+  </Style>
+  <Style Selector="Button.icon-btn.holding /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource PressedBrush}"/>
   </Style>
   <Style Selector="Button.icon-btn:disabled /template/ ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>

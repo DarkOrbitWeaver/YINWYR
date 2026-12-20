@@ -1,10 +1,8 @@
 ﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Controls.Presenters;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
-using Avalonia.Styling;
 using Yinwyr.Controls;
 using Yinwyr.Views;
 
@@ -30,11 +28,6 @@ public sealed partial class App : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
-        if (OperatingSystem.IsAndroid())
-            Styles.Add(new Style(x => x.OfType<Button>().Class(":pressed").Template().OfType<ContentPresenter>())
-            {
-                Setters = { new Setter(Visual.OpacityProperty, 0.82) }
-            });
     }
 
     public override void OnFrameworkInitializationCompleted()

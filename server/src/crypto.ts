@@ -1,6 +1,15 @@
 import { decodeCbor } from "./cbor.js";
 import { ApiError, type Env } from "./types.js";
 
+const RESERVED_HANDLES = new Set([
+  "support", "official", "admin", "administrator", "system", "help", "moderator",
+  "savedmessages", "saved_messages"
+]);
+
+export function isReservedHandle(handle: string): boolean {
+  return handle.startsWith("yinwyr") || RESERVED_HANDLES.has(handle);
+}
+
 export function toHex(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -162,6 +171,7 @@ export function parseCoseControlStructure(coseBytes: Uint8Array): ParsedControlE
 
   if (accountId.length !== 32) throw new ApiError(400, "invalid_control", "AccountId must be 32 bytes.");
   if (!/^[a-z0-9_]{3,32}$/.test(handle)) throw new ApiError(400, "invalid_handle", "Handle invalid.");
+  if (isReservedHandle(handle)) throw new ApiError(400, "reserved_handle", "That username is reserved.");
 
   let targetDevice: ParsedControlEnvelope["targetDevice"];
   const rawDev = map.get(10);

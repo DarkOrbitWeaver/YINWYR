@@ -21,8 +21,7 @@ public sealed partial class EncryptedVault
         bool Unavailable,
         ConversationKind SourceKind);
 
-    // The Saved Messages conversation is local-only. A future sync design must grant and
-    // validate its own encrypted history; this identifier is stable across the account's devices.
+    // Stable self-chat id derived from the account so linked devices resolve the same conversation.
     public StoredConversation? EnsureSavedConversation()
     {
         return RunWriteTransaction((conn, tx) =>

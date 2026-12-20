@@ -265,4 +265,19 @@ public sealed class IdentityAndFreshnessTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void ReservedHandlesAndImpersonationNamesAreRejected()
+    {
+        foreach (string handle in new[] { "yinwyr", "YINWYR_Support", "savedmessages", "saved_messages", "support", "admin" })
+            Assert.Throws<ReservedNameException>(() => HandleRules.NormalizeAndValidate(handle));
+        Assert.Equal("alice", HandleRules.NormalizeAndValidate(" Alice "));
+        Assert.True(HandleRules.IsReservedDisplayName("YINWYR SUPPORT"));
+        Assert.True(HandleRules.IsReservedDisplayName("Y I N W Y R"));
+        Assert.True(HandleRules.IsReservedDisplayName("Saved Messages"));
+        Assert.False(HandleRules.IsReservedDisplayName("Alice"));
+        Assert.Throws<ReservedNameException>(() => HandleRules.ValidateDisplayName("YINWYR SUPPORT", 64));
+        Assert.Equal("alice", HandleRules.SanitizeContactDisplayName("YINWYR SUPPORT", "alice"));
+        Assert.Equal("Alice", HandleRules.SanitizeContactDisplayName("Alice", "alice"));
+    }
 }

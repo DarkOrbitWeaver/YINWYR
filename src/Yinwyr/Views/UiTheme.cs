@@ -83,7 +83,7 @@ internal static class UiTheme
         SetBrush("RaisedBrush", "#F4F4F2");
         SetBrush("HoverBrush", "#EFEFEC");
         SetBrush("SelectedBrush", "#E6E6E2");
-        SetBrush("OutgoingBubbleBrush", "#E8EDF2");
+        SetBrush("OutgoingBubbleBrush", "#E9E9E6");
         SetBrush("PressedBrush", "#DADAD6");
         SetBrush("DividerBrush", "#E2E2DE");
         SetBrush("BorderBrush", "#D4D4D0");
@@ -103,10 +103,10 @@ internal static class UiTheme
         SetBrush("ErrorTextBrush", "#B63B45");
         SetBrush("ScrollThumbBrush", "#C4C4BF");
         SetBrush("ScrollThumbHoverBrush", "#9E9E98");
-        SetBrush("SourceSelectedBackgroundBrush", "#E9EEF2");
-        SetBrush("SourceSelectedBorderBrush", "#8A9AA8");
-        SetBrush("CallControlBrush", "#E7EBEE");
-        SetBrush("CallControlHoverBrush", "#D9E0E5");
+        SetBrush("SourceSelectedBackgroundBrush", "#E7E7E3");
+        SetBrush("SourceSelectedBorderBrush", "#8F8F89");
+        SetBrush("CallControlBrush", "#ECECE8");
+        SetBrush("CallControlHoverBrush", "#E1E1DC");
         SetBrush("CallSelectedBrush", "#1A1A19");
         SetBrush("CallSelectedInkBrush", "#FFFFFF");
         SetBrush("FocusStrokeColorOuter", "#1A1A19");
