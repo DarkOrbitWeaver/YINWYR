@@ -56,9 +56,10 @@ public sealed partial class AccountHost
                 if (gesture?.Result.IsCompleted == true && await gesture.Result != VoiceGestureResult.Lock) return;
 
                 using var buffer = new VoiceNoteCaptureBuffer();
-                using var recording = new VoiceNoteRecordingView(buffer, gesture is not null);
+                using var recording = new VoiceNoteRecordingView(buffer, gesture is not null, shell!.MotionReduced);
                 activeVoiceRecording = recording;
-                if (!shell!.ShowVoiceComposer(chatId, recording)) return;
+                if (!shell.ShowVoiceComposer(chatId, recording)) return;
+                if (gesture is not null) gesture.DragChanged += recording.SetDragProgress;
                 VoiceCaptureOutcome outcome;
                 try
                 {
@@ -75,7 +76,11 @@ public sealed partial class AccountHost
                     }
                     throw;
                 }
-                finally { activeVoiceRecording = null; }
+                finally
+                {
+                    if (gesture is not null) gesture.DragChanged -= recording.SetDragProgress;
+                    activeVoiceRecording = null;
+                }
 
                 if (outcome == VoiceCaptureOutcome.Discard || buffer.Duration == TimeSpan.Zero) return;
                 using var note = buffer.Finish();
@@ -100,7 +105,7 @@ public sealed partial class AccountHost
                             shell.ShowAttachmentProgress(chatId, value, draft.Info.Name, 1, 1);
                     });
                     SendOutcome result = await lifecycle.SendDirectAttachmentAsync(peer, chatId, draft.Id, null,
-                        progress, ct).ConfigureAwait(false);
+                        progress, ct);
                     ct.ThrowIfCancellationRequested();
                     await shell.RefreshLocalWorkspaceAsync();
                     if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
@@ -177,7 +182,7 @@ public sealed partial class AccountHost
             gesture = null;
             recording.ShowHandsFree();
             recording.SetPaused(true);
-            var next = await recording.NextAction.WaitAsync(ct);
+            var next = await recording.WaitWhilePausedAsync(voiceAudio!, ct);
             if (next == VoiceRecordingAction.Send) return VoiceCaptureOutcome.Send;
             if (next == VoiceRecordingAction.Stop) return VoiceCaptureOutcome.KeepDraft;
             if (next == VoiceRecordingAction.Discard) return VoiceCaptureOutcome.Discard;

@@ -36,6 +36,7 @@ internal static class Program
         string? captureDirectory = args.Length == 1 ? Path.GetFullPath(args[0]) : null;
         App.ConfigureDesktop = (window, _) => window.Opened += async (_, _) =>
         {
+            window.Title = "YINWYR — Product tests";
             int exitCode = 0;
             try
             {
@@ -729,9 +730,9 @@ internal static class Program
         Require(!shell.TryBack(), "Back at the message root remains available to the OS.");
         var settingsTab = shell.GetVisualDescendants().OfType<Button>()
             .Single(b => b.IsEffectivelyVisible && b.Classes.Contains("nav-btn") && AutomationProperties.GetName(b) == "Settings");
-        Require(settingsTab.TranslatePoint(default, shell) is { Y: < 20 } &&
+        Require(settingsTab.TranslatePoint(default, shell) is { } position && position.Y > shell.Bounds.Height - 55 &&
             settingsTab.Content is StackPanel { Orientation: Orientation.Horizontal },
-            "Narrow Windows keeps icon-and-label navigation above the chat list.");
+            "Narrow Windows uses icon-and-label navigation at the bottom.");
         Capture(window, captures, "compact-list.png");
         shell.SelectConversation("mira");
         Require(shell.Draft == "A draft that stays with this chat.", "Return retains draft.");
@@ -755,7 +756,8 @@ internal static class Program
         await SettleAsync(window);
         Capture(window, captures, "compact-delete-chat-clean.png");
         var confirmAtSmallSize = confirm.TranslatePoint(default, shell);
-        Require(confirmAtSmallSize is { } position && position.Y >= 0 && position.Y + confirm.Bounds.Height <= shell.Bounds.Height,
+        Require(confirmAtSmallSize is { } confirmPosition && confirmPosition.Y >= 0 &&
+            confirmPosition.Y + confirm.Bounds.Height <= shell.Bounds.Height,
             "Short-window confirmation keeps its action within the visible shell.");
         window.Width = 1120;
         window.Height = 740;
@@ -2161,6 +2163,31 @@ internal static class Program
                 MessageDeliveryState.Delivered)]);
         pane.LoadConversation(chat, "", null, false);
         window.SetView(pane);
+        var pressAt = new Point(180, 250);
+        VoiceRecordingGesture Gesture(Pointer pointer) => new(window,
+            new PointerPressedEventArgs(pane, pointer, window, pressAt, 1,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+        var tapPointer = new Pointer(501, PointerType.Touch, true);
+        using (var tap = Gesture(tapPointer))
+        {
+            TouchRelease(window, window, tapPointer, pressAt);
+            Require(!await tap.WaitForHoldAsync(), "A quick microphone tap does not start recording.");
+        }
+        var lockPointer = new Pointer(502, PointerType.Touch, true);
+        using (var hold = Gesture(lockPointer))
+        {
+            Require(await hold.WaitForHoldAsync(), "Holding the microphone arms recording.");
+            TouchMove(window, window, lockPointer, pressAt - new Vector(0, 90));
+            TouchRelease(window, window, lockPointer, pressAt - new Vector(0, 90));
+            Require(await hold.Result == VoiceGestureResult.Lock, "Sliding up locks recording and release leaves it running.");
+        }
+        var sendPointer = new Pointer(503, PointerType.Touch, true);
+        using (var hold = Gesture(sendPointer))
+        {
+            Require(await hold.WaitForHoldAsync(), "Another hold arms independently.");
+            TouchRelease(window, window, sendPointer, pressAt);
+            Require(await hold.Result == VoiceGestureResult.Stop, "A normal release completes the held recording.");
+        }
         using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: false))
         {
             pane.SetVoiceComposer(recording);
@@ -2188,9 +2215,39 @@ internal static class Program
             send.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Require(await recording.NextAction == VoiceRecordingAction.Send, "Send finishes the recording for delivery.");
         }
+        var audio = new FixtureVoiceAudio();
+        double desktopWidth = window.Width;
+        window.Width = 410;
+        using (var recording = new VoiceNoteRecordingView(buffer, touchGesture: true, reduceMotion: true))
+        {
+            pane.SetVoiceComposer(recording);
+            await SettleAsync(window);
+            Require(!recording.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+                AutomationProperties.GetName(b) == "Send voice note"), "Holding shows gesture guidance in place of hands-free controls.");
+            var guide = recording.LockGuide!;
+            var mic = recording.HoldMic!;
+            Require(guide.TranslatePoint(default, pane) is { } guideAt && mic.TranslatePoint(default, pane) is { } micAt &&
+                guideAt.Y > 0 && guideAt.Y + guide.Bounds.Height < micAt.Y && guide.Bounds.Height >= 70,
+                "The lock and chevrons fit above the microphone in a narrow chat.");
+            Capture(window, captures, "voice-hold-fixture.png");
+            recording.ShowHandsFree();
+            recording.SetPaused(true);
+            var paused = recording.WaitWhilePausedAsync(audio, default);
+            await SettleAsync(window);
+            var preview = recording.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Play recording");
+            preview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(audio.Started, "Paused touch recording plays the captured samples in place.");
+            recording.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Resume recording")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(await paused == VoiceRecordingAction.Resume && audio.Stopped,
+                "Resume finishes paused playback before reopening the mic.");
+            Require(buffer.Duration == TimeSpan.FromSeconds(1), "Preview leaves the recorded samples available.");
+        }
+        window.Width = desktopWidth;
         using var note = buffer.Finish();
         using var review = new VoiceNoteReviewView(note, draft: true);
-        var audio = new FixtureVoiceAudio();
+        audio = new FixtureVoiceAudio();
         pane.SetVoiceComposer(review);
         await SettleAsync(window);
         var reviewButtons = review.GetVisualDescendants().OfType<Button>().ToArray();

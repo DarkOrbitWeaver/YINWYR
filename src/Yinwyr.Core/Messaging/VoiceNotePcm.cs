@@ -145,12 +145,22 @@ public sealed class VoiceNoteCaptureBuffer : IDisposable
     {
         lock (gate)
         {
-            var owned = samples ?? throw new ObjectDisposedException(nameof(VoiceNoteCaptureBuffer));
-            if (count == 0) throw new InvalidOperationException("No audio was recorded.");
-            var note = new VoiceNotePcm(owned.AsSpan(0, count).ToArray());
+            var note = CopyNote();
             Clear();
             return note;
         }
+    }
+
+    public VoiceNotePcm Snapshot()
+    {
+        lock (gate) return CopyNote();
+    }
+
+    private VoiceNotePcm CopyNote()
+    {
+        var owned = samples ?? throw new ObjectDisposedException(nameof(VoiceNoteCaptureBuffer));
+        if (count == 0) throw new InvalidOperationException("No audio was recorded.");
+        return new VoiceNotePcm(owned.AsSpan(0, count).ToArray());
     }
 
     private void Clear()

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Automation;
@@ -46,9 +47,21 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     private readonly VoiceNoteCaptureBuffer buffer;
     private readonly VoiceWaveform waveform = new() { Height = 24 };
     private readonly TextBlock elapsed = new() { MinWidth = 42, Foreground = Palette.Primary, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock hint = new() { FontSize = 11, Foreground = Palette.Secondary, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock hint = new()
+    {
+        Text = "‹ Slide to cancel", FontSize = 12, Foreground = Palette.Primary,
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false, IsVisible = false
+    };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly Button pause = VoiceNoteControls.ActionButton(Icons.Pause, "Pause recording");
+    private readonly Button preview = VoiceNoteControls.ActionButton(Icons.Play, "Play recording");
+    private readonly StackPanel actions;
+    private readonly Border? holdMic;
+    private readonly Border? lockGuide;
+    private readonly Control[] lockArrows = [];
+    private readonly Stopwatch? lockCue;
+    private readonly bool offerPreview;
     private readonly Border indicator = new()
     {
         Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
@@ -56,13 +69,17 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     };
     private TaskCompletionSource<VoiceRecordingAction> action = NewAction();
     private bool paused;
+    private double lockProgress;
 
     public Task<VoiceRecordingAction> NextAction => action.Task;
+    public Border? HoldMic => holdMic;
+    public Border? LockGuide => lockGuide;
     private static TaskCompletionSource<VoiceRecordingAction> NewAction() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public VoiceNoteRecordingView(VoiceNoteCaptureBuffer buffer, bool touchGesture)
+    public VoiceNoteRecordingView(VoiceNoteCaptureBuffer buffer, bool touchGesture, bool reduceMotion = false)
     {
         this.buffer = buffer;
+        offerPreview = touchGesture || OperatingSystem.IsAndroid();
         var send = VoiceNoteControls.ActionButton(Icons.Send, "Send voice note", primary: true);
         send.Click += (_, _) => action.TrySetResult(VoiceRecordingAction.Send);
         var cancel = VoiceNoteControls.ActionButton(Icons.Trash, "Discard recording", destructive: true);
@@ -70,16 +87,50 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         pause.Click += (_, _) => action.TrySetResult(paused ? VoiceRecordingAction.Resume : VoiceRecordingAction.Pause);
         AutomationProperties.SetName(indicator, "Recording");
         var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { indicator, elapsed } };
-        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { pause, send } };
-        hint.Text = "Slide left to discard · Slide up to lock";
-        hint.IsVisible = touchGesture;
-        Content = new StackPanel
+        preview.IsVisible = false;
+        actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { preview, pause, send } };
+        var trailing = new Grid { Children = { actions } };
+        var track = new Grid { Children = { waveform, hint } };
+        var row = VoiceNoteControls.Row(cancel, track, status, trailing);
+        if (touchGesture)
         {
-            Children = { VoiceNoteControls.Row(cancel, waveform, status, trailing), hint }
-        };
+            actions.IsVisible = false;
+            hint.IsVisible = true;
+            waveform.Opacity = 0.25;
+            holdMic = new Border
+            {
+                Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+                Background = Palette.Recording, IsHitTestVisible = false,
+                Child = Icons.Stroke(Icons.Mic, 20, Palette.Canvas)
+            };
+            trailing.Children.Add(holdMic);
+            var guide = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center };
+            guide.Children.Add(Icons.Stroke(Icons.Lock, 17, Palette.Primary));
+            lockArrows = new Control[3];
+            for (int i = 0; i < lockArrows.Length; i++)
+            {
+                var arrow = Icons.Stroke(Icons.ChevronUp, 14, Palette.Primary);
+                lockArrows[i] = arrow;
+                guide.Children.Add(arrow);
+            }
+            if (!reduceMotion) lockCue = Stopwatch.StartNew();
+            lockGuide = new Border
+            {
+                Width = 34, Padding = new Thickness(4, 8), CornerRadius = new CornerRadius(17),
+                Background = Palette.Overlay, IsHitTestVisible = false,
+                RenderTransform = new TranslateTransform(),
+                Child = guide
+            };
+            AutomationProperties.SetHelpText(this, "Slide left to discard or up to lock recording.");
+            SetDragProgress(0, 0);
+            if (!reduceMotion)
+                guide.AttachedToVisualTree += (_, _) => _ = ViewMotion.EnterAsync(guide, MotionPrefs.Hover(false), y: 8);
+        }
+        Content = row;
         void Update()
         {
             waveform.SetPeaks(buffer.StreamingWaveform(64));
+            if (lockCue?.IsRunning == true) UpdateLockArrows();
             string duration = VoiceNoteReviewView.FormatDuration(buffer.Duration);
             if (elapsed.Text != duration) elapsed.Text = duration;
         }
@@ -88,7 +139,37 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         timer.Start();
     }
 
-    public void ShowHandsFree() => hint.IsVisible = false;
+    public void SetDragProgress(double cancel, double up)
+    {
+        if (lockGuide?.RenderTransform is not TranslateTransform shift || !lockGuide.IsVisible) return;
+        shift.Y = -up * 8;
+        lockProgress = up;
+        UpdateLockArrows();
+        hint.Opacity = 1 - cancel * 0.55;
+    }
+
+    private void UpdateLockArrows()
+    {
+        double cycle = (lockCue?.Elapsed.TotalMilliseconds ?? 0) % 900;
+        for (int i = 0; i < lockArrows.Length; i++)
+        {
+            int step = lockArrows.Length - 1 - i;
+            double progress = Math.Clamp(lockProgress * lockArrows.Length - step, 0, 1);
+            double pulse = lockCue is null ? 0 : 0.6 * Math.Max(0, 1 - Math.Abs(cycle - 180 - step * 150) / 170);
+            lockArrows[i].Opacity = 0.42 + 0.58 * Math.Max(progress, pulse);
+        }
+    }
+
+    public void ShowHandsFree()
+    {
+        lockCue?.Stop();
+        hint.IsVisible = false;
+        waveform.Opacity = 1;
+        actions.IsVisible = true;
+        if (holdMic is not null) holdMic.IsVisible = false;
+        if (lockGuide is not null) lockGuide.IsVisible = false;
+        AutomationProperties.SetHelpText(this, "");
+    }
 
     public void RequestPause()
     {
@@ -102,12 +183,53 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         paused = value;
         action = NewAction();
         VoiceNoteControls.SetAction(pause, value ? Icons.Mic : Icons.Pause, value ? "Resume recording" : "Pause recording");
-        indicator.Background = value ? Brushes.Gray : Palette.Recording;
+        preview.IsVisible = offerPreview && value && buffer.Duration > TimeSpan.Zero;
+        indicator.Background = value ? Palette.Secondary : Palette.Recording;
         AutomationProperties.SetName(indicator, value ? "Recording paused" : "Recording");
         waveform.SetPeaks(buffer.StreamingWaveform(64));
-        elapsed.Text = value ? $"Paused · {VoiceNoteReviewView.FormatDuration(buffer.Duration)}" : VoiceNoteReviewView.FormatDuration(buffer.Duration);
+        elapsed.Text = VoiceNoteReviewView.FormatDuration(buffer.Duration);
         if (value) timer.Stop();
         else timer.Start();
+    }
+
+    public async Task<VoiceRecordingAction> WaitWhilePausedAsync(IVoiceNoteAudio audio, CancellationToken ct)
+    {
+        CancellationTokenSource? playbackStop = null;
+        Task playback = Task.CompletedTask;
+        async Task PlayAsync()
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            playbackStop = stop;
+            VoiceNoteControls.SetAction(preview, Icons.Stop, "Stop playback");
+            try
+            {
+                using var clip = buffer.Snapshot();
+                await audio.PlayAsync(clip, stop.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                elapsed.Text = "Can’t play";
+            }
+            finally
+            {
+                playbackStop = null;
+                VoiceNoteControls.SetAction(preview, Icons.Play, "Play recording");
+            }
+        }
+        void OnPlay(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            if (playbackStop is not null) playbackStop.Cancel();
+            else playback = PlayAsync();
+        }
+        preview.Click += OnPlay;
+        try { return await NextAction.WaitAsync(ct); }
+        finally
+        {
+            preview.Click -= OnPlay;
+            playbackStop?.Cancel();
+            await playback;
+        }
     }
 
     public void Dispose() { timer.Stop(); waveform.Dispose(); }

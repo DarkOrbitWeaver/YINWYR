@@ -612,13 +612,7 @@ internal sealed partial class ChatPane : UserControl
                 VoiceNoteRequested?.Invoke(current, null);
         };
         if (OperatingSystem.IsAndroid())
-            voiceButton.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
-            {
-                if (!CanUseAttachments() || !AccountAvailability.CanUseVoiceNotes || current is not { StagedFiles.Count: 0 } ||
-                    TopLevel.GetTopLevel(this) is not { } top || e.Pointer.Type != PointerType.Touch) return;
-                e.Handled = true;
-                VoiceNoteRequested?.Invoke(current, new VoiceRecordingGesture(top, e));
-            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            voiceButton.AddHandler(InputElement.PointerPressedEvent, OnVoiceTouchPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         composerActions = new Grid { Children = { sendButton, voiceButton } };
 
         var composerInnerGrid = new Grid
@@ -657,7 +651,12 @@ internal sealed partial class ChatPane : UserControl
             {
                 if (emojiTarget is not null) SwitchPickerToKeyboard();
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            DetachedFromVisualTree += (_, _) => ClosePicker();
+            DetachedFromVisualTree += (_, _) =>
+            {
+                pendingVoiceHold?.Dispose();
+                voiceHintMotion?.Cancel();
+                ClosePicker();
+            };
         }
 
         composerHintText = new TextBlock
@@ -743,6 +742,10 @@ internal sealed partial class ChatPane : UserControl
         root.Children.Add(historyArea);
         Grid.SetRow(composerBar, 5);
         root.Children.Add(composerBar);
+        Grid.SetRowSpan(voiceOverlay, root.RowDefinitions.Count);
+        voiceOverlay.Children.Add(voiceHoldHint);
+        root.Children.Add(voiceOverlay);
+        LayoutUpdated += PositionVoiceOverlay;
         InitializeAttachmentDrop(root);
         if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
         else attachButton.Click += async (_, _) => await PickAttachmentAsync();
@@ -2833,6 +2836,7 @@ internal sealed partial class ChatPane : UserControl
 
     internal void SetVoiceComposer(Control? controls)
     {
+        SetVoiceRecordingOverlay(controls as VoiceNoteRecordingView);
         voiceComposer.Child = controls;
         voiceComposer.IsVisible = controls is not null;
         UpdateComposerSurface();

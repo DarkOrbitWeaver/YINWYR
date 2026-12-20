@@ -509,7 +509,7 @@ public sealed partial class AppShellView : UserControl
         {
             Background = PanelBrush,
             BorderBrush = DividerBrush,
-            BorderThickness = android ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1),
+            BorderThickness = new Thickness(0, 1, 0, 0),
             Child = compactTabs
         };
 
@@ -737,12 +737,12 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto");
-        Grid.SetRow(workspaceGrid, 2);
+        shellGrid.RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto");
+        Grid.SetRow(workspaceGrid, 1);
         shellGrid.Children.Add(workspaceGrid);
-        Grid.SetRow(callStrip, UseCompactCallBanner ? 1 : 3);
+        Grid.SetRow(callStrip, UseCompactCallBanner ? 0 : 2);
         shellGrid.Children.Add(callStrip);
-        Grid.SetRow(compactNavigation, android ? 4 : 0);
+        Grid.SetRow(compactNavigation, 3);
         shellGrid.Children.Add(compactNavigation);
 
         // In-window modal sheet overlay
