@@ -645,7 +645,7 @@ internal sealed partial class ChatPane : UserControl
         var composerInnerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
-            ColumnSpacing = OperatingSystem.IsAndroid() ? 4 : 6,
+            ColumnSpacing = OperatingSystem.IsAndroid() ? 2 : 6,
             VerticalAlignment = VerticalAlignment.Center
         };
         composerInnerGrid.Children.Add(attachButton);
@@ -2575,7 +2575,7 @@ internal sealed partial class ChatPane : UserControl
             displayedEditing = editing;
             var ink = canSend ? Palette.Canvas : MutedBrush;
             var icon = Icons.Stroke(editing ? Icons.Check : reviewAction ? Icons.Eye : Icons.Send,
-                OperatingSystem.IsAndroid() ? 20 : 16, ink);
+                OperatingSystem.IsAndroid() ? 22 : 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 3,

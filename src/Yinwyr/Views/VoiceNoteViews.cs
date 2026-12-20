@@ -45,7 +45,7 @@ internal enum VoiceRecordingAction { Pause, Resume, Send, Stop, Discard }
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
     private readonly VoiceNoteCaptureBuffer buffer;
-    private readonly VoiceWaveform waveform = new() { Height = 24 };
+    private readonly VoiceWaveform waveform = new() { Height = 28 };
     private readonly TextBlock elapsed = new() { MinWidth = 42, Foreground = Palette.Primary, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock hint = new()
     {
@@ -99,9 +99,9 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
             waveform.Opacity = 0.25;
             holdMic = new Border
             {
-                Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+                Width = 46, Height = 46, CornerRadius = new CornerRadius(23),
                 Background = Palette.Recording, IsHitTestVisible = false,
-                Child = Icons.Stroke(Icons.Mic, 20, Palette.Canvas)
+                Child = Icons.Stroke(Icons.Mic, 22, Palette.Canvas)
             };
             trailing.Children.Add(holdMic);
             var guide = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center };
@@ -237,7 +237,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 
 internal sealed class VoiceNoteReviewView : UserControl, IDisposable
 {
-    private readonly VoiceWaveform waveform = new() { Height = 24 };
+    private readonly VoiceWaveform waveform = new() { Height = 28 };
     private readonly Button play = VoiceNoteControls.ActionButton(Icons.Play, "Play voice note");
     private readonly TextBlock error = new() { FontSize = 12, Foreground = Palette.WarningText, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -316,8 +316,8 @@ internal static class VoiceNoteControls
     {
         var button = new Button
         {
-            Width = 44, Height = 44, MinWidth = 44, MinHeight = 44, Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(22), HorizontalContentAlignment = HorizontalAlignment.Center,
+            Width = 46, Height = 46, MinWidth = 46, MinHeight = 46, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(23), HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         button.Classes.Add(primary ? "primary" : "icon-btn");
@@ -327,8 +327,8 @@ internal static class VoiceNoteControls
 
     public static void SetAction(Button button, string icon, string name, bool primary = false, bool destructive = false)
     {
-        IBrush color = primary ? Palette.Canvas : destructive ? Palette.ErrorText : Brushes.White;
-        button.Content = Icons.Stroke(icon, 18, color);
+        IBrush color = primary ? Palette.Canvas : destructive ? Palette.ErrorText : Palette.Primary;
+        button.Content = Icons.Stroke(icon, 20, color);
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
     }

@@ -72,7 +72,7 @@ internal static class Icons
     public const string ShieldAlert = "M12 3.5L19 6.5V12C19 16.2 16 19.4 12 20.5C8 19.4 5 16.2 5 12V6.5L12 3.5Z M12 8.5V12.5 M12 15.5H12.01";
     public const string UserPlus = "M14.5 19.5V18C14.5 15.79 12.71 14 10.5 14H6.5C4.29 14 2.5 15.79 2.5 18V19.5 M8.5 11A3.5 3.5 0 1 0 8.5 4A3.5 3.5 0 1 0 8.5 11Z M18.5 8V14 M15.5 11H21.5";
     public const string Check = "M5.5 12.5L10 17L19 7.5";
-    public const string CheckDouble = "M3.5 12.5L7.5 16.5L15 8.5 M9.5 16.5L12 14 M13.5 12.5L19.5 6.5";
+    public const string CheckDouble = "M1.5 12.5L5 16L10.5 9.5 M10.5 12.5L14 16L21.5 7.5";
     public const string Select = "M4 4H20V20H4Z M8 12.5L11 15.5L16.5 9.5";
     public const string TextSelect = "M8 5H16 M12 5V19 M8 19H16";
     public const string Clock = "M12 20A8 8 0 1 0 12 4A8 8 0 1 0 12 20Z M12 7.5V12L15 14";
