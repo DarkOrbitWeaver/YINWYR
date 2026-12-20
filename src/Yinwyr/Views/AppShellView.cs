@@ -879,6 +879,11 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentCaptionRequested += (c, draft, caption) => AttachmentCaptionRequested?.Invoke(c.Id, draft, caption);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += OpenChatAttachment;
+        chatPane.VoiceSeekRequested += (eventId, position) =>
+        {
+            if (eventId == CurrentMediaEventId && !mediaLoading && !mediaFailed)
+                MediaSeekRequested?.Invoke(position);
+        };
         chatPane.AttachmentDownloadRequested += (chatId, message) => AttachmentDownloadRequested?.Invoke(chatId, [message.Id]);
         inspectorPane.SharedItemsRequested += OpenSharedItems;
         chatPane.AttachmentError += ShowOperationError;

@@ -1301,7 +1301,16 @@ internal static class Program
         Capture(window, captures, "now-playing-error.png");
         retryAudio.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(retries == 1, "Retry asks the host to load the same queued track again.");
+        shell.UpdateMediaQueue([new AudioPlaybackItem("voice", "note", "Voice message", 24000, IsVoice: true)], 0);
+        shell.ShowMediaBar("Voice message", TimeSpan.FromSeconds(12));
+        await SettleAsync(window);
+        var previousTrack = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Previous track");
+        Require(!previousTrack.IsVisible, "A voice note has no previous track control.");
+        Capture(window, captures, "voice-transport.png");
+        shell.UpdateMediaQueue([new AudioPlaybackItem("one", "one.mp3", "Night track", 1_000_000)], 0);
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3));
+        Require(previousTrack.IsVisible, "Returning to music restores the transport controls.");
         shell.Navigate(AppRoute.Friends);
         await SettleAsync(window);
         var rootBar = shell.GetVisualDescendants().OfType<Border>()
@@ -2102,13 +2111,17 @@ internal static class Program
         var finger = new Pointer(495, PointerType.Touch, true);
         var touchAt = single.TranslatePoint(new Point(5, 5), window)!.Value;
         TouchPress(single, window, finger, touchAt);
+        Require(!singleOverlay.IsVisible, "Touch-down waits for intent before highlighting a bubble.");
+        await Task.Delay(150);
         Require(singleOverlay.IsVisible && !PressOverlay(Bubble("e2")).IsVisible,
             "Touch feedback affects only the pressed bubble.");
         TouchRelease(single, window, finger, touchAt);
         Require(!singleOverlay.IsVisible && ReferenceEquals(single, Bubble("e1")), "A tap restores the same bubble.");
         TouchPress(single, window, finger, touchAt);
         TouchMove(single, window, finger, touchAt + new Vector(0, 20));
-        Require(!singleOverlay.IsVisible, "Dragging to scroll clears the press feedback.");
+        TouchMove(single, window, finger, touchAt);
+        await Task.Delay(150);
+        Require(!singleOverlay.IsVisible, "Returning within touch slop after a drag cannot revive feedback.");
         TouchRelease(single, window, finger, touchAt + new Vector(0, 20));
         double singleSize = single.GetVisualDescendants().OfType<TextBlock>().Max(t => t.FontSize);
         Require(Math.Abs(singleSize - 46) < 0.1, $"Single emoji size is {singleSize:F1}, expected 46.");
@@ -2553,10 +2566,25 @@ internal static class Program
         pane.UpdateVoiceMetadata("voice-bubble", peaks, TimeSpan.FromSeconds(3));
         pane.UpdateAudioPlayback("voice-bubble", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), true);
         await SettleAsync(window);
-        Require(AutomationProperties.GetName(voiceBubbleButton) == "Stop voice message, 0:03" &&
+        Require(AutomationProperties.GetName(voiceBubbleButton) == "Pause voice message, 0:03" &&
                 voiceBubbleButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:03"),
             "Voice bubble switches to the inline playing state from the shared media controller.");
         Capture(window, captures, "voice-message-bubble.png");
+        var wave = voiceBubbleButton.GetVisualDescendants().OfType<VoiceMessageWaveform>().Single();
+        var finger = new Pointer(496, PointerType.Touch, true);
+        var start = wave.TranslatePoint(new Point(4, 12), window)!.Value;
+        var end = wave.TranslatePoint(new Point(wave.Bounds.Width * 0.75, 12), window)!.Value;
+        TimeSpan? sought = null;
+        pane.VoiceSeekRequested += (_, position) => sought = position;
+        TouchPress(voiceBubbleButton, window, finger, start);
+        TouchMove(voiceBubbleButton, window, finger, start + new Vector(0, 28));
+        TouchRelease(voiceBubbleButton, window, finger, end);
+        Require(sought is null, "Vertical scrolling across a waveform never seeks.");
+        TouchPress(voiceBubbleButton, window, finger, start);
+        TouchMove(voiceBubbleButton, window, finger, end);
+        Require(sought is null && finger.Captured == wave, "Scrubbing previews locally until release.");
+        TouchRelease(voiceBubbleButton, window, finger, end);
+        Require(sought?.TotalSeconds is > 2.2 and < 2.3, "Releasing the waveform seeks within the playing note.");
         pane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, false);
     }
     private sealed class FixtureVoiceAudio : IVoiceNoteAudio
@@ -2749,9 +2777,14 @@ internal static class Program
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
                 "Tapping a thumbnail jumps directly to that photo.");
             Task galleryClosed = gallery.WaitForCloseAsync(default);
-            gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close")
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            await galleryClosed;
+            TouchPress(galleryScroll, window, swipePointer, swipeStart);
+            TouchMove(galleryScroll, window, swipePointer, swipeStart + new Vector(0, 32));
+            TouchRelease(galleryScroll, window, swipePointer, swipeStart + new Vector(0, 32));
+            Require(!galleryClosed.IsCompleted, "A short vertical drag returns to the current image.");
+            TouchPress(galleryScroll, window, swipePointer, swipeStart);
+            TouchMove(galleryScroll, window, swipePointer, swipeStart - new Vector(0, 190));
+            TouchRelease(galleryScroll, window, swipePointer, swipeStart - new Vector(0, 190));
+            await galleryClosed.WaitAsync(TimeSpan.FromSeconds(1));
 
             var switchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var switchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

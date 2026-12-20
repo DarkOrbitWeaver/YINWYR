@@ -73,13 +73,14 @@ internal sealed partial class ChatPane
         IPointer? pressed = null;
         Point pressAt = default;
         var pressOverlay = (bubble as MessageBubble)?.PressOverlay;
-        void ShowPress()
-        {
-            if (pressOverlay is not null) pressOverlay.IsVisible = true;
-        }
+        IDisposable? pendingPress = null;
+        void OnScroll(object? sender, ScrollGestureEventArgs e) => ClearPress();
         void ClearPress(IPointer? pointer = null)
         {
             if (pressed is null || (pointer is not null && pointer != pressed)) return;
+            historyScroll.RemoveHandler(InputElement.ScrollGestureEvent, OnScroll);
+            pendingPress?.Dispose();
+            pendingPress = null;
             pressed = null;
             if (pressOverlay is not null) pressOverlay.IsVisible = false;
         }
@@ -89,14 +90,21 @@ internal sealed partial class ChatPane
             if (pressed is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy ||
                 e.Source is Visual source && IsNestedMessageControl(source, bubble)) return;
             pressed = e.Pointer;
-            pressAt = e.GetPosition(bubble);
-            ShowPress();
+            pressAt = e.GetPosition(this);
+            historyScroll.AddHandler(InputElement.ScrollGestureEvent, OnScroll,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+            // Give the scroll recognizer time to claim a drag before highlighting the message.
+            pendingPress = DispatcherTimer.RunOnce(() =>
+            {
+                pendingPress = null;
+                if (pressed is not null && pressOverlay is not null) pressOverlay.IsVisible = true;
+            }, TimeSpan.FromMilliseconds(100));
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         bubble.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
             if (pressed != e.Pointer) return;
-            Vector movement = e.GetPosition(bubble) - pressAt;
-            if (Math.Abs(movement.X) > 10 || Math.Abs(movement.Y) > 10) ClearPress(e.Pointer);
+            Vector movement = e.GetPosition(this) - pressAt;
+            if (movement.Length > 8) ClearPress(e.Pointer);
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         bubble.AddHandler(InputElement.PointerReleasedEvent, (_, e) => ClearPress(e.Pointer),
             RoutingStrategies.Tunnel, handledEventsToo: true);

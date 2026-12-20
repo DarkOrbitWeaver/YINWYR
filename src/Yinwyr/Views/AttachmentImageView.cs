@@ -67,8 +67,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Border thumbnailStripHost;
     private readonly Grid topBar;
     private readonly TranslateTransform swipeTransform = new();
-    private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(1100) };
     private bool controlsVisible = true;
+    private int zoomGeneration;
     private bool imageReady;
     private readonly List<Border> thumbnailFrames = [];
     private readonly List<Image> thumbnailImages = [];
@@ -137,6 +138,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         image.AddHandler(InputElement.PinchEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;
+            zoomGeneration++;
             pinchStart ??= scale;
             Zoom(pinchStart.Value * e.Scale, null);
             e.Handled = true;
@@ -145,13 +147,13 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         image.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;
-            if (fit) Zoom(FitScale() * 2.5, null);
-            else { fit = true; ApplyFit(); scroll.Offset = default; }
+            ToggleZoom(e.GetPosition(scroll));
             e.Handled = true;
         });
         scroll.AddHandler(InputElement.PointerWheelChangedEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0 || e.Delta.Y == 0) return;
+            zoomGeneration++;
             Zoom(scale * (e.Delta.Y > 0 ? 1.16 : 1 / 1.16), e.GetPosition(scroll));
             e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -186,15 +188,17 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         IPointer? swipePointer = null;
         Point swipeStart = default;
         double swipeOrigin = 0;
+        bool vertical = false, horizontal = false;
         scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
-            if (e.Pointer.Type != PointerType.Touch || items.Count <= 1 || !fit || width <= 0) return;
+            if (e.Pointer.Type != PointerType.Touch || !fit || !imageReady || pinchStart.HasValue) return;
             if (swipePointer is not null)
             {
                 swipePointer = null;
                 SettleSwipeDrag();
                 return;
             }
+            vertical = horizontal = false;
             swipePointer = e.Pointer;
             swipeStart = e.GetPosition(this);
             StopSwipeTransition();
@@ -204,13 +208,23 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
-            if (Math.Abs(delta.Y) > 14 && Math.Abs(delta.Y) > Math.Abs(delta.X))
+            if (!fit || pinchStart.HasValue)
             {
                 swipePointer = null;
                 SettleSwipeDrag();
                 return;
             }
-            if (Math.Abs(delta.X) > 8 && Math.Abs(delta.X) >= Math.Abs(delta.Y))
+            if (!horizontal && !vertical)
+            {
+                vertical = Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) > 1.4 * Math.Abs(delta.X);
+                horizontal = items.Count > 1 && Math.Abs(delta.X) > 8 && Math.Abs(delta.X) > 1.2 * Math.Abs(delta.Y);
+            }
+            if (vertical)
+            {
+                if (!reduceMotion) swipeTransform.Y = delta.Y;
+                e.Handled = true;
+            }
+            else if (horizontal)
             {
                 if (!reduceMotion)
                 {
@@ -227,9 +241,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
-            bool go = Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
+            bool go = horizontal && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
             swipePointer = null;
-            if (go)
+            if (vertical)
+            {
+                e.Handled = true;
+                if (fit && !pinchStart.HasValue && Math.Abs(delta.Y) >= Math.Clamp(Bounds.Height * 0.18, 72, 160))
+                    Close();
+            }
+            else if (go)
             {
                 e.Handled = true;
                 NavigateTo(lastRequestedIndex + (delta.X < 0 ? 1 : -1), fromSwipe: true);
@@ -244,7 +264,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         };
         scroll.SizeChanged += (_, _) => { if (fit) ApplyFit(); };
 
-        closeButton = RoundButton(Icons.Close, "Close", Close);
+        closeButton = OperatingSystem.IsAndroid()
+            ? RoundButton(Icons.ChevronLeft, "Back", Close, 48)
+            : RoundButton(Icons.Close, "Close", Close);
         previousButton = RoundButton(Icons.ChevronLeft, "Previous photo", () => NavigateTo(lastRequestedIndex - 1), 44);
         previousButton.HorizontalAlignment = HorizontalAlignment.Left;
         previousButton.VerticalAlignment = VerticalAlignment.Center;
@@ -271,7 +293,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         retryButton.Classes.Add("secondary");
         AutomationProperties.SetName(retryButton, "Retry photo");
         retryButton.Click += (_, _) => _ = LoadCurrentAsync(requestedIndex: lastRequestedIndex);
-        moreButton = RoundButton(Icons.More, "More", () => { });
+        moreButton = RoundButton(Icons.More, "More", () => { }, OperatingSystem.IsAndroid() ? 48 : 40);
         moreButton.IsVisible = false;
         var downloadMenu = new MenuFlyout();
         var saveItem = new MenuItem { Header = "Download", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
@@ -505,7 +527,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         controlsVisible = visible;
         ApplyControlsVisibility();
         controlsTimer.Stop();
-        if (visible && !disposed) controlsTimer.Start();
+        if (visible && !disposed && !OperatingSystem.IsAndroid()) controlsTimer.Start();
     }
 
     private void ApplyControlsVisibility()
@@ -620,7 +642,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             scroll.Offset = default;
             ApplyFit();
             UpdateHeader();
-            SetControlsVisible(true);
             LoadThumbnailIfMissing(index);
             PrefetchNeighbors();
             Focus();
@@ -675,6 +696,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             target < 0 || target >= items.Count || target == lastRequestedIndex)
             return;
 
+        zoomGeneration++;
         if (target == index && image.Source is not null && image.IsVisible)
         {
             CancelLoad();
@@ -683,7 +705,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             loadingPanel.IsVisible = false;
             imageReady = true;
             UpdateHeader();
-            SetControlsVisible(true);
             PrefetchNeighbors();
         }
         else
@@ -765,22 +786,29 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void StopSwipeTransition()
     {
         if (reduceMotion) return;
-        double offset = swipeTransform.X;
+        double offset = swipeTransform.X, verticalOffset = swipeTransform.Y;
         swipeTransform.Transitions = null;
         swipeTransform.X = offset;
+        swipeTransform.Y = verticalOffset;
     }
 
     private void SettleSwipeDrag()
     {
         if (reduceMotion || disposed || close.Task.IsCompleted) return;
         StopSwipeTransition();
-        if (Math.Abs(swipeTransform.X) < 0.01)
+        if (Math.Abs(swipeTransform.X) < 0.01 && Math.Abs(swipeTransform.Y) < 0.01)
         {
-            swipeTransform.X = 0;
+            swipeTransform.Y = swipeTransform.X = 0;
             return;
         }
         swipeTransform.Transitions = new Transitions
         {
+            new DoubleTransition
+            {
+                Property = TranslateTransform.YProperty,
+                Duration = MotionPrefs.GalleryIn(false),
+                Easing = new CubicEaseOut()
+            },
             new DoubleTransition
             {
                 Property = TranslateTransform.XProperty,
@@ -788,7 +816,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 Easing = new CubicEaseOut()
             }
         };
-        swipeTransform.X = 0;
+        swipeTransform.Y = swipeTransform.X = 0;
     }
 
     private void LoadAllThumbnails()
@@ -856,6 +884,36 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         scale = Math.Max(0.01, value);
         image.Width = width * scale;
         image.Height = height * scale;
+    }
+
+    private void ToggleZoom(Point point)
+    {
+        int generation = ++zoomGeneration;
+        double initial = scale;
+        double target = fit ? Math.Min(4, FitScale() * 2.5) : FitScale();
+        double x = (point.X + scroll.Offset.X - Math.Max(0, scroll.Bounds.Width - image.Width) / 2) / initial;
+        double y = (point.Y + scroll.Offset.Y - Math.Max(0, scroll.Bounds.Height - image.Height) / 2) / initial;
+        void Apply(double value)
+        {
+            SetScale(value);
+            fit = Math.Abs(value - FitScale()) < 0.001;
+            scroll.Offset = fit ? default : new Vector(Math.Max(0, x * value - point.X), Math.Max(0, y * value - point.Y));
+        }
+        if (reduceMotion || TopLevel.GetTopLevel(this) is not { } top)
+        {
+            Apply(target);
+            return;
+        }
+        TimeSpan? start = null;
+        void Frame(TimeSpan now)
+        {
+            if (generation != zoomGeneration || disposed || close.Task.IsCompleted || TopLevel.GetTopLevel(this) != top) return;
+            start ??= now;
+            double t = Math.Clamp((now - start.Value).TotalMilliseconds / 220, 0, 1);
+            Apply(target + (initial - target) * Math.Pow(1 - t, 3));
+            if (t < 1) top.RequestAnimationFrame(Frame);
+        }
+        top.RequestAnimationFrame(Frame);
     }
 
     private void Zoom(double requested, Point? focus)

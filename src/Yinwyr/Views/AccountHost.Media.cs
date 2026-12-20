@@ -26,7 +26,17 @@ public sealed partial class AccountHost
     private int mediaRequestedIndex = -1;
     private int mediaSessionVersion;
     private MediaRepeatMode mediaRepeat = MediaRepeatMode.Off;
-    private double mediaRate = 1;
+    private double musicRate = 1, voiceRate = 1;
+    private bool PlayingVoice => mediaIndex >= 0 && mediaIndex < mediaQueue.Count && mediaQueue[mediaIndex].IsVoice;
+    private double MediaRate
+    {
+        get => PlayingVoice ? voiceRate : musicRate;
+        set
+        {
+            if (PlayingVoice) voiceRate = value;
+            else musicRate = value;
+        }
+    }
     private double mediaVolume = 1;
 
     private void WireMediaEvents(AppShellView workspace)
@@ -73,7 +83,7 @@ public sealed partial class AccountHost
             AttachmentPresentation.Size(item.ByteCount);
         workspace.UpdateMediaQueue(items, index, chatId);
         workspace.ShowMediaLoading(item.Title, index > 0, index + 1 < items.Count,
-            mediaRate, mediaRepeat, mediaVolume, detail);
+            MediaRate, mediaRepeat, mediaVolume, detail);
     }
 
     private async Task StartAudioQueueAsync(string chatId, IReadOnlyList<AudioPlaybackItem> items, int startIndex)
@@ -191,17 +201,17 @@ public sealed partial class AccountHost
                 try { playback.Volume = mediaVolume; }
                 catch (Exception ex) when (IsMediaPlaybackFailure(ex)) { mediaVolume = 1; }
                 await playback.PlayAsync().ConfigureAwait(false);
-                if (mediaRate != 1)
+                if (MediaRate != 1)
                 {
                     try
                     {
-                        playback.PlaybackRate = mediaRate;
+                        playback.PlaybackRate = MediaRate;
                         if (!playback.IsPlaying) playback.Pause();
                     }
                     catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is ArgumentException)
                     {
                         Trace.TraceWarning($"Audio rate failed ({ex.GetType().Name}).");
-                        mediaRate = 1;
+                        MediaRate = 1;
                     }
                 }
                 if (session != mediaSessionVersion || index != mediaRequestedIndex)
@@ -221,7 +231,7 @@ public sealed partial class AccountHost
                     if (session == mediaSessionVersion && ReferenceEquals(mediaPlayback, playback))
                     {
                         shell?.ShowMediaBar(item.Title, playback.Duration, hasPrevious, hasNext,
-                            mediaRate, mediaRepeat, mediaVolume, detail, pendingArtwork);
+                            MediaRate, mediaRepeat, mediaVolume, detail, pendingArtwork);
                         artworkShown = shell is not null;
                     }
                 });
@@ -378,6 +388,12 @@ public sealed partial class AccountHost
     private async Task HandleMediaPlaybackEndedAsync(IMediaPlayback playback)
     {
         if (!ReferenceEquals(mediaPlayback, playback)) return;
+        // A voice note must finish even if the last song was on repeat.
+        if (PlayingVoice)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => UpdateMediaPlaybackUi(playback));
+            return;
+        }
         if (mediaRepeat == MediaRepeatMode.One)
         {
             try
@@ -407,7 +423,7 @@ public sealed partial class AccountHost
 
     private void RequestMediaPlaybackRate()
     {
-        double next = mediaRate switch
+        double next = MediaRate switch
         {
             < 1.2 => 1.25,
             < 1.4 => 1.5,
@@ -419,8 +435,8 @@ public sealed partial class AccountHost
             _ = ApplyMediaPlaybackRateAsync(playback, next);
             return;
         }
-        mediaRate = next;
-        shell?.SetMediaPlaybackRate(mediaRate);
+        MediaRate = next;
+        shell?.SetMediaPlaybackRate(MediaRate);
     }
 
     private async Task ApplyMediaPlaybackRateAsync(IMediaPlayback playback, double rate)
@@ -430,10 +446,10 @@ public sealed partial class AccountHost
             bool wasPlaying = playback.IsPlaying;
             playback.PlaybackRate = rate;
             if (!wasPlaying) playback.Pause();
-            mediaRate = rate;
+            MediaRate = rate;
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (ReferenceEquals(mediaPlayback, playback)) shell?.SetMediaPlaybackRate(mediaRate);
+                if (ReferenceEquals(mediaPlayback, playback)) shell?.SetMediaPlaybackRate(MediaRate);
             });
         }
         catch (Exception ex) when (IsMediaPlaybackFailure(ex) || ex is ArgumentException)

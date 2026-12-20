@@ -19,6 +19,13 @@ internal sealed partial class ChatPane
     {
         attachButton.Click += (_, _) =>
         {
+            if (HasPickerSwitch)
+            {
+                if (!CanPickSticker()) return;
+                mediaPicker!.ToggleStickerPage();
+                UpdatePickerSwitch();
+                return;
+            }
             if (!CanAddFiles() || current is not { } chat) return;
             bool StillCurrent() => current?.Id == chat.Id && CanAddFiles();
             TouchAction[] actions =

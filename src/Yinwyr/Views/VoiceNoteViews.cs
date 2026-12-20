@@ -52,18 +52,13 @@ internal sealed class VoiceWaveform : Control, IDisposable
 
 internal sealed class VoiceMessageWaveform : Control
 {
-    private static readonly byte[] FallbackPeaks =
-    [
-        10, 22, 38, 26, 54, 42, 72, 48, 88, 60, 98, 74, 110, 66, 84, 52,
-        92, 70, 58, 40, 66, 46, 74, 50, 62, 36, 48, 28, 34, 20, 24, 12
-    ];
-    private byte[] peaks = FallbackPeaks;
+    private byte[] peaks = [];
     private double progress;
 
     public void SetPeaks(byte[] owned)
     {
         if (owned.Length > 0) VoiceWaveform.Normalize(owned);
-        peaks = owned.Length > 0 ? owned : FallbackPeaks;
+        peaks = owned;
         InvalidateVisual();
     }
 
@@ -78,7 +73,15 @@ internal sealed class VoiceMessageWaveform : Control
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        if (Bounds.Width <= 0 || Bounds.Height <= 0 || peaks.Length == 0) return;
+        if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
+        if (peaks.Length == 0)
+        {
+            // Until decode there are no measured samples to draw.
+            context.DrawRectangle(Palette.Secondary, null, new Rect(0, Bounds.Height / 2 - 1, Bounds.Width, 2), 1, 1);
+        }
+        if (progress > 0)
+            context.DrawEllipse(Palette.Primary, null, new Point(progress * Bounds.Width, Bounds.Height / 2), 4, 4);
+        if (peaks.Length == 0) return;
         double step = Bounds.Width / peaks.Length;
         double width = Math.Max(2, Math.Min(3.5, step * 0.55));
         for (int i = 0; i < peaks.Length; i++)

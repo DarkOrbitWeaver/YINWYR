@@ -181,7 +181,7 @@ internal sealed partial class ChatPane
     };
 
     private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info,
-        IReadOnlyList<MessageEntry>? album = null)
+        IReadOnlyList<MessageEntry>? album, Control? voiceFooter)
     {
         string caption = string.IsNullOrWhiteSpace(info.Caption) ? "" : info.Caption!.Trim();
         if (caption.Length == 0 && album is not null)
@@ -205,7 +205,7 @@ internal sealed partial class ChatPane
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, voiceFooter);
         return BuildFileAttachment(message, info, caption, open);
     }
 
@@ -767,6 +767,7 @@ internal sealed partial class ChatPane
         public TextBlock DurationText { get; } = durationText;
         public ContentControl PlayIcon { get; } = playIcon;
         public VoiceMessageWaveform Waveform { get; } = waveform;
+        public bool Seeking { get; set; }
         public TimeSpan Duration { get; set; } = duration;
         public bool? ShowingPause { get; set; }
     }
@@ -784,36 +785,101 @@ internal sealed partial class ChatPane
         public bool? ShowingPause { get; set; }
     }
 
-    private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    internal event Action<string, TimeSpan>? VoiceSeekRequested;
+
+    private void BindVoiceSeek(MessageEntry message, VoiceCardVisuals card)
+    {
+        var wave = card.Waveform;
+        IPointer? pointer = null;
+        Point start = default;
+        bool CanSeek() => voicePlaybackEventId == message.Id && voicePlaybackDuration > TimeSpan.Zero &&
+            selectedMessages.Count == 0 && !workspaceBusy && IsCurrentMessage(message);
+
+        double Fraction(Point point) => Math.Clamp(point.X / Math.Max(1, wave.Bounds.Width), 0, 1);
+        void Cancel()
+        {
+            pointer = null;
+            card.Seeking = false;
+            ApplyVoiceCard(message.Id, card);
+        }
+
+        card.Owner.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (pointer is not null || !CanSeek() || !e.GetCurrentPoint(card.Owner).Properties.IsLeftButtonPressed) return;
+            start = e.GetPosition(wave);
+            if (start.X >= 0 && start.X <= wave.Bounds.Width) pointer = e.Pointer;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        card.Owner.AddHandler(PointerMovedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var point = e.GetPosition(wave);
+            if (!card.Seeking)
+            {
+                var delta = point - start;
+                if (Math.Abs(delta.Y) > 8 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { pointer = null; return; }
+                if (Math.Abs(delta.X) < 8 || Math.Abs(delta.X) < Math.Abs(delta.Y) * 1.5 || !CanSeek()) return;
+                // Transfer capture from the play button only after horizontal intent is clear.
+                card.Seeking = true;
+                e.Pointer.Capture(wave);
+                if (e.Pointer.Captured != wave) { Cancel(); return; }
+            }
+            double fraction = Fraction(point);
+            wave.SetProgress(fraction);
+            card.DurationText.Text = FormatAudioTime(voicePlaybackDuration * fraction);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        card.Owner.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            pointer = null;
+            if (!card.Seeking) return;
+            e.Handled = true;
+            double fraction = Fraction(e.GetPosition(wave));
+            e.Pointer.Capture(null);
+            if (CanSeek()) VoiceSeekRequested?.Invoke(message.Id, voicePlaybackDuration * fraction);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        wave.PointerCaptureLost += (_, _) => Cancel();
+        card.Owner.PointerCaptureLost += (_, e) =>
+        {
+            if (pointer == e.Pointer && !card.Seeking) pointer = null;
+        };
+    }
+
+    private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open, Control? footer)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 204, 276);
         var playIcon = new ContentControl
         {
-            Content = Icons.Stroke(Icons.Play, 18, PrimaryBrush, 2),
+            Content = Icons.Stroke(Icons.Play, 22, Palette.Canvas, 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         var playFrame = new Border
         {
-            Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
-            Background = Palette.DarkSurface, BorderBrush = Palette.IncomingBorder,
-            BorderThickness = new Thickness(1), Child = playIcon
+            Width = 46, Height = 46, CornerRadius = new CornerRadius(23),
+            Background = Palette.Primary, Child = playIcon
         };
-        var waveform = new VoiceMessageWaveform { Height = 32, VerticalAlignment = VerticalAlignment.Center };
+        var waveform = new VoiceMessageWaveform { Height = 28, VerticalAlignment = VerticalAlignment.Center };
         TimeSpan duration = TimeSpan.FromSeconds(Math.Max(1,
             (info.Size - VoiceNotePcm.HeaderBytes) / 2.0 / VoiceNotePcm.SampleRate));
         var durationText = new TextBlock
         {
             Text = FormatAudioTime(duration), FontSize = 11.5, Foreground = SecondaryBrush,
-            VerticalAlignment = VerticalAlignment.Center, MinWidth = 30, TextAlignment = TextAlignment.Right
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left
         };
+        var times = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { durationText } };
+        if (footer is not null)
+        {
+            Grid.SetColumn(footer, 1);
+            times.Children.Add(footer);
+        }
+        var track = new StackPanel { Spacing = 2, Children = { waveform, times } };
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
-            VerticalAlignment = VerticalAlignment.Center, Children = { playFrame, waveform, durationText }
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10,
+            VerticalAlignment = VerticalAlignment.Center, Children = { playFrame, track }
         };
-        Grid.SetColumn(waveform, 1);
-        Grid.SetColumn(durationText, 2);
+        Grid.SetColumn(track, 1);
         var card = new Button
         {
             Content = row, Width = width, MinHeight = 46, Padding = new Thickness(2),
@@ -828,6 +894,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("media-card");
         var visuals = new VoiceCardVisuals(card, durationText, playIcon, waveform, duration);
         card.Click += (_, _) => ActivateAttachment(message, open);
+        BindVoiceSeek(message, visuals);
         RegisterVoiceCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);
@@ -864,6 +931,13 @@ internal sealed partial class ChatPane
 
     internal void UpdateVoicePlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
     {
+        if (voicePlaybackEventId == eventId && duration == voicePlaybackDuration && playing == voicePlaybackPlaying)
+        {
+            voicePlaybackPosition = position;
+            if (eventId is not null && duration > TimeSpan.Zero && voiceCards.TryGetValue(eventId, out var active) && !active.Seeking)
+                active.Waveform.SetProgress(position / duration);
+            return;
+        }
         voicePlaybackEventId = eventId;
         voicePlaybackPosition = position;
         voicePlaybackDuration = duration;
@@ -873,14 +947,15 @@ internal sealed partial class ChatPane
 
     private void ApplyVoiceCard(string eventId, VoiceCardVisuals visuals)
     {
+        if (visuals.Seeking) return;
         bool active = voicePlaybackEventId == eventId;
         bool showingPause = active && voicePlaybackPlaying;
         string durationLabel = FormatAudioTime(visuals.Duration);
         if (visuals.ShowingPause != showingPause)
         {
             visuals.ShowingPause = showingPause;
-            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 18, PrimaryBrush, 2);
-            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Stop" : "Play")} voice message, {durationLabel}");
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 22, Palette.Canvas, 2);
+            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} voice message, {durationLabel}");
         }
         if (!string.Equals(visuals.DurationText.Text, durationLabel, StringComparison.Ordinal))
             visuals.DurationText.Text = durationLabel;
@@ -1070,6 +1145,7 @@ internal sealed partial class ChatPane
         }
         attachButton.IsVisible = CanShowAttachments && current is not null;
         attachButton.IsEnabled = CanAddFilesForDisplay();
+        if (mobilePickerHost.IsVisible) UpdatePickerSwitch();
         var draft = SpecialAttachment;
         var files = current?.StagedFiles ?? [];
         voiceButton.IsVisible = CanShowAttachments && AccountAvailability.CanUseVoiceNotes &&

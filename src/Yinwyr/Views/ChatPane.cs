@@ -1426,29 +1426,10 @@ internal sealed partial class ChatPane : UserControl
             });
         }
 
-        SelectableTextBlock? selectableBody = null;
-        Control body;
-        if (msg.IsWithdrawn)
-        {
-            body = new TextBlock
-            {
-                Text = "Message withdrawn", FontStyle = FontStyle.Italic,
-                FontSize = 14, Foreground = SecondaryBrush,
-                TextWrapping = TextWrapping.Wrap
-            };
-        }
-        else if (CanViewAttachments && msg.Attachment is { } info)
-            body = AttachmentMessageBody(msg, info, albumMessages);
-        else if (msg.Attachment is { } unavailable)
-            body = GatedAttachmentRow(unavailable);
-        else if (largeEmoji)
-            body = CreateLargeEmojiText(msg.Body.Trim(), emojiCount);
-        else
-            body = CreateCollapsibleMessageText(msg, out selectableBody);
-
+        StackPanel? meta = null;
         if (showFooter)
         {
-            var meta = new StackPanel
+            meta = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 4,
                 HorizontalAlignment = HorizontalAlignment.Right,
@@ -1461,6 +1442,34 @@ internal sealed partial class ChatPane : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             });
             if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery));
+        }
+
+        SelectableTextBlock? selectableBody = null;
+        Control body;
+        if (msg.IsWithdrawn)
+        {
+            body = new TextBlock
+            {
+                Text = "Message withdrawn", FontStyle = FontStyle.Italic,
+                FontSize = 14, Foreground = SecondaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            };
+        }
+        else if (CanViewAttachments && msg.Attachment is { } info)
+        {
+            bool inlineFooter = info.Kind == AttachmentKind.Voice && string.IsNullOrWhiteSpace(info.Caption);
+            body = AttachmentMessageBody(msg, info, albumMessages, inlineFooter ? meta : null);
+            if (inlineFooter) meta = null;
+        }
+        else if (msg.Attachment is { } unavailable)
+            body = GatedAttachmentRow(unavailable);
+        else if (largeEmoji)
+            body = CreateLargeEmojiText(msg.Body.Trim(), emojiCount);
+        else
+            body = CreateCollapsibleMessageText(msg, out selectableBody);
+
+        if (meta is not null)
+        {
             if (largeEmoji)
             {
                 meta.HorizontalAlignment = msg.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left;
@@ -2339,6 +2348,8 @@ internal sealed partial class ChatPane : UserControl
         row.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (pointer is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy || selectedMessages.Count != 0) return;
+            if (message.Id == voicePlaybackEventId && voiceCards.TryGetValue(message.Id, out var voice) &&
+                new Rect(voice.Owner.Bounds.Size).Contains(e.GetPosition(voice.Owner))) return;
             pointer = e.Pointer;
             start = e.GetPosition(row);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
@@ -2784,8 +2795,9 @@ internal sealed partial class ChatPane : UserControl
         if (pickerInputPane is { } input) input.StateChanged -= OnPickerImeStateChanged;
         pickerInputPane = null;
         emojiButton.Flyout?.Hide();
-        if (mobilePickerHost.IsVisible) SetMobilePickerButton(false);
+        bool wasOpen = mobilePickerHost.IsVisible;
         mobilePickerHost.IsVisible = false;
+        if (wasOpen) SetMobilePickerButton(false);
         mobilePickerHost.IsHitTestVisible = true;
         mediaPicker?.EndTouchSearch(restoreFocus: false);
         mobileReactionPicker?.EndTouchSearch(restoreFocus: false);
@@ -2796,7 +2808,24 @@ internal sealed partial class ChatPane : UserControl
     private void SetMobilePickerButton(bool open)
     {
         emojiButton.Content = Icons.Stroke(open ? Icons.Keyboard : Icons.Smile, 19, SecondaryBrush);
-        AutomationProperties.SetName(emojiButton, open ? "Show keyboard" : "Insert emoji");
+        string name = open ? "Show keyboard" : "Insert emoji";
+        AutomationProperties.SetName(emojiButton, name);
+        ToolTip.SetTip(emojiButton, name);
+        UpdatePickerSwitch();
+    }
+
+    private bool HasPickerSwitch => mobilePickerHost.IsVisible && mediaPicker is not null &&
+        mobilePickerHost.Child == mediaPicker && CanUseAttachmentsForDisplay &&
+        AccountAvailability.CanUseStickers && current is { StagedFiles.Count: 0 };
+
+    private void UpdatePickerSwitch()
+    {
+        var (icon, name) = !HasPickerSwitch ? (Icons.Paperclip, "Attach file") :
+            mediaPicker!.ShowingStickers ? (Icons.Smile, "Show emoji") : (Icons.Sticker, "Show stickers");
+        if (AutomationProperties.GetName(attachButton) == name) return;
+        attachButton.Content = Icons.Stroke(icon, 22, SecondaryBrush);
+        AutomationProperties.SetName(attachButton, name);
+        ToolTip.SetTip(attachButton, name);
     }
 
     private void InsertEmoji(string glyph)

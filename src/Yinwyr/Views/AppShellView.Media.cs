@@ -700,8 +700,11 @@ public sealed partial class AppShellView
     {
         bool showVolume = !OperatingSystem.IsAndroid() && width >= 640;
         bool showTime = width >= 330 || mediaLoading || mediaFailed;
-        bool showRepeat = width >= 375;
-        bool showSpeed = width >= (OperatingSystem.IsAndroid() ? 410 : 350);
+        bool voice = mediaQueueItems.Count > 0 && mediaQueueItems[mediaQueueIndex].IsVoice;
+        mediaPreviousButton.IsVisible = mediaNextButton.IsVisible = !voice;
+        fullMediaPreviousButton.IsVisible = fullMediaNextButton.IsVisible = fullMediaRepeatButton.IsVisible = !voice;
+        bool showRepeat = !voice && width >= 375;
+        bool showSpeed = !voice && width >= (OperatingSystem.IsAndroid() ? 410 : 350);
         if (mediaVolumeHost.IsVisible != showVolume) mediaVolumeHost.IsVisible = showVolume;
         if (mediaTime.IsVisible != showTime) mediaTime.IsVisible = showTime;
         if (mediaRepeatButton.IsVisible != showRepeat) mediaRepeatButton.IsVisible = showRepeat;
@@ -904,7 +907,14 @@ public sealed partial class AppShellView
 
     private void UpdateChatAudioPlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
     {
-        // Chat cards only display whole seconds. Keep their controls quiet between changes.
+        // Voice waveforms need sub-second updates even when the time label hasn't changed.
+        if (mediaChatEventId == eventId && eventId is not null && mediaQueueItems.Count > 0 &&
+            mediaQueueItems[mediaQueueIndex].IsVoice && mediaChatPlaying == playing &&
+            mediaChatDurationSecond == duration.Ticks / TimeSpan.TicksPerSecond)
+        {
+            chatPane.UpdateVoicePlayback(eventId, position, duration, playing);
+            return;
+        }
         long positionSecond = position.Ticks / TimeSpan.TicksPerSecond;
         long durationSecond = duration.Ticks / TimeSpan.TicksPerSecond;
         if (mediaChatEventId == eventId && mediaChatPositionSecond == positionSecond &&
@@ -999,6 +1009,7 @@ public sealed partial class AppShellView
         mediaQueueChatId = chatId ?? mediaQueueChatId;
         mediaQueueIndex = mediaQueueItems.Count == 0 ? 0 : Math.Clamp(currentIndex, 0, mediaQueueItems.Count - 1);
         UpdateChatAudioPlayback(CurrentMediaEventId, TimeSpan.Zero, TimeSpan.Zero, playing: false);
+        UpdateMediaBarDensity(mediaBar.Bounds.Width);
         fullMediaQueueButton.IsVisible = mediaQueueItems.Count > 1;
         var rows = new List<MediaQueueRow>(mediaQueueItems.Count);
         for (int i = 0; i < mediaQueueItems.Count; i++)

@@ -33,6 +33,8 @@ internal sealed class MediaPicker : UserControl
     private readonly List<Emoji> recent = new();
     private readonly (Button Button, Border Indicator)[] categoryButtons;
     private int selectedCategory;
+    private readonly Dictionary<int, Emoji[][]> categoryRows = new();
+    internal bool ShowingStickers => stickerMode;
     private readonly ScrollViewer scroll;
     private readonly ItemsControl rows;
     private readonly Border? stickerTabs;
@@ -66,7 +68,7 @@ internal sealed class MediaPicker : UserControl
     internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerLoader { get; set; }
     internal event Action<StickerAction, Guid>? StickerActionRequested;
     internal event Action? SearchModeChanged;
-    internal bool IsSearching => touchSearch?.IsVisible == true;
+    internal bool IsSearching => touchSearch?.IsVisible == true || docked && stickerMode && stickerSearch.IsFocused;
     private static readonly (string Name, string Section, string Key, string Icon)[] Categories =
     [
         ("Recent", "Recent", "#recent", Icons.Clock),
@@ -86,7 +88,8 @@ internal sealed class MediaPicker : UserControl
     {
         this.insert = insert;
         this.docked = docked;
-        cellSize = docked ? 44 : 42;
+        Focusable = docked;
+        cellSize = docked ? 48 : 42;
         columns = ColumnCount(availableWidth);
         Width = Math.Max(cellSize + 24, availableWidth);
         Background = docked ? Views.Palette.Panel : Brushes.Transparent;
@@ -116,8 +119,8 @@ internal sealed class MediaPicker : UserControl
             var button = new Button
             {
                 Content = content,
-                MinWidth = 0, Width = docked ? 42 : double.NaN,
-                Height = docked ? 42 : 36, Padding = new Thickness(0),
+                MinWidth = 0, Width = docked ? 44 : double.NaN,
+                Height = docked ? 44 : 36, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
@@ -196,27 +199,30 @@ internal sealed class MediaPicker : UserControl
         };
         if (offerStickers)
         {
-            emojiTab = StickerTabButton(Icons.Smile, "Emoji", first: true);
-            emojiTab.Click += (_, _) => SwitchToEmoji();
-            stickerTab = StickerTabButton(Icons.Sticker, "Stickers", first: false);
-            stickerTab.Click += (_, _) => SwitchToStickers();
-            var footer = new Grid { ColumnDefinitions = new ColumnDefinitions(docked ? "48,48" : "44,44"), Children = { emojiTab, stickerTab } };
-            Grid.SetColumn(stickerTab, 1);
-            stickerTabs = new Border
-            {
-                IsVisible = false,
-                Background = Views.Palette.Inset,
-                BorderBrush = Views.Palette.Divider,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 4, 0, 0),
-                Child = footer
-            };
             stickerPage = BuildStickerPage();
             stickerPage.IsVisible = false;
             browse.Children.Add(stickerPage);
-            browse.Children.Add(stickerTabs);
+            if (!docked)
+            {
+                emojiTab = StickerTabButton(Icons.Smile, "Emoji", first: true);
+                emojiTab.Click += (_, _) => SwitchToEmoji();
+                stickerTab = StickerTabButton(Icons.Sticker, "Stickers", first: false);
+                stickerTab.Click += (_, _) => SwitchToStickers();
+                var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("44,44"), Children = { emojiTab, stickerTab } };
+                Grid.SetColumn(stickerTab, 1);
+                stickerTabs = new Border
+                {
+                    IsVisible = false,
+                    Background = Views.Palette.Inset,
+                    BorderBrush = Views.Palette.Divider,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    Child = footer
+                };
+                browse.Children.Add(stickerTabs);
+            }
             UpdateStickerTabVisuals();
         }
         var layout = new StackPanel { Spacing = 4, Children = { browse, notice } };
@@ -267,6 +273,11 @@ internal sealed class MediaPicker : UserControl
         stickerSearch.Classes.Add("obsidian-inner");
         stickerSearch.Classes.Add("emoji-search");
         AutomationProperties.SetName(stickerSearch, "Search stickers");
+        if (docked)
+        {
+            stickerSearch.GotFocus += (_, _) => SearchModeChanged?.Invoke();
+            stickerSearch.LostFocus += (_, _) => SearchModeChanged?.Invoke();
+        }
         stickerSearch.TextChanged += (_, _) =>
         {
             confirmingStickerDelete = null;
@@ -318,7 +329,7 @@ internal sealed class MediaPicker : UserControl
         var button = new Button
         {
             Content = Icons.Stroke(icon, 17, Views.Palette.Primary),
-            MinHeight = docked ? 44 : 34,
+            MinHeight = 34,
             Padding = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -327,7 +338,7 @@ internal sealed class MediaPicker : UserControl
         };
         button.Classes.Add("picker-category");
         AutomationProperties.SetName(button, name);
-        if (!docked) ToolTip.SetTip(button, name);
+        ToolTip.SetTip(button, name);
         return button;
     }
 
@@ -362,6 +373,13 @@ internal sealed class MediaPicker : UserControl
         if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(button, name);
         button.Click += (_, _) => click();
         return button;
+    }
+
+    internal void ToggleStickerPage()
+    {
+        EndTouchSearch(restoreFocus: false);
+        if (stickerMode) SwitchToEmoji();
+        else SwitchToStickers();
     }
 
     private void SwitchToStickers()
@@ -424,14 +442,22 @@ internal sealed class MediaPicker : UserControl
     {
         stickerGrid.Children.Clear();
         stickerImages.Clear();
-        if (stickerAdd is not null) AutomationProperties.SetName(stickerAdd, "Add sticker");
+        bool empty = !stickerLoading && stickerTiles.Count == 0;
+        if (stickerAdd is not null && docked && (stickerAdd.Content is string) != empty)
+        {
+            stickerAdd.Content = empty ? "Add sticker" : Icons.Stroke(Icons.Plus, 20, Views.Palette.Primary);
+            stickerAdd.Width = empty ? double.NaN : 46;
+            stickerAdd.Padding = empty ? new Thickness(12, 0) : default;
+        }
         if (stickerFavorites is not null)
         {
+            stickerFavorites.IsVisible = !empty;
             stickerFavorites.Classes.Set("active", stickerFavoritesOnly);
             AutomationProperties.SetName(stickerFavorites, stickerFavoritesOnly ? "Show all stickers" : "Show favorite stickers");
         }
         if (stickerManage is not null)
         {
+            stickerManage.IsVisible = !empty;
             stickerManage.Classes.Set("active", stickerManaging);
             AutomationProperties.SetName(stickerManage, stickerManaging ? "Done managing stickers" : "Manage stickers");
         }
@@ -540,17 +566,18 @@ internal sealed class MediaPicker : UserControl
         if (columns != next)
         {
             columns = next;
+            categoryRows.Clear();
             rows.ItemTemplate = new FuncDataTemplate<Emoji[]>((_, _) => CreateRow(), supportsRecycling: true);
             Filter();
         }
         bool tabBar = stickerTabs?.IsVisible == true;
         double chromeHeight = docked
-            ? 48 + (tabBar ? 56 : 0)
+            ? 48
             : 124 + (tabBar ? 50 : 0);
         double gridHeight = height - chromeHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 320);
-        stickerScroll.Height = Math.Clamp(height - (docked ? (tabBar ? 176 : 124) : 152), docked ? 88 : 140, 320);
+        stickerScroll.Height = Math.Clamp(height - (docked ? 124 : 152), docked ? 88 : 140, 320);
         if (stickerMode) RenderStickers();
     }
 
@@ -634,6 +661,11 @@ internal sealed class MediaPicker : UserControl
 
     internal bool EndTouchSearch(bool restoreFocus = true)
     {
+        if (docked && stickerMode && stickerSearch.IsFocused)
+        {
+            Focus();
+            return true;
+        }
         if (touchSearch?.IsVisible != true) return false;
         touchSearch.IsVisible = false;
         browse.IsVisible = true;
@@ -650,7 +682,6 @@ internal sealed class MediaPicker : UserControl
         {
             bool active = i == selectedCategory;
             var (button, indicator) = categoryButtons[i];
-            button.Classes.Set("active", active);
             indicator.Background = active ? Views.Palette.Primary : Brushes.Transparent;
             if (button.Content is Grid grid && grid.Children[0] is Viewbox vb && vb.Child is Avalonia.Controls.Shapes.Path path)
                 path.Stroke = active ? Views.Palette.Primary : Views.Palette.Secondary;
@@ -675,7 +706,7 @@ internal sealed class MediaPicker : UserControl
             ? e.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Keywords.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Glyph == query
             : group.Length == 0 || e.Group == group);
         if (query.Length == 0 && group == "#recent") matches = recent;
-        if (IsSearching && searchResults is { } results)
+        if (touchSearch?.IsVisible == true && searchResults is { } results)
         {
             var visible = (query.Length == 0 ? recent.Concat(Catalog.Value.Where(e => e.Group == "smileys-emotion")).Distinct()
                 : matches).Where(e => e.Sendable).ToArray();
@@ -684,7 +715,13 @@ internal sealed class MediaPicker : UserControl
             ShowNotice(visible.Length == 0 ? "No emoji found" : null);
             return;
         }
-        var matchingRows = matches.Chunk(columns).ToArray();
+        // Search results and recents change. Other rows depend only on category and column count.
+        bool cacheable = query.Length == 0 && group != "#recent";
+        if (!cacheable || !categoryRows.TryGetValue(selectedCategory, out var matchingRows))
+        {
+            matchingRows = matches.Chunk(columns).ToArray();
+            if (cacheable) categoryRows[selectedCategory] = matchingRows;
+        }
         rows.ItemsSource = matchingRows;
         if (matchingRows.Length == 0) ShowNotice(group == "#recent" && query.Length == 0 ? "No recent emoji yet" : "No results");
         else ShowNotice(null);
@@ -699,7 +736,7 @@ internal sealed class MediaPicker : UserControl
             int index = i;
             var glyph = new TextBlock
             {
-                FontFamily = EmojiFont, FontSize = docked ? 25 : 24,
+                FontFamily = EmojiFont, FontSize = docked ? 27 : 24,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             };
             var button = new Button
