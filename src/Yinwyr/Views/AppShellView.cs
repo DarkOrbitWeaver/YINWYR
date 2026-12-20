@@ -40,7 +40,6 @@ public sealed partial class AppShellView : UserControl
     private readonly List<FriendEntry> friends = [];
     private readonly List<FriendRequestEntry> requests = [];
     private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TextBlock> draftPreviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatPane.HistoryPosition> scrolls = new(StringComparer.Ordinal);
 
     private readonly Grid rootOverlayGrid = new();
@@ -67,23 +66,21 @@ public sealed partial class AppShellView : UserControl
     private Control? sharedOpener;
     private Control? sheetOpener;
 
-    private readonly TextBlock listHeading = new()
-    {
-        Text = "Messages",
-        FontSize = 22,
-        FontWeight = FontWeight.SemiBold,
-        Foreground = PrimaryBrush,
-        VerticalAlignment = VerticalAlignment.Center
-    };
-    private readonly Button addFriendButton;
     private readonly Button railLockButton;
-    private readonly Button lockNowTopButton;
-    private readonly Border searchFrame;
-    private readonly Grid searchRow;
-    private readonly TextBox searchBox;
-    private readonly Button clearSearchButton;
-    private readonly StackPanel listRows = new() { Spacing = 2, Margin = new Thickness(0, 6, 0, 12) };
-    private readonly ScrollViewer listScroll;
+    private readonly Grid pages = new() { ClipToBounds = true };
+    private sealed record RootPage(Grid View, StackPanel Rows, TextBlock Heading, Button AddFriend, Button Lock,
+        Grid SearchRow, TextBox Search, Button Clear)
+    {
+        public List<(string Id, Button RowButton)> Buttons { get; } = [];
+        public Dictionary<string, TextBlock> Drafts { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<string> Names { get; set; } = [];
+        public ListState? State { get; set; }
+    }
+
+    private RootPage page;
+    private TextBlock listHeading => page.Heading;
+    private TextBox searchBox => page.Search;
+    private List<(string Id, Button RowButton)> visibleRowButtons => page.Buttons;
 
     private readonly ChatPane chatPane = new();
     private readonly SettingsPane settingsPane = new();
@@ -101,8 +98,6 @@ public sealed partial class AppShellView : UserControl
     private Control? sheetHeader;
 
     private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
-    private readonly List<(string Id, Button RowButton)> visibleRowButtons = [];
-    private ListState? visibleListState;
 
     private AppRoute route = AppRoute.Messages;
     private SettingsSection? selectedSetting;
@@ -120,7 +115,6 @@ public sealed partial class AppShellView : UserControl
     private CancellationTokenSource? routeMotion;
     private (Control View, TranslateTransform Offset)? touchListMotion;
     private (Control View, TranslateTransform Offset)? touchDetailMotion;
-    private double? pendingRouteSwipeOffset;
     private CancellationTokenSource? sheetMotion;
 
     public event Action? LockRequested;
@@ -190,8 +184,7 @@ public sealed partial class AppShellView : UserControl
         serviceAuthenticated=available && authenticated;
         settingsPane.SetServiceAccess(available, authenticated);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
-        addFriendButton.IsVisible = route == AppRoute.Friends &&
-            (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
+        page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
         chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments);
     }
 
@@ -308,7 +301,7 @@ public sealed partial class AppShellView : UserControl
     public bool InspectorVisible => inspectorOpen && profileScrim.IsVisible;
     public bool SheetVisible => sheetScrim.IsVisible;
     public string Draft => chatPane.CurrentDraft;
-    public IReadOnlyList<string> VisibleNames { get; private set; } = [];
+    public IReadOnlyList<string> VisibleNames => page.Names;
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
     internal bool NotificationShowPreview { get; private set; } = true;
@@ -513,150 +506,10 @@ public sealed partial class AppShellView : UserControl
             Child = compactTabs
         };
 
-        // List header
-        addFriendButton = new Button
-        {
-            IsVisible = false,
-            Padding = new Thickness(11, 7),
-            MinHeight = 34,
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
-                {
-                    Icons.Stroke(Icons.UserPlus, 15, PrimaryBrush),
-                    new TextBlock { Text = "Add friend", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
-                }
-            }
-        };
-        addFriendButton.Classes.Add("secondary");
-        AutomationProperties.SetName(addFriendButton, "Add friend");
-        addFriendButton.Click += (_, _) => ShowAddFriendSheet();
-
-
-        lockNowTopButton = new Button
-        {
-            IsVisible = false,
-            Padding = new Thickness(11, 7),
-            MinHeight = 34,
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
-                {
-                    Icons.Stroke(Icons.Lock, 14, SecondaryBrush),
-                    new TextBlock { Text = "Lock now", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
-                }
-            }
-        };
-        lockNowTopButton.Classes.Add("secondary");
-        AutomationProperties.SetName(lockNowTopButton, "Lock now");
-        ToolTip.SetTip(lockNowTopButton, "Lock now (Ctrl+Shift+L)");
-        lockNowTopButton.Click += (_, _) => LockRequested?.Invoke();
-
-        var listHeaderGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Margin = new Thickness(16, 16, 16, 10)
-        };
-        listHeaderGrid.Children.Add(listHeading);
-        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { addFriendButton, lockNowTopButton } };
-        Grid.SetColumn(headerActionHost, 1);
-        listHeaderGrid.Children.Add(headerActionHost);
-
-        // Obsidian search bar
-        searchBox = new TextBox
-        {
-            PlaceholderText = "Search chats and friends",
-            VerticalContentAlignment = VerticalAlignment.Center
-        };
-        searchBox.Classes.Add("obsidian-inner");
-        AutomationProperties.SetName(searchBox, "Search chats and friends");
-        
-        searchBox.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape && !string.IsNullOrEmpty(searchBox.Text))
-            {
-                searchBox.Text = "";
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Down && visibleRowButtons.Count > 0)
-            {
-                visibleRowButtons[0].RowButton.Focus();
-                e.Handled = true;
-            }
-        };
-
-        clearSearchButton = new Button
-        {
-            IsVisible = false,
-            Width = 26,
-            Height = 26,
-            Content = Icons.Stroke(Icons.Close, 13, SecondaryBrush)
-        };
-        clearSearchButton.Classes.Add("icon-btn");
-        AutomationProperties.SetName(clearSearchButton, "Clear search");
-        clearSearchButton.Click += (_, _) =>
-        {
-            searchBox.Text = "";
-            searchBox.Focus();
-        };
-
-        var searchInner = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-            ColumnSpacing = 8,
-            Children =
-            {
-                Icons.Stroke(Icons.Search, 15, MutedBrush),
-                searchBox,
-                clearSearchButton
-            }
-        };
-        Grid.SetColumn(searchBox, 1);
-        Grid.SetColumn(clearSearchButton, 2);
-
-        searchFrame = new Border
-        {
-            Background = RaisedBrush,
-            BorderBrush = StrokeBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            MinHeight = 40,
-            Padding = new Thickness(11, 4),
-            Margin = new Thickness(0),
-            Child = searchInner
-        };
-        searchRow = new Grid
-        {
-            Margin = new Thickness(16, 0, 16, 8),
-            Children = { searchFrame }
-        };
-        searchBox.TextChanged += (_, _) =>
-        {
-            clearSearchButton.IsVisible = !string.IsNullOrEmpty(searchBox.Text);
-            if (!updatingSearch) RefreshList();
-        };
-        searchBox.GotFocus += (_, _) => searchFrame.BorderBrush = StrongBorderBrush;
-        searchBox.LostFocus += (_, _) => searchFrame.BorderBrush = StrokeBrush;
-
-        listScroll = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = listRows
-        };
-
-        var listGrid = new Grid
-        {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
-            Children = { listHeaderGrid, searchRow, listScroll }
-        };
-        Grid.SetRow(searchRow, 1);
-        Grid.SetRow(listScroll, 2);
-        Grid.SetRow(listMediaHost, 3);
-        listGrid.Children.Add(listMediaHost);
+        page = CreateRootPage(route);
+        pages.Children.Add(page.View);
+        var listGrid = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Children = { pages, listMediaHost } };
+        Grid.SetRow(listMediaHost, 1);
 
         listContainer = new Border
         {
@@ -1052,11 +905,12 @@ public sealed partial class AppShellView : UserControl
         if (route == AppRoute.Settings) RefreshList();
     }
 
+    private bool AppLockEnabled => privacyMode == AppLockMode.Pin && privacyHasPin;
+
     private void UpdateLockVisibility()
     {
-        bool appLockEnabled = privacyMode == AppLockMode.Pin && privacyHasPin;
-        railLockButton.IsVisible = appLockEnabled;
-        lockNowTopButton.IsVisible = appLockEnabled && route == AppRoute.Settings && !railContainer.IsVisible;
+        railLockButton.IsVisible = AppLockEnabled;
+        page.Lock.IsVisible = AppLockEnabled && route == AppRoute.Settings && !railContainer.IsVisible;
     }
 
     internal void SetNotificationSettings(bool enabled, bool sound, bool showPreview)
@@ -1136,22 +990,15 @@ public sealed partial class AppShellView : UserControl
     private void AnimateRoute(AppRoute previous, AppRoute next)
     {
         bool android = OperatingSystem.IsAndroid();
-        bool fromSwipe = pendingRouteSwipeOffset is not null;
         double distance = android ? Math.Clamp(Bounds.Width * 0.06, 16, 32) : 0;
-        double offset = pendingRouteSwipeOffset ?? ((int)next > (int)previous ? distance : -distance);
-        pendingRouteSwipeOffset = null;
-        if (fromSwipe)
-        {
-            AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible,
-                offset, Math.Abs(offset) > 40 ? MotionPrefs.TabSwap(false) : MotionPrefs.Hover(false), 1);
-            return;
-        }
+        double offset = (int)next > (int)previous ? distance : -distance;
         var duration = android ? MotionPrefs.TabSwap(false) : MotionPrefs.RootSwap(false);
         AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 1 : 0.92);
     }
 
     private void StopNavigationMotion()
     {
+        ClearPageDrag();
         var motion = routeMotion;
         routeMotion = null;
         motion?.Cancel();
@@ -1186,38 +1033,6 @@ public sealed partial class AppShellView : UserControl
         SettleTouchMotion(transform, duration);
     }
 
-    private TranslateTransform? BeginListNavigationDrag(out double startOffset)
-    {
-        startOffset = 0;
-        if (MotionReduced || closed || !this.IsAttachedToVisualTree() || listContainer.Child is not { } view) return null;
-
-        if (touchListMotion is { } current && ReferenceEquals(current.View, view) &&
-            ReferenceEquals(view.RenderTransform, current.Offset))
-        {
-            // Freeze the displayed position when a finger catches a settling page.
-            startOffset = current.Offset.X;
-        }
-
-        ClearTouchMotion(ref touchListMotion);
-        var transform = new TranslateTransform(startOffset, 0);
-        view.RenderTransform = transform;
-        touchListMotion = (view, transform);
-        return transform;
-    }
-
-    private bool OwnsListNavigation(TranslateTransform offset) =>
-        touchListMotion is { } current && ReferenceEquals(current.Offset, offset) &&
-        ReferenceEquals(current.View.RenderTransform, offset);
-
-    private void CancelPendingRouteSwipe()
-    {
-        if (pendingRouteSwipeOffset is null) return;
-        pendingRouteSwipeOffset = null;
-        if (touchListMotion is not { } current) return;
-        if (MotionReduced || closed || !this.IsAttachedToVisualTree()) ClearTouchMotion(ref touchListMotion);
-        else SettleTouchMotion(current.Offset, MotionPrefs.Hover(false));
-    }
-
     private void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
     {
         StopNavigationMotion();
@@ -1248,13 +1063,24 @@ public sealed partial class AppShellView : UserControl
         finally { if (ReferenceEquals(routeMotion, motion)) routeMotion = null; }
     }
 
-    public void Navigate(AppRoute next)
+    public void Navigate(AppRoute next) => Navigate(next, null);
+
+    private void Navigate(AppRoute next, RootPage? incoming)
     {
-        if (sheetScrim.IsVisible || route == next) { CancelPendingRouteSwipe(); return; }
-        if (ConfirmVoiceNavigation(() => Navigate(next))) { CancelPendingRouteSwipe(); return; }
+        if (sheetScrim.IsVisible || route == next || ConfirmVoiceNavigation(() => Navigate(next)))
+        {
+            ClearPageDrag();
+            return;
+        }
+        ClearPageDrag(incoming);
 
         var previous = route;
         SaveCurrentChatState();
+        if (incoming is not null)
+        {
+            pages.Children.Remove(page.View);
+            page = incoming;
+        }
         route = next;
         viewingArchived = false;
         compactDetailOpen = false;
@@ -1267,7 +1093,7 @@ public sealed partial class AppShellView : UserControl
         }
         updatingSearch = true;
         searchBox.Text = "";
-        clearSearchButton.IsVisible = false;
+        page.Clear.IsVisible = false;
         updatingSearch = false;
 
         listHeading.Text = next switch
@@ -1282,7 +1108,7 @@ public sealed partial class AppShellView : UserControl
 
         RefreshList();
         ProjectLayout();
-        AnimateRoute(previous, next);
+        if (incoming is null) AnimateRoute(previous, next);
     }
 
     public void Search(string query)
@@ -1647,34 +1473,181 @@ public sealed partial class AppShellView : UserControl
 
     internal void CancelVoiceNavigation() => voiceNavigation = null;
 
-    private void RefreshList()
+    private bool CanShowAddFriend => localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated;
+
+    private RootPage CreateRootPage(AppRoute target)
     {
-        string term = route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "";
-        var listState = ReadListState(term);
-        if (visibleListState is { } previous && listState.Matches(previous)) return;
-        visibleListState = listState;
-        foreach (var (_, row) in visibleRowButtons) row.ContextMenu?.Close();
-        listRows.Children.Clear();
-        visibleRowButtons.Clear();
-        draftPreviews.Clear();
-
-        if (route == AppRoute.Settings)
+        var listHeading = new TextBlock
         {
-            VisibleNames = [];
-            BuildSettingsList();
-            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
-            return;
-        }
-
-        if (route == AppRoute.Friends)
+            Text = target.ToString(), FontSize = 22, FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
+        };
+        var listRows = new StackPanel { Spacing = 2, Margin = new Thickness(0, 6, 0, 12) };
+        var addFriendButton = new Button
         {
-            BuildFriendsList(term);
-            if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
-            return;
-        }
+            IsVisible = false,
+            Padding = new Thickness(11, 7),
+            MinHeight = 34,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Icons.Stroke(Icons.UserPlus, 15, PrimaryBrush),
+                    new TextBlock { Text = "Add friend", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
+        addFriendButton.Classes.Add("secondary");
+        AutomationProperties.SetName(addFriendButton, "Add friend");
+        addFriendButton.Click += (_, _) => ShowAddFriendSheet();
 
-        BuildMessagesList(term);
-        if (this.IsAttachedToVisualTree()) UiTextScale.Apply(listRows, textScale);
+
+        var lockNowTopButton = new Button
+        {
+            IsVisible = false,
+            Padding = new Thickness(11, 7),
+            MinHeight = 34,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Icons.Stroke(Icons.Lock, 14, SecondaryBrush),
+                    new TextBlock { Text = "Lock now", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
+        lockNowTopButton.Classes.Add("secondary");
+        AutomationProperties.SetName(lockNowTopButton, "Lock now");
+        ToolTip.SetTip(lockNowTopButton, "Lock now (Ctrl+Shift+L)");
+        lockNowTopButton.Click += (_, _) => LockRequested?.Invoke();
+
+        var listHeaderGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(16, 16, 16, 10)
+        };
+        listHeaderGrid.Children.Add(listHeading);
+        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { addFriendButton, lockNowTopButton } };
+        Grid.SetColumn(headerActionHost, 1);
+        listHeaderGrid.Children.Add(headerActionHost);
+
+        // Obsidian search bar
+        var searchBox = new TextBox
+        {
+            PlaceholderText = "Search chats and friends",
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        searchBox.Classes.Add("obsidian-inner");
+        AutomationProperties.SetName(searchBox, "Search chats and friends");
+
+        searchBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !string.IsNullOrEmpty(searchBox.Text))
+            {
+                searchBox.Text = "";
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Down && visibleRowButtons.Count > 0)
+            {
+                visibleRowButtons[0].RowButton.Focus();
+                e.Handled = true;
+            }
+        };
+
+        var clearSearchButton = new Button
+        {
+            IsVisible = false,
+            Width = 26,
+            Height = 26,
+            Content = Icons.Stroke(Icons.Close, 13, SecondaryBrush)
+        };
+        clearSearchButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(clearSearchButton, "Clear search");
+        clearSearchButton.Click += (_, _) =>
+        {
+            searchBox.Text = "";
+            searchBox.Focus();
+        };
+
+        var searchInner = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8,
+            Children =
+            {
+                Icons.Stroke(Icons.Search, 15, MutedBrush),
+                searchBox,
+                clearSearchButton
+            }
+        };
+        Grid.SetColumn(searchBox, 1);
+        Grid.SetColumn(clearSearchButton, 2);
+
+        var searchFrame = new Border
+        {
+            Background = RaisedBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            MinHeight = 40,
+            Padding = new Thickness(11, 4),
+            Margin = new Thickness(0),
+            Child = searchInner
+        };
+        var searchRow = new Grid
+        {
+            Margin = new Thickness(16, 0, 16, 8),
+            Children = { searchFrame }
+        };
+        searchBox.TextChanged += (_, _) =>
+        {
+            clearSearchButton.IsVisible = !string.IsNullOrEmpty(searchBox.Text);
+            if (!updatingSearch && searchBox == page.Search) RefreshList();
+        };
+        searchBox.GotFocus += (_, _) => searchFrame.BorderBrush = StrongBorderBrush;
+        searchBox.LostFocus += (_, _) => searchFrame.BorderBrush = StrokeBrush;
+
+        var listScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = listRows
+        };
+
+        var listGrid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
+            Children = { listHeaderGrid, searchRow, listScroll }
+        };
+        Grid.SetRow(searchRow, 1);
+        Grid.SetRow(listScroll, 2);
+        searchRow.IsVisible = target != AppRoute.Settings;
+        addFriendButton.IsVisible = target == AppRoute.Friends && CanShowAddFriend;
+        lockNowTopButton.IsVisible = target == AppRoute.Settings && AppLockEnabled && !railContainer.IsVisible;
+        if (target == AppRoute.Friends) searchBox.PlaceholderText = "Search friends";
+        AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
+        return new RootPage(listGrid, listRows, listHeading, addFriendButton, lockNowTopButton, searchRow, searchBox, clearSearchButton);
+    }
+
+    private void RefreshList() => PopulatePage(page, route, route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "");
+
+    private void PopulatePage(RootPage target, AppRoute destination, string term)
+    {
+        var listState = ReadListState(destination, term);
+        if (target.State is { } previous && listState.Matches(previous)) return;
+        target.State = listState;
+        foreach (var (_, row) in target.Buttons) row.ContextMenu?.Close();
+        target.Rows.Children.Clear();
+        target.Buttons.Clear();
+        target.Drafts.Clear();
+        target.Names = [];
+        if (destination == AppRoute.Settings) BuildSettingsList(target);
+        else if (destination == AppRoute.Friends) BuildFriendsList(target, term);
+        else BuildMessagesList(target, term);
+        if (target == page && this.IsAttachedToVisualTree()) UiTextScale.Apply(target.Rows, textScale);
     }
 
     private sealed record ChatListEntry(string Id, string ContactId, string Name, string Handle, string Initial,
@@ -1692,7 +1665,7 @@ public sealed partial class AppShellView : UserControl
             Friends.SequenceEqual(other.Friends) && Requests.SequenceEqual(other.Requests);
     }
 
-    private ListState ReadListState(string term)
+    private ListState ReadListState(AppRoute route, string term)
     {
         bool desktop = !OperatingSystem.IsAndroid();
         if (route == AppRoute.Settings)
@@ -1723,7 +1696,7 @@ public sealed partial class AppShellView : UserControl
         chat.IsSelfConversation || chat.Messages.Count > 0 || chat.StagedFiles.Count > 0 ||
         drafts.GetValueOrDefault(chat.Id, "").Length > 0;
 
-    private void BuildMessagesList(string term)
+    private void BuildMessagesList(RootPage target, string term)
     {
         var names = new List<string>();
         bool searching = term.Length > 0;
@@ -1733,7 +1706,7 @@ public sealed partial class AppShellView : UserControl
             int archivedCount = conversations.Count(c => c.IsArchived);
             if (viewingArchived)
             {
-                listRows.Children.Add(CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () =>
+                target.Rows.Children.Add(CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () =>
                 {
                     viewingArchived = false;
                     listHeading.Text = "Messages";
@@ -1742,7 +1715,7 @@ public sealed partial class AppShellView : UserControl
             }
             else if (archivedCount > 0)
             {
-                listRows.Children.Add(CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () =>
+                target.Rows.Children.Add(CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () =>
                 {
                     viewingArchived = true;
                     listHeading.Text = "Archived";
@@ -1777,28 +1750,28 @@ public sealed partial class AppShellView : UserControl
         {
             if (matchedChats.Count == 0 && matchedFriends.Count == 0)
             {
-                listRows.Children.Add(ListEmptyMessage(
+                target.Rows.Children.Add(ListEmptyMessage(
                     "No results", null));
-                VisibleNames = [];
+                target.Names = [];
                 return;
             }
 
             if (matchedChats.Count > 0)
             {
-                listRows.Children.Add(GroupLabel("Chats"));
+                target.Rows.Children.Add(GroupLabel("Chats"));
                 foreach (var c in matchedChats)
                 {
-                    listRows.Children.Add(CreateChatRow(c, showArchivedTag: c.IsArchived));
+                    target.Rows.Children.Add(CreateChatRow(target, c, showArchivedTag: c.IsArchived));
                     names.Add(c.DisplayName);
                 }
             }
 
             if (matchedFriends.Count > 0)
             {
-                listRows.Children.Add(GroupLabel("Friends"));
+                target.Rows.Children.Add(GroupLabel("Friends"));
                 foreach (var f in matchedFriends)
                 {
-                    listRows.Children.Add(CreateFriendRow(f));
+                    target.Rows.Children.Add(CreateFriendRow(target, f));
                     names.Add(f.DisplayName);
                 }
             }
@@ -1807,41 +1780,41 @@ public sealed partial class AppShellView : UserControl
         {
             if (viewingArchived)
             {
-                listRows.Children.Add(ListEmptyMessage("No archived chats", null));
+                target.Rows.Children.Add(ListEmptyMessage("No archived chats", null));
             }
             else if (friends.Count > 0)
             {
-                listRows.Children.Add(ListEmptyMessage("Start a conversation", null));
+                target.Rows.Children.Add(ListEmptyMessage("Start a conversation", null));
             }
             else
             {
                 var goFriends = new Button { Content = "Go to Friends", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
                 goFriends.Classes.Add("secondary");
                 goFriends.Click += (_, _) => Navigate(AppRoute.Friends);
-                listRows.Children.Add(ListEmptyMessage("No chats yet", null, goFriends));
+                target.Rows.Children.Add(ListEmptyMessage("No chats yet", null, goFriends));
             }
         }
         else
         {
             foreach (var c in matchedChats)
             {
-                listRows.Children.Add(CreateChatRow(c, showArchivedTag: false));
+                target.Rows.Children.Add(CreateChatRow(target, c, showArchivedTag: false));
                 names.Add(c.DisplayName);
             }
         }
 
-        VisibleNames = names;
+        target.Names = names;
     }
 
-    private void BuildFriendsList(string term)
+    private void BuildFriendsList(RootPage target, string term)
     {
         var names = new List<string>();
         bool searching = term.Length > 0;
 
         if (!searching && requests.Count > 0)
         {
-            listRows.Children.Add(GroupLabel($"Requests ({requests.Count})"));
-            foreach (var req in requests) listRows.Children.Add(CreateRequestRow(req));
+            target.Rows.Children.Add(GroupLabel($"Requests ({requests.Count})"));
+            foreach (var req in requests) target.Rows.Children.Add(CreateRequestRow(req));
         }
 
         var filtered = friends
@@ -1856,28 +1829,28 @@ public sealed partial class AppShellView : UserControl
         {
             if (searching)
             {
-                listRows.Children.Add(ListEmptyMessage("No results", null));
+                target.Rows.Children.Add(ListEmptyMessage("No results", null));
             }
             else
             {
-                listRows.Children.Add(ListEmptyMessage("No friends yet", null));
+                target.Rows.Children.Add(ListEmptyMessage("No friends yet", null));
             }
-            VisibleNames = [];
+            target.Names = [];
             return;
         }
 
-        if (!searching && requests.Count > 0) listRows.Children.Add(GroupLabel("Contacts"));
+        if (!searching && requests.Count > 0) target.Rows.Children.Add(GroupLabel("Contacts"));
 
         foreach (var f in filtered)
         {
-            listRows.Children.Add(CreateFriendRow(f));
+            target.Rows.Children.Add(CreateFriendRow(target, f));
             names.Add(f.DisplayName);
         }
 
-        VisibleNames = names;
+        target.Names = names;
     }
 
-    private void BuildSettingsList()
+    private void BuildSettingsList(RootPage target)
     {
         var sections = new List<(SettingsSection Section, string Icon, string Subtitle)>
         {
@@ -1936,8 +1909,8 @@ public sealed partial class AppShellView : UserControl
             btn.Click += (_, _) => SelectSettings(section);
             AttachListRowKeyboard(btn);
 
-            listRows.Children.Add(btn);
-            visibleRowButtons.Add((section.ToString(), btn));
+            target.Rows.Children.Add(btn);
+            target.Buttons.Add((section.ToString(), btn));
         }
     }
 
@@ -1954,7 +1927,7 @@ public sealed partial class AppShellView : UserControl
         var chat = conversations.FirstOrDefault(c => c.Id == id);
         if (chat is null) return;
         bool hasDraft = text.Length > 0;
-        if (!draftPreviews.TryGetValue(id, out var preview) || (!hasDraft && chat.Messages.Count == 0))
+        if (!page.Drafts.TryGetValue(id, out var preview) || (!hasDraft && chat.Messages.Count == 0))
         {
             RefreshList();
             return;
@@ -1974,7 +1947,7 @@ public sealed partial class AppShellView : UserControl
             _ => $"Draft · {chat.StagedFiles.Count} attachments"
         };
 
-    private Button CreateChatRow(ConversationEntry c, bool showArchivedTag)
+    private Button CreateChatRow(RootPage target, ConversationEntry c, bool showArchivedTag)
     {
         bool active = !OperatingSystem.IsAndroid() && c.Id == selectedConversationId;
         string draft = drafts.GetValueOrDefault(c.Id, "");
@@ -2067,7 +2040,7 @@ public sealed partial class AppShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        draftPreviews[c.Id] = previewText;
+        target.Drafts[c.Id] = previewText;
         var bottomRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.BellOff, 16, SecondaryBrush));
         if (c.UnreadCount > 0)
@@ -2109,13 +2082,13 @@ public sealed partial class AppShellView : UserControl
         {
             btn.Classes.Add("touch-chat-row");
             if (!c.IsSelfConversation) BindChatRowActions(btn, c.Id);
-            visibleRowButtons.Add((c.Id, btn));
+            target.Buttons.Add((c.Id, btn));
             return btn;
         }
         AttachListRowKeyboard(btn);
         if (c.IsSelfConversation)
         {
-            visibleRowButtons.Add((c.Id, btn));
+            target.Buttons.Add((c.Id, btn));
             return btn;
         }
 
@@ -2146,11 +2119,11 @@ public sealed partial class AppShellView : UserControl
         menu.Items.Add(deleteItem);
         btn.ContextMenu = menu;
 
-        visibleRowButtons.Add((c.Id, btn));
+        target.Buttons.Add((c.Id, btn));
         return btn;
     }
 
-    private Button CreateFriendRow(FriendEntry f)
+    private Button CreateFriendRow(RootPage target, FriendEntry f)
     {
         bool active = !OperatingSystem.IsAndroid() && route == AppRoute.Friends && selectedFriendId == f.Id;
         var grid = new Grid
@@ -2226,7 +2199,7 @@ public sealed partial class AppShellView : UserControl
         };
         AttachListRowKeyboard(btn);
 
-        visibleRowButtons.Add((f.Id, btn));
+        target.Buttons.Add((f.Id, btn));
         return btn;
     }
 
@@ -3283,7 +3256,7 @@ public sealed partial class AppShellView : UserControl
         btn.Classes.Add("nav-btn");
         AutomationProperties.SetName(btn, labelText);
         ToolTip.SetTip(btn, labelText);
-        btn.Click += (_, _) => Navigate(targetRoute);
+        btn.Click += (_, _) => SelectTab(targetRoute);
         navItems.Add((btn, targetRoute, icon, label));
         return btn;
     }
@@ -3374,10 +3347,9 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
         compactNavigation.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
 
-        addFriendButton.IsVisible = route == AppRoute.Friends &&
-            (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);
+        page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
         UpdateLockVisibility();
-        searchRow.IsVisible = route != AppRoute.Settings;
+        page.SearchRow.IsVisible = route != AppRoute.Settings;
 
         if (!hasDetail)
         {

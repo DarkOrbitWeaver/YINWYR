@@ -72,8 +72,59 @@ internal static class Program
         shell.SelectConversation("mira");
     }
 
+    private static async Task ExerciseTabSwipeAsync(MainWindow window, string? captures)
+    {
+        var shell = PreviewWorkspace.Create();
+        shell.BindRootTabSwipe();
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(shell);
+        await SettleAsync(window);
+        var names = shell.VisibleNames.ToArray();
+        var list = shell.GetVisualDescendants().OfType<ScrollViewer>()
+            .First(s => s.IsEffectivelyVisible && s.Content is StackPanel && s.Bounds.Height > 250);
+        var pointer = new Pointer(380, PointerType.Touch, true);
+        var start = list.TranslatePoint(new Point(310, 165), window)!.Value;
+        var halfway = start - new Vector(200, 0);
+        TouchPress(list, window, pointer, start);
+        TouchMove(list, window, pointer, halfway);
+        await SettleAsync(window);
+        Require(shell.CurrentRoute == AppRoute.Messages && names.SequenceEqual(shell.VisibleNames) &&
+            shell.GetVisualDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && t.PlaceholderText == "Search friends"),
+            "Dragging reveals Friends without changing the active chat list.");
+        Capture(window, captures, "root-drag.png");
+        TouchMove(list, window, pointer, start);
+        TouchRelease(list, window, pointer, start);
+        await Task.Delay(300);
+        Require(shell.CurrentRoute == AppRoute.Messages && !shell.GetVisualDescendants().OfType<TextBox>()
+            .Any(t => t.PlaceholderText == "Search friends"), "Reversing a swipe discards the neighboring page.");
+        var shortDrag = start - new Vector(90, 0);
+        TouchPress(list, window, pointer, start);
+        TouchMove(list, window, pointer, shortDrag);
+        TouchRelease(list, window, pointer, shortDrag, timestamp: 400);
+        await Task.Delay(320);
+        Require(shell.CurrentRoute == AppRoute.Messages, "A pause before release cancels a short swipe.");
+        TouchPress(list, window, pointer, start);
+        TouchMove(list, window, pointer, shortDrag, timestamp: 80);
+        TouchRelease(list, window, pointer, shortDrag, timestamp: 105);
+        await Task.Delay(350);
+        Require(shell.CurrentRoute == AppRoute.Friends && shell.GetVisualDescendants().OfType<TextBox>()
+            .Count(t => t.PlaceholderText == "Search friends") == 1, "Release activates a single Friends page.");
+        shell.SetPlatformMotionPreference(true);
+        var friends = shell.GetVisualDescendants().OfType<ScrollViewer>()
+            .First(s => s.IsEffectivelyVisible && s.Content is StackPanel && s.Bounds.Height > 250);
+        TouchPress(friends, window, pointer, start);
+        TouchMove(friends, window, pointer, halfway);
+        Require(shell.CurrentRoute == AppRoute.Friends, "Reduced motion still waits for release.");
+        TouchRelease(friends, window, pointer, halfway);
+        Require(shell.CurrentRoute == AppRoute.Settings, "Reduced motion skips the settle animation.");
+        window.Width = 1040;
+        window.Height = 720;
+    }
+
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
+        await ExerciseTabSwipeAsync(window, captures);
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
@@ -3387,12 +3438,12 @@ internal static class Program
         control.RaiseEvent(new PointerPressedEventArgs(control, pointer, window, point, 1,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
 
-    private static void TouchMove(Control control, Window window, IPointer pointer, Point point) =>
-        control.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, control, pointer, window, point, 2,
+    private static void TouchMove(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 2) =>
+        control.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, control, pointer, window, point, timestamp,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other), KeyModifiers.None));
 
-    private static void TouchRelease(Control control, Window window, IPointer pointer, Point point) =>
-        control.RaiseEvent(new PointerReleasedEventArgs(control, pointer, window, point, 3,
+    private static void TouchRelease(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 3) =>
+        control.RaiseEvent(new PointerReleasedEventArgs(control, pointer, window, point, timestamp,
             new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
 
     private static void Require(bool condition, string message)

@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -92,120 +93,204 @@ public sealed partial class AppShellView
         if (selectedConversationId == chatId) OpenContactDetails();
     }
 
-    private void BindRootTabSwipe()
+    private RootPage? neighbor;
+    private AppRoute? neighborRoute;
+    private readonly TranslateTransform pageOffset = new(), neighborOffset = new();
+    private int pageMotion;
+
+    private void ClearPageDrag(RootPage? keep = null)
+    {
+        pageMotion++;
+        pageOffset.X = 0;
+        pages.IsHitTestVisible = true;
+        if (neighbor is null) return;
+        if (neighbor != keep) pages.Children.Remove(neighbor.View);
+        neighbor.View.RenderTransform = null;
+        neighbor.View.IsHitTestVisible = true;
+        neighbor.View.ClearValue(KeyboardNavigation.TabNavigationProperty);
+        neighbor.View.ClearValue(AutomationProperties.AccessibilityViewProperty);
+        neighbor = null;
+        neighborRoute = null;
+    }
+
+    private bool CanPage() => !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
+        !viewingArchived && !inspectorOpen && !sharedScrim.IsVisible && !profileScrim.IsVisible &&
+        !sheetScrim.IsVisible && !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible;
+
+    private void SelectTab(AppRoute destination)
+    {
+        if (!OperatingSystem.IsAndroid() || !CanPage() || MotionReduced || destination == route)
+        {
+            Navigate(destination);
+            return;
+        }
+        ClearPageDrag();
+        ClearTouchMotion(ref touchListMotion);
+        ShowNeighbor(destination);
+        PositionPages(0);
+        SettlePages(true, 0);
+    }
+
+    private void ShowNeighbor(AppRoute? destination)
+    {
+        if (destination == neighborRoute) return;
+        if (neighbor is not null) pages.Children.Remove(neighbor.View);
+        neighborRoute = destination;
+        neighbor = null;
+        if (destination is not { } next) return;
+
+        var incoming = CreateRootPage(next);
+        incoming.View.IsHitTestVisible = false;
+        KeyboardNavigation.SetTabNavigation(incoming.View, KeyboardNavigationMode.None);
+        AutomationProperties.SetAccessibilityView(incoming.View, AccessibilityView.Raw);
+        incoming.View.RenderTransform = neighborOffset;
+        PopulatePage(incoming, next, "");
+        pages.Children.Add(incoming.View);
+        if (textScale != 1) UiTextScale.Apply(incoming.View, textScale);
+        neighbor = incoming;
+    }
+
+    private void PositionPages(double x)
+    {
+        if (page.View.RenderTransform != pageOffset) page.View.RenderTransform = pageOffset;
+        pageOffset.X = x;
+        neighborOffset.X = x + (neighborRoute > route ? pages.Bounds.Width : -pages.Bounds.Width);
+    }
+
+    private void SettlePages(bool advance, double velocity)
+    {
+        double width = pages.Bounds.Width;
+        double from = pageOffset.X;
+        double to = advance ? (neighborRoute > route ? -width : width) : 0;
+        int generation = ++pageMotion;
+        void Finish()
+        {
+            if (advance && CanPage() && neighborRoute is { } next && neighbor is { } incoming)
+                Navigate(next, incoming);
+            else ClearPageDrag();
+        }
+
+        if (MotionReduced || Math.Abs(to - from) < 1 || TopLevel.GetTopLevel(this) is not { } top)
+        {
+            Finish();
+            return;
+        }
+        pages.IsHitTestVisible = false;
+        double duration = Math.Clamp(1000 * Math.Abs(to - from) / Math.Max(900, Math.Abs(velocity)), 130, 220);
+        TimeSpan? start = null;
+        void Frame(TimeSpan now)
+        {
+            if (generation != pageMotion) return;
+            if (!CanPage() || pages.Bounds.Width != width) { ClearPageDrag(); return; }
+            start ??= now;
+            double t = (now - start.Value).TotalMilliseconds / duration;
+            if (t >= 1) { Finish(); return; }
+            PositionPages(to + (from - to) * Math.Pow(1 - t, 3));
+            top.RequestAnimationFrame(Frame);
+        }
+        top.RequestAnimationFrame(Frame);
+    }
+
+    internal void BindRootTabSwipe()
     {
         IPointer? pointer = null;
         Point start = default;
-        AppRoute startRoute = default;
         bool captured = false;
-        TranslateTransform? drag = null;
-        double startOffset = 0;
-
-        bool CanSwipe() => !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
-            !viewingArchived && !inspectorOpen && !sharedScrim.IsVisible &&
-            !sheetScrim.IsVisible && !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible;
-
-        double DragOffset(double deltaX)
-        {
-            double limit = Math.Clamp(Bounds.Width * 0.24, 64, 104);
-            double distance = Math.Abs(deltaX);
-            if (distance > limit)
-            {
-                double extra = distance - limit;
-                distance = limit + limit * extra / (limit + extra) * 0.35;
-            }
-            return Math.Clamp(startOffset + Math.CopySign(distance, deltaX), -144, 144);
-        }
+        double lastX = 0, velocity = 0;
+        ulong pressTime = 0, lastTime = 0;
+        int generation = 0;
 
         void Reset()
         {
-            var currentPointer = pointer;
+            var current = pointer;
             pointer = null;
             captured = false;
-            if (drag is not null && OwnsListNavigation(drag)) ClearTouchMotion(ref touchListMotion);
-            drag = null;
-            if (currentPointer is not null && currentPointer.Captured == listScroll) currentPointer.Capture(null);
+            if (current?.Captured == pages) current.Capture(null);
         }
 
-        void Settle()
+        pages.AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (drag is not { } current) return;
-            drag = null;
-            if (!OwnsListNavigation(current)) return;
-            if (MotionReduced || closed || !this.IsAttachedToVisualTree()) ClearTouchMotion(ref touchListMotion);
-            else SettleTouchMotion(current, MotionPrefs.Hover(false));
-        }
-
-        listScroll.AddHandler(PointerPressedEvent, (_, e) =>
-        {
-            if (!CanSwipe() || pointer is not null || e.Pointer.Type != PointerType.Touch) return;
+            if (!CanPage() || captured || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary) return;
+            // A vertical scroll can consume the previous release before it reaches this host.
+            Reset();
             var point = e.GetPosition(this);
-            if (point.X < 24 || point.X > Bounds.Width - 24) return;
+            if (point.X < 24 || point.X > Bounds.Width - 24 ||
+                e.Source is Visual source && source.GetSelfAndVisualAncestors().OfType<TextBox>().Any()) return;
             pointer = e.Pointer;
             start = point;
-            startRoute = route;
+            pressTime = lastTime = e.Timestamp;
+            lastX = velocity = 0;
+            generation = pageMotion;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
-        listScroll.AddHandler(PointerMovedEvent, (_, e) =>
+        pages.AddHandler(PointerMovedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
             var delta = e.GetPosition(this) - start;
-            if (!CanSwipe() || route != startRoute || drag is not null && !OwnsListNavigation(drag))
+            if (!CanPage() || generation != pageMotion)
             {
                 Reset();
+                ClearPageDrag();
                 return;
             }
             if (!captured)
             {
-                if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X))
-                {
-                    Reset();
-                    return;
-                }
+                if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { Reset(); return; }
                 if (Math.Abs(delta.X) < 12 || Math.Abs(delta.X) < 1.5 * Math.Abs(delta.Y)) return;
-                if (AdjacentRoute(delta.X) is null) { Reset(); return; }
+                e.Pointer.Capture(pages);
+                if (e.Pointer.Captured != pages) { Reset(); return; }
                 captured = true;
-                e.Pointer.Capture(listScroll);
-                if (pointer != e.Pointer || e.Pointer.Captured != listScroll) { Reset(); return; }
-                drag = BeginListNavigationDrag(out startOffset);
+                ClearTouchMotion(ref touchListMotion);
             }
-            if (drag is not null) drag.X = AdjacentRoute(delta.X) is null ? 0 : DragOffset(delta.X);
+            if (e.Timestamp > lastTime)
+            {
+                double speed = (delta.X - lastX) * 1000 / (e.Timestamp - lastTime);
+                velocity = lastX == 0 ? speed : velocity * 0.35 + speed * 0.65;
+                lastTime = e.Timestamp;
+                lastX = delta.X;
+            }
+            if (!MotionReduced)
+            {
+                var destination = AdjacentRoute(delta.X);
+                ShowNeighbor(destination);
+                double limit = pages.Bounds.Width;
+                PositionPages(destination is null ? Math.Clamp(delta.X * 0.16, -36, 36) : Math.Clamp(delta.X, -limit, limit));
+            }
             e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
-        listScroll.AddHandler(PointerReleasedEvent, (_, e) =>
+        pages.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
-            var delta = e.GetPosition(this) - start;
-            if (!captured)
-            {
-                Reset();
-                return;
-            }
-            pointer = null;
-            captured = false;
-            e.Pointer.Capture(null);
-            e.Handled = true;
-            if (CanSwipe() && route == startRoute && (drag is null || OwnsListNavigation(drag)) &&
-                Math.Abs(delta.X) >= 68 && Math.Abs(delta.X) >= 1.4 * Math.Abs(delta.Y) &&
-                AdjacentRoute(delta.X) is { } next)
-            {
-                double offset = drag?.X ?? DragOffset(delta.X);
-                // The replacement enters from the side opposite the drag.
-                pendingRouteSwipeOffset = (delta.X < 0 ? 1 : -1) * Math.Abs(offset);
-                drag = null;
-                Navigate(next);
-                return;
-            }
-            Settle();
-        }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        listScroll.PointerCaptureLost += (_, e) =>
-        {
-            if (e.Pointer != pointer || e.Pointer.Captured == listScroll) return;
-            Settle();
+            bool dragged = captured;
             Reset();
+            if (!dragged || generation != pageMotion) return;
+            e.Handled = true;
+            if (!CanPage()) { ClearPageDrag(); return; }
+            double x = e.GetPosition(this).X - start.X;
+            // A fast flick can arrive as just one coalesced move before release.
+            if (e.Timestamp > lastTime + 90) velocity = 0;
+            else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 180 && x * velocity >= 0)
+                velocity = x * 1000 / (e.Timestamp - pressTime);
+            double projected = x + Math.Clamp(velocity * 0.12, -150, 150);
+            var destination = AdjacentRoute(x);
+            bool advance = destination.HasValue && Math.Abs(x) > 18 &&
+                Math.Sign(x) * projected > pages.Bounds.Width * 0.32;
+            if (advance) ShowNeighbor(destination);
+            SettlePages(advance, velocity);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        pages.PointerCaptureLost += (_, e) =>
+        {
+            if (e.Pointer != pointer || e.Pointer.Captured == pages) return;
+            Reset();
+            ClearPageDrag();
         };
-        listScroll.DetachedFromVisualTree += (_, _) => Reset();
+        pages.AddHandler(ScrollGestureEvent, (_, _) =>
+        {
+            if (!captured) Reset();
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
+        pages.DetachedFromVisualTree += (_, _) => { Reset(); ClearPageDrag(); };
+        pages.SizeChanged += (_, _) => { if (captured || neighbor is not null) { Reset(); ClearPageDrag(); } };
     }
 
     private AppRoute? AdjacentRoute(double dragX) => (route, dragX < 0) switch
