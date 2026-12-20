@@ -20,15 +20,25 @@ internal sealed class VoiceWaveform : Control, IDisposable
     public void SetPeaks(byte[] owned)
     {
         CryptographicOperations.ZeroMemory(peaks);
+        Normalize(owned);
         peaks = owned;
         InvalidateVisual();
+    }
+
+    internal static void Normalize(byte[] values)
+    {
+        byte strongest = 0;
+        for (int i = 0; i < values.Length; i++) strongest = Math.Max(strongest, values[i]);
+        if (strongest == 0 || strongest >= 190) return;
+        for (int i = 0; i < values.Length; i++)
+            values[i] = (byte)Math.Min(255, values[i] * 225 / strongest);
     }
 
     public override void Render(DrawingContext context)
     {
         base.Render(context);
         if (peaks.Length == 0 || Bounds.Width <= 0 || Bounds.Height <= 0) return;
-        double step = Bounds.Width / peaks.Length, width = Math.Min(4, step * 0.65);
+        double step = Bounds.Width / peaks.Length, width = Math.Max(2, Math.Min(4, step * 0.62));
         for (int i = 0; i < peaks.Length; i++)
         {
             double height = Math.Max(2, Bounds.Height * peaks[i] / 255.0);
@@ -52,6 +62,7 @@ internal sealed class VoiceMessageWaveform : Control
 
     public void SetPeaks(byte[] owned)
     {
+        if (owned.Length > 0) VoiceWaveform.Normalize(owned);
         peaks = owned.Length > 0 ? owned : FallbackPeaks;
         InvalidateVisual();
     }
@@ -85,12 +96,12 @@ internal enum VoiceRecordingAction { Pause, Resume, Send, Stop, Discard }
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 {
     private readonly VoiceNoteCaptureBuffer buffer;
-    private readonly VoiceWaveform waveform = new() { Height = 28 };
+    private readonly VoiceWaveform waveform = new() { Height = 40 };
     private readonly TextBlock elapsed = new() { MinWidth = 42, Foreground = Palette.Primary, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock hint = new()
     {
-        Text = "‹ Slide to cancel", FontSize = 12, Foreground = Palette.Primary,
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        Text = "Slide to cancel", FontSize = 11.5, Foreground = Palette.Secondary,
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
         TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false, IsVisible = false
     };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
@@ -130,13 +141,12 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         preview.IsVisible = false;
         actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { preview, pause, send } };
         var trailing = new Grid { Children = { actions } };
-        var track = new Grid { Children = { waveform, hint } };
+        var track = new StackPanel { Spacing = 1, Children = { waveform, hint } };
         var row = VoiceNoteControls.Row(cancel, track, status, trailing);
         if (touchGesture)
         {
             actions.IsVisible = false;
             hint.IsVisible = true;
-            waveform.Opacity = 0.25;
             holdMic = new Border
             {
                 Width = 46, Height = 46, CornerRadius = new CornerRadius(23),
@@ -156,7 +166,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
             if (!reduceMotion) lockCue = Stopwatch.StartNew();
             lockGuide = new Border
             {
-                Width = 34, Padding = new Thickness(4, 8), CornerRadius = new CornerRadius(17),
+                IsVisible = false, Width = 34, Padding = new Thickness(4, 8), CornerRadius = new CornerRadius(17),
                 Background = Palette.Overlay, IsHitTestVisible = false,
                 RenderTransform = new TranslateTransform(),
                 Child = guide
@@ -169,7 +179,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         Content = row;
         void Update()
         {
-            waveform.SetPeaks(buffer.StreamingWaveform(64));
+            waveform.SetPeaks(buffer.StreamingWaveform(40));
             if (lockCue?.IsRunning == true) UpdateLockArrows();
             string duration = VoiceNoteReviewView.FormatDuration(buffer.Duration);
             if (elapsed.Text != duration) elapsed.Text = duration;
@@ -181,7 +191,8 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
 
     public void SetDragProgress(double cancel, double up)
     {
-        if (lockGuide?.RenderTransform is not TranslateTransform shift || !lockGuide.IsVisible) return;
+        if (lockGuide?.RenderTransform is not TranslateTransform shift) return;
+        lockGuide.IsVisible = up > 0.01;
         shift.Y = -up * 8;
         lockProgress = up;
         UpdateLockArrows();
@@ -204,7 +215,6 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
     {
         lockCue?.Stop();
         hint.IsVisible = false;
-        waveform.Opacity = 1;
         actions.IsVisible = true;
         if (holdMic is not null) holdMic.IsVisible = false;
         if (lockGuide is not null) lockGuide.IsVisible = false;
@@ -226,7 +236,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
         preview.IsVisible = offerPreview && value && buffer.Duration > TimeSpan.Zero;
         indicator.Background = value ? Palette.Secondary : Palette.Recording;
         AutomationProperties.SetName(indicator, value ? "Recording paused" : "Recording");
-        waveform.SetPeaks(buffer.StreamingWaveform(64));
+        waveform.SetPeaks(buffer.StreamingWaveform(40));
         elapsed.Text = VoiceNoteReviewView.FormatDuration(buffer.Duration);
         if (value) timer.Stop();
         else timer.Start();

@@ -2489,7 +2489,10 @@ internal static class Program
                 AutomationProperties.GetName(b) == "Send voice note"), "Holding shows gesture guidance in place of hands-free controls.");
             var guide = recording.LockGuide!;
             var mic = recording.HoldMic!;
-            Require(guide.TranslatePoint(default, pane) is { } guideAt && mic.TranslatePoint(default, pane) is { } micAt &&
+            Require(!guide.IsVisible, "The lock guide stays hidden until the finger drags upward.");
+            recording.SetDragProgress(0, 1);
+            await SettleAsync(window);
+            Require(guide.IsVisible && guide.TranslatePoint(default, pane) is { } guideAt && mic.TranslatePoint(default, pane) is { } micAt &&
                 guideAt.Y > 0 && guideAt.Y + guide.Bounds.Height < micAt.Y && guide.Bounds.Height >= 70,
                 "The lock and chevrons fit above the microphone in a narrow chat.");
             Capture(window, captures, "voice-hold-fixture.png");
@@ -2541,20 +2544,20 @@ internal static class Program
         Require(AutomationProperties.GetName(voiceBubbleButton) == "Play voice message, 0:01",
             "Voice notes render as an inline waveform bubble with their duration.");
         string? requestedVoice = null;
-        pane.VoiceMessagePlaybackRequested += (_, message) => requestedVoice = message.Id;
+        pane.AttachmentOpenRequested += (_, message) => requestedVoice = message.Id;
         voiceBubbleButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(requestedVoice == "voice-bubble",
-            "Tapping a voice note requests inline playback instead of opening a full-screen page.");
+            "Tapping a voice note opens it through the shared media path instead of a full-screen page.");
         byte[] peaks = new byte[32];
         Array.Fill(peaks, (byte)120);
         pane.UpdateVoiceMetadata("voice-bubble", peaks, TimeSpan.FromSeconds(3));
-        pane.UpdateVoicePlayback("voice-bubble", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), true);
+        pane.UpdateAudioPlayback("voice-bubble", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), true);
         await SettleAsync(window);
         Require(AutomationProperties.GetName(voiceBubbleButton) == "Stop voice message, 0:03" &&
                 voiceBubbleButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:03"),
-            "Voice bubble switches to the inline playing state and shows the real duration.");
+            "Voice bubble switches to the inline playing state from the shared media controller.");
         Capture(window, captures, "voice-message-bubble.png");
-        pane.UpdateVoicePlayback(null, TimeSpan.Zero, TimeSpan.Zero, false);
+        pane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, false);
     }
     private sealed class FixtureVoiceAudio : IVoiceNoteAudio
     {

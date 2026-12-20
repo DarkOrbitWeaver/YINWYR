@@ -169,7 +169,6 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, string>? AttachmentPreviewRequested;
-    internal event Action<string, string>? VoiceMessagePlaybackRequested;
     internal event Action<string, IReadOnlyList<SharedAttachmentEntry>, int>? AttachmentGalleryRequested;
     internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
 
@@ -880,7 +879,6 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentCaptionRequested += (c, draft, caption) => AttachmentCaptionRequested?.Invoke(c.Id, draft, caption);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += OpenChatAttachment;
-        chatPane.VoiceMessagePlaybackRequested += (chatId, message) => VoiceMessagePlaybackRequested?.Invoke(chatId, message.Id);
         chatPane.AttachmentDownloadRequested += (chatId, message) => AttachmentDownloadRequested?.Invoke(chatId, [message.Id]);
         inspectorPane.SharedItemsRequested += OpenSharedItems;
         chatPane.AttachmentError += ShowOperationError;

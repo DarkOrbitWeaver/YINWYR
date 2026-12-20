@@ -41,7 +41,10 @@ internal static class AndroidCallActions
             activity.HandleCallActionFromPlatform(action, chatId);
             return;
         }
-        if (action is CallNotificationActions.Accept or CallNotificationActions.Decline or CallNotificationActions.Show)
+        // The activity normally owns the live call. If it was destroyed while the
+        // foreground service remained, route the notification action back into it.
+        if (action is CallNotificationActions.Accept or CallNotificationActions.Decline or
+            CallNotificationActions.Show or CallNotificationActions.End or CallNotificationActions.ToggleMute)
             MainActivity.OpenCallAction(context, action, chatId);
     }
 }

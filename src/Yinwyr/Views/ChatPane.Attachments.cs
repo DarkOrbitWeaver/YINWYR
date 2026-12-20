@@ -94,7 +94,6 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
-    internal event Action<string, MessageEntry>? VoiceMessagePlaybackRequested;
     internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
     internal event Action<string>? AttachmentError;
 
@@ -206,7 +205,7 @@ internal sealed partial class ChatPane
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption);
+        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open);
         return BuildFileAttachment(message, info, caption, open);
     }
 
@@ -666,6 +665,9 @@ internal sealed partial class ChatPane
         audioPlaybackDuration = duration;
         audioPlaybackPlaying = playing;
         foreach (var pair in audioCards) ApplyAudioCard(pair.Key, pair.Value);
+        // Voice notes use the same media controller as songs but keep their own
+        // inline bubble state and stay out of the music queue.
+        UpdateVoicePlayback(eventId, position, duration, playing);
     }
 
     private void ApplyAudioCard(string eventId, AudioCardVisuals visuals)
@@ -782,7 +784,7 @@ internal sealed partial class ChatPane
         public bool? ShowingPause { get; set; }
     }
 
-    private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption)
+    private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
         double width = Math.Clamp(maxBubbleWidth - 24, 204, 276);
         var playIcon = new ContentControl
@@ -825,10 +827,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("attachment-body");
         card.Classes.Add("media-card");
         var visuals = new VoiceCardVisuals(card, durationText, playIcon, waveform, duration);
-        card.Click += (_, _) => ActivateAttachment(message, () =>
-        {
-            if (current is not null) VoiceMessagePlaybackRequested?.Invoke(current.Id, message);
-        });
+        card.Click += (_, _) => ActivateAttachment(message, open);
         RegisterVoiceCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);

@@ -136,6 +136,18 @@ public sealed partial class AccountHost
                 // Cached attachments can be read and decrypted synchronously before the first await.
                 byte[] bytes = await Task.Run(() => owner.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token, progress), load.Token)
                     .ConfigureAwait(false);
+                byte[]? voicePeaks = null;
+                TimeSpan voiceDuration = default;
+                if (item.IsVoice)
+                {
+                    try
+                    {
+                        using var note = VoiceNotePcm.DecodeWave(bytes);
+                        voicePeaks = note.Waveform(32);
+                        voiceDuration = note.Duration;
+                    }
+                    catch (InvalidDataException) { }
+                }
                 IMediaPlayback playback;
                 try
                 {
@@ -218,6 +230,14 @@ public sealed partial class AccountHost
                 {
                     AttachmentBitmap.ClearAndDispose(pendingArtwork);
                     pendingArtwork = null;
+                }
+                if (voicePeaks is not null)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (session == mediaSessionVersion && ReferenceEquals(mediaPlayback, playback))
+                            shell?.UpdateVoiceMetadata(item.EventId, voicePeaks, voiceDuration);
+                    });
                 }
 
                 var polling = new CancellationTokenSource();

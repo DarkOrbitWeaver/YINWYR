@@ -846,9 +846,6 @@ public sealed partial class AppShellView
         UpdateMediaBarDensity(mediaBar.Bounds.Width);
     }
 
-    internal void UpdateVoicePlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing) =>
-        chatPane.UpdateVoicePlayback(eventId, position, duration, playing);
-
     internal void UpdateVoiceMetadata(string eventId, byte[] peaks, TimeSpan duration) =>
         chatPane.UpdateVoiceMetadata(eventId, peaks, duration);
 

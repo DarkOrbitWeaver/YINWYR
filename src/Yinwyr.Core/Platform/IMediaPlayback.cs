@@ -17,7 +17,7 @@ public interface IMediaPlayback : IAsyncDisposable
     Task StopAsync();
 }
 
-public sealed record AudioPlaybackItem(string EventId, string Name, string Title, int ByteCount);
+public sealed record AudioPlaybackItem(string EventId, string Name, string Title, int ByteCount, bool IsVoice = false);
 
 public interface IMediaPlaybackHost
 {

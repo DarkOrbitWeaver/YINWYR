@@ -17,6 +17,7 @@ public sealed class AndroidCallService : Service
     private bool muted;
     private bool foreground;
     private string? callerName;
+    private long startedAtUnixMs;
 
     internal static AndroidCallService? Current { get; private set; }
 
@@ -34,6 +35,7 @@ public sealed class AndroidCallService : Service
             muted = intent.GetBooleanExtra(MutedExtra, false);
         if (intent?.GetStringExtra(CallerExtra) is { Length: > 0 } caller)
             callerName = caller;
+        if (startedAtUnixMs == 0) startedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Notification notification = BuildCallNotification();
         if (!foreground)
         {
@@ -86,7 +88,9 @@ public sealed class AndroidCallService : Service
             .SetContentText("Call in progress")
             .SetOngoing(true)
             .SetOnlyAlertOnce(true)
-            .SetShowWhen(false)
+            .SetShowWhen(true)
+            .SetUsesChronometer(true)
+            .SetWhen(startedAtUnixMs > 0 ? startedAtUnixMs : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
             .SetCategory(Notification.CategoryCall)
             .SetVisibility(NotificationVisibility.Private)
             .SetPublicVersion(publicVersion)
@@ -102,10 +106,14 @@ public sealed class AndroidCallService : Service
         builder.SetStyle(Notification.CallStyle.ForOngoingCall(person, hangUp));
         builder.AddPerson(person);
         builder.SetUsesChronometer(true);
-        builder.SetWhen(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        builder.SetWhen(startedAtUnixMs > 0 ? startedAtUnixMs : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         builder.SetShowWhen(true);
         builder.AddAction(AndroidNotificationPresenter.CreateCallAction(this, muted ? "Unmute" : "Mute",
             CallNotificationActions.ToggleMute, null, 1706, openApp: false));
+        // Keep an explicit end action for launchers that collapse the CallStyle
+        // hang-up control.
+        builder.AddAction(AndroidNotificationPresenter.CreateCallAction(this, "End call",
+            CallNotificationActions.End, null, 1709, openApp: false));
         return builder.Build();
     }
 }

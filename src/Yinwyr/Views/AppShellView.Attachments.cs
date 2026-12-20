@@ -74,7 +74,7 @@ public sealed partial class AppShellView
         if (message.IsWithdrawn || message.Attachment is not { } info) return;
         if (info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes)
         {
-            VoiceMessagePlaybackRequested?.Invoke(chatId, message.Id);
+            PlayVoiceMessage(chatId, message.Id, info);
             return;
         }
         if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
@@ -131,7 +131,7 @@ public sealed partial class AppShellView
                 AttachmentPreviewRequested?.Invoke(chatId, eventId);
                 return;
             case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
-                VoiceMessagePlaybackRequested?.Invoke(chatId, eventId);
+                PlayVoiceMessage(chatId, eventId, info);
                 return;
             case AttachmentKind.Video:
                 return;
@@ -140,6 +140,19 @@ public sealed partial class AppShellView
                 return;
         }
     }
+    private void PlayVoiceMessage(string chatId, string eventId, AttachmentInfo info)
+    {
+        if (!mediaPlaybackAvailable) return;
+        if (CurrentMediaEventId == eventId && mediaBar.IsVisible)
+        {
+            RequestMediaPlayOrRetry();
+            return;
+        }
+        // A voice note is its own one-item queue so it never joins or reshuffles music.
+        AudioQueueRequested?.Invoke(chatId,
+            [new AudioPlaybackItem(eventId, "Voice note", "Voice note", info.Size, IsVoice: true)], 0);
+    }
+
     private int audioQueueRequestVersion;
 
     private void RequestAudioQueue(string chatId, string eventId, AttachmentInfo fallback) =>

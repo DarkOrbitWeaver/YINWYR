@@ -38,6 +38,7 @@ public sealed partial class App : Application
             var window = new MainWindow();
             window.SetView(login);
             ConfigureDesktop?.Invoke(window, login);
+            ScrollMomentum.Attach(window);
             desktop.MainWindow = window;
         }
         else if (ApplicationLifetime is IActivityApplicationLifetime activity)
@@ -45,12 +46,22 @@ public sealed partial class App : Application
             activity.MainViewFactory = () =>
             {
                 var login = new LoginView();
-                return ConfigureMobile?.Invoke(login) ?? login;
+                var view = ConfigureMobile?.Invoke(login) ?? login;
+                view.AttachedToVisualTree += (_, _) =>
+                {
+                    if (TopLevel.GetTopLevel(view) is { } top) ScrollMomentum.Attach(top);
+                };
+                return view;
             };
         }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime single)
         {
-            single.MainView = new LoginView();
+            var view = new LoginView();
+            view.AttachedToVisualTree += (_, _) =>
+            {
+                if (TopLevel.GetTopLevel(view) is { } top) ScrollMomentum.Attach(top);
+            };
+            single.MainView = view;
         }
 
         UiTheme.Apply(UiTheme.Obsidian);
