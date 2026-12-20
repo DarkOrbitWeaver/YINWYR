@@ -332,12 +332,12 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct));
 #endif
             var current = host;
-            current.AttachedToVisualTree += (_, _) =>
+            current.AttachedToVisualTree += async (_, _) =>
             {
-                current.ShowWelcomeOnce(FilesDir!.AbsolutePath, !global::Android.Animation.ValueAnimator.AreAnimatorsEnabled());
                 if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
                 backRoot = TopLevel.GetTopLevel(current);
                 if (backRoot is not null) backRoot.BackRequested += OnBackRequested;
+                await current.ShowWelcomeOnceAsync(FilesDir!.AbsolutePath, !global::Android.Animation.ValueAnimator.AreAnimatorsEnabled());
             };
             return host;
         };

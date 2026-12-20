@@ -16,7 +16,6 @@ internal sealed class PasswordInput : Grid
     private readonly TextBox box;
     private readonly Button reveal;
     private readonly string revealNoun;
-    private bool passwordRevealed;
 
     public PasswordInput(string placeholder, int maxLength, string fieldName, string revealNoun,
         double fontSize = 15, double minHeight = 46, bool centered = false)
@@ -44,21 +43,23 @@ internal sealed class PasswordInput : Grid
         TextInputOptions.SetAutoCapitalization(box, false);
         AutomationProperties.SetName(box, fieldName);
 
-        box.LostFocus += (_, _) => { if (passwordRevealed) SetRevealed(false); };
+        box.LostFocus += (_, _) => box.RevealPassword = false;
         reveal = new Button
         {
             Focusable = false,
-            Content = Icon(false),
             Classes = { "icon-btn" },
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 4, 0)
         };
         UpdateRevealVisual();
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.RevealPasswordProperty) UpdateRevealVisual();
+        };
         reveal.Click += (_, _) =>
         {
-            SetRevealed(!passwordRevealed);
-            box.Focus();
+            if (box.IsFocused || box.Focus()) box.RevealPassword = !box.RevealPassword;
         };
 
         Children.Add(box);
@@ -95,23 +96,14 @@ internal sealed class PasswordInput : Grid
     public void Clear()
     {
         box.Text = "";
-        SetRevealed(false);
-    }
-
-    private static Control Icon(bool revealed) =>
-        Icons.Stroke(revealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
-
-    private void SetRevealed(bool revealed)
-    {
-        passwordRevealed = revealed;
-        box.RevealPassword = revealed;
-        UpdateRevealVisual();
+        box.RevealPassword = false;
     }
 
     private void UpdateRevealVisual()
     {
-        reveal.Content = Icon(passwordRevealed);
-        string label = (passwordRevealed ? "Hide " : "Show ") + revealNoun;
+        bool revealed = box.RevealPassword;
+        reveal.Content = Icons.Stroke(revealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
+        string label = (revealed ? "Hide " : "Show ") + revealNoun;
         AutomationProperties.SetName(reveal, label);
         ToolTip.SetTip(reveal, label);
     }

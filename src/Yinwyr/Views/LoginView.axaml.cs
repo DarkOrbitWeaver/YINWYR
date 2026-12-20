@@ -5,7 +5,10 @@ using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using System.Diagnostics;
 using Yinwyr.Controls;
 using Yinwyr.Core.Identity;
@@ -15,9 +18,10 @@ namespace Yinwyr.Views;
 public sealed partial class LoginView : UserControl
 {
     private bool? compact;
+    private bool? loadedCompactArtwork;
+    private CancellationTokenSource? artworkLoad;
     private bool skipped;
     private DispatcherTimer? revealTimer;
-    private bool passwordRevealed;
     private readonly Stopwatch revealClock = new();
 
     public event Action<string, string>? SignInRequested;
@@ -61,9 +65,12 @@ public sealed partial class LoginView : UserControl
         TextInputOptions.SetIsSensitive(PasswordBox, true);
         TextInputOptions.SetShowSuggestions(PasswordBox, false);
         TextInputOptions.SetAutoCapitalization(PasswordBox, false);
-        RevealButton.Content = Icons.Stroke(Icons.Eye, 18, Palette.Secondary);
-        ToolTip.SetTip(RevealButton, "Show password");
-        PasswordBox.LostFocus += (_, _) => { if (passwordRevealed) SetPasswordRevealed(false); };
+        UpdateRevealButton();
+        PasswordBox.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.RevealPasswordProperty) UpdateRevealButton();
+        };
+        PasswordBox.LostFocus += (_, _) => PasswordBox.RevealPassword = false;
 
         SignInButton.Click += (_, _) => Submit();
         CreateButton.Click += (_, _) => CreateRequested?.Invoke();
@@ -72,8 +79,8 @@ public sealed partial class LoginView : UserControl
         ResetPasswordButton.Click += (_, _) => ResetPasswordRequested?.Invoke();
         RevealButton.Click += (_, _) =>
         {
-            SetPasswordRevealed(!passwordRevealed);
-            PasswordBox.Focus();
+            if (PasswordBox.IsFocused || PasswordBox.Focus())
+                PasswordBox.RevealPassword = !PasswordBox.RevealPassword;
         };
         UsernameBox.KeyDown += (_, e) =>
         {
@@ -87,20 +94,21 @@ public sealed partial class LoginView : UserControl
         SizeChanged += (_, e) => ArrangeLayout(e.NewSize);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.KeyDownEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
-        DetachedFromVisualTree += (_, _) => { if (revealTimer is not null) Skip(); };
-    }
-
-    private void SetPasswordRevealed(bool revealed)
-    {
-        passwordRevealed = revealed;
-        PasswordBox.RevealPassword = revealed;
-        UpdateRevealButton();
+        AttachedToVisualTree += (_, _) => LoadArtwork();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            if (revealTimer is not null) Skip();
+            artworkLoad?.Cancel();
+            artworkLoad = null;
+            ReleaseArtwork();
+        };
     }
 
     private void UpdateRevealButton()
     {
-        RevealButton.Content = Icons.Stroke(passwordRevealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
-        string label = passwordRevealed ? "Hide password" : "Show password";
+        bool revealed = PasswordBox.RevealPassword;
+        RevealButton.Content = Icons.Stroke(revealed ? Icons.EyeOff : Icons.Eye, 18, Palette.Secondary);
+        string label = revealed ? "Hide password" : "Show password";
         AutomationProperties.SetName(RevealButton, label);
         ToolTip.SetTip(RevealButton, label);
     }
@@ -108,7 +116,7 @@ public sealed partial class LoginView : UserControl
     private void ClearPassword()
     {
         PasswordBox.Text = "";
-        SetPasswordRevealed(false);
+        PasswordBox.RevealPassword = false;
     }
 
     private void Submit()
@@ -193,10 +201,61 @@ public sealed partial class LoginView : UserControl
         Grid.SetColumn(Form, narrow ? 0 : 1);
         Grid.SetRow(Form, narrow ? 1 : 0);
         Mark.Width = Mark.Height = narrow ? 44 : 72;
-        WideHero.IsVisible = !narrow;
         WideFade.IsVisible = !narrow;
-        CompactHero.IsVisible = narrow;
         CompactFade.IsVisible = narrow;
         Form.Margin = narrow ? new Thickness(24, 16, 24, 36) : new Thickness(36, 44);
+        LoadArtwork();
+    }
+
+    private void LoadArtwork()
+    {
+        if (!this.IsAttachedToVisualTree() || compact is not { } narrow) return;
+        artworkLoad?.Cancel();
+        artworkLoad = null;
+        if (loadedCompactArtwork == narrow) return;
+
+        var cancellation = new CancellationTokenSource();
+        artworkLoad = cancellation;
+        _ = LoadArtworkAsync(narrow, cancellation);
+    }
+
+    private async Task LoadArtworkAsync(bool narrow, CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        Bitmap? decoded = null;
+        try
+        {
+            decoded = await Task.Run(() =>
+            {
+                string name = narrow ? "wolf-login-compact.jpg" : "wolf-login.jpg";
+                using var stream = AssetLoader.Open(new Uri($"avares://Yinwyr/Assets/{name}"));
+                return new Bitmap(stream);
+            }, token);
+            if (token.IsCancellationRequested || !ReferenceEquals(artworkLoad, cancellation)) return;
+
+            ReleaseArtwork();
+            Hero.Source = decoded;
+            decoded = null;
+            loadedCompactArtwork = narrow;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            Trace.TraceWarning($"Could not load the login artwork ({ex.GetType().Name}).");
+        }
+        finally
+        {
+            decoded?.Dispose();
+            if (ReferenceEquals(artworkLoad, cancellation)) artworkLoad = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private void ReleaseArtwork()
+    {
+        var artwork = Hero.Source as Bitmap;
+        Hero.Source = null;
+        loadedCompactArtwork = null;
+        artwork?.Dispose();
     }
 }

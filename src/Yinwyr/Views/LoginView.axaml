@@ -7,15 +7,9 @@
     <Grid x:Name="Layout" ColumnDefinitions="*,*" RowDefinitions="Auto">
       <Border x:Name="Artwork" Grid.Column="0" Background="Black" ClipToBounds="True">
         <Grid>
-          <Image x:Name="WideHero"
-                 Source="avares://Yinwyr/Assets/wolf-login.jpg"
+          <Image x:Name="Hero"
                  Stretch="UniformToFill"
                  RenderOptions.BitmapInterpolationMode="HighQuality"/>
-          <Image x:Name="CompactHero"
-                 Source="avares://Yinwyr/Assets/wolf-login-compact.jpg"
-                 Stretch="UniformToFill"
-                 RenderOptions.BitmapInterpolationMode="HighQuality"
-                 IsVisible="False"/>
           <Border x:Name="WideFade" IsHitTestVisible="False" HorizontalAlignment="Right" Width="36">
             <Border.Background>
               <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">

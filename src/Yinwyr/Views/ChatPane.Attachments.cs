@@ -381,7 +381,7 @@ internal sealed partial class ChatPane
         });
 
         if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
-            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: false,
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder,
                 cached => downloadBadge.IsVisible = !cached);
         return button;
     }
@@ -401,10 +401,11 @@ internal sealed partial class ChatPane
                 placeholderLabel
             }
         };
+        double previewWidth = Math.Clamp(maxBubbleWidth - 12, 120, 248);
         var frame = new Border
         {
-            Width = 248,
-            Height = 170,
+            Width = previewWidth,
+            Height = Math.Round(previewWidth * 170 / 248),
             CornerRadius = new CornerRadius(12),
             Background = Palette.DeepSurface,
             ClipToBounds = true,
@@ -428,7 +429,7 @@ internal sealed partial class ChatPane
         stack.Children.Add(button);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         if (current is { } chat && AttachmentPresentation.IsPreviewableImage(info))
-            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, resizeFrame: true,
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder,
                 cached =>
                 {
                     placeholderLabel.Text = cached ? "Photo" : "Tap to load";
@@ -438,7 +439,7 @@ internal sealed partial class ChatPane
     }
 
     private void AttachCachedThumbnail(Control owner, string chatId, string eventId, Border frame, Control placeholder,
-        bool resizeFrame, Action<bool>? cachedAvailability = null)
+        Action<bool>? cachedAvailability = null)
     {
         if (CachedImageReader is null) return;
         CancellationTokenSource? cancellation = null;
@@ -473,7 +474,7 @@ internal sealed partial class ChatPane
                 }
                 loaded = bitmap;
                 cachedAvailability?.Invoke(true);
-            }, resizeFrame, () =>
+            }, () =>
             {
                 if (ReferenceEquals(cancellation, active)) cachedAvailability?.Invoke(false);
             });
@@ -481,7 +482,7 @@ internal sealed partial class ChatPane
 
         owner.DetachedFromVisualTree += (_, _) => Stop();
         owner.AttachedToVisualTree += (_, _) => Start();
-        Start();
+        if (owner.IsAttachedToVisualTree()) Start();
     }
 
     private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption)
@@ -812,7 +813,7 @@ internal sealed partial class ChatPane
     }
 
     private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
-        Action<WriteableBitmap> loaded, bool resizeFrame = true, Action? cacheMissed = null)
+        Action<WriteableBitmap> loaded, Action? cacheMissed = null)
     {
         if (CachedImageReader is not { } read) return;
         byte[]? bytes = null;
@@ -834,26 +835,11 @@ internal sealed partial class ChatPane
                 AttachmentBitmap.ClearAndDispose(bitmap);
                 return;
             }
-            if (resizeFrame && decoded.Width > 0 && decoded.Height > 0)
-            {
-                const double maxWidth = 248, maxHeight = 210, minHeight = 110;
-                double aspect = decoded.Width / (double)decoded.Height;
-                double width = Math.Min(maxWidth, maxHeight * aspect);
-                double height = width / aspect;
-                if (height < minHeight)
-                {
-                    height = minHeight;
-                    width = Math.Min(maxWidth, height * aspect);
-                }
-                frame.Width = Math.Max(72, width);
-                frame.Height = height;
-            }
+            // Keep the reserved frame when the bitmap arrives so the timeline doesn't jump.
             frame.Child = new Image
             {
                 Source = bitmap,
-                Stretch = Stretch.UniformToFill,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                Stretch = Stretch.UniformToFill
             };
             loaded(bitmap);
         }

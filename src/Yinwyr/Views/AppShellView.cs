@@ -54,7 +54,7 @@ public sealed partial class AppShellView : UserControl
     private readonly ColumnDefinition listCol = new(320, GridUnitType.Pixel);
     private readonly ColumnDefinition detailCol = new(1, GridUnitType.Star);
     private readonly Border railContainer;
-    private readonly Border bottomBarContainer;
+    private readonly Border compactNavigation;
     private readonly Border listContainer;
     private readonly Grid listMediaHost = new();
     private readonly Border detailContainer;
@@ -340,26 +340,40 @@ public sealed partial class AppShellView : UserControl
     internal Action? OpenNotificationSettings { get; set; }
     internal event Action? NotificationSettingsChanged;
 
-    public static AppShellView OpenLocalWorkspace(EncryptedVault vault)
+    public static async Task<AppShellView> OpenLocalWorkspaceAsync(EncryptedVault vault, CancellationToken ct = default)
     {
-        var appearance = vault.ReadAppearance();
-        UiTheme.Apply(appearance.Theme);
-        var (session, state) = DraftSession.Open(vault);
-        var shell = new AppShellView(state) { draftSession = session, localVault = vault };
-        shell.chatPane.SetLocalWorkspace();
-        shell.inspectorPane.SetLocalWorkspace();
-        shell.settingsPane.SetLocalWorkspace();
-        shell.chatPane.SetDraftPersistence(true);
-        shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
-        shell.chatPane.CachedImageReader = (chatId, eventId, ct) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, ct);
-        shell.chatPane.CachedAudioReader = (chatId, eventId, ct) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, ct);
-        shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
-        var notifications = vault.ReadNotificationPreferences();
-        shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
-        var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true, privacy.ProtectScreenContent);
-        shell.ProjectLayout();
-        return shell;
+        var (appearance, notifications, privacy, session, state) = await Task.Run(() =>
+        {
+            var appearance = vault.ReadAppearance();
+            var notifications = vault.ReadNotificationPreferences();
+            var privacy = vault.ReadPrivacyPreferences();
+            ct.ThrowIfCancellationRequested();
+            var (session, state) = DraftSession.Open(vault);
+            return (appearance, notifications, privacy, session, state);
+        }, ct);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            UiTheme.Apply(appearance.Theme);
+            var shell = new AppShellView(state) { draftSession = session, localVault = vault };
+            shell.chatPane.SetLocalWorkspace();
+            shell.inspectorPane.SetLocalWorkspace();
+            shell.settingsPane.SetLocalWorkspace();
+            shell.chatPane.SetDraftPersistence(true);
+            shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
+            shell.chatPane.CachedImageReader = (chatId, eventId, token) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, token);
+            shell.chatPane.CachedAudioReader = (chatId, eventId, token) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, token);
+            shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
+            shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
+            shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true, privacy.ProtectScreenContent);
+            shell.ProjectLayout();
+            return shell;
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task<bool> CloseLocalWorkspaceAsync()
@@ -476,27 +490,27 @@ public sealed partial class AppShellView : UserControl
             Child = railGrid
         };
 
-        // Compact bottom navigation bar (3 equal full-width tabs)
-        var bottomGrid = new Grid
+        bool android = OperatingSystem.IsAndroid();
+        var compactTabs = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            Height = OperatingSystem.IsAndroid() ? 66 : 60
+            Height = android ? 66 : 46
         };
         var msgTab = CreateNavButton(AppRoute.Messages, "Messages", Icons.Messages, vertical: false);
         var friendsTab = CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: false);
         var settingsTab = CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: false);
-        bottomGrid.Children.Add(msgTab);
+        compactTabs.Children.Add(msgTab);
         Grid.SetColumn(friendsTab, 1);
-        bottomGrid.Children.Add(friendsTab);
+        compactTabs.Children.Add(friendsTab);
         Grid.SetColumn(settingsTab, 2);
-        bottomGrid.Children.Add(settingsTab);
+        compactTabs.Children.Add(settingsTab);
 
-        bottomBarContainer = new Border
+        compactNavigation = new Border
         {
             Background = PanelBrush,
             BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Child = bottomGrid
+            BorderThickness = android ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1),
+            Child = compactTabs
         };
 
         // List header
@@ -723,13 +737,13 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions(UseCompactCallBanner ? "Auto,*,Auto" : "*,Auto,Auto");
+        shellGrid.RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto");
+        Grid.SetRow(workspaceGrid, 2);
         shellGrid.Children.Add(workspaceGrid);
-        if (UseCompactCallBanner) Grid.SetRow(workspaceGrid, 1);
-        Grid.SetRow(callStrip, UseCompactCallBanner ? 0 : 1);
+        Grid.SetRow(callStrip, UseCompactCallBanner ? 1 : 3);
         shellGrid.Children.Add(callStrip);
-        Grid.SetRow(bottomBarContainer, 2);
-        shellGrid.Children.Add(bottomBarContainer);
+        Grid.SetRow(compactNavigation, android ? 4 : 0);
+        shellGrid.Children.Add(compactNavigation);
 
         // In-window modal sheet overlay
         sheetTitle = new TextBlock
@@ -1464,7 +1478,7 @@ public sealed partial class AppShellView : UserControl
 
         sheetScrim.IsVisible = false;
         workspaceGrid.IsEnabled = !inspectorOpen;
-        bottomBarContainer.IsEnabled = !inspectorOpen;
+        compactNavigation.IsEnabled = !inspectorOpen;
         profileScrim.IsEnabled = !sharedScrim.IsVisible;
         sharedScrim.IsEnabled = true;
         sheetTitle.Text = "";
@@ -3074,7 +3088,7 @@ public sealed partial class AppShellView : UserControl
         }
         sheetScrim.IsVisible = true;
         workspaceGrid.IsEnabled = false;
-        bottomBarContainer.IsEnabled = false;
+        compactNavigation.IsEnabled = false;
         profileScrim.IsEnabled = false;
         sharedScrim.IsEnabled = false;
         if (buttons.Length > 0) buttons[0].Focus();
@@ -3108,15 +3122,18 @@ public sealed partial class AppShellView : UserControl
 
     private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)
     {
-        var icon = Icons.Stroke(iconData, vertical ? 23 : OperatingSystem.IsAndroid() ? 23 : 21, SecondaryBrush);
+        bool desktopTab = !vertical && !OperatingSystem.IsAndroid();
+        var icon = Icons.Stroke(iconData, desktopTab ? 17 : 23, SecondaryBrush);
         var label = new TextBlock
         {
-            Text = labelText, IsVisible = !vertical, FontSize = OperatingSystem.IsAndroid() ? 12 : 11, FontWeight = FontWeight.Medium,
-            Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
+            Text = labelText, IsVisible = !vertical, FontSize = desktopTab ? 13 : 12, FontWeight = FontWeight.Medium,
+            Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
         var stack = new StackPanel
         {
-            Spacing = vertical ? 4 : 3, HorizontalAlignment = HorizontalAlignment.Center,
+            Orientation = desktopTab ? Orientation.Horizontal : Orientation.Vertical,
+            Spacing = desktopTab ? 7 : 3, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Children = { icon, label }
         };
         var btn = new Button
@@ -3124,8 +3141,9 @@ public sealed partial class AppShellView : UserControl
             Content = stack,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Width = vertical ? 58 : double.NaN,
-            Height = vertical ? 54 : OperatingSystem.IsAndroid() ? 52 : 48,
-            Margin = vertical ? new Thickness(0) : new Thickness(8, 4),
+            Height = vertical ? 54 : desktopTab ? 34 : 52,
+            Margin = vertical ? new Thickness(0) : new Thickness(8, desktopTab ? 5 : 4),
+            VerticalAlignment = VerticalAlignment.Center,
             Padding = new Thickness(4)
         };
         btn.Classes.Add("nav-btn");
@@ -3212,7 +3230,7 @@ public sealed partial class AppShellView : UserControl
         bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
         bool desktopRail = !OperatingSystem.IsAndroid() && !Compact;
         railContainer.IsVisible = desktopRail;
-        bottomBarContainer.IsVisible = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
+        compactNavigation.IsVisible = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
         listContainer.IsVisible = !Compact || !showDetailPane;
         detailContainer.IsVisible = !Compact || showDetailPane;
         profileScrim.IsVisible = inspectorOpen;
@@ -3220,7 +3238,7 @@ public sealed partial class AppShellView : UserControl
         profileScrim.IsEnabled = !sharedScrim.IsVisible && !sheetScrim.IsVisible;
         sharedScrim.IsEnabled = !sheetScrim.IsVisible;
         workspaceGrid.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
-        bottomBarContainer.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
+        compactNavigation.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
 
         addFriendButton.IsVisible = route == AppRoute.Friends &&
             (localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated);

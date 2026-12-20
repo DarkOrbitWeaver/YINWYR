@@ -48,6 +48,7 @@ public sealed partial class AccountHost : UserControl
     private int pinFailures;
     private bool suppressAutoOpen;
     private bool autoOpenPending;
+    private bool welcomeChecked;
     private string? pendingChatAfterUnlock;
     private string? fullLockMessage;
     private VoiceRecordingGesture? activeVoiceGesture;
@@ -268,20 +269,35 @@ public sealed partial class AccountHost : UserControl
 #endif
     }
 
-    public void ShowWelcomeOnce(string root, bool reducedMotion)
+    public Task ShowWelcomeOnceAsync(string root, bool reducedMotion)
     {
         platformReducedMotion = reducedMotion;
         shell?.SetPlatformMotionPreference(reducedMotion);
-        if (!ReferenceEquals(Content, login)) return;
-        bool firstLaunch = false;
-        try
+        if (welcomeChecked || !ReferenceEquals(Content, login)) return Task.CompletedTask;
+        welcomeChecked = true;
+        return PlayWelcomeAsync(root);
+    }
+
+    private async Task PlayWelcomeAsync(string root)
+    {
+        bool firstLaunch = await Task.Run(() =>
         {
-            Directory.CreateDirectory(root);
-            using var marker = File.Open(Path.Combine(root, "welcome.shown"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            firstLaunch = true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        login.PlayReveal(reducedMotion || !firstLaunch);
+            string path = Path.Combine(root, "welcome.shown");
+            if (File.Exists(path)) return false;
+            try
+            {
+                Directory.CreateDirectory(root);
+                using var marker = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"Could not record the welcome screen ({ex.GetType().Name}).");
+                return false;
+            }
+        });
+        if (!stopped && !stopping && ReferenceEquals(Content, login))
+            login.PlayReveal(platformReducedMotion || !firstLaunch);
     }
 
     private void ShowEnrollment(bool resume = false)
@@ -659,7 +675,7 @@ public sealed partial class AccountHost : UserControl
         // authentication never becomes a claim of current identity or membership.
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
-        shell = AppShellView.OpenLocalWorkspace(vault);
+        shell = await AppShellView.OpenLocalWorkspaceAsync(vault, ct);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
         WireMediaEvents(shell);

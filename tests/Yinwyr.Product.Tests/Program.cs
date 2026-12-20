@@ -727,6 +727,11 @@ internal static class Program
         await SettleAsync(window);
         Require(shell.ListVisible && !shell.ChatVisible, "Back returns to the list.");
         Require(!shell.TryBack(), "Back at the message root remains available to the OS.");
+        var settingsTab = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Classes.Contains("nav-btn") && AutomationProperties.GetName(b) == "Settings");
+        Require(settingsTab.TranslatePoint(default, shell) is { Y: < 20 } &&
+            settingsTab.Content is StackPanel { Orientation: Orientation.Horizontal },
+            "Narrow Windows keeps icon-and-label navigation above the chat list.");
         Capture(window, captures, "compact-list.png");
         shell.SelectConversation("mira");
         Require(shell.Draft == "A draft that stays with this chat.", "Return retains draft.");
@@ -771,9 +776,13 @@ internal static class Program
         window.Width = 1120;
         window.Height = 740;
         var login = new LoginView();
+        var hero = login.FindControl<Image>("Hero")!;
+        Require(hero.Source is null, "Creating the login view leaves the artwork decode until it is shown.");
         login.SetAvailability(false, false, true, "", canLink: true, canRecover: true);
         window.SetView(login);
         await SettleAsync(window);
+        for (int i = 0; i < 30 && hero.Source is null; i++) await Task.Delay(20);
+        Require(hero.Source is Bitmap { PixelSize.Height: 1024 }, "The wide sign-in view loads the wide artwork.");
         var heading = login.FindControl<TextBlock>("Heading")!;
         var available = login.GetVisualDescendants().OfType<Button>().ToArray();
         Require(heading.Text == "Get started", "Signed-out guest is offered account choices.");
@@ -872,6 +881,8 @@ internal static class Program
             AccountAvailability.SetDebugOverride(false);
             if (Directory.Exists(resetRoot)) Directory.Delete(resetRoot, true);
         }
+        window.SetView(login);
+        await SettleAsync(window);
         var forgot = login.FindControl<Button>("ResetPasswordButton")!;
         bool forgotRequested = false;
         login.ResetPasswordRequested += () => forgotRequested = true;
@@ -890,6 +901,8 @@ internal static class Program
         window.Height = 780;
         login.SetAvailability(true, true, false, "");
         await SettleAsync(window);
+        for (int i = 0; i < 30 && hero.Source is not Bitmap { PixelSize.Height: 520 }; i++) await Task.Delay(20);
+        Require(hero.Source is Bitmap { PixelSize.Height: 520 }, "Narrow sign-in loads the compact artwork after resize.");
         Capture(window, captures, "signin-compact.png");
         window.Width = 1120;
         window.Height = 740;
@@ -1581,7 +1594,7 @@ internal static class Program
 
             window.Width = 1120;
             window.Height = 740;
-            shell = AppShellView.OpenLocalWorkspace(vault);
+            shell = await AppShellView.OpenLocalWorkspaceAsync(vault);
             window.SetView(shell);
             await SettleAsync(window);
             shell.SelectConversation("chat");
@@ -1710,7 +1723,9 @@ internal static class Program
         ]);
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
-        pane.CachedImageReader = (chatId, eventId, ct) => Task.FromResult<byte[]?>(eventId == "img" ? png : null);
+        var thumbnailBytes = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pane.CachedImageReader = (chatId, eventId, ct) =>
+            eventId == "img" ? thumbnailBytes.Task.WaitAsync(ct) : Task.FromResult<byte[]?>(null);
         pane.CachedAudioReader = (chatId, eventId, ct) => Task.FromResult<CachedAudioPreview?>(
             eventId == "aud" ? new CachedAudioPreview(TimeSpan.FromSeconds(290), null) : null);
         window.Width = 1120;
@@ -1719,13 +1734,18 @@ internal static class Program
         await SettleAsync(window);
         pane.LoadConversation(chat, "", null, false);
         await SettleAsync(window);
-        await Task.Delay(200);
-        await SettleAsync(window);
 
         var imageButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open sunset.png");
+        var frame = (Border)imageButton.Content!;
+        Size reservedSize = frame.Bounds.Size;
+        thumbnailBytes.SetResult(png);
+        for (int i = 0; i < 30 && frame.Child is not Image; i++) await Task.Delay(20);
+        await SettleAsync(window);
         Require(imageButton.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
             "A cached verified image attachment shows a thumbnail in the chat bubble.");
+        Require(reservedSize.Height > 0 && frame.Bounds.Size == reservedSize,
+            "Replacing a placeholder with a photo keeps the timeline row size.");
         Require(imageButton.Classes.Contains("attachment-body"), "The whole media tile is the tap target.");
         Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Sunset from the pier"),
             "Image previews keep the caption under the photo.");
@@ -2769,7 +2789,7 @@ internal static class Program
             vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
             window.Width = 1120;
             window.Height = 740;
-            shell = AppShellView.OpenLocalWorkspace(vault);
+            shell = await AppShellView.OpenLocalWorkspaceAsync(vault);
             window.SetView(shell);
             await SettleAsync(window);
             shell.Navigate(AppRoute.Settings);
@@ -2801,7 +2821,7 @@ internal static class Program
             shell = null;
 
             UiTheme.Apply(UiTheme.Obsidian);
-            shell = AppShellView.OpenLocalWorkspace(vault);
+            shell = await AppShellView.OpenLocalWorkspaceAsync(vault);
             window.SetView(shell);
             await SettleAsync(window);
             Require(UiTheme.Current == UiTheme.Snow, "Reopening the workspace restores the saved Snow theme.");
@@ -2839,7 +2859,7 @@ internal static class Program
             var host = new AccountHost(login, account, null, _ => null, false);
             window.SetView(host);
             await SettleAsync(window);
-            host.ShowWelcomeOnce(root, true);
+            await host.ShowWelcomeOnceAsync(root, true);
             Require(File.Exists(Path.Combine(root, "welcome.shown")), "First launch must be recorded even with reduced motion.");
             Require(login.FindControl<Image>("Wordmark")!.Opacity == 1, "Reduced motion renders the completed mark.");
             Capture(window, captures, "desktop-welcome.png");

@@ -17,25 +17,38 @@ internal static class ViewMotion
         TranslateTransform? offset = null;
         try
         {
-            var fade = Create(duration, Visual.OpacityProperty, initialOpacity, 1d);
-            if (x == 0 && y == 0)
+            var start = new KeyFrame { Cue = new Cue(0) };
+            var end = new KeyFrame { Cue = new Cue(1) };
+            if (x != 0 || y != 0)
             {
-                await fade.RunAsync(view, cancellation);
-                return;
+                offset = new TranslateTransform();
+                view.RenderTransform = offset;
+                if (x != 0)
+                {
+                    start.Setters.Add(new Setter(TranslateTransform.XProperty, x));
+                    end.Setters.Add(new Setter(TranslateTransform.XProperty, 0d));
+                }
+                if (y != 0)
+                {
+                    start.Setters.Add(new Setter(TranslateTransform.YProperty, y));
+                    end.Setters.Add(new Setter(TranslateTransform.YProperty, 0d));
+                }
             }
-            offset = new TranslateTransform(x, y);
-            view.RenderTransform = offset;
-            Task fading = fade.RunAsync(view, cancellation);
-            // Transform properties use transitions on the transform itself. Keyframe
-            // transform animations target the visual that owns the transform.
-            offset.Transitions = new Transitions
+            if (initialOpacity != 1)
             {
-                new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseInOut() },
-                new DoubleTransition { Property = TranslateTransform.YProperty, Duration = duration, Easing = new CubicEaseInOut() }
+                start.Setters.Add(new Setter(Visual.OpacityProperty, initialOpacity));
+                end.Setters.Add(new Setter(Visual.OpacityProperty, 1d));
+            }
+            if (start.Setters.Count == 0) return;
+
+            // Avalonia resolves transform setters through the visual that owns the transform.
+            var animation = new Animation
+            {
+                Duration = duration,
+                Easing = new CubicEaseOut(),
+                Children = { start, end }
             };
-            await Task.Delay(16, cancellation);
-            offset.X = offset.Y = 0;
-            await fading;
+            await animation.RunAsync(view, cancellation);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
@@ -43,15 +56,4 @@ internal static class ViewMotion
             if (offset is not null && ReferenceEquals(view.RenderTransform, offset)) view.RenderTransform = null;
         }
     }
-
-    private static Animation Create(TimeSpan duration, AvaloniaProperty property, double from, double to) => new()
-    {
-        Duration = duration,
-        Easing = new CubicEaseOut(),
-        Children =
-        {
-            new KeyFrame { Cue = new Cue(0), Setters = { new Setter(property, from) } },
-            new KeyFrame { Cue = new Cue(1), Setters = { new Setter(property, to) } }
-        }
-    };
 }

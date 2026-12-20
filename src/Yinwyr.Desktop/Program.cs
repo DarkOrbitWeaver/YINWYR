@@ -59,7 +59,7 @@ internal static class Program
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
             window.Deactivated += (_, _) => host?.PauseVoiceOnInterruption();
-            window.Opened += (_, _) =>
+            window.Opened += async (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;
                 bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) host.HandleSystemLock(); });
@@ -85,7 +85,7 @@ internal static class Program
                         verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
-                    host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
+                    await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(directory)!, true);
                     return;
                 }
 #endif
@@ -98,7 +98,7 @@ internal static class Program
                     applyScreenProtection: ApplyScreenProtection,
                     verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct));
                 window.SetView(host);
-                host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
+                await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
             window.Closing += async (_, e) =>
             {
