@@ -143,8 +143,24 @@ public sealed partial class AccountHost
                         shell?.UpdateMediaLoadingProgress(value.CompletedBytes, value.TotalBytes);
                 }));
                 var owner = lifecycle ?? throw new InvalidOperationException("The workspace is closed.");
-                // Cached attachments can be read and decrypted synchronously before the first await.
-                byte[] bytes = await Task.Run(() => owner.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token, progress), load.Token)
+                byte[]? cached = null;
+                if (vault is { } activeVault && chatId.Length == 64)
+                {
+                    byte[]? group = null;
+                    try { group = Convert.FromHexString(chatId); }
+                    catch (FormatException) { }
+                    if (group is not null)
+                    {
+                        var cachedGroup = group;
+                        cached = await Task.Run(() => item.IsVoice
+                            ? activeVault.OpenCachedVoiceAttachment(chatId, item.EventId, cachedGroup, load.Token)
+                            : activeVault.OpenCachedAudioAttachment(chatId, item.EventId, cachedGroup, load.Token), load.Token)
+                            .ConfigureAwait(false);
+                    }
+                }
+                // Cached media is local; only an uncached item waits on the network-operation gate.
+                byte[] bytes = cached ?? await Task.Run(
+                    () => owner.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token, progress), load.Token)
                     .ConfigureAwait(false);
                 byte[]? voicePeaks = null;
                 TimeSpan voiceDuration = default;

@@ -436,6 +436,10 @@ public sealed partial class AccountHost
 
                 using var view = new AttachmentImageView(gallery, selected, async (itemIndex, progress, token) =>
                 {
+                    // Cached images are local reads; bypass the network-operation gate so
+                    // opening a photo never waits behind inbox or upload work.
+                    var cachedFrame = await ReadCachedFrame(itemIndex, token);
+                    if (cachedFrame is not null) return cachedFrame;
                     var item = gallery[itemIndex];
                     byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, token, progress);
                     try
