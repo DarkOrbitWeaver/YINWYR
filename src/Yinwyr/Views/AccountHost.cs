@@ -39,7 +39,8 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
-    private readonly Func<string, AttachmentKind, byte[], string?>? androidGallerySave;
+    private readonly Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave;
+    private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -51,6 +52,7 @@ public sealed partial class AccountHost : UserControl
     private string? fullLockMessage;
     private VoiceRecordingGesture? activeVoiceGesture;
     private bool attachmentPreviewActive;
+    private bool exportingAttachments;
     private readonly LockGenerationFence fence = new();
     private readonly DispatcherTimer idleTimer;
     private long lastInput = Environment.TickCount64;
@@ -91,7 +93,8 @@ public sealed partial class AccountHost : UserControl
         IMediaPlaybackHost? mediaPlaybackHost = null,
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
         Func<bool, bool>? applyScreenProtection = null,
-        Func<string, AttachmentKind, byte[], string?>? androidGallerySave = null
+        Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave = null,
+        Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -110,6 +113,7 @@ public sealed partial class AccountHost : UserControl
         this.isForeground = isForeground;
         this.applyScreenProtection = applyScreenProtection;
         this.androidGallerySave = androidGallerySave;
+        this.verifyDevice = verifyDevice;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG

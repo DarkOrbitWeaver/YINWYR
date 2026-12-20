@@ -82,6 +82,7 @@ internal static class Program
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                         applyScreenProtection: ApplyScreenProtection,
+                        verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     host.ShowWelcomeOnce(Path.GetDirectoryName(directory)!, true);
@@ -94,7 +95,8 @@ internal static class Program
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                     callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
-                    applyScreenProtection: ApplyScreenProtection);
+                    applyScreenProtection: ApplyScreenProtection,
+                    verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct));
                 window.SetView(host);
                 host.ShowWelcomeOnce(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };

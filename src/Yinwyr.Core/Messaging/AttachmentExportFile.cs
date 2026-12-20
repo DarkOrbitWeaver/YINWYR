@@ -44,4 +44,36 @@ public static class AttachmentExportFile
         }
         throw new IOException("No free file name is available.");
     }
+
+    public static async Task<string> WriteAsync(string directory, string? name, byte[] bytes, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(directory);
+        string staging = Path.Combine(directory, $".yinwyr-{Guid.NewGuid():N}.partial");
+        var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            bufferSize: 81920, FileOptions.Asynchronous);
+        try
+        {
+            await using (file.ConfigureAwait(false))
+                await file.WriteAsync(bytes, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            string path = UniquePath(directory, name);
+            File.Move(staging, path, overwrite: false);
+            return Path.GetFileName(path);
+        }
+        finally
+        {
+            File.Delete(staging);
+        }
+    }
+
+    // Android MediaStore folder for each kind. Keep in step with the collection AndroidMediaExport
+    // writes to. Downloads use Android's own folder name, Download.
+    public static string AndroidFolderName(AttachmentKind kind) => kind switch
+    {
+        AttachmentKind.Image or AttachmentKind.Sticker => "Pictures",
+        AttachmentKind.Video => "Movies",
+        AttachmentKind.Audio or AttachmentKind.Voice => "Music",
+        _ => "Download"
+    };
 }

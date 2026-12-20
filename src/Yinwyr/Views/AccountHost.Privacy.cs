@@ -233,6 +233,7 @@ public sealed partial class AccountHost
     public void HandleSystemLock()
     {
         if (stopped || stopping || vault is null) return;
+        if (exportingAttachments) operationCancellation?.Cancel();
         if (lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
     }
 

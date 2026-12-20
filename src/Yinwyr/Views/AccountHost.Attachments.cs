@@ -475,28 +475,74 @@ public sealed partial class AccountHost
     }
     private void RequestAttachmentDownload(string chatId, IReadOnlyList<string> eventIds)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || eventIds.Count == 0) return;
+        if (pinLocked || !CanUseWorkspace() || !AccountAvailability.CanSendAttachments || eventIds.Count == 0) return;
         string[] ids = eventIds.ToArray();
         BeginWorkspace(ct => DownloadAttachmentsAsync(chatId, ids, ct));
     }
 
     private async Task DownloadAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct)
     {
-        if (eventIds.Count == 0) return;
-        await VerifyExportUnlockAsync(ct);
+        if (eventIds.Count == 0 || pinLocked) return;
+        exportingAttachments = true;
+        try
+        {
+            await ExportAttachmentsAsync(chatId, eventIds, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            exportingAttachments = false;
+        }
+    }
+
+    private async Task ExportAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct)
+    {
+        if (lifecycle is not { } account || vault is not { } activeVault) return;
+        long generation = fence.CurrentGeneration;
+        var infos = new List<AttachmentInfo>(eventIds.Count);
+        try
+        {
+            foreach (string eventId in eventIds)
+                infos.Add(await account.GetDirectAttachmentInfoAsync(chatId, eventId, ct));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
+        {
+            ShowDownloadError(ex.Message);
+            return;
+        }
+
+        bool verified;
+        try
+        {
+            verified = await VerifyExportUnlockAsync(ExportDestination(infos), ct);
+        }
+        catch (DeviceVerificationUnavailableException ex)
+        {
+            ShowDownloadError(ex.Message);
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            // Dismissed, or a lock or background event cancelled the check. Nothing was written.
+            return;
+        }
+
+        if (!verified || ct.IsCancellationRequested || !fence.IsStillValid(generation) || pinLocked ||
+            stopped || stopping || locking is not null || !ReferenceEquals(activeVault, vault) || !ReferenceEquals(account, lifecycle))
+            return;
+
         var saved = new List<string>();
         string? failure = null;
-        foreach (string eventId in eventIds)
+        for (int i = 0; i < eventIds.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                var info = await lifecycle!.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
-                byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
+                byte[] bytes = await account.OpenDirectAttachmentAsync(chatId, eventIds[i], ct);
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    saved.Add(await SaveDownloadedAttachmentAsync(info, bytes, ct));
+                    saved.Add(await SaveDownloadedAttachmentAsync(infos[i], bytes, ct));
                 }
                 finally { CryptographicOperations.ZeroMemory(bytes); }
             }
@@ -506,7 +552,7 @@ public sealed partial class AccountHost
                 break;
             }
         }
-        if (stopped || stopping || shell is null) return;
+        if (ct.IsCancellationRequested || pinLocked || stopped || stopping || shell is null) return;
         ShowShellContent();
         if (saved.Count == 0)
             shell.ShowOperationError(failure ?? "Couldn’t save this attachment.");
@@ -518,28 +564,43 @@ public sealed partial class AccountHost
             shell.ShowOperationError($"Saved {saved.Count} of {eventIds.Count} files. {failure}");
     }
 
-    // Exporting outside the vault always starts with a fresh proof that the
-    // person holding the device can unlock it; the prompt states where the
-    // decrypted copy will land.
-    private async Task VerifyExportUnlockAsync(CancellationToken ct)
+    private void ShowDownloadError(string message)
     {
-        string target = OperatingSystem.IsAndroid() ? "your gallery" : "Downloads\\YINWYR";
-        if (!Store().CanUseDeviceUnlock)
+        if (pinLocked || stopped || stopping || shell is null) return;
+        ShowShellContent();
+        shell.ShowOperationError(message);
+    }
+
+    // Exporting outside the vault always starts with a fresh check that the person at this device
+    // can unlock it. The prompt names every folder the copy can land in.
+    private async Task<bool> VerifyExportUnlockAsync(string destination, CancellationToken ct)
+    {
+        if (lockMode == AppLockMode.RequireUnlockKey || !Store().CanUseDeviceUnlock)
         {
             var protector = new ExternalSecretVaultKeyProtector(
-                token => PromptAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy in {target}.", null, ParseSecret, token),
+                token => PromptAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", null, ParseSecret, token),
                 hardware("vault"));
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
+            return true;
         }
-        else
+        if (verifyDevice is null)
+            throw new DeviceVerificationUnavailableException("Device verification isn't available on this device, so the copy wasn't saved.");
+        string reason = $"Save an unencrypted copy to {destination}. It will be outside YINWYR, and other apps may read or sync it.";
+        DeviceVerificationResult result = await verifyDevice(reason, ct);
+        return result == DeviceVerificationResult.Verified;
+    }
+
+    // Names where this download will be saved, so the device prompt matches the copy.
+    private static string ExportDestination(IReadOnlyList<AttachmentInfo> infos)
+    {
+        if (!OperatingSystem.IsAndroid()) return Path.Combine("Downloads", "YINWYR");
+        var folders = new List<string>();
+        foreach (AttachmentInfo info in infos)
         {
-            string? password = await PromptAsync("Verify download",
-                $"Enter your account password to save an unencrypted copy in {target}.",
-                null, text => string.IsNullOrEmpty(text) ? null : text, ct, "Password");
-            try { await lifecycle!.SignInAsync(password!, ct); }
-            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            { throw new CryptographicException("Incorrect password."); }
+            string folder = AttachmentExportFile.AndroidFolderName(info.Kind) + "/YINWYR";
+            if (!folders.Contains(folder)) folders.Add(folder);
         }
+        return string.Join(", ", folders);
     }
 
     private async Task<string> SaveDownloadedAttachmentAsync(AttachmentInfo info, byte[] bytes, CancellationToken ct)
@@ -547,16 +608,14 @@ public sealed partial class AccountHost
         if (OperatingSystem.IsAndroid())
         {
             if (androidGallerySave is null) throw new NotSupportedException("Saving to the gallery isn’t available on this device.");
-            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes), ct);
+            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct), ct);
             if (string.IsNullOrWhiteSpace(saved)) throw new IOException("Couldn’t save the file to the gallery.");
             return saved;
         }
         string root = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (string.IsNullOrWhiteSpace(root)) root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         string folder = Path.Combine(root, "Downloads", "YINWYR");
-        Directory.CreateDirectory(folder);
-        string path = AttachmentExportFile.UniquePath(folder, info.Name);
-        await File.WriteAllBytesAsync(path, bytes, ct);
-        return Path.Combine("Downloads", "YINWYR", Path.GetFileName(path));
+        string file = await AttachmentExportFile.WriteAsync(folder, info.Name, bytes, ct);
+        return Path.Combine("Downloads", "YINWYR", file);
     }
 }
