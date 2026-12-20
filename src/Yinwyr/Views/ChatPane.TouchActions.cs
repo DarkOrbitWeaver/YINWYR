@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
@@ -21,7 +22,19 @@ internal sealed partial class ChatPane
     {
         var target = touchActionTarget;
         touchActionTarget = null;
+        if (target is not null) target.DetachedFromVisualTree -= OnTouchActionTargetDetached;
         if (target?.Tag is MessageEntry message) ApplyMatch(target, message);
+    }
+
+    private void OnTouchActionTargetDetached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (sender is not Border target || !ReferenceEquals(touchActionTarget, target)) return;
+
+        // A revised message can replace its view during a timeline update.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(touchActionTarget, target)) TouchActionsClosed?.Invoke();
+        });
     }
 
     private List<TouchAction> BuildConversationActions(ConversationEntry chat)
@@ -76,6 +89,7 @@ internal sealed partial class ChatPane
     {
         ClearTouchActionTarget();
         touchActionTarget = bubble;
+        bubble.DetachedFromVisualTree += OnTouchActionTargetDetached;
         ApplyMatch(bubble, message);
         var body = new StackPanel { Spacing = 2 };
         if (CanReact(message))
@@ -137,10 +151,12 @@ internal sealed partial class ChatPane
             });
         }
 
-        TouchActionList.AddButtons(body, actions.Select(action => action with
+        bool StillCurrent() => !workspaceBusy && selectedMessages.Count == 0 && IsCurrentMessage(message);
+        var messageActions = actions.Select(action => action with
         {
-            Available = () => IsCurrentMessage(message) && action.Available?.Invoke() != false
-        }), () => TouchActionsClosed?.Invoke());
+            Available = () => StillCurrent() && action.Available?.Invoke() != false
+        }).ToArray();
+        TouchActionList.AddMessageButtons(body, messageActions, StillCurrent, () => TouchActionsClosed?.Invoke());
         TouchActionsRequested?.Invoke(body);
     }
 }

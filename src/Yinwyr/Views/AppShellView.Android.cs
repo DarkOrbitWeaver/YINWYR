@@ -1,10 +1,9 @@
 using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 
@@ -97,24 +96,44 @@ public sealed partial class AppShellView
     {
         IPointer? pointer = null;
         Point start = default;
+        AppRoute startRoute = default;
         bool captured = false;
         TranslateTransform? drag = null;
+        double startOffset = 0;
 
-        bool CanSwipe() => Compact && !compactDetailOpen && !viewingArchived && !inspectorOpen &&
-            !sharedScrim.IsVisible && !sheetScrim.IsVisible;
+        bool CanSwipe() => !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
+            !viewingArchived && !savedMessagesOpen && !inspectorOpen && !sharedScrim.IsVisible &&
+            !sheetScrim.IsVisible && !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible;
+
+        double DragOffset(double deltaX)
+        {
+            double limit = Math.Clamp(Bounds.Width * 0.24, 64, 104);
+            double distance = Math.Abs(deltaX);
+            if (distance > limit)
+            {
+                double extra = distance - limit;
+                distance = limit + limit * extra / (limit + extra) * 0.35;
+            }
+            return Math.Clamp(startOffset + Math.CopySign(distance, deltaX), -144, 144);
+        }
 
         void Reset()
         {
+            var currentPointer = pointer;
             pointer = null;
             captured = false;
-            if (drag is not null && ReferenceEquals(listContainer.RenderTransform, drag))
-                listContainer.RenderTransform = null;
+            if (drag is not null && OwnsListNavigation(drag)) ClearTouchMotion(ref touchListMotion);
             drag = null;
+            if (currentPointer is not null && currentPointer.Captured == listScroll) currentPointer.Capture(null);
         }
-        async Task ClearRootDragAsync(TranslateTransform current)
+
+        void Settle()
         {
-            await Task.Delay(MotionPrefs.Hover(false));
-            if (ReferenceEquals(listContainer.RenderTransform, current)) listContainer.RenderTransform = null;
+            if (drag is not { } current) return;
+            drag = null;
+            if (!OwnsListNavigation(current)) return;
+            if (MotionReduced || closed || !this.IsAttachedToVisualTree()) ClearTouchMotion(ref touchListMotion);
+            else SettleTouchMotion(current, MotionPrefs.Hover(false));
         }
 
         listScroll.AddHandler(PointerPressedEvent, (_, e) =>
@@ -124,28 +143,33 @@ public sealed partial class AppShellView
             if (point.X < 24 || point.X > Bounds.Width - 24) return;
             pointer = e.Pointer;
             start = point;
+            startRoute = route;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
         listScroll.AddHandler(PointerMovedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
             var delta = e.GetPosition(this) - start;
+            if (!CanSwipe() || route != startRoute || drag is not null && !OwnsListNavigation(drag))
+            {
+                Reset();
+                return;
+            }
             if (!captured)
             {
-                if (!CanSwipe() || Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X))
+                if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X))
                 {
                     Reset();
                     return;
                 }
-                if (Math.Abs(delta.X) < 16 || Math.Abs(delta.X) < 1.5 * Math.Abs(delta.Y)) return;
+                if (Math.Abs(delta.X) < 12 || Math.Abs(delta.X) < 1.5 * Math.Abs(delta.Y)) return;
                 if (AdjacentRoute(delta.X) is null) { Reset(); return; }
                 captured = true;
                 e.Pointer.Capture(listScroll);
-                routeMotion?.Cancel();
-                if (!reduceMotion && !platformReducedMotion)
-                    listContainer.RenderTransform = drag = new TranslateTransform();
+                if (pointer != e.Pointer || e.Pointer.Captured != listScroll) { Reset(); return; }
+                drag = BeginListNavigationDrag(out startOffset);
             }
-            if (drag is not null) drag.X = Math.Clamp(delta.X * 0.5, -140, 140);
+            if (drag is not null) drag.X = AdjacentRoute(delta.X) is null ? 0 : DragOffset(delta.X);
             e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
@@ -162,30 +186,25 @@ public sealed partial class AppShellView
             captured = false;
             e.Pointer.Capture(null);
             e.Handled = true;
-            if (CanSwipe() && Math.Abs(delta.X) >= 68 && Math.Abs(delta.X) >= 1.4 * Math.Abs(delta.Y) &&
+            if (CanSwipe() && route == startRoute && (drag is null || OwnsListNavigation(drag)) &&
+                Math.Abs(delta.X) >= 68 && Math.Abs(delta.X) >= 1.4 * Math.Abs(delta.Y) &&
                 AdjacentRoute(delta.X) is { } next)
             {
-                double direction = delta.X < 0 ? 1 : -1;
-                pendingRouteSwipeOffset = direction * Math.Clamp(Bounds.Width * 0.16, 48, 72);
+                double offset = drag?.X ?? DragOffset(delta.X);
+                // The replacement enters from the side opposite the drag.
+                pendingRouteSwipeOffset = (delta.X < 0 ? 1 : -1) * Math.Abs(offset);
                 drag = null;
                 Navigate(next);
                 return;
             }
-            if (drag is not null && !reduceMotion && !platformReducedMotion)
-            {
-                var current = drag;
-                drag = null;
-                var duration = MotionPrefs.Hover(false);
-                current.Transitions = new Transitions
-                {
-                    new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseOut() }
-                };
-                current.X = 0;
-                _ = ClearRootDragAsync(current);
-            }
-            else Reset();
+            Settle();
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        listScroll.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != listScroll && pointer is not null) Reset(); };
+        listScroll.PointerCaptureLost += (_, e) =>
+        {
+            if (e.Pointer != pointer || e.Pointer.Captured == listScroll) return;
+            Settle();
+            Reset();
+        };
         listScroll.DetachedFromVisualTree += (_, _) => Reset();
     }
 

@@ -1,4 +1,6 @@
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -51,6 +53,29 @@ public sealed partial class AppShellView
     private Button fullMediaCloseButton = new();
     private readonly Border mediaSeekSurface = new();
     private readonly Border mediaSeekThumb = new();
+    private readonly Grid mediaTrack = new();
+    private readonly Border mediaPlaybackFill = new();
+    private readonly ScaleTransform mediaTrackScale = new(1, 0.5);
+    private readonly ScaleTransform mediaPlaybackScale = new(0, 1);
+    private readonly TranslateTransform mediaThumbOffset = new();
+    private readonly Transitions mediaPositionTransitions = new()
+    {
+        new DoubleTransition
+        {
+            Property = ScaleTransform.ScaleXProperty,
+            Duration = TimeSpan.FromMilliseconds(250),
+            Easing = new LinearEasing()
+        }
+    };
+    private readonly Transitions mediaTrackTransitions = new()
+    {
+        new DoubleTransition
+        {
+            Property = ScaleTransform.ScaleYProperty,
+            Duration = MotionPrefs.Hover(false),
+            Easing = new CubicEaseOut()
+        }
+    };
     private readonly Image mediaBarArtwork = new() { Stretch = Stretch.UniformToFill, IsVisible = false };
 
     private readonly ContentControl mediaBarTransportIcon = new();
@@ -84,6 +109,8 @@ public sealed partial class AppShellView
     private bool mediaPlaybackAvailable;
     private bool mediaLoading;
     private bool mediaFailed;
+    private bool mediaWasPlaying;
+    private bool mediaTrackExpanded;
     private bool mediaHasPrevious;
     private bool mediaHasNext;
     private MediaRepeatMode mediaRepeat = MediaRepeatMode.Off;
@@ -92,8 +119,13 @@ public sealed partial class AppShellView
     private bool updatingMediaVolume;
     private double mediaRate = 1;
     private double mediaVolume = 1;
+    private string? mediaChatEventId;
+    private long mediaChatPositionSecond = -1;
+    private long mediaChatDurationSecond = -1;
+    private bool mediaChatPlaying;
 
     internal bool MediaBarVisible => mediaBar.IsVisible;
+    internal bool MediaLoading => mediaLoading;
     internal bool FullMediaPlayerVisible => mediaPlayerOverlay.IsVisible;
     internal event Action<string, IReadOnlyList<AudioPlaybackItem>, int>? AudioQueueRequested;
     internal event Action? MediaTogglePlaybackRequested;
@@ -124,7 +156,10 @@ public sealed partial class AppShellView
         mediaTime.FontSize = 12;
         mediaTime.Foreground = SecondaryBrush;
         mediaTime.VerticalAlignment = VerticalAlignment.Center;
-        mediaTime.MinWidth = 40;
+        // Keep the transport buttons in place as the time and loading labels change.
+        mediaTime.Width = 112;
+        mediaTime.MaxLines = 1;
+        mediaTime.TextTrimming = TextTrimming.CharacterEllipsis;
         mediaTime.TextAlignment = TextAlignment.Center;
 
         mediaPreviousButton = CreatePlayerButton(Icons.Previous, 17, 32, "Previous track",
@@ -134,7 +169,11 @@ public sealed partial class AppShellView
         mediaNextButton = CreatePlayerButton(Icons.Next, 17, 32, "Next track",
             () => MediaNextRequested?.Invoke());
         mediaCloseButton = CreatePlayerButton(Icons.Close, 16, 32, "Close audio player",
-            () => MediaCloseRequested?.Invoke());
+            () =>
+            {
+                audioQueueRequestVersion++;
+                MediaCloseRequested?.Invoke();
+            });
         mediaSpeedButton = CreatePlayerTextButton(mediaRateText, "Playback speed",
             () => MediaPlaybackRateRequested?.Invoke());
         mediaRepeatButton = CreatePlayerButton(Icons.Repeat, 16, 32, "Repeat off",
@@ -166,6 +205,18 @@ public sealed partial class AppShellView
         mediaProgress.Foreground = PrimaryBrush;
         mediaProgress.Background = DividerBrush;
         mediaProgress.IsHitTestVisible = false;
+        mediaProgress.IsVisible = false;
+
+        // The track stays measured at the same size. Only its render transforms move.
+        mediaTrack.Height = 4;
+        mediaTrack.Background = DividerBrush;
+        mediaTrack.VerticalAlignment = VerticalAlignment.Center;
+        mediaTrack.RenderTransform = mediaTrackScale;
+        mediaTrack.IsHitTestVisible = false;
+        mediaPlaybackFill.Background = PrimaryBrush;
+        mediaPlaybackFill.RenderTransform = mediaPlaybackScale;
+        mediaPlaybackFill.RenderTransformOrigin = new RelativePoint(0, 0.5, RelativeUnit.Relative);
+        mediaTrack.Children.Add(mediaPlaybackFill);
 
         // A thin 2 DIP line at rest that thickens into a grab target on hover. Dragging
         // previews the target time and only seeks on release so playback never stutters.
@@ -185,6 +236,11 @@ public sealed partial class AppShellView
         mediaSeekThumb.VerticalAlignment = VerticalAlignment.Center;
         mediaSeekThumb.IsVisible = false;
         mediaSeekThumb.IsHitTestVisible = false;
+        mediaSeekThumb.RenderTransform = mediaThumbOffset;
+        mediaSeekSurface.SizeChanged += (_, _) =>
+        {
+            if (mediaSeekThumb.IsVisible) PositionMediaSeekThumb(mediaSeekPreviewRatio);
+        };
         mediaSeekSurface.PointerEntered += (_, _) => SetMediaSeekHover(true);
         mediaSeekSurface.PointerExited += (_, _) => SetMediaSeekHover(false);
         mediaSeekSurface.PointerPressed += (_, e) =>
@@ -282,7 +338,7 @@ public sealed partial class AppShellView
         Grid.SetColumn(mediaVolumeHost, 7);
         Grid.SetColumn(mediaCloseButton, 8);
 
-        var seekRow = new Grid { Children = { mediaProgress, mediaSeekSurface, mediaSeekThumb } };
+        var seekRow = new Grid { Children = { mediaTrack, mediaProgress, mediaSeekSurface, mediaSeekThumb } };
         var docked = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
         docked.Children.Add(controls);
         Grid.SetRow(seekRow, 1);
@@ -314,6 +370,8 @@ public sealed partial class AppShellView
         fullMediaDetail.Foreground = SecondaryBrush;
         fullMediaDetail.TextAlignment = TextAlignment.Center;
         fullMediaDetail.TextTrimming = TextTrimming.CharacterEllipsis;
+        fullMediaDetail.MinHeight = 18;
+        fullMediaDetail.MaxLines = 1;
         fullMediaElapsed.FontSize = 12;
         fullMediaElapsed.Foreground = SecondaryBrush;
         fullMediaDuration.FontSize = 12;
@@ -374,6 +432,7 @@ public sealed partial class AppShellView
             VerticalContentAlignment = VerticalAlignment.Center
         };
         fullMediaPlayPauseButton.Classes.Add("icon-btn");
+        fullMediaPlayPauseButton.Content = Icons.Stroke(Icons.Play, 25, CanvasBrush);
         AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player play audio");
         ToolTip.SetTip(fullMediaPlayPauseButton, "Play");
         fullMediaPlayPauseButton.Click += (_, _) => RequestMediaPlayOrRetry();
@@ -415,7 +474,7 @@ public sealed partial class AppShellView
             Spacing = 2,
             Children =
             {
-                fullMediaSeek,
+                new Grid { MinHeight = 24, Children = { fullMediaSeek, fullMediaLoadingBar } },
                 new Grid
                 {
                     ColumnDefinitions = new ColumnDefinitions("*,*"),
@@ -429,10 +488,11 @@ public sealed partial class AppShellView
         fullMediaLoadingBar.Value = 0;
         fullMediaLoadingBar.Height = 3;
         fullMediaLoadingBar.MinHeight = 3;
-        fullMediaLoadingBar.Width = 180;
-        fullMediaLoadingBar.HorizontalAlignment = HorizontalAlignment.Center;
+        fullMediaLoadingBar.HorizontalAlignment = HorizontalAlignment.Stretch;
+        fullMediaLoadingBar.VerticalAlignment = VerticalAlignment.Center;
         fullMediaLoadingBar.Foreground = PrimaryBrush;
         fullMediaLoadingBar.Background = DividerBrush;
+        fullMediaLoadingBar.IsHitTestVisible = false;
         fullMediaLoadingBar.IsVisible = false;
 
         var transport = new StackPanel
@@ -467,10 +527,10 @@ public sealed partial class AppShellView
         var body = new StackPanel
         {
             Spacing = 16,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             MaxWidth = 420,
             Margin = new Thickness(24, 10, 24, 28),
-            Children = { cover, fullMediaTitle, fullMediaDetail, fullMediaLoadingBar, seekPanel, transport, tools }
+            Children = { cover, fullMediaTitle, fullMediaDetail, seekPanel, transport, tools }
         };
         fullMediaBodyScroll = new ScrollViewer
         {
@@ -598,9 +658,15 @@ public sealed partial class AppShellView
         slider.HorizontalAlignment = HorizontalAlignment.Stretch;
         slider.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(slider, name);
+        slider.ValueChanged += (_, e) =>
+        {
+            if (updatingMediaSeek || !slider.IsEnabled) return;
+            SetMediaText(fullMediaElapsed, FormatMediaTime(TimeSpan.FromSeconds(e.NewValue)));
+        };
         slider.PointerPressed += (_, _) => mediaSeekInteracting = true;
         slider.PointerReleased += (_, _) =>
         {
+            if (!mediaSeekInteracting) return;
             mediaSeekInteracting = false;
             CommitMediaSeek(slider);
         };
@@ -632,10 +698,14 @@ public sealed partial class AppShellView
 
     private void UpdateMediaBarDensity(double width)
     {
-        mediaVolumeHost.IsVisible = !OperatingSystem.IsAndroid() && width >= 640;
-        mediaTime.IsVisible = width >= 330;
-        mediaRepeatButton.IsVisible = width >= 375;
-        mediaSpeedButton.IsVisible = width >= (OperatingSystem.IsAndroid() ? 410 : 350);
+        bool showVolume = !OperatingSystem.IsAndroid() && width >= 640;
+        bool showTime = width >= 330 || mediaLoading || mediaFailed;
+        bool showRepeat = width >= 375;
+        bool showSpeed = width >= (OperatingSystem.IsAndroid() ? 410 : 350);
+        if (mediaVolumeHost.IsVisible != showVolume) mediaVolumeHost.IsVisible = showVolume;
+        if (mediaTime.IsVisible != showTime) mediaTime.IsVisible = showTime;
+        if (mediaRepeatButton.IsVisible != showRepeat) mediaRepeatButton.IsVisible = showRepeat;
+        if (mediaSpeedButton.IsVisible != showSpeed) mediaSpeedButton.IsVisible = showSpeed;
     }
 
     internal void ShowMediaBar(string title, TimeSpan duration, bool hasPrevious = false, bool hasNext = false,
@@ -651,13 +721,16 @@ public sealed partial class AppShellView
         mediaLoading = false;
         mediaFailed = false;
         fullMediaLoadingBar.IsVisible = false;
+        fullMediaSeek.IsVisible = true;
+        mediaTrack.IsVisible = true;
+        mediaProgress.IsVisible = false;
         mediaProgress.IsIndeterminate = false;
         mediaPlayPauseButton.IsEnabled = true;
         fullMediaPlayPauseButton.IsEnabled = true;
-        mediaTitle.Text = title;
-        fullMediaTitle.Text = title;
-        fullMediaDetail.Text = detail ?? "";
-        fullMediaDetail.IsVisible = !string.IsNullOrWhiteSpace(detail);
+        SetMediaText(mediaTitle, title);
+        SetMediaText(fullMediaTitle, title);
+        SetMediaText(fullMediaDetail, detail ?? "");
+        fullMediaDetail.IsVisible = true;
         mediaHasPrevious = hasPrevious;
         mediaHasNext = hasNext;
         mediaRepeat = repeat;
@@ -668,6 +741,7 @@ public sealed partial class AppShellView
         ApplyMediaRepeatState();
         SetMediaVolume(mediaVolume);
         mediaBar.IsVisible = true;
+        UpdateMediaBarDensity(mediaBar.Bounds.Width);
         UpdateMediaBar(TimeSpan.Zero, duration, playing: true);
     }
 
@@ -678,10 +752,11 @@ public sealed partial class AppShellView
         SetMediaArtwork(null);
         mediaLoading = true;
         mediaFailed = false;
-        mediaTitle.Text = title;
-        fullMediaTitle.Text = title;
-        fullMediaDetail.Text = detail ?? "";
-        fullMediaDetail.IsVisible = !string.IsNullOrWhiteSpace(detail);
+        mediaWasPlaying = false;
+        SetMediaText(mediaTitle, title);
+        SetMediaText(fullMediaTitle, title);
+        SetMediaText(fullMediaDetail, detail ?? "Preparing audio…");
+        fullMediaDetail.IsVisible = true;
         mediaHasPrevious = hasPrevious;
         mediaHasNext = hasNext;
         mediaRepeat = repeat;
@@ -693,53 +768,51 @@ public sealed partial class AppShellView
         SetMediaVolume(mediaVolume);
         mediaPlayPauseButton.IsEnabled = false;
         fullMediaPlayPauseButton.IsEnabled = false;
-        mediaBarTransportIcon.Content = Icons.Stroke(Icons.Play, 17, PrimaryBrush);
-        fullMediaPlayPauseButton.Content = Icons.Stroke(Icons.Play, 25, CanvasBrush);
-        AutomationProperties.SetName(mediaPlayPauseButton, "Play audio");
-        AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player play audio");
-        ToolTip.SetTip(mediaPlayPauseButton, "Play");
-        ToolTip.SetTip(fullMediaPlayPauseButton, "Play");
+        SetMediaTransport(playing: false);
         ResetMediaSeek();
-        fullMediaSeek.IsEnabled = false;
-        mediaTime.Text = "";
-        fullMediaElapsed.Text = "";
-        fullMediaDuration.Text = "";
-        mediaProgress.IsIndeterminate = true;
-        fullMediaLoadingBar.IsIndeterminate = true;
-        fullMediaLoadingBar.Minimum = 0;
-        fullMediaLoadingBar.Maximum = 1;
-        fullMediaLoadingBar.Value = 0;
+        fullMediaSeek.IsVisible = false;
+        mediaTrack.IsVisible = false;
+        mediaProgress.IsVisible = true;
+        SetMediaText(mediaTime, "Preparing…");
+        SetMediaText(fullMediaElapsed, "");
+        SetMediaText(fullMediaDuration, "");
+        ShowUnknownMediaProgress();
         fullMediaLoadingBar.IsVisible = true;
         mediaBar.IsVisible = true;
+        UpdateMediaBarDensity(mediaBar.Bounds.Width);
     }
 
     internal void UpdateMediaLoadingProgress(int completedBytes, int totalBytes)
     {
         if (!mediaLoading || totalBytes <= 0) return;
         int completed = Math.Clamp(completedBytes, 0, totalBytes);
-        mediaProgress.IsIndeterminate = false;
-        mediaProgress.Minimum = 0;
-        mediaProgress.Maximum = totalBytes;
-        mediaProgress.Value = completed;
-        fullMediaLoadingBar.IsVisible = true;
-        fullMediaLoadingBar.IsIndeterminate = false;
-        fullMediaLoadingBar.Minimum = 0;
-        fullMediaLoadingBar.Maximum = totalBytes;
-        fullMediaLoadingBar.Value = completed;
-        fullMediaDetail.Text = $"Downloading {AttachmentPresentation.Size(completed)} of {AttachmentPresentation.Size(totalBytes)}";
-        fullMediaDetail.IsVisible = true;
+        if (mediaProgress.IsIndeterminate) mediaProgress.IsIndeterminate = false;
+        if (mediaProgress.Maximum != totalBytes) mediaProgress.Maximum = totalBytes;
+        if (mediaProgress.Value != completed) mediaProgress.Value = completed;
+        if (fullMediaLoadingBar.IsIndeterminate) fullMediaLoadingBar.IsIndeterminate = false;
+        if (fullMediaLoadingBar.Maximum != totalBytes) fullMediaLoadingBar.Maximum = totalBytes;
+        if (fullMediaLoadingBar.Value != completed) fullMediaLoadingBar.Value = completed;
+        SetMediaText(mediaTime, "Downloading…");
+        SetMediaText(fullMediaDetail, $"Downloading {AttachmentPresentation.Size(completed)} of {AttachmentPresentation.Size(totalBytes)}");
     }
 
     internal void MarkMediaOpening()
     {
         if (!mediaLoading) return;
-        mediaProgress.IsIndeterminate = true;
-        mediaProgress.Value = 0;
-        fullMediaLoadingBar.IsVisible = true;
-        fullMediaLoadingBar.IsIndeterminate = true;
-        fullMediaLoadingBar.Value = 0;
-        fullMediaDetail.Text = "Opening audio…";
-        fullMediaDetail.IsVisible = true;
+        ShowUnknownMediaProgress();
+        SetMediaText(mediaTime, "Opening…");
+        SetMediaText(fullMediaDetail, "Opening audio…");
+    }
+
+    private void ShowUnknownMediaProgress()
+    {
+        if (mediaProgress.Value != 0) mediaProgress.Value = 0;
+        if (mediaProgress.Maximum != 1) mediaProgress.Maximum = 1;
+        if (fullMediaLoadingBar.Value != 0) fullMediaLoadingBar.Value = 0;
+        if (fullMediaLoadingBar.Maximum != 1) fullMediaLoadingBar.Maximum = 1;
+        bool animate = !MotionReduced;
+        if (mediaProgress.IsIndeterminate != animate) mediaProgress.IsIndeterminate = animate;
+        if (fullMediaLoadingBar.IsIndeterminate != animate) fullMediaLoadingBar.IsIndeterminate = animate;
     }
 
     internal void ShowMediaError(string title, string message)
@@ -748,67 +821,102 @@ public sealed partial class AppShellView
         SetMediaArtwork(null);
         mediaLoading = false;
         mediaFailed = true;
-        mediaTitle.Text = title;
-        fullMediaTitle.Text = title;
-        fullMediaDetail.Text = message;
+        mediaWasPlaying = false;
+        SetMediaText(mediaTitle, title);
+        SetMediaText(fullMediaTitle, title);
+        SetMediaText(fullMediaDetail, message);
         fullMediaDetail.IsVisible = true;
         ApplyMediaQueueState();
         mediaPlayPauseButton.IsEnabled = true;
         fullMediaPlayPauseButton.IsEnabled = true;
-        mediaBarTransportIcon.Content = Icons.Stroke(Icons.Refresh, 17, PrimaryBrush);
-        fullMediaPlayPauseButton.Content = Icons.Stroke(Icons.Refresh, 25, CanvasBrush);
-        AutomationProperties.SetName(mediaPlayPauseButton, "Retry audio");
-        AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player retry audio");
-        ToolTip.SetTip(mediaPlayPauseButton, "Retry");
-        ToolTip.SetTip(fullMediaPlayPauseButton, "Retry");
+        SetMediaTransport(playing: false, failed: true);
         ResetMediaSeek();
-        fullMediaSeek.IsEnabled = false;
-        mediaTime.Text = "";
-        fullMediaElapsed.Text = "";
-        fullMediaDuration.Text = "";
+        fullMediaSeek.IsVisible = true;
+        mediaTrack.IsVisible = true;
+        mediaProgress.IsVisible = false;
+        SetMediaText(mediaTime, "Failed");
+        SetMediaText(fullMediaElapsed, "");
+        SetMediaText(fullMediaDuration, "");
         mediaProgress.IsIndeterminate = false;
         fullMediaLoadingBar.IsVisible = false;
         mediaProgress.Minimum = 0;
         mediaProgress.Maximum = 1;
         mediaProgress.Value = 0;
         mediaBar.IsVisible = true;
+        UpdateMediaBarDensity(mediaBar.Bounds.Width);
     }
 
     internal void UpdateMediaBar(TimeSpan position, TimeSpan duration, bool playing)
     {
-        if (!mediaBar.IsVisible) return;
+        if (!mediaBar.IsVisible || mediaLoading || mediaFailed) return;
         double total = Math.Max(0, duration.TotalSeconds);
-        mediaLoading = false;
-        mediaFailed = false;
-        fullMediaLoadingBar.IsVisible = false;
-        double current = Math.Clamp(position.TotalSeconds, 0, total > 0 ? total : 1);
-        updatingMediaSeek = true;
-        fullMediaSeek.Maximum = Math.Max(1, total);
-        if (!mediaSeekInteracting) fullMediaSeek.Value = current;
-        updatingMediaSeek = false;
-        bool seekable = total > 0;
-        mediaSeekable = seekable;
-        mediaSeekSurface.IsEnabled = seekable;
+        double current = total > 0 ? Math.Clamp(position.TotalSeconds, 0, total) : Math.Max(0, position.TotalSeconds);
+        bool animate = playing && mediaWasPlaying && !MotionReduced && total == mediaTotalSeconds &&
+            current >= mediaPositionShown.TotalSeconds && current - mediaPositionShown.TotalSeconds <= 1.25;
+        mediaWasPlaying = playing;
         mediaTotalSeconds = total;
-        mediaPositionShown = position;
-        fullMediaSeek.IsEnabled = seekable;
-        mediaProgress.Maximum = Math.Max(1, total);
-        mediaProgress.IsIndeterminate = false;
-        if (mediaSeekPointer is null) ShowDockedPosition(position, duration);
-        fullMediaElapsed.Text = FormatMediaTime(position);
-        fullMediaDuration.Text = FormatMediaTime(duration);
-        string name = playing ? "Pause audio" : "Play audio";
-        if (AutomationProperties.GetName(mediaPlayPauseButton) != name)
+        mediaPositionShown = TimeSpan.FromSeconds(current);
+        bool seekable = total > 0;
+        if (mediaSeekable != seekable)
         {
-            string icon = playing ? Icons.Pause : Icons.Play;
-            mediaBarTransportIcon.Content = Icons.Stroke(icon, 17, mediaArtwork is null ? PrimaryBrush : Brushes.White);
-            AutomationProperties.SetName(mediaPlayPauseButton, name);
-            ToolTip.SetTip(mediaPlayPauseButton, name);
-            fullMediaPlayPauseButton.Content = Icons.Stroke(icon, 25, CanvasBrush);
-            AutomationProperties.SetName(fullMediaPlayPauseButton, playing ? "Full player pause audio" : "Full player play audio");
-            ToolTip.SetTip(fullMediaPlayPauseButton, playing ? "Pause" : "Play");
+            mediaSeekable = seekable;
+            mediaSeekSurface.IsEnabled = seekable;
+            fullMediaSeek.IsEnabled = seekable;
         }
-        chatPane.UpdateAudioPlayback(CurrentMediaEventId, position, duration, playing);
+        if (mediaSeekPointer is null) ShowDockedPosition(mediaPositionShown, TimeSpan.FromSeconds(total), animate);
+        if (!mediaSeekInteracting)
+        {
+            if (mediaPlayerOverlay.IsVisible) UpdateFullMediaSeek();
+            SetMediaText(fullMediaElapsed, FormatMediaTime(mediaPositionShown));
+        }
+        SetMediaText(fullMediaDuration, FormatMediaTime(TimeSpan.FromSeconds(total)));
+        SetMediaTransport(playing);
+        UpdateChatAudioPlayback(CurrentMediaEventId, mediaPositionShown, TimeSpan.FromSeconds(total), playing);
+    }
+
+    private void SetMediaTransport(bool playing, bool failed = false)
+    {
+        string name = failed ? "Retry audio" : playing ? "Pause audio" : "Play audio";
+        if (AutomationProperties.GetName(mediaPlayPauseButton) == name) return;
+
+        string icon = failed ? Icons.Refresh : playing ? Icons.Pause : Icons.Play;
+        string action = failed ? "Retry" : playing ? "Pause" : "Play";
+        mediaBarTransportIcon.Content = Icons.Stroke(icon, 17, mediaArtwork is null ? PrimaryBrush : Brushes.White);
+        fullMediaPlayPauseButton.Content = Icons.Stroke(icon, 25, CanvasBrush);
+        AutomationProperties.SetName(mediaPlayPauseButton, name);
+        AutomationProperties.SetName(fullMediaPlayPauseButton, "Full player " + name.ToLowerInvariant());
+        ToolTip.SetTip(mediaPlayPauseButton, action);
+        ToolTip.SetTip(fullMediaPlayPauseButton, action);
+    }
+
+    private void UpdateFullMediaSeek()
+    {
+        updatingMediaSeek = true;
+        double maximum = Math.Max(1, mediaTotalSeconds);
+        if (fullMediaSeek.Maximum != maximum) fullMediaSeek.Maximum = maximum;
+        double value = Math.Clamp(mediaPositionShown.TotalSeconds, 0, maximum);
+        if (!mediaSeekInteracting && fullMediaSeek.Value != value) fullMediaSeek.Value = value;
+        updatingMediaSeek = false;
+    }
+
+    private void UpdateChatAudioPlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
+    {
+        // Chat cards only display whole seconds. Keep their controls quiet between changes.
+        long positionSecond = position.Ticks / TimeSpan.TicksPerSecond;
+        long durationSecond = duration.Ticks / TimeSpan.TicksPerSecond;
+        if (mediaChatEventId == eventId && mediaChatPositionSecond == positionSecond &&
+            mediaChatDurationSecond == durationSecond && mediaChatPlaying == playing) return;
+
+        mediaChatEventId = eventId;
+        mediaChatPositionSecond = positionSecond;
+        mediaChatDurationSecond = durationSecond;
+        mediaChatPlaying = playing;
+        chatPane.UpdateAudioPlayback(eventId, position, duration, playing);
+    }
+
+    private static void SetMediaText(TextBlock label, string text)
+    {
+        if (!string.Equals(label.Text, text, StringComparison.Ordinal)) label.Text = text;
     }
 
     private string? CurrentMediaEventId => mediaQueueItems.Count > 0 && mediaQueueIndex >= 0 &&
@@ -887,7 +995,7 @@ public sealed partial class AppShellView
         mediaQueueItems = items.ToArray();
         mediaQueueChatId = chatId ?? mediaQueueChatId;
         mediaQueueIndex = mediaQueueItems.Count == 0 ? 0 : Math.Clamp(currentIndex, 0, mediaQueueItems.Count - 1);
-        chatPane.UpdateAudioPlayback(CurrentMediaEventId, TimeSpan.Zero, TimeSpan.Zero, playing: false);
+        UpdateChatAudioPlayback(CurrentMediaEventId, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         fullMediaQueueButton.IsVisible = mediaQueueItems.Count > 1;
         var rows = new List<MediaQueueRow>(mediaQueueItems.Count);
         for (int i = 0; i < mediaQueueItems.Count; i++)
@@ -1059,6 +1167,7 @@ public sealed partial class AppShellView
     private void OpenMediaPlayer()
     {
         if (!mediaBar.IsVisible) return;
+        UpdateFullMediaSeek();
         mediaPlayerOverlay.IsVisible = true;
         Dispatcher.UIThread.Post(() => fullMediaCloseButton.Focus());
     }
@@ -1073,21 +1182,26 @@ public sealed partial class AppShellView
 
     internal void HideMediaBar()
     {
+        audioQueueRequestVersion++;
         CloseMediaQueue();
         SetMediaArtwork(null);
-        chatPane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
+        UpdateChatAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         mediaLoading = false;
         mediaFailed = false;
+        mediaWasPlaying = false;
+        mediaQueueItems = [];
+        mediaQueueChatId = null;
+        mediaQueueIndex = 0;
+        mediaQueueList.ItemsSource = null;
         fullMediaLoadingBar.IsVisible = false;
         mediaBar.IsVisible = false;
         mediaPlayerOverlay.IsVisible = false;
-        mediaTitle.Text = "";
-        fullMediaTitle.Text = "";
-        fullMediaDetail.Text = "";
-        fullMediaDetail.IsVisible = false;
-        mediaTime.Text = "";
-        fullMediaElapsed.Text = "";
-        fullMediaDuration.Text = "";
+        SetMediaText(mediaTitle, "");
+        SetMediaText(fullMediaTitle, "");
+        SetMediaText(fullMediaDetail, "");
+        SetMediaText(mediaTime, "");
+        SetMediaText(fullMediaElapsed, "");
+        SetMediaText(fullMediaDuration, "");
         ResetMediaSeek();
         fullMediaSeek.IsEnabled = false;
         mediaProgress.Value = 0;
@@ -1119,33 +1233,50 @@ public sealed partial class AppShellView
     {
         mediaSeekHovered = hovered && mediaSeekable;
         if (mediaSeekPointer is not null) return;
-        mediaProgress.Height = mediaSeekHovered ? 4 : 2;
+        SetMediaTrackExpanded(mediaSeekHovered);
         mediaSeekThumb.IsVisible = mediaSeekHovered;
         if (mediaSeekHovered) PositionMediaSeekThumb(mediaSeekPreviewRatio);
+    }
+
+    private void SetMediaTrackExpanded(bool expanded)
+    {
+        var transitions = MotionReduced ? null : mediaTrackTransitions;
+        if (!ReferenceEquals(mediaTrackScale.Transitions, transitions)) mediaTrackScale.Transitions = transitions;
+        if (mediaTrackExpanded == expanded) return;
+        mediaTrackExpanded = expanded;
+        mediaTrackScale.ScaleY = expanded ? 1 : 0.5;
     }
 
     private void UpdateMediaSeekDrag(double x)
     {
         double width = Math.Max(1, mediaSeekSurface.Bounds.Width);
         double ratio = Math.Clamp(x / width, 0, 1);
-        mediaProgress.Height = 4;
+        SetMediaTrackExpanded(true);
         mediaSeekThumb.IsVisible = true;
         ShowDockedPosition(TimeSpan.FromSeconds(ratio * mediaTotalSeconds), TimeSpan.FromSeconds(mediaTotalSeconds));
     }
 
-    private void ShowDockedPosition(TimeSpan position, TimeSpan duration)
+    private void ShowDockedPosition(TimeSpan position, TimeSpan duration, bool animate = false)
     {
         double total = duration.TotalSeconds;
-        mediaProgress.Value = position.TotalSeconds;
-        mediaSeekPreviewRatio = total > 0 ? Math.Clamp(position.TotalSeconds / total, 0, 1) : 0;
-        mediaTime.Text = total > 0 ? $"{FormatMediaTime(position)} / {FormatMediaTime(duration)}" : FormatMediaTime(position);
-        PositionMediaSeekThumb(mediaSeekPreviewRatio);
+        double ratio = total > 0 ? Math.Clamp(position.TotalSeconds / total, 0, 1) : 0;
+        var transitions = animate ? mediaPositionTransitions : null;
+        if (!ReferenceEquals(mediaPlaybackScale.Transitions, transitions)) mediaPlaybackScale.Transitions = transitions;
+        if (mediaSeekPreviewRatio != ratio)
+        {
+            mediaSeekPreviewRatio = ratio;
+            mediaPlaybackScale.ScaleX = ratio;
+        }
+        string time = total > 0 ? $"{FormatMediaTime(position)} / {FormatMediaTime(duration)}" : FormatMediaTime(position);
+        SetMediaText(mediaTime, time);
+        if (mediaSeekThumb.IsVisible) PositionMediaSeekThumb(mediaSeekPreviewRatio);
     }
 
     private void PositionMediaSeekThumb(double ratio)
     {
         double width = Math.Max(0, mediaSeekSurface.Bounds.Width - mediaSeekThumb.Width);
-        mediaSeekThumb.Margin = new Thickness(Math.Clamp(ratio, 0, 1) * width, 0, 0, 0);
+        double offset = Math.Clamp(ratio, 0, 1) * width;
+        if (mediaThumbOffset.X != offset) mediaThumbOffset.X = offset;
     }
 
     private void ResetMediaSeek()
@@ -1153,13 +1284,17 @@ public sealed partial class AppShellView
         var pointer = mediaSeekPointer;
         mediaSeekPointer = null;
         if (pointer?.Captured == mediaSeekSurface) pointer.Capture(null);
+        mediaSeekInteracting = false;
+        fullMediaSeek.IsEnabled = false;
         mediaSeekSurface.IsEnabled = false;
         mediaSeekHovered = false;
         mediaSeekable = false;
         mediaTotalSeconds = 0;
         mediaPositionShown = TimeSpan.Zero;
         mediaSeekPreviewRatio = 0;
-        mediaProgress.Height = 2;
+        SetMediaTrackExpanded(false);
+        mediaPlaybackScale.Transitions = null;
+        mediaPlaybackScale.ScaleX = 0;
         mediaSeekThumb.IsVisible = false;
     }
 

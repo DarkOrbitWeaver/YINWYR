@@ -1261,6 +1261,7 @@ internal static class Program
         shell.ShowMediaLoading("Night track", hasPrevious: true, hasNext: true, playbackRate: 1,
             repeat: MediaRepeatMode.Off, volume: 0.7, detail: "2 of 5 · 4.2 MB");
         shell.UpdateMediaLoadingProgress(1024 * 1024, 4 * 1024 * 1024);
+        shell.UpdateMediaBar(TimeSpan.FromSeconds(46), TimeSpan.FromMinutes(3), playing: true);
         await SettleAsync(window);
         var downloadProgress = shell.GetVisualDescendants().OfType<ProgressBar>()
             .Single(p => p.IsEffectivelyVisible && p.Bounds.Width > 100);
@@ -2382,12 +2383,17 @@ internal static class Program
             await galleryClosed;
 
             var switchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var switchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var retaining = new AttachmentImageView(
                 [new AttachmentGalleryItem("a", "Retained A", null),
                  new AttachmentGalleryItem("b", "Retained B", null)], 0,
                 async (itemIndex, progress, ct) =>
                 {
-                    if (itemIndex == 1) await switchGate.Task.WaitAsync(ct);
+                    if (itemIndex == 1)
+                    {
+                        switchStarted.TrySetResult();
+                        await switchGate.Task.WaitAsync(ct);
+                    }
                     return AttachmentImageDecoder.Decode(encoded, ct);
                 });
             window.SetView(retaining);
@@ -2399,7 +2405,7 @@ internal static class Program
             retaining.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Next photo")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            await Task.Delay(250);
+            Require(switchStarted.Task.IsCompletedSuccessfully, "Opening an uncached photo starts loading without waiting for an exit animation.");
             window.UpdateLayout();
             Require(retainingImage.IsVisible && retainingImage.Source is not null && ReferenceEquals(retainingImage.Source, retainedSource),
                 "Gallery navigation keeps the current frame visible while the next image loads.");

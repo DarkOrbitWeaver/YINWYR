@@ -1,5 +1,7 @@
 using Avalonia.Input.Platform;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -116,6 +118,8 @@ public sealed partial class AppShellView : UserControl
     private string theme = UiTheme.Obsidian;
     private bool platformReducedMotion;
     private CancellationTokenSource? routeMotion;
+    private (Control View, TranslateTransform Offset)? touchListMotion;
+    private (Control View, TranslateTransform Offset)? touchDetailMotion;
     private double? pendingRouteSwipeOffset;
     private CancellationTokenSource? sheetMotion;
 
@@ -365,6 +369,7 @@ public sealed partial class AppShellView : UserControl
         IsEnabled = false;
         IsVisible = false;
         closed = true;
+        StopNavigationMotion();
         CancelHistorySearch();
 
         localVault = null;
@@ -658,6 +663,7 @@ public sealed partial class AppShellView : UserControl
             Background = PanelBrush,
             BorderBrush = DividerBrush,
             BorderThickness = new Thickness(0, 0, 1, 0),
+            ClipToBounds = OperatingSystem.IsAndroid(),
             Child = listGrid
         };
         if (OperatingSystem.IsAndroid()) BindRootTabSwipe();
@@ -701,6 +707,7 @@ public sealed partial class AppShellView : UserControl
         detailContainer = new Border
         {
             Background = CanvasBrush,
+            ClipToBounds = OperatingSystem.IsAndroid(),
             Child = emptyDetailPane
         };
 
@@ -911,6 +918,7 @@ public sealed partial class AppShellView : UserControl
         };
         DetachedFromVisualTree += (_, _) =>
         {
+            StopNavigationMotion();
             if (readWindow is not null) readWindow.Activated -= WindowActivated;
             readWindow = null;
             readInCurrentWindow.Clear();
@@ -1119,7 +1127,7 @@ public sealed partial class AppShellView : UserControl
     {
         if (reduceMotion || platformReducedMotion)
         {
-            routeMotion?.Cancel();
+            StopNavigationMotion();
             sheetMotion?.Cancel();
         }
         chatPane.SetReducedMotion(reduceMotion || platformReducedMotion);
@@ -1129,25 +1137,106 @@ public sealed partial class AppShellView : UserControl
     {
         bool android = OperatingSystem.IsAndroid();
         bool fromSwipe = pendingRouteSwipeOffset is not null;
-        double distance = android ? Math.Clamp(Bounds.Width * 0.16, 48, 72) : 0;
+        double distance = android ? Math.Clamp(Bounds.Width * 0.06, 16, 32) : 0;
         double offset = pendingRouteSwipeOffset ?? ((int)next > (int)previous ? distance : -distance);
         pendingRouteSwipeOffset = null;
         if (fromSwipe)
         {
-            // The finger already moved the page; land it quickly without dimming the
-            // destination, otherwise a swipe reads as a pause before the tab opens.
             AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible,
-                offset * 0.35, MotionPrefs.Hover(false), 1);
+                offset, Math.Abs(offset) > 40 ? MotionPrefs.TabSwap(false) : MotionPrefs.Hover(false), 1);
             return;
         }
         var duration = android ? MotionPrefs.TabSwap(false) : MotionPrefs.RootSwap(false);
-        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 0.68 : 0.92);
+        AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 1 : 0.92);
     }
 
-    private async void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
+    private void StopNavigationMotion()
     {
-        routeMotion?.Cancel();
-        if (reduceMotion || platformReducedMotion) return;
+        var motion = routeMotion;
+        routeMotion = null;
+        motion?.Cancel();
+        ClearTouchMotion(ref touchListMotion);
+        ClearTouchMotion(ref touchDetailMotion);
+    }
+
+    private static void ClearTouchMotion(ref (Control View, TranslateTransform Offset)? motion)
+    {
+        if (motion is not { } current) return;
+        motion = null;
+        current.Offset.Transitions = null;
+        if (ReferenceEquals(current.View.RenderTransform, current.Offset)) current.View.RenderTransform = null;
+    }
+
+    private static void SettleTouchMotion(TranslateTransform offset, TimeSpan duration)
+    {
+        offset.Transitions = new Transitions
+        {
+            new DoubleTransition { Property = TranslateTransform.XProperty, Duration = duration, Easing = new CubicEaseOut() }
+        };
+        offset.X = 0;
+    }
+
+    private static void SlideTouchView(Control view, ref (Control View, TranslateTransform Offset)? motion,
+        double offset, TimeSpan duration)
+    {
+        if (offset == 0) return;
+        var transform = new TranslateTransform(offset, 0);
+        view.RenderTransform = transform;
+        motion = (view, transform);
+        SettleTouchMotion(transform, duration);
+    }
+
+    private TranslateTransform? BeginListNavigationDrag(out double startOffset)
+    {
+        startOffset = 0;
+        if (MotionReduced || closed || !this.IsAttachedToVisualTree() || listContainer.Child is not { } view) return null;
+
+        if (touchListMotion is { } current && ReferenceEquals(current.View, view) &&
+            ReferenceEquals(view.RenderTransform, current.Offset))
+        {
+            // Freeze the displayed position when a finger catches a settling page.
+            startOffset = current.Offset.X;
+        }
+
+        ClearTouchMotion(ref touchListMotion);
+        var transform = new TranslateTransform(startOffset, 0);
+        view.RenderTransform = transform;
+        touchListMotion = (view, transform);
+        return transform;
+    }
+
+    private bool OwnsListNavigation(TranslateTransform offset) =>
+        touchListMotion is { } current && ReferenceEquals(current.Offset, offset) &&
+        ReferenceEquals(current.View.RenderTransform, offset);
+
+    private void CancelPendingRouteSwipe()
+    {
+        if (pendingRouteSwipeOffset is null) return;
+        pendingRouteSwipeOffset = null;
+        if (touchListMotion is not { } current) return;
+        if (MotionReduced || closed || !this.IsAttachedToVisualTree()) ClearTouchMotion(ref touchListMotion);
+        else SettleTouchMotion(current.Offset, MotionPrefs.Hover(false));
+    }
+
+    private void AnimateWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
+    {
+        StopNavigationMotion();
+        if (MotionReduced || closed || !this.IsAttachedToVisualTree() || duration == TimeSpan.Zero) return;
+
+        if (OperatingSystem.IsAndroid())
+        {
+            if (list && listContainer.IsVisible && listContainer.Child is { } listView)
+                SlideTouchView(listView, ref touchListMotion, offset, duration);
+            if (detail && detailContainer.IsVisible && detailContainer.Child is { } detailView)
+                SlideTouchView(detailView, ref touchDetailMotion, offset, duration);
+            return;
+        }
+
+        AnimateDesktopWorkspace(list, detail, offset, duration, initialOpacity);
+    }
+
+    private async void AnimateDesktopWorkspace(bool list, bool detail, double offset, TimeSpan duration, double initialOpacity)
+    {
         using var motion = new CancellationTokenSource();
         routeMotion = motion;
         try
@@ -1161,8 +1250,8 @@ public sealed partial class AppShellView : UserControl
 
     public void Navigate(AppRoute next)
     {
-        if (sheetScrim.IsVisible || route == next) { pendingRouteSwipeOffset = null; return; }
-        if (ConfirmVoiceNavigation(() => Navigate(next))) { pendingRouteSwipeOffset = null; return; }
+        if (sheetScrim.IsVisible || route == next) { CancelPendingRouteSwipe(); return; }
+        if (ConfirmVoiceNavigation(() => Navigate(next))) { CancelPendingRouteSwipe(); return; }
 
         var previous = route;
         HideSavedMessages();
@@ -1258,6 +1347,7 @@ public sealed partial class AppShellView : UserControl
 
     public void SelectSettings(SettingsSection section)
     {
+        bool entering = route == AppRoute.Settings && (selectedSetting != section || Compact && !compactDetailOpen);
         HideSavedMessages();
         selectedSetting = section;
         compactDetailOpen = true;
@@ -1265,6 +1355,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion, theme);
         RefreshList();
         ProjectLayout();
+        if (OperatingSystem.IsAndroid() && entering)
+            AnimateWorkspace(list: false, detail: true, Compact ? 24 : 12, MotionPrefs.DialogIn(false), 1);
     }
 
     public void OpenContactDetails()
@@ -1331,7 +1423,7 @@ public sealed partial class AppShellView : UserControl
             if (route == AppRoute.Friends) inspectorOpen = false;
             ProjectLayout();
             if (OperatingSystem.IsAndroid())
-                AnimateWorkspace(list: true, detail: false, -24, MotionPrefs.DialogIn(false), 0.85);
+                AnimateWorkspace(list: true, detail: false, -24, MotionPrefs.DialogIn(false), 1);
             return true;
         }
 
@@ -3106,7 +3198,9 @@ public sealed partial class AppShellView : UserControl
     private void ProjectLayout()
     {
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
+        bool wasCompact = Compact;
         Compact = width < 760;
+        if (wasCompact != Compact) StopNavigationMotion();
         if (sheetScrim.IsVisible) SetSheetHeight(sheetCard.VerticalAlignment == VerticalAlignment.Bottom);
         bool hasDetail = route switch
         {
