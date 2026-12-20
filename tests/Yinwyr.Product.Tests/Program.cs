@@ -92,12 +92,15 @@ internal static class Program
         Require(shell.CurrentRoute == AppRoute.Messages && names.SequenceEqual(shell.VisibleNames) &&
             shell.GetVisualDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && t.PlaceholderText == "Search friends"),
             "Dragging reveals Friends without changing the active chat list.");
+        Require(shell.TabIndicatorPosition is > 0.25 and < 0.75,
+            "The active tab pill follows the swipe instead of waiting for navigation.");
         Capture(window, captures, "root-drag.png");
         TouchMove(list, window, pointer, start);
         TouchRelease(list, window, pointer, start);
         await Task.Delay(300);
         Require(shell.CurrentRoute == AppRoute.Messages && !shell.GetVisualDescendants().OfType<TextBox>()
             .Any(t => t.PlaceholderText == "Search friends"), "Reversing a swipe discards the neighboring page.");
+        Require(shell.TabIndicatorPosition < 0.05, "The active tab pill returns when a swipe reverses.");
         var shortDrag = start - new Vector(90, 0);
         TouchPress(list, window, pointer, start);
         TouchMove(list, window, pointer, shortDrag);
@@ -110,6 +113,7 @@ internal static class Program
         await Task.Delay(350);
         Require(shell.CurrentRoute == AppRoute.Friends && shell.GetVisualDescendants().OfType<TextBox>()
             .Count(t => t.PlaceholderText == "Search friends") == 1, "Release activates a single Friends page.");
+        Require(Math.Abs(shell.TabIndicatorPosition - 1) < 0.02, "The active tab pill settles on Friends.");
         shell.SetPlatformMotionPreference(true);
         var friends = shell.GetVisualDescendants().OfType<ScrollViewer>()
             .First(s => s.IsEffectivelyVisible && s.Content is StackPanel && s.Bounds.Height > 250);
@@ -118,6 +122,7 @@ internal static class Program
         Require(shell.CurrentRoute == AppRoute.Friends, "Reduced motion still waits for release.");
         TouchRelease(friends, window, pointer, halfway);
         Require(shell.CurrentRoute == AppRoute.Settings, "Reduced motion skips the settle animation.");
+        Require(Math.Abs(shell.TabIndicatorPosition - 2) < 0.02, "Reduced motion moves the active tab pill immediately.");
         window.Width = 1040;
         window.Height = 720;
     }
@@ -1545,6 +1550,10 @@ internal static class Program
                 emojiButton.IsEnabled == emojiEnabled && sendButton.IsEnabled == sendEnabled &&
                 ownBubble.IsAttachedToVisualTree(),
             "A transient workspace operation does not flicker the call or composer controls.");
+        var busyComposer = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Message");
+        Require(!busyComposer.IsReadOnly,
+            "A transient operation keeps the composer editable so Android keeps the keyboard open.");
         pane.SetMessagingAccess(true, false, true);
         pane.SetMessagingAccess(false, false, true);
         Require(ownBubble.IsAttachedToVisualTree(),
@@ -1750,6 +1759,7 @@ internal static class Program
             savedSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Require(sentSavedText == "Private note" && sentFromSavedConversation,
                 "Saved Messages sends through the ordinary conversation composer.");
+
             var savedBubble = savedPane.GetVisualDescendants().OfType<Border>()
                 .Single(b => b.Tag is MessageEntry m && m.Id == savedEventId);
             var savedMenu = savedBubble.ContextMenu!.Items.OfType<MenuItem>()
@@ -1926,6 +1936,7 @@ internal static class Program
             shell.SelectConversation("other");
             await SettleAsync(window);
             shell.SelectConversation("chat");
+            Require(list.ItemCount == 150, "Returning to a cached chat paints its saved window immediately.");
             await SettleAsync(window);
             var restored = pane.CaptureHistoryPosition();
             Require(restored.MessageId == "m0151", $"Returning to the chat should restore the reading anchor, got {restored.MessageId ?? "none"}.");
@@ -2607,6 +2618,18 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b)?.StartsWith("Play voice message", StringComparison.Ordinal) == true);
         Require(AutomationProperties.GetName(voiceBubbleButton) == "Play voice message, 0:01",
             "Voice notes render as an inline waveform bubble with their duration.");
+        Control? sources = null;
+        bool? mediaFilter = null;
+        pane.TouchActionsRequested += body => sources = body;
+        pane.FilePickerRequested += (_, mediaOnly) => mediaFilter = mediaOnly;
+        pane.ShowAttachmentSources();
+        var options = ((Grid)sources!).Children.OfType<Button>().ToArray();
+        options.Single(b => AutomationProperties.GetName(b) == "Photos and videos")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(mediaFilter == true, "Media selection requests a filtered system picker.");
+        options.Single(b => AutomationProperties.GetName(b) == "Files")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(mediaFilter == false, "Files keeps the full document picker available.");
         string? requestedVoice = null;
         pane.AttachmentOpenRequested += (_, message) => requestedVoice = message.Id;
         voiceBubbleButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -2747,6 +2770,29 @@ internal static class Program
             buttons.Single(b => AutomationProperties.GetName(b) == "Close").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await closed;
 
+            var draftBitmap = AttachmentBitmap.Create(decoded);
+            var draftPreview = new DraftImagePreview(draftBitmap, 0, 2, reduceMotion: false);
+            int? swipeDirection = null;
+            draftPreview.SwipeRequested += direction => swipeDirection = direction;
+            window.SetView(draftPreview);
+            await SettleAsync(window);
+            Require(draftPreview.IsFit && Math.Abs(draftPreview.ZoomScale - 1) < 0.01,
+                "The inline draft preview starts fitted to the available area.");
+            draftPreview.ZoomIn();
+            Require(!draftPreview.IsFit && draftPreview.ZoomScale > 1.3,
+                "The inline draft preview zooms without opening a second viewer.");
+            draftPreview.ResetFit();
+            var draftScroll = draftPreview.GetVisualDescendants().OfType<ScrollViewer>().Single();
+            var draftPointer = new Pointer(308, PointerType.Touch, true);
+            var draftStart = draftScroll.TranslatePoint(new Point(300, 300), window)!.Value;
+            TouchPress(draftScroll, window, draftPointer, draftStart);
+            TouchMove(draftScroll, window, draftPointer, draftStart - new Vector(140, 0));
+            TouchRelease(draftScroll, window, draftPointer, draftStart - new Vector(140, 0));
+            Require(swipeDirection == 1, "Swiping the fitted draft photo moves to the next attachment.");
+            window.SetView(new Border());
+            await SettleAsync(window);
+            AttachmentBitmap.ClearAndDispose(draftBitmap);
+
             int[] galleryLoads = new int[2];
             int[] cachedGalleryLoads = new int[2];
             using var gallery = new AttachmentImageView(
@@ -2816,11 +2862,15 @@ internal static class Program
             var swipePointer = new Pointer(307, PointerType.Touch, true);
             TouchPress(galleryScroll, window, swipePointer, swipeStart);
             TouchMove(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
+            await SettleAsync(window);
+            Require(gallery.GetVisualDescendants().OfType<Image>().Count(i => i.IsEffectivelyVisible && i.Source is not null) == 2 &&
+                galleryLoads[0] == 1 && galleryLoads[1] == 0, "Dragging reveals a cached neighbor without fetching it.");
             TouchRelease(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
             for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"); i++)
                 await Task.Delay(20);
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"),
                 "A horizontal swipe returns to the previous photo.");
+            Require(!morePhoto.IsEffectivelyVisible, "Changing photos keeps the viewer controls hidden after a swipe.");
             thumbnailButtons.Single(b => AutomationProperties.GetName(b) == "View Second photo")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 40 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"); i++)
@@ -2836,6 +2886,23 @@ internal static class Program
             TouchMove(galleryScroll, window, swipePointer, swipeStart - new Vector(0, 190));
             TouchRelease(galleryScroll, window, swipePointer, swipeStart - new Vector(0, 190));
             await galleryClosed.WaitAsync(TimeSpan.FromSeconds(1));
+
+            var cacheGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var closing = new AttachmentImageView(
+                [new AttachmentGalleryItem("a", "First", null), new AttachmentGalleryItem("b", "Second", null)], 0,
+                (_, _, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)),
+                cachedFrameLoader: async (_, ct) =>
+                {
+                    await cacheGate.Task;
+                    ct.ThrowIfCancellationRequested();
+                    return null;
+                });
+            Task drained = closing.WaitForCloseAsync(default);
+            closing.Close();
+            await Task.Yield();
+            Require(!drained.IsCompleted, "Closing waits for outstanding vault reads.");
+            cacheGate.SetResult();
+            await drained.WaitAsync(TimeSpan.FromSeconds(1));
 
             var switchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var switchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

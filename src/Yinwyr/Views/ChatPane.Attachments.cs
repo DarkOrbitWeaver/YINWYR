@@ -56,8 +56,12 @@ internal sealed partial class ChatPane
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
     internal Func<string, string, CancellationToken, Task<CachedAudioPreview?>>? CachedAudioReader;
+    internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedVoiceReader;
     private readonly Dictionary<string, AudioCardVisuals> audioCards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VoiceCardVisuals> voiceCards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (byte[] Peaks, TimeSpan Duration)> voiceMetadata = new(StringComparer.Ordinal);
+    private readonly HashSet<string> voiceMetadataLoading = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim voiceMetadataGate = new(2, 2);
     private string? voicePlaybackEventId;
     private TimeSpan voicePlaybackPosition;
     private TimeSpan voicePlaybackDuration;
@@ -79,7 +83,7 @@ internal sealed partial class ChatPane
 
     internal event Action<ConversationEntry, IReadOnlyList<IStorageFile>, IDisposable?>? FilesSelected;
     internal event Action<ConversationEntry, Bitmap>? ClipboardImageSelected;
-    internal event Action<ConversationEntry>? FilePickerRequested;
+    internal event Action<ConversationEntry, bool>? FilePickerRequested;
     internal event Action<ConversationEntry, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action<ConversationEntry, string>? TextAttachmentReviewRequested;
     internal event Action<ConversationEntry, Guid>? PastedTextInsertRequested;
@@ -847,43 +851,53 @@ internal sealed partial class ChatPane
 
     private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open, Control? footer)
     {
-        double width = Math.Clamp(maxBubbleWidth - 24, 204, 276);
+        double width = Math.Clamp(maxBubbleWidth - 24, 228, 292);
         var playIcon = new ContentControl
         {
-            Content = Icons.Stroke(Icons.Play, 22, Palette.Canvas, 2),
+            Content = Icons.Stroke(Icons.Play, 21, Palette.VoicePlayInk, 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         var playFrame = new Border
         {
-            Width = 46, Height = 46, CornerRadius = new CornerRadius(23),
-            Background = Palette.Primary, Child = playIcon
+            Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+            Background = Palette.VoicePlaySurface, BorderBrush = Palette.VoicePlayBorder,
+            BorderThickness = new Thickness(1), Child = playIcon
         };
-        var waveform = new VoiceMessageWaveform { Height = 28, VerticalAlignment = VerticalAlignment.Center };
+        var waveform = new VoiceMessageWaveform { Height = 36, VerticalAlignment = VerticalAlignment.Center };
         TimeSpan duration = TimeSpan.FromSeconds(Math.Max(1,
             (info.Size - VoiceNotePcm.HeaderBytes) / 2.0 / VoiceNotePcm.SampleRate));
+        if (voiceMetadata.TryGetValue(message.Id, out var known))
+        {
+            duration = known.Duration;
+            waveform.SetPeaks(known.Peaks.ToArray());
+        }
         var durationText = new TextBlock
         {
             Text = FormatAudioTime(duration), FontSize = 11.5, Foreground = SecondaryBrush,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left
         };
-        var times = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { durationText } };
+        var times = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), Margin = new Thickness(54, 0, 2, 0),
+            Children = { durationText }
+        };
         if (footer is not null)
         {
             Grid.SetColumn(footer, 1);
             times.Children.Add(footer);
         }
-        var track = new StackPanel { Spacing = 2, Children = { waveform, times } };
-        var row = new Grid
+        var playWaveRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10,
-            VerticalAlignment = VerticalAlignment.Center, Children = { playFrame, track }
+            VerticalAlignment = VerticalAlignment.Center, Children = { playFrame, waveform }
         };
-        Grid.SetColumn(track, 1);
+        Grid.SetColumn(waveform, 1);
+        var content = new StackPanel { Spacing = 3, Children = { playWaveRow, times } };
         var card = new Button
         {
-            Content = row, Width = width, MinHeight = 46, Padding = new Thickness(2),
-            CornerRadius = new CornerRadius(8), Background = Brushes.Transparent,
+            Content = content, Width = width, MinHeight = 60, Padding = new Thickness(2, 2, 4, 2),
+            CornerRadius = new CornerRadius(10), Background = Brushes.Transparent,
             BorderThickness = new Thickness(0), Foreground = PrimaryBrush,
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -902,30 +916,82 @@ internal sealed partial class ChatPane
         return stack;
     }
 
-    private void RegisterVoiceCard(Control owner, string eventId, VoiceCardVisuals visuals)
+    private void StartCachedVoiceMetadataLoad(Control owner, string chatId, string eventId)
     {
-        owner.AttachedToVisualTree += (_, _) =>
-        {
-            voiceCards[eventId] = visuals;
-            ApplyVoiceCard(eventId, visuals);
-        };
+        if (CachedVoiceReader is not { } read || voiceMetadata.ContainsKey(eventId) ||
+            !AccountAvailability.CanUseVoiceNotes || !voiceMetadataLoading.Add(eventId)) return;
+        var cancellation = new CancellationTokenSource();
         owner.DetachedFromVisualTree += (_, _) =>
         {
-            if (voiceCards.TryGetValue(eventId, out var current) && ReferenceEquals(current, visuals))
-                voiceCards.Remove(eventId);
+            try { cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
         };
-        if (owner.IsAttachedToVisualTree())
+        _ = LoadAsync();
+
+        async Task LoadAsync()
+        {
+            byte[]? bytes = null;
+            bool entered = false;
+            try
+            {
+                await voiceMetadataGate.WaitAsync(cancellation.Token);
+                entered = true;
+                if (cancellation.IsCancellationRequested || voiceMetadata.ContainsKey(eventId)) return;
+                bytes = await read(chatId, eventId, cancellation.Token);
+                if (bytes is null || cancellation.IsCancellationRequested) return;
+                byte[] copy = bytes;
+                using var note = await Task.Run(() => VoiceNotePcm.DecodeWave(copy), cancellation.Token);
+                if (cancellation.IsCancellationRequested) return;
+                UpdateVoiceMetadata(eventId, note.Waveform(32), note.Duration);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
+                CryptographicException or Microsoft.Data.Sqlite.SqliteException) { }
+            finally
+            {
+                if (entered) voiceMetadataGate.Release();
+                voiceMetadataLoading.Remove(eventId);
+                if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
+                cancellation.Dispose();
+            }
+        }
+    }
+
+    private void ClearVoiceMetadata()
+    {
+        foreach (var entry in voiceMetadata.Values) CryptographicOperations.ZeroMemory(entry.Peaks);
+        voiceMetadata.Clear();
+    }
+    private void RegisterVoiceCard(Control owner, string eventId, VoiceCardVisuals visuals)
+    {
+        void OnAttached()
         {
             voiceCards[eventId] = visuals;
+            if (voiceMetadata.TryGetValue(eventId, out var known))
+            {
+                visuals.Duration = known.Duration;
+                visuals.Waveform.SetPeaks(known.Peaks.ToArray());
+            }
             ApplyVoiceCard(eventId, visuals);
+            if (!voiceMetadata.ContainsKey(eventId) && current is { } chat)
+                StartCachedVoiceMetadataLoad(owner, chat.Id, eventId);
         }
+        owner.AttachedToVisualTree += (_, _) => OnAttached();
+        owner.DetachedFromVisualTree += (_, _) =>
+        {
+            if (voiceCards.TryGetValue(eventId, out var active) && ReferenceEquals(active, visuals))
+                voiceCards.Remove(eventId);
+        };
+        if (owner.IsAttachedToVisualTree()) OnAttached();
     }
 
     internal void UpdateVoiceMetadata(string eventId, byte[] peaks, TimeSpan duration)
     {
+        if (voiceMetadata.Remove(eventId, out var previous)) CryptographicOperations.ZeroMemory(previous.Peaks);
+        voiceMetadata[eventId] = (peaks, duration);
         if (!voiceCards.TryGetValue(eventId, out var visuals)) return;
         visuals.Duration = duration;
-        visuals.Waveform.SetPeaks(peaks);
+        visuals.Waveform.SetPeaks(peaks.ToArray());
         ApplyVoiceCard(eventId, visuals);
     }
 
@@ -954,7 +1020,7 @@ internal sealed partial class ChatPane
         if (visuals.ShowingPause != showingPause)
         {
             visuals.ShowingPause = showingPause;
-            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 22, Palette.Canvas, 2);
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 21, Palette.VoicePlayInk, 2);
             AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} voice message, {durationLabel}");
         }
         if (!string.Equals(visuals.DurationText.Text, durationLabel, StringComparison.Ordinal))
@@ -1103,7 +1169,12 @@ internal sealed partial class ChatPane
         mobileFileSummary.HorizontalAlignment = HorizontalAlignment.Left;
         mobileFileSummary.Click += (_, _) =>
         {
-            if (CanUseAttachments() && current is { } chat) ShowMobileAttachmentReview(chat.Id);
+            if (!CanUseAttachments() || current is not { } chat) return;
+            ShowMobileAttachmentReview(chat.Id);
+            if (!AccountAvailability.CanPreviewImages) return;
+            var missing = chat.StagedFiles.Where(d => !fileThumbnails.ContainsKey(d.Id) &&
+                AttachmentPresentation.IsPreviewableImage(d.Info)).ToArray();
+            if (missing.Length > 0) DraftThumbnailsRequested?.Invoke(chat.Id, missing);
         };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(attachmentReview);
@@ -1754,7 +1825,7 @@ internal sealed partial class ChatPane
         if (storage is null || !storage.CanOpen) return;
         if (OperatingSystem.IsAndroid())
         {
-            FilePickerRequested?.Invoke(chat);
+            ShowAttachmentSources();
             return;
         }
         try

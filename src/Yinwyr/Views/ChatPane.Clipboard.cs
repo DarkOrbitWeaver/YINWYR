@@ -26,24 +26,8 @@ internal sealed partial class ChatPane
                 UpdatePickerSwitch();
                 return;
             }
-            if (!CanAddFiles() || current is not { } chat) return;
-            bool StillCurrent() => current?.Id == chat.Id && CanAddFiles();
-            TouchAction[] actions =
-            [
-                new("Choose files", Controls.Icons.File, () => _ = PickAttachmentAsync(), StillCurrent),
-                new("Paste attachment", Controls.Icons.Copy, () => PasteAndroidAttachment(chat), StillCurrent)
-            ];
-            var body = new StackPanel { Spacing = 2 };
-            TouchActionList.AddButtons(body, actions, () => TouchActionsClosed?.Invoke());
-            TouchActionsRequested?.Invoke(body);
+            ShowAttachmentSources();
         };
-    }
-
-    private async void PasteAndroidAttachment(ConversationEntry chat)
-    {
-        if (AndroidClipboardRequested is { } native) native(chat);
-        else if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-            await PasteIntoComposerAsync(clipboard.TryGetDataAsync, attachmentsOnly: true);
     }
 
     private async void OnComposerPaste(object? sender, RoutedEventArgs e)
@@ -53,7 +37,7 @@ internal sealed partial class ChatPane
         await PasteIntoComposerAsync(clipboard.TryGetDataAsync);
     }
 
-    internal async Task PasteIntoComposerAsync(Func<Task<IAsyncDataTransfer?>> readClipboard, bool attachmentsOnly = false)
+    internal async Task PasteIntoComposerAsync(Func<Task<IAsyncDataTransfer?>> readClipboard)
     {
         if (pasteInFlight || current is not { } chat || workspaceBusy || composerBox.IsReadOnly) return;
         pasteInFlight = true;
@@ -63,7 +47,12 @@ internal sealed partial class ChatPane
         try
         {
             data = await readClipboard();
-            if (current?.Id != chat.Id || workspaceBusy || data is null) return;
+            if (current?.Id != chat.Id || workspaceBusy) return;
+            if (data is null)
+            {
+                if (OperatingSystem.IsAndroid() && CanAddFiles()) AndroidClipboardRequested?.Invoke(chat);
+                return;
+            }
 
             if (data.Contains(DataFormat.File))
             {
@@ -96,12 +85,12 @@ internal sealed partial class ChatPane
                 return;
             }
 
-            if (attachmentsOnly)
+            string? text = await data.TryGetTextAsync();
+            if (string.IsNullOrEmpty(text) && OperatingSystem.IsAndroid() && current?.Id == chat.Id && CanAddFiles())
             {
-                AttachmentError?.Invoke("Copy a file or image first, then paste it here.");
+                AndroidClipboardRequested?.Invoke(chat);
                 return;
             }
-            string? text = await data.TryGetTextAsync();
             if (string.IsNullOrEmpty(text) || current?.Id != chat.Id || workspaceBusy || composerBox.IsReadOnly ||
                 composerBox.SelectionStart != start || composerBox.SelectionEnd != end ||
                 !string.Equals(composerBox.Text ?? "", original, StringComparison.Ordinal)) return;

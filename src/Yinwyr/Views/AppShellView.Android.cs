@@ -103,6 +103,7 @@ public sealed partial class AppShellView
         pageMotion++;
         pageOffset.X = 0;
         pages.IsHitTestVisible = true;
+        if (compactTabHost is not null) ApplyCompactTabState(route, null, 0);
         if (neighbor is null) return;
         if (neighbor != keep) pages.Children.Remove(neighbor.View);
         neighbor.View.RenderTransform = null;
@@ -154,7 +155,11 @@ public sealed partial class AppShellView
     {
         if (page.View.RenderTransform != pageOffset) page.View.RenderTransform = pageOffset;
         pageOffset.X = x;
-        neighborOffset.X = x + (neighborRoute > route ? pages.Bounds.Width : -pages.Bounds.Width);
+        double width = pages.Bounds.Width;
+        neighborOffset.X = x + (neighborRoute > route ? width : -width);
+        if (compactTabHost is null) return;
+        double progress = neighborRoute is not null && width > 0 ? Math.Clamp(Math.Abs(x) / width, 0, 1) : 0;
+        ApplyCompactTabState(route, neighborRoute, progress);
     }
 
     private void SettlePages(bool advance, double velocity)

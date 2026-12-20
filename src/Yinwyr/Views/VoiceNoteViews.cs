@@ -52,6 +52,14 @@ internal sealed class VoiceWaveform : Control, IDisposable
 
 internal sealed class VoiceMessageWaveform : Control
 {
+    // Quiet, pre-decode silhouette so a voice note never renders as a flat line.
+    private static readonly byte[] PendingPeaks =
+    [
+        88, 132, 104, 168, 126, 204, 150, 112, 184, 142,
+        218, 178, 124, 196, 154, 104, 172, 136, 214, 182,
+        120, 162, 198, 148, 228, 170, 112, 150, 188, 126,
+        166, 138, 100, 132, 90, 76
+    ];
     private byte[] peaks = [];
     private double progress;
 
@@ -74,22 +82,21 @@ internal sealed class VoiceMessageWaveform : Control
     {
         base.Render(context);
         if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
-        if (peaks.Length == 0)
+        bool measured = peaks.Length > 0;
+        var bars = measured ? peaks : PendingPeaks;
+        double step = Bounds.Width / bars.Length;
+        double width = Math.Max(2, Math.Min(4, step * 0.6));
+        for (int i = 0; i < bars.Length; i++)
         {
-            // Until decode there are no measured samples to draw.
-            context.DrawRectangle(Palette.Secondary, null, new Rect(0, Bounds.Height / 2 - 1, Bounds.Width, 2), 1, 1);
+            double height = Math.Max(3, (Bounds.Height - 4) * bars[i] / 255.0);
+            var rect = new Rect(i * step + (step - width) / 2, (Bounds.Height - height) / 2, width, height);
+            bool played = measured && (i + 0.5) / bars.Length <= progress;
+            context.DrawRectangle(played ? Palette.Primary : Palette.Waveform, null, rect, 1.5, 1.5);
         }
         if (progress > 0)
-            context.DrawEllipse(Palette.Primary, null, new Point(progress * Bounds.Width, Bounds.Height / 2), 4, 4);
-        if (peaks.Length == 0) return;
-        double step = Bounds.Width / peaks.Length;
-        double width = Math.Max(2, Math.Min(3.5, step * 0.55));
-        for (int i = 0; i < peaks.Length; i++)
         {
-            double height = Math.Max(3, (Bounds.Height - 4) * peaks[i] / 255.0);
-            var rect = new Rect(i * step + (step - width) / 2, (Bounds.Height - height) / 2, width, height);
-            var brush = (i + 0.5) / peaks.Length <= progress ? Palette.Primary : Palette.Secondary;
-            context.DrawRectangle(brush, null, rect, 1.5, 1.5);
+            double x = Math.Clamp(progress * Bounds.Width, 4, Math.Max(4, Bounds.Width - 4));
+            context.DrawEllipse(Palette.Primary, null, new Point(x, Bounds.Height / 2), 3.5, 3.5);
         }
     }
 }

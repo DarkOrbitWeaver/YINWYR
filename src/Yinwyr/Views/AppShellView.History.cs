@@ -7,9 +7,156 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private const int MaxHistoryCacheEntries = 6;
     private CancellationTokenSource? historySearchCancellation;
+    private CancellationTokenSource? historyOpenCancellation;
+    private sealed record HistoryCacheEntry(MessageWindow Window, MessageEntry Latest, long Revision);
+    private readonly Dictionary<string, HistoryCacheEntry> historyCache = new(StringComparer.Ordinal);
     private bool readCheckQueued;
     private readonly HashSet<string> readInCurrentWindow = new(StringComparer.Ordinal);
+
+    internal void CancelPendingHistoryReads() => CancelHistoryOpen();
+
+    internal void ClearHistoryCache()
+    {
+        CancelHistoryOpen();
+        historyCache.Clear();
+    }
+
+    private void CancelHistoryOpen()
+    {
+        var active = historyOpenCancellation;
+        historyOpenCancellation = null;
+        active?.Cancel();
+    }
+
+    private static bool CacheMatchesLatest(HistoryCacheEntry cached, IReadOnlyList<MessageEntry> summary, long revision)
+    {
+        if (cached.Window.Messages.Count == 0 || summary.Count == 0) return false;
+        if (cached.Revision != revision) return false;
+        var latest = summary[^1];
+        var cachedLatest = cached.Latest;
+        return cachedLatest.Id == latest.Id && cachedLatest.Body == latest.Body &&
+            cachedLatest.Timestamp == latest.Timestamp && cachedLatest.IsEdited == latest.IsEdited &&
+            cachedLatest.IsWithdrawn == latest.IsWithdrawn && cachedLatest.Delivery == latest.Delivery &&
+            cachedLatest.OwnReaction == latest.OwnReaction && cachedLatest.Attachment == latest.Attachment &&
+            (cachedLatest.Reactions ?? []).SequenceEqual(latest.Reactions ?? [], StringComparer.Ordinal);
+    }
+
+    private void StoreHistoryCache(string chatId, MessageWindow window, MessageEntry latest, long revision)
+    {
+        if (window.Messages.Count == 0) return;
+        historyCache[chatId] = new HistoryCacheEntry(window, latest, revision);
+        while (historyCache.Count > MaxHistoryCacheEntries)
+        {
+            string? oldest = historyCache.Keys.FirstOrDefault(key => key != chatId);
+            if (oldest is null) break;
+            historyCache.Remove(oldest);
+        }
+    }
+
+    private MessageWindow? WindowAroundAnchor(ConversationEntry conversation, string? anchorId)
+    {
+        int anchorIndex = -1;
+        if (anchorId is not null)
+        {
+            for (int i = 0; i < conversation.Messages.Count; i++)
+            {
+                if (conversation.Messages[i].Id != anchorId) continue;
+                anchorIndex = i;
+                break;
+            }
+            if (anchorIndex < 0) return null;
+        }
+        if (anchorIndex >= 32)
+        {
+            int start = Math.Max(0, anchorIndex - 75);
+            int count = Math.Min(150, conversation.Messages.Count - start);
+            var slice = conversation.Messages.Skip(start).Take(count).ToArray();
+            bool hasOlder = start > 0 || conversation.HasOlderMessages;
+            bool hasNewer = start + count < conversation.Messages.Count || conversation.HasNewerMessages;
+            return new MessageWindow(slice, hasOlder, hasNewer);
+        }
+        if (anchorId is not null) return null;
+        int latestStart = Math.Max(0, conversation.Messages.Count - 150);
+        var latest = conversation.Messages.Skip(latestStart).ToArray();
+        return new MessageWindow(latest, latestStart > 0 || conversation.HasOlderMessages,
+            conversation.HasNewerMessages);
+    }
+
+    private static MessageWindow? ReadHistoryWindow(EncryptedVault vault, string chatId, MessageCursor? firstUnread,
+        ChatPane.HistoryPosition? savedPosition)
+    {
+        MessageWindow? window = null;
+        if (firstUnread is not null)
+        {
+            window = vault.ReadConversationWindow(chatId, firstUnread, before: false, inclusive: true);
+        }
+        else if (savedPosition?.MessageId is { } anchorId &&
+            vault.ReadMessageCursor(chatId, anchorId) is { } anchorCursor)
+        {
+            // Load a page on each side of the saved reading anchor so returning to a
+            // chat restores the message and its surrounding context.
+            var before = vault.ReadConversationWindow(chatId, anchorCursor, before: true, inclusive: true, limit: 76);
+            var after = vault.ReadConversationWindow(chatId, anchorCursor, before: false, inclusive: false, limit: 74);
+            if (before is not null)
+                window = MergeWindows(before, after ?? new MessageWindow([], false, false));
+        }
+        if (window is null) window = vault.ReadConversationWindow(chatId, null);
+        return window;
+    }
+
+    private async Task LoadOpenedConversationAsync(EncryptedVault vault, string chatId, bool readFirstUnread,
+        ChatPane.HistoryPosition? savedPosition, CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        try
+        {
+            var loaded = await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                long revisionBefore = vault.ReadHistoryRevision(chatId, token);
+                var firstUnread = readFirstUnread ? vault.ReadFirstUnreadMessage(chatId) : null;
+                token.ThrowIfCancellationRequested();
+                var window = ReadHistoryWindow(vault, chatId, firstUnread, savedPosition);
+                long revisionAfter = vault.ReadHistoryRevision(chatId, token);
+                return (firstUnread, window, revisionBefore, RevisionUnchanged: revisionBefore == revisionAfter);
+            }, token);
+            if (token.IsCancellationRequested || closed || !ReferenceEquals(localVault, vault) ||
+                selectedConversationId != chatId || route != AppRoute.Messages) return;
+            if (loaded.window is not { Messages.Count: > 0 } window) return;
+            int index = conversations.FindIndex(conversation => conversation.Id == chatId);
+            if (index < 0) return;
+            var latest = conversations[index].Messages.LastOrDefault();
+            conversations[index] = conversations[index] with
+            {
+                Messages = window.Messages,
+                HasOlderMessages = window.HasOlder,
+                HasNewerMessages = window.HasNewer
+            };
+            if (loaded.RevisionUnchanged && (latest is null || window.Messages.Any(message => message.Id == latest.Id)))
+                StoreHistoryCache(chatId, window, latest ?? window.Messages[^1], loaded.revisionBefore);
+            readInCurrentWindow.Clear();
+            ChatPane.HistoryPosition? position = savedPosition;
+            if (loaded.firstUnread is { } firstUnread)
+                position = new ChatPane.HistoryPosition(firstUnread.EventId, 32, false, default);
+            if (position is { MessageId: { } savedId } && !window.Messages.Any(message => message.Id == savedId))
+                position = null;
+            chatPane.LoadConversation(conversations[index], drafts.GetValueOrDefault(chatId, ""), position, Compact);
+            QueueVisibleRead();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            if (!token.IsCancellationRequested && !closed && selectedConversationId == chatId)
+                ShowLocalError("Couldn't load this conversation. Try opening it again.");
+        }
+        finally
+        {
+            if (ReferenceEquals(historyOpenCancellation, cancellation)) historyOpenCancellation = null;
+            cancellation.Dispose();
+        }
+    }
 
     private void QueueVisibleRead()
     {
@@ -118,27 +265,6 @@ public sealed partial class AppShellView
         return new MessageWindow(messages, older.HasOlder, newer.HasNewer);
     }
 
-    private void RestoreHistoryWindow(string chatId, MessageCursor? firstUnread = null)
-    {
-        if (localVault is not { } vault) return;
-        MessageWindow? window = null;
-        if (firstUnread is not null)
-        {
-            window = vault.ReadConversationWindow(chatId, firstUnread, before: false, inclusive: true);
-        }
-        else if (scrolls.TryGetValue(chatId, out var saved) && saved.MessageId is { } anchorId &&
-            vault.ReadMessageCursor(chatId, anchorId) is { } anchorCursor)
-        {
-            // Load a page on each side of the saved reading anchor so returning to a
-            // chat restores the message and its surrounding context.
-            var before = vault.ReadConversationWindow(chatId, anchorCursor, before: true, inclusive: true, limit: 76);
-            var after = vault.ReadConversationWindow(chatId, anchorCursor, before: false, inclusive: false, limit: 74);
-            if (before is not null)
-                window = MergeWindows(before, after ?? new MessageWindow([], false, false));
-        }
-        if (window is null) window = vault.ReadConversationWindow(chatId, null);
-        if (window is not null && window.Messages.Count > 0) ApplyHistoryWindow(chatId, window);
-    }
 
     private void LoadHistoryPage(string chatId, MessageCursor cursor, bool older)
     {

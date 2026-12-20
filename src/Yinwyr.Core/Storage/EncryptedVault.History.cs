@@ -153,6 +153,102 @@ public sealed partial class EncryptedVault
         return reader.Read() ? new MessageCursor(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)) : null;
     });
 
+    // Per-chat content signature used only to validate already-authorized UI history caches.
+    // Unread flags and drafts stay out so merely opening a chat or typing does not invalidate it.
+    public long ReadHistoryRevision(string chatId, CancellationToken ct = default) => RunRead(conn =>
+    {
+        ct.ThrowIfCancellationRequested();
+        ulong hash = 14695981039346656037UL;
+        void Mix(long value)
+        {
+            hash ^= unchecked((ulong)value);
+            hash *= 1099511628211UL;
+        }
+        void MixText(string? value)
+        {
+            if (value is null) { Mix(-1); return; }
+            var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+            Mix(bytes.Length);
+            foreach (byte b in bytes)
+            {
+                hash ^= b;
+                hash *= 1099511628211UL;
+            }
+        }
+        void MixRow(SqliteDataReader reader)
+        {
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                if (reader.IsDBNull(i)) Mix(-1);
+                else if (reader.GetFieldType(i) == typeof(string)) MixText(reader.GetString(i));
+                else if (reader.GetFieldType(i) == typeof(byte[])) MixText(Convert.ToHexString((byte[])reader.GetValue(i)));
+                else Mix(reader.GetInt64(i));
+            }
+        }
+        using (var events = conn.CreateCommand())
+        {
+            events.CommandText = """
+                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(is_deleted_local),0),
+                    COALESCE(SUM(is_withdrawn),0), COALESCE(SUM(COALESCE(edited_at,0)),0),
+                    COALESCE(SUM(COALESCE(edit_order,0)),0), COALESCE(SUM(length(body_text)),0),
+                    COALESCE(SUM(length(event_type)),0), COALESCE(SUM(length(event_id)),0),
+                    COALESCE(MAX(created_at),0), COALESCE(MAX(logical_seq),0),
+                    COALESCE(SUM(COALESCE(expires_at,0)),0)
+                FROM events WHERE chat_id=$chat;
+                """;
+            events.Parameters.AddWithValue("$chat", chatId);
+            using var reader = events.ExecuteReader();
+            if (reader.Read()) MixRow(reader);
+        }
+        using (var reactions = conn.CreateCommand())
+        {
+            reactions.CommandText = """
+                SELECT COUNT(*), COALESCE(SUM(length(er.reaction_text)),0), COALESCE(SUM(er.updated_at),0),
+                    COALESCE(SUM(length(er.mutation_id)),0), COALESCE(MAX(er.mutation_id),'')
+                FROM event_reactions er JOIN events e ON e.event_id=er.event_id WHERE e.chat_id=$chat;
+                """;
+            reactions.Parameters.AddWithValue("$chat", chatId);
+            using var reader = reactions.ExecuteReader();
+            if (reader.Read()) MixRow(reader);
+        }
+        using (var pending = conn.CreateCommand())
+        {
+            pending.CommandText = """
+                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(length(body_text)),0),
+                    COALESCE(SUM(length(COALESCE(reason,''))),0), COALESCE(MAX(created_at),0),
+                    COALESCE(MAX(logical_seq),0)
+                FROM pending_text_sends WHERE chat_id=$chat;
+                """;
+            pending.Parameters.AddWithValue("$chat", chatId);
+            using var reader = pending.ExecuteReader();
+            if (reader.Read()) MixRow(reader);
+        }
+        using (var attachments = conn.CreateCommand())
+        {
+            attachments.CommandText = """
+                SELECT a.event_id, COALESCE(a.caption,''), a.file_name, a.file_kind, a.byte_count
+                FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+                WHERE e.chat_id=$chat ORDER BY a.event_id;
+                """;
+            attachments.Parameters.AddWithValue("$chat", chatId);
+            using var reader = attachments.ExecuteReader();
+            while (reader.Read()) MixRow(reader);
+        }
+        using (var labels = conn.CreateCommand())
+        {
+            labels.CommandText = """
+                SELECT COALESCE(a.display_name,''), COALESCE(p.display_name,''), COALESCE(n.alias,'')
+                FROM conversations c LEFT JOIN account_meta a ON a.id=1
+                LEFT JOIN contacts p ON p.account_id=c.peer_account_id
+                LEFT JOIN contact_aliases n ON n.account_id=c.peer_account_id
+                WHERE c.chat_id=$chat;
+                """;
+            labels.Parameters.AddWithValue("$chat", chatId);
+            using var reader = labels.ExecuteReader();
+            if (reader.Read()) MixRow(reader);
+        }
+        return unchecked((long)hash);
+    });
     public MessageWindow? ReadConversationWindow(string chatId, MessageCursor? cursor, bool before = true, bool inclusive = false,
         int limit = MessageWindowSize) =>
         RunRead(conn =>

@@ -174,6 +174,7 @@ public sealed partial class AccountHost
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
         pinFailures = 0;
+        shell?.ClearHistoryCache();
         ShowPinGate(message, cancelOperation);
     }
 
@@ -232,7 +233,8 @@ public sealed partial class AccountHost
             Touch();
             UpdateBackgroundDeliveryState();
             ConsumePendingChat();
-            if (pendingDocumentSelection is not null) Dispatcher.UIThread.Post(ResumePendingDocument);
+            if (pendingDocumentSelection is not null || documentPickerNotice is not null)
+                Dispatcher.UIThread.Post(ResumePendingDocument);
             return;
         }
 
@@ -276,6 +278,7 @@ public sealed partial class AccountHost
         {
             pinLocked = true;
             pinFailures = 0;
+            shell?.ClearHistoryCache();
             operationCancellation?.Cancel();
             notifications?.ClearAll();
             pinLockView = null;

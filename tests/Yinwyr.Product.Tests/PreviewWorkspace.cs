@@ -48,7 +48,7 @@ internal static class PreviewWorkspace
             chat = chat with { AttachmentDrafts = files.ToArray() };
             pane.LoadConversation(chat, "Unsent draft", null, true);
         };
-        pane.FilePickerRequested += _ =>
+        pane.FilePickerRequested += (_, _) =>
         {
             if (files.Count >= AttachmentDraft.MaxFiles) return;
             files.Add(new(Guid.NewGuid(), new("Another file.txt", AttachmentKind.Text, 500), false));

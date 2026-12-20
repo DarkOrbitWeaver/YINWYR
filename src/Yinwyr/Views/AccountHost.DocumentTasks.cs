@@ -15,13 +15,13 @@ public sealed partial class AccountHost
     private bool documentPickerOpen;
     private string? documentPickerNotice;
 
-    private void RequestAndroidAttachmentPicker(string chatId) =>
-        RequestAndroidDocumentPicker(DocumentTaskKind.Attachment, chatId);
+    private void RequestAndroidAttachmentPicker(string chatId, bool mediaOnly) =>
+        RequestAndroidDocumentPicker(DocumentTaskKind.Attachment, chatId, mediaOnly: mediaOnly);
 
 
-    private void RequestAndroidDocumentPicker(DocumentTaskKind kind, string? chatId = null, string? eventId = null)
+    private void RequestAndroidDocumentPicker(DocumentTaskKind kind, string? chatId = null, string? eventId = null, bool mediaOnly = false)
     {
-        if (!OperatingSystem.IsAndroid() || !CanUseWorkspace() || documentPickerOpen ||
+        if (!OperatingSystem.IsAndroid() || pinLocked || !CanUseWorkspace() || documentPickerOpen ||
             !AccountAvailability.CanSendAttachments || kind == DocumentTaskKind.Sticker && !AccountAvailability.CanUseStickers) return;
         long generation = fence.CurrentGeneration;
         BeginWorkspace(async ct =>
@@ -30,16 +30,25 @@ public sealed partial class AccountHost
 
             var task = await Task.Run(() => vault!.BeginDocumentTask(kind, chatId, eventId), ct);
             // The picker owns no conversation data. Only the random task ID crosses the lock.
-            ScheduleDocumentPicker(task.Id, kind, task.ExpiresAt, generation);
+            ScheduleDocumentPicker(task.Id, kind, task.ExpiresAt, generation, mediaOnly);
         });
     }
 
-    private void ScheduleDocumentPicker(Guid id, DocumentTaskKind kind, long expiresAt, long generation) =>
-        Dispatcher.UIThread.Post(() => _ = OpenDocumentPickerAsync(id, kind, expiresAt, generation));
+    private void ScheduleDocumentPicker(Guid id, DocumentTaskKind kind, long expiresAt, long generation, bool mediaOnly) =>
+        Dispatcher.UIThread.Post(() => _ = OpenDocumentPickerAsync(id, kind, expiresAt, generation, mediaOnly));
 
-    private async Task OpenDocumentPickerAsync(Guid id, DocumentTaskKind kind, long expiresAt, long generation)
+    private async Task OpenDocumentPickerAsync(Guid id, DocumentTaskKind kind, long expiresAt, long generation, bool mediaOnly)
     {
-        if (!CanUseWorkspace() || !fence.IsStillValid(generation) || documentPickerOpen) return;
+        if (!fence.IsStillValid(generation))
+        {
+            vault?.EndDocumentTask(id);
+            return;
+        }
+        if (pinLocked || !CanUseWorkspace() || documentPickerOpen)
+        {
+            vault?.EndDocumentTask(id);
+            return;
+        }
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage is null || !storage.CanOpen)
         {
@@ -55,10 +64,12 @@ public sealed partial class AccountHost
         {
             files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" : "Attach files",
+                Title = kind == DocumentTaskKind.Sticker ? "Choose a sticker image" :
+                    mediaOnly ? "Photos and videos" : "Attach files",
                 AllowMultiple = kind == DocumentTaskKind.Attachment,
                 FileTypeFilter = kind == DocumentTaskKind.Sticker
-                    ? [new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"] }] : null
+                    ? [new FilePickerFileType("Images") { MimeTypes = ["image/png", "image/jpeg", "image/webp"] }]
+                    : mediaOnly ? [new FilePickerFileType("Photos and videos") { MimeTypes = ["image/*", "video/*"] }] : null
             });
 
             if (files.Count == 0) return;
@@ -110,13 +121,13 @@ public sealed partial class AccountHost
     private void ShowDocumentPickerNotice(string message)
     {
         if (stopped || stopping) return;
-        if (CanUseWorkspace()) shell!.ShowOperationError(message);
+        if (!pinLocked && CanUseWorkspace()) shell!.ShowOperationError(message);
         else documentPickerNotice = message;
     }
 
     private void ResumePendingDocument()
     {
-        if (!CanUseWorkspace()) return;
+        if (pinLocked || !CanUseWorkspace()) return;
         if (documentPickerNotice is { } notice)
         {
             documentPickerNotice = null;

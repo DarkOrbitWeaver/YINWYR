@@ -236,6 +236,18 @@ public sealed partial class AppShellView
         return await Task.Run(() => vault.OpenCachedImageAttachment(chatId, eventId, group, ct), ct).ConfigureAwait(false);
     }
 
+    // Cached voice bytes never trigger a download; the caller clears the returned buffer.
+    private static async Task<byte[]?> ReadCachedVoiceAttachmentAsync(EncryptedVault vault, string chatId,
+        string eventId, CancellationToken ct)
+    {
+        if (!AccountAvailability.CanUseVoiceNotes || chatId.Length != 64) return null;
+        byte[] group;
+        try { group = Convert.FromHexString(chatId); }
+        catch (FormatException) { return null; }
+        return await Task.Run(() => vault.OpenCachedVoiceAttachment(chatId, eventId, group, ct), ct)
+            .ConfigureAwait(false);
+    }
+
     private static async Task<CachedAudioPreview?> ReadCachedAudioPreviewAsync(EncryptedVault vault, string chatId,
         string eventId, CancellationToken ct)
     {

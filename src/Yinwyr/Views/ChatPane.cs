@@ -627,6 +627,8 @@ internal sealed partial class ChatPane : UserControl
             VerticalContentAlignment = VerticalAlignment.Center
         };
         sendButton.Classes.Add("primary");
+        // Touch on Android must not move input focus off the composer and dismiss the IME.
+        sendButton.Focusable = !OperatingSystem.IsAndroid();
         AutomationProperties.SetName(sendButton, "Send");
         ToolTip.SetTip(sendButton, "Send (Enter)");
         sendButton.Click += (_, _) => RequestSend();
@@ -819,6 +821,7 @@ internal sealed partial class ChatPane : UserControl
         bool stagedFilesChanged = !sameChat || !current!.StagedFiles.SequenceEqual(entry.StagedFiles);
         if (!sameChat)
         {
+            ClearVoiceMetadata();
             ResetEditState(restoreDraft: false);
             firstUnreadMessageId = null;
             CloseMobileAttachmentReview();
@@ -2643,9 +2646,10 @@ internal sealed partial class ChatPane : UserControl
         // call icon or the composer controls. Refreshing those on every send is what
         // made them blink while the operation ran.
         if (accessChanged || busyChanged) UpdateAttachmentBar();
-        composerBox.IsReadOnly = busy;
+        // Busy means a background operation is running, not that the composer lost focus.
+        // Changing IsReadOnly or closing the picker dismisses the Android IME on every send.
         if (accessChanged) UpdateCallButton();
-        if (busy) { ClosePicker(); reactionPicker?.Hide(); }
+        if (busy) reactionPicker?.Hide();
         if (accessChanged && current is not null) UpdateStatusBanner(current);
         UpdateComposerHint();
         if (accessChanged) UpdateSendButtonState();
@@ -2903,6 +2907,7 @@ internal sealed partial class ChatPane : UserControl
         editBar.IsVisible = false;
         expandedInfoMessageId = null;
         expandedMessageLengths.Clear();
+        ClearVoiceMetadata();
         SetVoiceComposer(null);
         ClearMessageSelection();
         CloseMenus();

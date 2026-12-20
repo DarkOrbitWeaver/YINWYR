@@ -91,14 +91,25 @@ public sealed partial class AccountHost
             if (staged.Count > 0 && failure is null) shell.ShowMobileAttachmentReview(chatId);
             return;
         }
-        foreach (var draft in staged.Where(d => AttachmentPresentation.IsPreviewableImage(d.Info)))
+        await LoadDraftThumbnailsAsync(chatId, staged, ct);
+        if (staged.Count > 0 && failure is null) shell.ShowMobileAttachmentReview(chatId);
+    }
+
+    private void RequestDraftThumbnails(string chatId, IReadOnlyList<AttachmentDraft> drafts)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !AccountAvailability.CanPreviewImages) return;
+        BeginWorkspace(ct => LoadDraftThumbnailsAsync(chatId, drafts, ct));
+    }
+
+    private async Task LoadDraftThumbnailsAsync(string chatId, IReadOnlyList<AttachmentDraft> drafts, CancellationToken ct)
+    {
+        foreach (var draft in drafts.Where(d => AttachmentPresentation.IsPreviewableImage(d.Info)))
         {
             ct.ThrowIfCancellationRequested();
             byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
             try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
-        if (staged.Count > 0 && failure is null) shell.ShowMobileAttachmentReview(chatId);
     }
 
     private static void RequireScopedSource(IStorageFile file)
@@ -335,7 +346,7 @@ public sealed partial class AccountHost
     {
         try
         {
-            using var thumbnail = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct), ct);
+            using var thumbnail = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, OperatingSystem.IsAndroid() ? 640 : 160), ct);
             ct.ThrowIfCancellationRequested();
             var bitmap = AttachmentBitmap.Create(thumbnail);
             if (!shell!.SetFileThumbnail(chatId, id, bitmap)) AttachmentBitmap.ClearAndDispose(bitmap);
@@ -404,13 +415,14 @@ public sealed partial class AccountHost
             attachmentPreviewActive = true;
             try
             {
+                var galleryVault = vault!;
                 var groupId = chatId.Length == 64 ? Convert.FromHexString(chatId) : null;
                 Task<DecodedAttachmentImage?> ReadCachedFrame(int itemIndex, CancellationToken token, int? thumbnailSize = null)
                 {
                     if (groupId is null) return Task.FromResult<DecodedAttachmentImage?>(null);
                     return Task.Run<DecodedAttachmentImage?>(() =>
                     {
-                        byte[]? bytes = vault!.OpenCachedImageAttachment(chatId, gallery[itemIndex].EventId, groupId, token);
+                        byte[]? bytes = galleryVault.OpenCachedImageAttachment(chatId, gallery[itemIndex].EventId, groupId, token);
                         if (bytes is null) return null;
                         try
                         {
@@ -474,7 +486,7 @@ public sealed partial class AccountHost
         {
             using var decoded = await Task.Run(() => AttachmentImageDecoder.Decode(bytes, ct), ct);
             ct.ThrowIfCancellationRequested();
-            using var view = new AttachmentImageView(name, decoded);
+            using var view = new AttachmentImageView(name, decoded, shell?.MotionReduced == true);
             decoded.Dispose();
             Content = view;
             await view.WaitForCloseAsync(ct);

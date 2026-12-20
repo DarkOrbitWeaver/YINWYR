@@ -97,7 +97,13 @@ public sealed partial class AppShellView : UserControl
     private readonly Grid sheetLayout;
     private Control? sheetHeader;
 
-    private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label)> navItems = [];
+    private readonly List<(Button Button, AppRoute Route, Control Icon, TextBlock Label, bool Vertical)> navItems = [];
+    private readonly Dictionary<AppRoute, (Button Button, Control Icon, TextBlock Label, SolidColorBrush LabelBrush, SolidColorBrush IconBrush)> compactTabItems = [];
+    private readonly TranslateTransform compactTabIndicatorOffset = new();
+    private Grid? compactTabHost;
+    private Border? compactTabIndicator;
+    private double compactTabPosition;
+    internal double TabIndicatorPosition => compactTabPosition;
 
     private AppRoute route = AppRoute.Messages;
     private SettingsSection? selectedSetting;
@@ -134,7 +140,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string?, string>? RetryPendingSendRequested;
     internal event Action<string, IReadOnlyList<IStorageFile>, IDisposable?>? AttachmentFilesSelected;
     internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
-    internal event Action<string>? AttachmentPickerRequested;
+    internal event Action<string, bool>? AttachmentPickerRequested;
     internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, IReadOnlyList<string>>? AttachmentDownloadRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
@@ -165,6 +171,11 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string>? AttachmentPreviewRequested;
     internal event Action<string, IReadOnlyList<SharedAttachmentEntry>, int>? AttachmentGalleryRequested;
     internal event Action<string, AttachmentDraft>? ImageDraftReviewRequested;
+    internal event Action<string, IReadOnlyList<AttachmentDraft>>? DraftThumbnailsRequested
+    {
+        add => chatPane.DraftThumbnailsRequested += value;
+        remove => chatPane.DraftThumbnailsRequested -= value;
+    }
 
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
@@ -223,6 +234,7 @@ public sealed partial class AppShellView : UserControl
         if(closed || session is null || vault is null) return;
         if(!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
         if(closed || !ReferenceEquals(session,draftSession)) return;
+        CancelHistoryOpen();
         string? selectedBefore = selectedConversationId;
         ChatPane.HistoryPosition? readingPosition = null;
         ConversationEntry? residentConversation = null;
@@ -237,6 +249,8 @@ public sealed partial class AppShellView : UserControl
         snapshot=next;
         readInCurrentWindow.Clear();
         conversations.Clear();conversations.AddRange(next.Conversations);
+        foreach (string stale in historyCache.Keys.Where(key => conversations.All(chat => chat.Id != key)).ToArray())
+            historyCache.Remove(stale);
         if (selectedBefore is not null && readingPosition is { FollowLatest: false } &&
             residentConversation is { Messages.Count: > 0 } &&
             residentConversation.Messages[0].Cursor is { } oldestCursor &&
@@ -358,6 +372,7 @@ public sealed partial class AppShellView : UserControl
             shell.chatPane.MessageDetailsReader = (chatId, eventId) => shell.ReadMessageDetails(chatId, eventId);
             shell.chatPane.CachedImageReader = (chatId, eventId, token) => ReadCachedAttachmentImageAsync(vault, chatId, eventId, token);
             shell.chatPane.CachedAudioReader = (chatId, eventId, token) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, token);
+            shell.chatPane.CachedVoiceReader = (chatId, eventId, token) => ReadCachedVoiceAttachmentAsync(vault, chatId, eventId, token);
             shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
             shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
             shell.SetPrivacyState(privacy, configurable: true, downloadVerificationAvailable: true);
@@ -489,6 +504,21 @@ public sealed partial class AppShellView : UserControl
             ColumnDefinitions = new ColumnDefinitions("*,*,*"),
             Height = android ? 66 : 46
         };
+        compactTabs.Classes.Add("swipe-tabs");
+        compactTabHost = compactTabs;
+        compactTabIndicator = new Border
+        {
+            Background = SelectedBrush,
+            CornerRadius = new CornerRadius(12),
+            Height = android ? 52 : 34,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(8, 0, 0, 0),
+            IsHitTestVisible = false,
+            RenderTransform = compactTabIndicatorOffset
+        };
+        compactTabs.Children.Add(compactTabIndicator);
+        compactTabs.SizeChanged += (_, _) => ApplyCompactTabState(route, null, 0);
         var msgTab = CreateNavButton(AppRoute.Messages, "Messages", Icons.Messages, vertical: false);
         var friendsTab = CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: false);
         var settingsTab = CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: false);
@@ -713,7 +743,7 @@ public sealed partial class AppShellView : UserControl
             if (AttachmentClipboardImageSelected is { } request) request(c.Id, bitmap);
             else bitmap.Dispose();
         };
-        chatPane.FilePickerRequested += c => AttachmentPickerRequested?.Invoke(c.Id);
+        chatPane.FilePickerRequested += (c, mediaOnly) => AttachmentPickerRequested?.Invoke(c.Id, mediaOnly);
         chatPane.AndroidClipboardRequested += c => AndroidClipboardRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {
@@ -839,6 +869,8 @@ public sealed partial class AppShellView : UserControl
         foreach (var chat in conversations)
             if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
         scrolls.Clear();
+        CancelHistoryOpen();
+        historyCache.Clear();
 
         RefreshList();
         ProjectLayout();
@@ -853,6 +885,7 @@ public sealed partial class AppShellView : UserControl
         {
             theme = UiTheme.Normalize(nextTheme);
             UiTheme.Apply(theme);
+            ApplyCompactTabState(route, null, 0);
         }
         chatPane.ApplyPreferences(scale, enterToSend);
         UpdateMotionPreference();
@@ -1320,21 +1353,53 @@ public sealed partial class AppShellView : UserControl
         bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
         bool refreshList = !OperatingSystem.IsAndroid() || route != AppRoute.Messages;
         SaveCurrentChatState();
+        CancelHistoryOpen();
         readInCurrentWindow.Clear();
         if (selectedConversationId is { } previousId && previousId != id)
         {
             int previousIndex = conversations.FindIndex(c => c.Id == previousId);
-            if (previousIndex >= 0 && conversations[previousIndex].Messages.Count > 1)
+            if (previousIndex >= 0)
             {
                 var previous = conversations[previousIndex];
-                conversations[previousIndex] = previous with { Messages = [previous.Messages[^1]] };
+                if (previous.Messages.Count > 0 && localVault is { } previousVault &&
+                    historyCache.TryGetValue(previousId, out var priorCache) &&
+                    priorCache.Revision == previousVault.ReadHistoryRevision(previousId) &&
+                    WindowAroundAnchor(previous, scrolls.GetValueOrDefault(previousId)?.MessageId) is { } cachedWindow)
+                    StoreHistoryCache(previousId, cachedWindow, previous.Messages[^1], priorCache.Revision);
+                if (previous.Messages.Count > 1)
+                    conversations[previousIndex] = previous with { Messages = [previous.Messages[^1]] };
             }
         }
-        var firstUnread = entering && !scrolls.ContainsKey(id) && conversations.Any(c => c.Id == id && c.UnreadCount > 0)
-            ? localVault?.ReadFirstUnreadMessage(id) : null;
-        RestoreHistoryWindow(id, firstUnread);
-        var conv = conversations.FirstOrDefault(c => c.Id == id);
-        if (closed || conv is null) return;
+        int index = conversations.FindIndex(c => c.Id == id);
+        if (closed || index < 0) return;
+        bool loadFirstUnread = entering && !scrolls.ContainsKey(id) && conversations[index].UnreadCount > 0;
+        var conv = conversations[index];
+        bool cachedReady = false;
+        var savedPosition = scrolls.GetValueOrDefault(conv.Id);
+        if (localVault is { } cacheVault)
+        {
+            bool haveCache = historyCache.TryGetValue(id, out var cacheEntry);
+            bool anchorCovered = savedPosition?.MessageId is not { } anchorId ||
+                haveCache && cacheEntry!.Window.Messages.Any(message => message.Id == anchorId);
+            long historyRevision = haveCache ? cacheVault.ReadHistoryRevision(id) : 0;
+            if (!loadFirstUnread && haveCache && anchorCovered &&
+                CacheMatchesLatest(cacheEntry!, conv.Messages, historyRevision))
+            {
+                conv = conv with
+                {
+                    Messages = cacheEntry!.Window.Messages,
+                    HasOlderMessages = cacheEntry.Window.HasOlder,
+                    HasNewerMessages = cacheEntry.Window.HasNewer
+                };
+                cachedReady = true;
+            }
+            else
+            {
+                // The summary carries the latest message. Paging resumes when the full page lands.
+                conv = conv with { HasOlderMessages = false, HasNewerMessages = false };
+            }
+            conversations[index] = conv;
+        }
         selectedConversationId = conv.Id;
         compactDetailOpen = true;
         if (route != AppRoute.Messages)
@@ -1345,21 +1410,23 @@ public sealed partial class AppShellView : UserControl
             AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
         }
 
-        int idx = conversations.FindIndex(c => c.Id == conv.Id);
-        if (localVault is null && idx >= 0 && conv.UnreadCount > 0)
+        if (localVault is null && conv.UnreadCount > 0)
         {
-            conversations[idx] = conv with { UnreadCount = 0 };
-            conv = conversations[idx];
+            conversations[index] = conv with { UnreadCount = 0 };
+            conv = conversations[index];
             refreshList = true;
         }
 
         string draft = drafts.GetValueOrDefault(conv.Id, "");
-        var scroll = scrolls.GetValueOrDefault(conv.Id);
+        var scroll = savedPosition;
         if (scroll is { MessageId: { } savedId } && !conv.Messages.Any(m => m.Id == savedId)) scroll = null;
-        if (firstUnread is not null)
-            scroll = new ChatPane.HistoryPosition(firstUnread.EventId, 32, false, default);
         chatPane.LoadConversation(conv, draft, scroll, Compact);
-
+        if (localVault is { } vault && !cachedReady)
+        {
+            var cancellation = new CancellationTokenSource();
+            historyOpenCancellation = cancellation;
+            _ = LoadOpenedConversationAsync(vault, id, loadFirstUnread, savedPosition, cancellation);
+        }
         if (inspectorOpen)
         {
             if (conv.IsSelfConversation) CloseProfile();
@@ -2462,6 +2529,7 @@ public sealed partial class AppShellView : UserControl
                     }
                     drafts.Remove(c.Id);
                     scrolls.Remove(c.Id);
+                    historyCache.Remove(c.Id);
                     CloseSheet();
                     await RefreshLocalWorkspaceAsync();
                 }
@@ -2475,6 +2543,7 @@ public sealed partial class AppShellView : UserControl
             conversations.RemoveAll(x => x.Id == c.Id);
             drafts.Remove(c.Id);
             scrolls.Remove(c.Id);
+            historyCache.Remove(c.Id);
             if (selectedConversationId == c.Id)
             {
                 selectedConversationId = null;
@@ -3230,11 +3299,14 @@ public sealed partial class AppShellView : UserControl
     private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)
     {
         bool desktopTab = !vertical && !OperatingSystem.IsAndroid();
-        var icon = Icons.Stroke(iconData, desktopTab ? 17 : 23, SecondaryBrush);
+        bool compactTab = !vertical;
+        SolidColorBrush? labelBrush = compactTab ? new SolidColorBrush(Palette.Secondary.Color) : null;
+        SolidColorBrush? iconBrush = compactTab ? new SolidColorBrush(Palette.Secondary.Color) : null;
+        var icon = Icons.Stroke(iconData, desktopTab ? 17 : 23, iconBrush ?? SecondaryBrush);
         var label = new TextBlock
         {
             Text = labelText, IsVisible = !vertical, FontSize = desktopTab ? 13 : 12, FontWeight = FontWeight.Medium,
-            Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center,
+            Foreground = labelBrush ?? SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         var stack = new StackPanel
@@ -3257,8 +3329,52 @@ public sealed partial class AppShellView : UserControl
         AutomationProperties.SetName(btn, labelText);
         ToolTip.SetTip(btn, labelText);
         btn.Click += (_, _) => SelectTab(targetRoute);
-        navItems.Add((btn, targetRoute, icon, label));
+        if (labelBrush is not null && iconBrush is not null)
+            compactTabItems[targetRoute] = (btn, icon, label, labelBrush, iconBrush);
+        navItems.Add((btn, targetRoute, icon, label, vertical));
         return btn;
+    }
+
+    private static int CompactTabIndex(AppRoute value) => value switch
+    {
+        AppRoute.Messages => 0,
+        AppRoute.Friends => 1,
+        AppRoute.Settings => 2,
+        _ => 0
+    };
+
+    private static Color BlendColor(Color from, Color to, double amount)
+    {
+        amount = Math.Clamp(amount, 0, 1);
+        return Color.FromArgb(
+            (byte)Math.Round(from.A + (to.A - from.A) * amount),
+            (byte)Math.Round(from.R + (to.R - from.R) * amount),
+            (byte)Math.Round(from.G + (to.G - from.G) * amount),
+            (byte)Math.Round(from.B + (to.B - from.B) * amount));
+    }
+
+    private void ApplyCompactTabState(AppRoute from, AppRoute? to, double progress)
+    {
+        if (compactTabHost is null || compactTabIndicator is null) return;
+        double width = compactTabHost.Bounds.Width;
+        if (width <= 0) width = Bounds.Width;
+        double tabWidth = width / 3;
+        if (tabWidth <= 0) return;
+        double fromIndex = CompactTabIndex(from);
+        double toIndex = to is { } next ? CompactTabIndex(next) : fromIndex;
+        double position = fromIndex + (toIndex - fromIndex) * Math.Clamp(progress, 0, 1);
+        compactTabPosition = position;
+        compactTabIndicator.Width = Math.Max(0, tabWidth - 16);
+        compactTabIndicatorOffset.X = position * tabWidth;
+        Color idle = Palette.Secondary.Color;
+        Color active = Palette.Primary.Color;
+        foreach (var (tab, visual) in compactTabItems)
+        {
+            double weight = Math.Clamp(1 - Math.Abs(CompactTabIndex(tab) - position), 0, 1);
+            var color = BlendColor(idle, active, weight);
+            visual.LabelBrush.Color = color;
+            visual.IconBrush.Color = color;
+        }
     }
 
     private void AttachListRowKeyboard(Button btn)
@@ -3373,16 +3489,18 @@ public sealed partial class AppShellView : UserControl
             settingsPane.SetCompactMode(Compact);
         }
 
-        foreach (var (btn, itemRoute, icon, label) in navItems)
+        foreach (var (btn, itemRoute, icon, label, vertical) in navItems)
         {
             bool active = itemRoute == route;
             if (active && !btn.Classes.Contains("active")) btn.Classes.Add("active");
             else if (!active) btn.Classes.Remove("active");
 
+            if (compactTabItems.ContainsKey(itemRoute)) continue;
             var brush = active ? PrimaryBrush : SecondaryBrush;
             label.Foreground = brush;
             if (icon is Viewbox vb && vb.Child is Avalonia.Controls.Shapes.Path path) path.Stroke = brush;
         }
+        ApplyCompactTabState(route, null, 0);
 
         if (Compact)
         {

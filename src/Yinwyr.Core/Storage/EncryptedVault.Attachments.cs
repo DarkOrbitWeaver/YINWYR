@@ -570,6 +570,18 @@ public sealed partial class EncryptedVault
         return AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
     }
 
+    // Local waveform decoding only: never contacts the transport. The caller owns the plaintext.
+    public byte[]? OpenCachedVoiceAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var stored = ReadMessageAttachment(chatId, eventId, group);
+        var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
+        if (descriptor.Info.Kind != AttachmentKind.Voice)
+            throw new InvalidDataException("The attachment is not a voice note.");
+        if (stored.Ciphertext.Count == 0) return null;
+        return AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
+    }
+
     internal static void RequireForwardAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,
         string chatId, string eventId, byte[] expectedDigest)
     {

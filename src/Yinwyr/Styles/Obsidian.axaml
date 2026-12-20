@@ -282,6 +282,10 @@
   <Style Selector="Button.nav-btn.active /template/ ContentPresenter">
     <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
   </Style>
+  <!-- Compact tabs share one sliding indicator so the active pill follows a swipe. -->
+  <Style Selector="Grid.swipe-tabs Button.nav-btn.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
 
   <!-- List row button -->
   <Style Selector="Button.list-row">
