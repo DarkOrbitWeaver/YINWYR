@@ -27,15 +27,20 @@ public static class ScrollMomentum
         ScrollViewer? target = null;
         Vector lastOffset = default;
         double lastTime = 0, velocityX = 0, velocityY = 0;
-        DispatcherTimer? fling = null;
+        FlingState? fling = null;
+
+        void CancelFling()
+        {
+            if (fling is not null) fling.Active = false;
+            fling = null;
+        }
 
         double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
         root.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Touch) return;
-            fling?.Stop();
-            fling = null;
+            CancelFling();
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
         root.AddHandler(InputElement.ScrollGestureEvent, (_, e) =>
@@ -71,7 +76,7 @@ public static class ScrollMomentum
             bool vertical = Math.Abs(velocityY) >= Math.Abs(velocityX);
             if (vertical) velocityX = 0; else velocityY = 0;
             if (Math.Abs(velocityX) < MinFlingSpeed && Math.Abs(velocityY) < MinFlingSpeed) return;
-            fling?.Stop();
+            CancelFling();
             fling = StartFling(target, velocityX, velocityY);
         }, RoutingStrategies.Bubble, handledEventsToo: true);
     }
@@ -88,36 +93,50 @@ public static class ScrollMomentum
         return null;
     }
 
-    private static DispatcherTimer StartFling(ScrollViewer scroll, double velocityX, double velocityY)
+    private sealed class FlingState
     {
-        double last = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        timer.Tick += (_, _) =>
+        public bool Active { get; set; } = true;
+    }
+
+    private static FlingState? StartFling(ScrollViewer scroll, double velocityX, double velocityY)
+    {
+        if (TopLevel.GetTopLevel(scroll) is not { } top) return null;
+        var state = new FlingState();
+        TimeSpan? lastFrame = null;
+        void Frame(TimeSpan now)
         {
-            double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-            double dt = Math.Clamp(now - last, 0.001, 0.05);
-            last = now;
+            if (!state.Active) return;
             if (!scroll.IsAttachedToVisualTree() || !scroll.IsEffectivelyVisible)
             {
-                timer.Stop();
+                state.Active = false;
                 return;
             }
-            var maximum = scroll.ScrollBarMaximum;
-            var offset = scroll.Offset;
-            double nextX = offset.X + velocityX * dt;
-            double nextY = offset.Y + velocityY * dt;
-            double clampedX = Math.Clamp(nextX, 0, Math.Max(0, maximum.X));
-            double clampedY = Math.Clamp(nextY, 0, Math.Max(0, maximum.Y));
-            if (Math.Abs(clampedX - nextX) > 0.05) velocityX = 0;
-            if (Math.Abs(clampedY - nextY) > 0.05) velocityY = 0;
-            if (Math.Abs(clampedX - offset.X) > 0.001 || Math.Abs(clampedY - offset.Y) > 0.001)
-                scroll.Offset = new Vector(clampedX, clampedY);
-            double decay = Math.Exp(-FrictionPerSecond * dt);
-            velocityX *= decay;
-            velocityY *= decay;
-            if (Math.Abs(velocityX) < StopSpeed && Math.Abs(velocityY) < StopSpeed) timer.Stop();
-        };
-        timer.Start();
-        return timer;
+            if (lastFrame is { } previous)
+            {
+                double dt = Math.Clamp((now - previous).TotalSeconds, 0.001, 0.05);
+                var maximum = scroll.ScrollBarMaximum;
+                var offset = scroll.Offset;
+                double nextX = offset.X + velocityX * dt;
+                double nextY = offset.Y + velocityY * dt;
+                double clampedX = Math.Clamp(nextX, 0, Math.Max(0, maximum.X));
+                double clampedY = Math.Clamp(nextY, 0, Math.Max(0, maximum.Y));
+                if (Math.Abs(clampedX - nextX) > 0.05) velocityX = 0;
+                if (Math.Abs(clampedY - nextY) > 0.05) velocityY = 0;
+                if (Math.Abs(clampedX - offset.X) > 0.001 || Math.Abs(clampedY - offset.Y) > 0.001)
+                    scroll.Offset = new Vector(clampedX, clampedY);
+                double decay = Math.Exp(-FrictionPerSecond * dt);
+                velocityX *= decay;
+                velocityY *= decay;
+                if (Math.Abs(velocityX) < StopSpeed && Math.Abs(velocityY) < StopSpeed)
+                {
+                    state.Active = false;
+                    return;
+                }
+            }
+            lastFrame = now;
+            top.RequestAnimationFrame(Frame);
+        }
+        top.RequestAnimationFrame(Frame);
+        return state;
     }
 }

@@ -25,6 +25,7 @@ internal sealed class DraftImagePreview : UserControl
     private double width, height, scale = 1;
     private double? pinchStart;
     private int zoomGeneration;
+    private long lastSwipeAt;
     private bool fit = true;
     private bool disposed;
 
@@ -76,6 +77,7 @@ internal sealed class DraftImagePreview : UserControl
         image.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;
+            if (Environment.TickCount64 - lastSwipeAt < 400) return;
             ToggleZoom(e.GetPosition(scroll));
             e.Handled = true;
         });
@@ -142,7 +144,9 @@ internal sealed class DraftImagePreview : UserControl
                 if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { swipePointer = null; return; }
                 if (Math.Abs(delta.X) < 8 || Math.Abs(delta.X) <= Math.Abs(delta.Y) * 1.2) return;
                 horizontal = true;
+                lastSwipeAt = Environment.TickCount64;
             }
+            lastSwipeAt = Environment.TickCount64;
             int direction = delta.X < 0 ? 1 : -1;
             bool canPage = position + direction >= 0 && position + direction < count;
             double limit = Math.Max(1, Bounds.Width);
@@ -154,6 +158,7 @@ internal sealed class DraftImagePreview : UserControl
         {
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
+            if (horizontal) lastSwipeAt = Environment.TickCount64;
             int direction = delta.X < 0 ? 1 : -1;
             bool canPage = position + direction >= 0 && position + direction < count;
             bool go = horizontal && canPage && Math.Abs(delta.X) >= 56 &&

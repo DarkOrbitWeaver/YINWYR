@@ -2722,6 +2722,22 @@ internal static class Program
                 await SettleAsync(window);
                 Require(picker.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Unfavorite sticker"),
                     "Sticker management stays in the same picker panel.");
+
+                var emptyPicker = new MediaPicker(_ => { }, 360, docked: true, offerStickers: true);
+                emptyPicker.SetStickersAvailable(true);
+                emptyPicker.SetViewport(360, 520);
+                window.SetView(emptyPicker);
+                await SettleAsync(window);
+                emptyPicker.ToggleStickerPage();
+                await SettleAsync(window);
+                Require(emptyPicker.GetVisualDescendants().OfType<Button>().Any(b =>
+                        b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Add sticker") &&
+                    emptyPicker.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                        t.IsEffectivelyVisible && t.Text == "No stickers yet") &&
+                    !emptyPicker.GetVisualDescendants().OfType<TextBox>()
+                        .Any(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Search stickers"),
+                    "An empty sticker panel centres one clear add-sticker action.");
+                Capture(window, captures, "sticker-empty-panel.png");
                 window.Width = 1120;
                 window.Height = 740;
                 using var creation = new StickerCreationView(sticker, "Circle");
@@ -2840,8 +2856,8 @@ internal static class Program
             Require(morePhoto.IsVisible && morePhoto.Flyout is MenuFlyout,
                 "The album viewer exposes its download menu when downloads are enabled.");
             var downloadLabels = ((MenuFlyout)morePhoto.Flyout!).Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
-            Require(downloadLabels.Contains("Download") && downloadLabels.Contains("Download all"),
-                "The album download menu offers the current photo and the whole group.");
+            Require(downloadLabels.Contains("Download") && downloadLabels.Contains("Download all (2)"),
+                "The album download menu offers the current photo and names the whole-group count.");
             Capture(window, captures, "album-gallery-fixture.png");
             var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo");
             Require(next.IsEnabled, "Album navigation is available on the first photo.");

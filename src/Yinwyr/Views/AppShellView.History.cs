@@ -266,22 +266,34 @@ public sealed partial class AppShellView
     }
 
 
-    private void LoadHistoryPage(string chatId, MessageCursor cursor, bool older)
+    private async void LoadHistoryPage(string chatId, MessageCursor cursor, bool older)
     {
         if (closed || workspaceBusy || selectedConversationId != chatId || localVault is not { } vault) return;
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0) return;
-        var existing = conversations[index];
         var position = chatPane.CaptureHistoryPosition();
         try
         {
-            var page = vault.ReadConversationWindow(chatId, cursor, before: older);
+            var page = await Task.Run(() => vault.ReadConversationWindow(chatId, cursor, before: older));
+            if (closed || !ReferenceEquals(localVault, vault) || selectedConversationId != chatId)
+            {
+                chatPane.FailHistoryPage(chatId);
+                return;
+            }
             if (page is null)
             {
                 chatPane.FailHistoryPage(chatId);
                 ShowLocalError("Couldn't load this part of the conversation.");
                 return;
             }
+            if (workspaceBusy)
+            {
+                chatPane.FailHistoryPage(chatId);
+                return;
+            }
+            index = conversations.FindIndex(c => c.Id == chatId);
+            if (index < 0) { chatPane.FailHistoryPage(chatId); return; }
+            var existing = conversations[index];
             var messages = existing.Messages.ToList();
             var known = messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
             if (older) messages.InsertRange(0, page.Messages.Where(m => known.Add(m.Id)));
@@ -295,13 +307,13 @@ public sealed partial class AppShellView
             chatPane.LoadConversation(conversations[index], drafts.GetValueOrDefault(chatId, ""), position, Compact);
             chatPane.CompleteHistoryPage(chatId);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException)
         {
             chatPane.FailHistoryPage(chatId);
-            ShowLocalError("Couldn't load this part of the conversation.");
+            if (!closed && selectedConversationId == chatId)
+                ShowLocalError("Couldn't load this part of the conversation.");
         }
-    }
-    private void ShowHistoryTarget(string chatId, MessageCursor cursor)
+    }    private void ShowHistoryTarget(string chatId, MessageCursor cursor)
     {
         if (closed || selectedConversationId != chatId || localVault is not { } vault) return;
         try

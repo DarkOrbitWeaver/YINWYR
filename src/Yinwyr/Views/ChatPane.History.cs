@@ -44,7 +44,9 @@ internal sealed partial class ChatPane
         if (!localWorkspace || current is null || workspaceBusy || historyPageLoading || restorePending ||
             HistoryPageRequested is null || historyScroll.Viewport.Height <= 0 || historyScroll.Extent.Height <= 0)
             return;
-        double threshold = Math.Max(160, historyScroll.Viewport.Height * 0.72);
+        // Start the next page early enough that a fast Android fling reaches real
+        // history instead of a blank strip at the top.
+        double threshold = Math.Max(240, historyScroll.Viewport.Height * 1.15);
         if (historyScroll.Offset.Y <= threshold)
         {
             if (current.HasOlderMessages) RequestHistoryPage(HistoryPage.Older);

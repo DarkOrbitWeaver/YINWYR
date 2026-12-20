@@ -267,6 +267,7 @@ internal sealed partial class ChatPane : UserControl
 
     public ChatPane()
     {
+        MediaPicker.PrewarmCatalog();
         Background = CanvasBrush;
 
         backButton = IconActionButton(Icons.ChevronLeft, "Back", 18);

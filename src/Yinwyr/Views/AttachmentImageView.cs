@@ -19,13 +19,13 @@ internal sealed record AttachmentGalleryItem(string EventId, string Name, string
 
 internal sealed class AttachmentImageView : UserControl, IDisposable
 {
-    private static readonly IBrush OverlaySurface = new SolidColorBrush(Color.FromArgb(196, 16, 16, 16));
-    private static readonly IBrush OverlayBorder = new SolidColorBrush(Color.FromArgb(74, 255, 255, 255));
-    // Viewer chrome always sits on the dark overlay pills, so its ink must not follow the light theme.
-    private static readonly IBrush ViewerInk = new SolidColorBrush(Color.Parse("#F5F5F5"));
-    private static readonly IBrush ViewerMuted = new SolidColorBrush(Color.Parse("#C9C9C9"));
-    private static readonly IBrush ViewerFrame = new SolidColorBrush(Color.Parse("#1F1F1F"));
-    private static readonly IBrush ViewerFrameActive = new SolidColorBrush(Color.Parse("#333333"));
+    // Viewer pills follow the live theme instead of carrying fixed dark-mode colours.
+    private static readonly IBrush OverlaySurface = Palette.Overlay;
+    private static readonly IBrush OverlayBorder = Palette.Stroke;
+    private static readonly IBrush ViewerInk = Palette.Primary;
+    private static readonly IBrush ViewerMuted = Palette.Secondary;
+    private static readonly IBrush ViewerFrame = Palette.Inset;
+    private static readonly IBrush ViewerFrameActive = Palette.Selected;
     private readonly IReadOnlyList<AttachmentGalleryItem> items;
     private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
     private readonly Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader;
@@ -89,6 +89,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Image adjacent = new() { IsHitTestVisible = false, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
     private readonly TranslateTransform adjacentOffset = new();
     private int adjacentClearGeneration;
+    private long lastSwipeAt;
     private readonly Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader;
     private CancellationTokenSource? prefetchCancellation;
 
@@ -153,6 +154,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         image.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;
+            if (OperatingSystem.IsAndroid() && Environment.TickCount64 - lastSwipeAt < 400) return;
             if (OperatingSystem.IsAndroid()) SetControlsVisible(false);
             ToggleZoom(e.GetPosition(scroll));
             e.Handled = true;
@@ -226,15 +228,21 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             {
                 vertical = Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) > 1.4 * Math.Abs(delta.X);
                 horizontal = items.Count > 1 && Math.Abs(delta.X) > 8 && Math.Abs(delta.X) > 1.2 * Math.Abs(delta.Y);
-                if (vertical || horizontal) SetControlsVisible(false);
+                if (vertical || horizontal)
+                {
+                    lastSwipeAt = Environment.TickCount64;
+                    SetControlsVisible(false);
+                }
             }
             if (vertical)
             {
+                lastSwipeAt = Environment.TickCount64;
                 if (!reduceMotion) swipeTransform.Y = delta.Y;
                 e.Handled = true;
             }
             else if (horizontal)
             {
+                lastSwipeAt = Environment.TickCount64;
                 if (!reduceMotion)
                 {
                     bool atEdge = delta.X > 0 && lastRequestedIndex == 0 ||
@@ -253,6 +261,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
+            if (horizontal || vertical) lastSwipeAt = Environment.TickCount64;
             bool go = horizontal && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
             swipePointer = null;
             if (vertical)
@@ -313,7 +322,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         downloadMenu.Items.Add(saveItem);
         if (items.Count > 1)
         {
-            var saveAll = new MenuItem { Header = "Download all", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
+            var saveAll = new MenuItem { Header = $"Download all ({items.Count})", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
             saveAll.Click += (_, _) => DownloadAllRequested?.Invoke();
             downloadMenu.Items.Add(saveAll);
         }
@@ -527,6 +536,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     internal void Close()
     {
         if (!close.TrySetResult()) return;
+        IsVisible = false;
         controlsTimer.Stop();
         CancelLoad();
         prefetchCancellation?.Cancel();
@@ -1059,12 +1069,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             // The workspace can dispose the vault as soon as this operation returns.
             Close();
-            try { await Task.WhenAll(frameTasks); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceWarning($"Gallery close ignored a background read failure ({ex.GetType().Name}).");
-            }
+            var drained = Task.WhenAll(frameTasks);
+            _ = drained.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            await Task.WhenAny(drained, Task.Delay(120));
         }
     }
 

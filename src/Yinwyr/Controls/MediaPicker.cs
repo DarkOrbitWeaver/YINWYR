@@ -21,6 +21,9 @@ internal sealed class MediaPicker : UserControl
     private sealed record Emoji(string Glyph, string Name, string Group, string Keywords, bool Sendable);
     private static readonly Lazy<Emoji[]> Catalog = new(ReadCatalog);
     internal static readonly FontFamily EmojiFont = new("avares://Yinwyr/Assets/OpenMoji#OpenMoji");
+
+    // Parsing the local catalog is cheap but should not happen on the first tap.
+    internal static void PrewarmCatalog() => _ = Task.Run(() => _ = Catalog.Value);
     private static readonly Lazy<HashSet<string>> UnicodeGlyphs = new(() =>
         Catalog.Value.Where(e => e.Sendable).Select(e => e.Glyph).ToHashSet(StringComparer.Ordinal));
     private readonly Action<string> insert;
@@ -39,7 +42,13 @@ internal sealed class MediaPicker : UserControl
     private readonly ItemsControl rows;
     private readonly Border? stickerTabs;
     private readonly StackPanel? emojiHost;
-    private readonly StackPanel? stickerPage;
+    private readonly Grid stickerHost = new() { IsVisible = false };
+    private StackPanel? stickerPage;
+    private Border? stickerSearchHost;
+    private StackPanel? stickerTools;
+    private Grid? stickerBody;
+    private Grid? stickerEmptyHost;
+    private double stickerBodyHeight = 180;
     private readonly TextBox stickerSearch = new() { PlaceholderText = "Search stickers", MaxLength = 48 };
     private readonly UniformGrid stickerGrid = new() { RowSpacing = 6, ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Top };
     private readonly ScrollViewer stickerScroll;
@@ -199,9 +208,7 @@ internal sealed class MediaPicker : UserControl
         };
         if (offerStickers)
         {
-            stickerPage = BuildStickerPage();
-            stickerPage.IsVisible = false;
-            browse.Children.Add(stickerPage);
+            browse.Children.Add(stickerHost);
             if (!docked)
             {
                 emojiTab = StickerTabButton(Icons.Smile, "Emoji", first: true);
@@ -285,7 +292,7 @@ internal sealed class MediaPicker : UserControl
             stickerSearchTimer.Start();
         };
         stickerSearchTimer.Tick += (_, _) => { stickerSearchTimer.Stop(); RenderStickers(); };
-        var searchFrame = new Border
+        stickerSearchHost = new Border
         {
             Background = Views.Palette.Inset,
             BorderBrush = Views.Palette.Stroke,
@@ -316,14 +323,39 @@ internal sealed class MediaPicker : UserControl
         stickerAdd = add;
         stickerFavorites = favorites;
         stickerManage = manage;
-        var tools = new StackPanel
+        stickerTools = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right,
             Children = { add, favorites, manage }
         };
-        return new StackPanel { Spacing = 6, Children = { searchFrame, tools, stickerScroll, stickerStatus } };
-    }
 
+        stickerBody = new Grid { Height = stickerBodyHeight };
+        stickerBody.Children.Add(stickerScroll);
+        var emptyAdd = new Button
+        {
+            Width = 58, Height = 58, Padding = new Thickness(0), CornerRadius = new CornerRadius(29),
+            Background = Views.Palette.Inset, BorderBrush = Views.Palette.Stroke, BorderThickness = new Thickness(1),
+            Content = Icons.Stroke(Icons.Plus, 25, Views.Palette.Primary),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
+        };
+        emptyAdd.Classes.Add("icon-btn");
+        AutomationProperties.SetName(emptyAdd, "Add sticker");
+        if (!OperatingSystem.IsAndroid()) ToolTip.SetTip(emptyAdd, "Add sticker");
+        emptyAdd.Click += (_, _) => StickerActionRequested?.Invoke(StickerAction.Create, Guid.Empty);
+        var emptyStack = new StackPanel
+        {
+            Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                emptyAdd,
+                new TextBlock { Text = "No stickers yet", FontSize = 13, Foreground = Views.Palette.Secondary,
+                    HorizontalAlignment = HorizontalAlignment.Center }
+            }
+        };
+        stickerEmptyHost = new Grid { Children = { emptyStack } };
+        stickerBody.Children.Add(stickerEmptyHost);
+        return new StackPanel { Spacing = 6, Children = { stickerSearchHost, stickerTools, stickerBody, stickerStatus } };
+    }
     private Button StickerTabButton(string icon, string name, bool first)
     {
         var button = new Button
@@ -384,10 +416,16 @@ internal sealed class MediaPicker : UserControl
 
     private void SwitchToStickers()
     {
-        if (stickerPage is null || stickerMode) return;
+        if (stickerMode) return;
+        if (stickerPage is null)
+        {
+            stickerPage = BuildStickerPage();
+            stickerHost.Children.Clear();
+            stickerHost.Children.Add(stickerPage);
+        }
         stickerMode = true;
         if (emojiHost is not null) emojiHost.IsVisible = false;
-        stickerPage.IsVisible = true;
+        stickerHost.IsVisible = true;
         UpdateStickerTabVisuals();
         _ = ReloadStickersAsync();
     }
@@ -398,7 +436,7 @@ internal sealed class MediaPicker : UserControl
         stickerMode = false;
         stickerSearchTimer.Stop();
         if (emojiHost is not null) emojiHost.IsVisible = true;
-        if (stickerPage is not null) stickerPage.IsVisible = false;
+        stickerHost.IsVisible = false;
         UpdateStickerTabVisuals();
     }
 
@@ -443,12 +481,11 @@ internal sealed class MediaPicker : UserControl
         stickerGrid.Children.Clear();
         stickerImages.Clear();
         bool empty = !stickerLoading && stickerTiles.Count == 0;
-        if (stickerAdd is not null && docked && (stickerAdd.Content is string) != empty)
-        {
-            stickerAdd.Content = empty ? "Add sticker" : Icons.Stroke(Icons.Plus, 20, Views.Palette.Primary);
-            stickerAdd.Width = empty ? double.NaN : 46;
-            stickerAdd.Padding = empty ? new Thickness(12, 0) : default;
-        }
+        if (stickerSearchHost is not null) stickerSearchHost.IsVisible = !empty && !stickerLoading;
+        if (stickerTools is not null) stickerTools.IsVisible = !empty && !stickerLoading;
+        if (stickerBody is not null) stickerBody.IsVisible = !stickerLoading;
+        if (stickerEmptyHost is not null) stickerEmptyHost.IsVisible = empty;
+        stickerScroll.IsVisible = !empty;
         if (stickerFavorites is not null)
         {
             stickerFavorites.IsVisible = !empty;
@@ -473,7 +510,7 @@ internal sealed class MediaPicker : UserControl
             (query.Length == 0 || tile.Entry.Sticker.Name.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
         double available = Math.Max(140, Bounds.Width > 0 ? Bounds.Width : Width);
         stickerGrid.Columns = Math.Clamp((int)((available - 16) / (docked ? 68 : 78)), 3, 10);
-        stickerStatus.Text = stickerTiles.Count == 0 ? "No stickers yet." : matches.Length == 0 ? "No stickers found." : "";
+        stickerStatus.Text = empty ? "" : matches.Length == 0 ? "No stickers found." : "";
         stickerStatus.IsVisible = stickerStatus.Text.Length > 0;
         foreach (var tile in matches) stickerGrid.Children.Add(CreateStickerTile(tile));
     }
@@ -577,7 +614,9 @@ internal sealed class MediaPicker : UserControl
         double gridHeight = height - chromeHeight;
         if (docked) gridHeight = Math.Floor(gridHeight / cellSize) * cellSize;
         scroll.Height = Math.Clamp(gridHeight, cellSize, 320);
-        stickerScroll.Height = Math.Clamp(height - (docked ? 124 : 152), docked ? 88 : 140, 320);
+        stickerBodyHeight = Math.Clamp(height - (docked ? 124 : 152), docked ? 88 : 140, 320);
+        stickerScroll.Height = stickerBodyHeight;
+        if (stickerBody is not null) stickerBody.Height = stickerBodyHeight;
         if (stickerMode) RenderStickers();
     }
 
