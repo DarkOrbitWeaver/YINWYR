@@ -551,6 +551,8 @@ internal sealed partial class ChatPane : UserControl
         historyArea.Children.Add(newerHistoryIndicator);
         Grid.SetRow(emptyHistoryState, 1);
         historyArea.Children.Add(emptyHistoryState);
+        Grid.SetRow(pendingUploadCard, 1);
+        historyArea.Children.Add(BuildPendingUploadCard());
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
@@ -2958,6 +2960,8 @@ internal sealed partial class ChatPane : UserControl
         editBar.IsVisible = false;
         expandedInfoMessageId = null;
         expandedMessageLengths.Clear();
+        pendingUploadCard.IsVisible = false;
+        pendingUploadThumb.Child = Icons.Stroke(AttachmentPresentation.Icon(AttachmentKind.File), 23, SecondaryBrush);
         ClearVoiceMetadata();
         SetVoiceComposer(null);
         ClearMessageSelection();

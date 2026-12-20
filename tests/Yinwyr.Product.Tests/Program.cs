@@ -615,6 +615,28 @@ internal static class Program
         Require(pane.GetVisualDescendants().OfType<TextBox>().Count(b => (AutomationProperties.GetName(b) ?? "").StartsWith("Caption for ", StringComparison.Ordinal)) == 1,
             "Desktop tray shows one clean caption field for the selected file.");
         Capture(window, captures, "compact-attachment-tray.png");
+
+        bool cancelUpload = false;
+        pane.AttachmentTransferCancelRequested += () => cancelUpload = true;
+        pane.SetMessagingAccess(true, true, true);
+        pane.ShowAttachmentProgress(new AttachmentProgress(AttachmentPhase.Uploading, 1024, 4096), "photo-1.png", 3, 6);
+        await SettleAsync(window);
+        var uploadStatus = pane.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t =>
+            t.IsEffectivelyVisible && t.Text is not null && t.Text.StartsWith("Uploading 3/6", StringComparison.Ordinal));
+        Require(uploadStatus is not null,
+            "Attachment upload reports progress inside the conversation instead of the composer bar.");
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Review 6 attachments"),
+            "The composer attachment summary hides while the in-chat upload bubble is active.");
+        Require(pane.GetVisualDescendants().OfType<Image>().Any(i => i.IsEffectivelyVisible && i.Source is not null),
+            "The pending upload bubble keeps the staged thumbnail visible while uploading.");
+        var cancelUploadButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Cancel upload");
+        cancelUploadButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(cancelUpload, "The pending upload bubble exposes a working cancel action.");
+        Capture(window, captures, "pending-upload-bubble.png");
+        pane.SetMessagingAccess(true, false, true);
+        await SettleAsync(window);
         AttachmentDraft? removed = null;
         pane.AttachmentRemoveRequested += (_, file) => removed = file;
         pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Remove photo-2.png")

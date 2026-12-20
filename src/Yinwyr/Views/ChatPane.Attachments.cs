@@ -52,6 +52,10 @@ internal sealed partial class ChatPane
     private readonly TextBlock fileTransferStatus = new() { Foreground = SecondaryBrush, FontSize = 12 };
     private readonly ProgressBar fileTransferProgress = new() { Height = 3, Minimum = 0, Maximum = 100, IsVisible = false };
     private readonly TextBlock fileDraftNotice = new() { Foreground = SecondaryBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private readonly Border pendingUploadCard = new() { IsVisible = false };
+    private readonly Border pendingUploadThumb = new();
+    private readonly TextBlock pendingUploadTitle = new(), pendingUploadStatus = new();
+    private readonly ProgressBar pendingUploadProgress = new();
     private IReadOnlyList<AttachmentDraft> renderedFiles = [];
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
@@ -1233,6 +1237,9 @@ internal sealed partial class ChatPane
             attachmentIcon.Content = draft is null ? null : Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 23, SecondaryBrush);
             if (draft is not null && pendingTextReview?.ChatId == current?.Id) pendingTextReview = null;
         }
+        bool uploadActive = workspaceBusy && files.Count > 0 &&
+            (attachmentProgress is not null || transferFileName is not null);
+        UpdatePendingUploadCard(current, uploadActive);
         attachmentBar.IsVisible = CanShowAttachments && files.Count > 0;
         if (dropOverlay is not null && !CanAddFiles()) dropOverlay.IsVisible = false;
         specialAttachmentTile.IsVisible = draft is not null;
@@ -1285,6 +1292,7 @@ internal sealed partial class ChatPane
             attachmentTitle.Text = attachmentStatus.Text = attachmentExcerpt.Text = "";
             attachmentReview.IsVisible = false;
             UpdateComposerSurface();
+            if (uploadActive) attachmentBar.IsVisible = false;
             return;
         }
         bool changed = draft.IsTextDraft && !string.Equals(reviewedText, composerBox.Text ?? "", StringComparison.Ordinal);
@@ -1299,6 +1307,7 @@ internal sealed partial class ChatPane
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
         attachmentReview.IsEnabled = CanUseAttachmentsForDisplay;
         UpdateComposerSurface();
+        if (uploadActive) attachmentBar.IsVisible = false;
     }
 
     private void UpdateComposerSurface()
@@ -1323,6 +1332,97 @@ internal sealed partial class ChatPane
         transferNumber = number;
         transferCount = count;
         UpdateAttachmentBar();
+    }
+
+    private Control BuildPendingUploadCard()
+    {
+        pendingUploadCard.Background = OutgoingBrush;
+        pendingUploadCard.BorderBrush = OutgoingBorder;
+        pendingUploadCard.BorderThickness = new Thickness(1);
+        pendingUploadCard.CornerRadius = new CornerRadius(14);
+        pendingUploadCard.Padding = new Thickness(10);
+        pendingUploadCard.HorizontalAlignment = HorizontalAlignment.Right;
+        pendingUploadCard.VerticalAlignment = VerticalAlignment.Bottom;
+        pendingUploadCard.Margin = new Thickness(12, 0, 12, 10);
+        pendingUploadCard.IsHitTestVisible = true;
+        pendingUploadThumb.Width = 54;
+        pendingUploadThumb.Height = 54;
+        pendingUploadThumb.CornerRadius = new CornerRadius(11);
+        pendingUploadThumb.Background = InsetBrush;
+        pendingUploadThumb.ClipToBounds = true;
+        pendingUploadThumb.Child = Icons.Stroke(AttachmentPresentation.Icon(AttachmentKind.File), 23, SecondaryBrush);
+        pendingUploadTitle.FontSize = 13.5;
+        pendingUploadTitle.FontWeight = FontWeight.SemiBold;
+        pendingUploadTitle.Foreground = PrimaryBrush;
+        pendingUploadTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        pendingUploadTitle.MaxLines = 1;
+        pendingUploadStatus.FontSize = 12;
+        pendingUploadStatus.Foreground = SecondaryBrush;
+        pendingUploadStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+        pendingUploadStatus.MaxLines = 1;
+        pendingUploadProgress.Height = 3;
+        pendingUploadProgress.Minimum = 0;
+        pendingUploadProgress.Maximum = 100;
+        pendingUploadProgress.Foreground = PrimaryBrush;
+        pendingUploadProgress.Background = DividerBrush;
+        pendingUploadProgress.IsVisible = false;
+        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = { pendingUploadTitle, pendingUploadStatus, pendingUploadProgress } };
+        var cancel = IconActionButton(Icons.Close, "Cancel upload", 17);
+        cancel.Click += (_, _) => AttachmentTransferCancelRequested?.Invoke();
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
+            Children = { pendingUploadThumb, text, cancel }
+        };
+        Grid.SetColumn(text, 1);
+        Grid.SetColumn(cancel, 2);
+        pendingUploadCard.Child = row;
+        return pendingUploadCard;
+    }
+
+    private void UpdatePendingUploadCard(ConversationEntry? chat, bool active)
+    {
+        bool wasVisible = pendingUploadCard.IsVisible;
+        if (!active || chat is null || chat.StagedFiles.Count == 0)
+        {
+            pendingUploadCard.IsVisible = false;
+            pendingUploadThumb.Child = Icons.Stroke(AttachmentPresentation.Icon(AttachmentKind.File), 23, SecondaryBrush);
+            return;
+        }
+        int index = Math.Clamp(Math.Max(0, transferNumber - 1), 0, chat.StagedFiles.Count - 1);
+        var draft = chat.StagedFiles[index];
+        string position = transferCount > 1 ? $" {transferNumber}/{transferCount}" : "";
+        pendingUploadTitle.Text = draft.Info.Name;
+        string status;
+        if (attachmentProgress is { } progress)
+        {
+            string phase = progress.Phase == AttachmentPhase.Uploading ? "Uploading" : "Verifying";
+            status = progress.TotalBytes > 0
+                ? $"{phase}{position} · {AttachmentPresentation.Size(progress.CompletedBytes)} of {AttachmentPresentation.Size(progress.TotalBytes)}"
+                : $"{phase}{position}";
+            pendingUploadProgress.IsVisible = progress.TotalBytes > 0;
+            pendingUploadProgress.Value = progress.TotalBytes > 0
+                ? Math.Clamp(100d * progress.CompletedBytes / progress.TotalBytes, 0, 100) : 0;
+        }
+        else
+        {
+            status = "Preparing upload" + (transferCount > 1 ? $" {transferNumber}/{transferCount}" : "");
+            pendingUploadProgress.IsVisible = false;
+        }
+        pendingUploadStatus.Text = status;
+        pendingUploadCard.MaxWidth = Math.Max(220, maxBubbleWidth - 24);
+        if (fileThumbnails.TryGetValue(draft.Id, out var bitmap))
+        {
+            pendingUploadThumb.Child = new Image { Source = bitmap, Stretch = Stretch.UniformToFill };
+        }
+        else
+        {
+            pendingUploadThumb.Child = Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 23, SecondaryBrush);
+        }
+        pendingUploadCard.IsVisible = true;
+        AutomationProperties.SetName(pendingUploadCard, $"{pendingUploadTitle.Text}, {status}");
+        if (!wasVisible && !reducedMotion && pendingUploadCard.IsAttachedToVisualTree())
+            _ = ViewMotion.EnterAsync(pendingUploadCard, MotionPrefs.Panel(false), y: 10, initialOpacity: 0.6);
     }
 
     private void RefreshFileTray(bool thumbnailChanged = false)

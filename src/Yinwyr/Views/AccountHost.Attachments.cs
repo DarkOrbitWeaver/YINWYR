@@ -287,6 +287,8 @@ public sealed partial class AccountHost
                 {
                     if (!ct.IsCancellationRequested) shell?.ShowAttachmentProgress(chatId, value, draft.Info.Name, number, drafts.Count);
                 });
+                shell?.ShowAttachmentProgress(chatId, new AttachmentProgress(AttachmentPhase.Uploading, 0, draft.Info.Size),
+                    draft.Info.Name, number, drafts.Count);
                 var result = await lifecycle!.SendDirectAttachmentAsync(peer!, chatId, draft.Id,
                     draft.IsTextDraft ? originalText : null, progress, ct);
                 ct.ThrowIfCancellationRequested();
