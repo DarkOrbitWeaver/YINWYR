@@ -67,10 +67,11 @@ public sealed partial class AccountHost
                 ShowDocumentPickerNotice($"Choose up to {AttachmentDraft.MaxFiles} files and try again.");
                 return;
             }
-            // Android may already have stopped the activity. Require a fresh unlock even
-            // when a particular picker did not stop it.
+            // Normal mode stays unlocked through the system picker; never force a full
+            // sign-in just because a file picker was open. If the app did lock while the
+            // picker was visible, keep the selection pending until the normal unlock or
+            // sign-in flow finishes and resumes it.
             if (locking is not null) await locking;
-            else if (vault is not null) await LockAsync();
             if (stopped || stopping || Environment.TickCount64 >= deadline) return;
             ClearPendingDocumentSelection();
             pendingDocumentSelection = new(id, kind, files, deadline);
@@ -82,7 +83,8 @@ public sealed partial class AccountHost
                     ClearPendingDocumentSelection();
             };
             documentSelectionTimer.Start();
-            Dispatcher.UIThread.Post(ResumePendingDocument);
+            if (vault is not null && fence.IsStillValid(generation) && !pinLocked)
+                Dispatcher.UIThread.Post(ResumePendingDocument);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -135,24 +137,15 @@ public sealed partial class AccountHost
                     ?? throw new InvalidOperationException("The file selection expired.");
                 if (!AccountAvailability.CanSendAttachments || task.Kind == DocumentTaskKind.Sticker && !AccountAvailability.CanUseStickers)
                     throw new InvalidOperationException("The feature is unavailable.");
-                string description;
-                if (task.Kind == DocumentTaskKind.Sticker)
-                    description = $"Create a local sticker from {DisplayDocumentName(selection.Files[0])}?";
-                else
-                {
-                    string chat = shell!.GetDocumentTargetName(task.ChatId!, selection.Files.Count);
-                    description = selection.Files.Count == 1 ? $"Review {DisplayDocumentName(selection.Files[0])} in {chat}?"
-                        : $"Review {selection.Files.Count} selected files in {chat}?";
-                }
-                if (!await ConfirmDocumentSelectionAsync(description, ct)) return;
-                ct.ThrowIfCancellationRequested();
-                // The target may have changed while the confirmation was open.
-                _ = vault!.ReadDocumentTask(selection.Id, selection.Kind)
-                    ?? throw new InvalidOperationException("The file selection expired.");
+                // The task already names the chat that opened the picker. Re-check it is
+                // still available, then stage directly; the system picker was the choice.
                 if (task.Kind == DocumentTaskKind.Sticker)
                     stickerSaved = await CreateLocalStickerFromFileAsync(selection.Files[0], ct);
                 else
+                {
+                    shell!.GetDocumentTargetName(task.ChatId!, selection.Files.Count);
                     await StageSelectedFilesAsync(task.ChatId!, selection.Files, ct);
+                }
             }
             finally
             {
@@ -163,31 +156,4 @@ public sealed partial class AccountHost
         }, () => DisposeDocumentFiles(selection.Files));
     }
 
-    private static string DisplayDocumentName(IStorageFile file)
-    {
-        string name = new(file.Name.Where(c => !char.IsControl(c) &&
-            char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(128).ToArray());
-        return string.IsNullOrWhiteSpace(name) ? "the selected file" : name;
-    }
-
-    private async Task<bool> ConfirmDocumentSelectionAsync(string description, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var confirm = Primary("Continue");
-        var cancel = Link("Cancel");
-        var page = Page("Confirm file selection", description, confirm, cancel);
-        void Cancel() => result.TrySetResult(false);
-        clearPrompt = Cancel;
-        confirm.Click += (_, _) => result.TrySetResult(true);
-        cancel.Click += (_, _) => Cancel();
-        using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
-        Content = page;
-        try { return await result.Task; }
-        finally
-        {
-            page.IsVisible = false;
-            clearPrompt = null;
-        }
-    }
 }

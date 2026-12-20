@@ -72,6 +72,11 @@ public sealed partial class AppShellView
     private void OpenChatAttachment(string chatId, MessageEntry message)
     {
         if (message.IsWithdrawn || message.Attachment is not { } info) return;
+        if (info.Kind == AttachmentKind.Voice && AccountAvailability.CanUseVoiceNotes)
+        {
+            VoiceMessagePlaybackRequested?.Invoke(chatId, message.Id);
+            return;
+        }
         if (info.Kind == AttachmentKind.Audio && mediaPlaybackAvailable)
         {
             if (CurrentMediaEventId == message.Id && mediaBar.IsVisible)
@@ -123,8 +128,10 @@ public sealed partial class AppShellView
                 return;
             case AttachmentKind.Text:
             case AttachmentKind.Sticker when AccountAvailability.CanUseStickers:
-            case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
                 AttachmentPreviewRequested?.Invoke(chatId, eventId);
+                return;
+            case AttachmentKind.Voice when AccountAvailability.CanUseVoiceNotes:
+                VoiceMessagePlaybackRequested?.Invoke(chatId, eventId);
                 return;
             case AttachmentKind.Video:
                 return;

@@ -232,6 +232,7 @@ public sealed partial class AccountHost
             Touch();
             UpdateBackgroundDeliveryState();
             ConsumePendingChat();
+            if (pendingDocumentSelection is not null) Dispatcher.UIThread.Post(ResumePendingDocument);
             return;
         }
 

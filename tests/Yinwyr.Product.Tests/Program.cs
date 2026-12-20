@@ -2527,6 +2527,34 @@ internal static class Program
         keep.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(await result && audio.Stopped, "Leaving review stops playback before releasing the note.");
         pane.SetVoiceComposer(null);
+
+        pane.ClearPrivateText();
+        int waveBytes = VoiceNotePcm.HeaderBytes + VoiceNotePcm.SampleRate * 2;
+        var voiceMessage = new MessageEntry("voice-bubble", "Mira", "", "12:31", false, false,
+            MessageDeliveryState.Delivered, Attachment: new AttachmentInfo("Voice.wav", AttachmentKind.Voice, waveBytes));
+        var voiceChat = MakeChat("mira", "Mira", [voiceMessage]) with { PeerAccountId = new string('a', 64) };
+        pane.SetMessagingAccess(true, false, true);
+        pane.LoadConversation(voiceChat, "", null, false);
+        await SettleAsync(window);
+        var voiceBubbleButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b)?.StartsWith("Play voice message", StringComparison.Ordinal) == true);
+        Require(AutomationProperties.GetName(voiceBubbleButton) == "Play voice message, 0:01",
+            "Voice notes render as an inline waveform bubble with their duration.");
+        string? requestedVoice = null;
+        pane.VoiceMessagePlaybackRequested += (_, message) => requestedVoice = message.Id;
+        voiceBubbleButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requestedVoice == "voice-bubble",
+            "Tapping a voice note requests inline playback instead of opening a full-screen page.");
+        byte[] peaks = new byte[32];
+        Array.Fill(peaks, (byte)120);
+        pane.UpdateVoiceMetadata("voice-bubble", peaks, TimeSpan.FromSeconds(3));
+        pane.UpdateVoicePlayback("voice-bubble", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), true);
+        await SettleAsync(window);
+        Require(AutomationProperties.GetName(voiceBubbleButton) == "Stop voice message, 0:03" &&
+                voiceBubbleButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:03"),
+            "Voice bubble switches to the inline playing state and shows the real duration.");
+        Capture(window, captures, "voice-message-bubble.png");
+        pane.UpdateVoicePlayback(null, TimeSpan.Zero, TimeSpan.Zero, false);
     }
     private sealed class FixtureVoiceAudio : IVoiceNoteAudio
     {

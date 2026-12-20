@@ -40,6 +40,46 @@ internal sealed class VoiceWaveform : Control, IDisposable
     public void Dispose() => SetPeaks([]);
 }
 
+internal sealed class VoiceMessageWaveform : Control
+{
+    private static readonly byte[] FallbackPeaks =
+    [
+        10, 22, 38, 26, 54, 42, 72, 48, 88, 60, 98, 74, 110, 66, 84, 52,
+        92, 70, 58, 40, 66, 46, 74, 50, 62, 36, 48, 28, 34, 20, 24, 12
+    ];
+    private byte[] peaks = FallbackPeaks;
+    private double progress;
+
+    public void SetPeaks(byte[] owned)
+    {
+        peaks = owned.Length > 0 ? owned : FallbackPeaks;
+        InvalidateVisual();
+    }
+
+    public void SetProgress(double value)
+    {
+        value = Math.Clamp(value, 0, 1);
+        if (Math.Abs(progress - value) < 0.002) return;
+        progress = value;
+        InvalidateVisual();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        base.Render(context);
+        if (Bounds.Width <= 0 || Bounds.Height <= 0 || peaks.Length == 0) return;
+        double step = Bounds.Width / peaks.Length;
+        double width = Math.Max(2, Math.Min(3.5, step * 0.55));
+        for (int i = 0; i < peaks.Length; i++)
+        {
+            double height = Math.Max(3, (Bounds.Height - 4) * peaks[i] / 255.0);
+            var rect = new Rect(i * step + (step - width) / 2, (Bounds.Height - height) / 2, width, height);
+            var brush = (i + 0.5) / peaks.Length <= progress ? Palette.Primary : Palette.Secondary;
+            context.DrawRectangle(brush, null, rect, 1.5, 1.5);
+        }
+    }
+}
+
 internal enum VoiceRecordingAction { Pause, Resume, Send, Stop, Discard }
 
 internal sealed class VoiceNoteRecordingView : UserControl, IDisposable

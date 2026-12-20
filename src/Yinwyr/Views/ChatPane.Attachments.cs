@@ -57,6 +57,11 @@ internal sealed partial class ChatPane
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
     internal Func<string, string, CancellationToken, Task<CachedAudioPreview?>>? CachedAudioReader;
     private readonly Dictionary<string, AudioCardVisuals> audioCards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, VoiceCardVisuals> voiceCards = new(StringComparer.Ordinal);
+    private string? voicePlaybackEventId;
+    private TimeSpan voicePlaybackPosition;
+    private TimeSpan voicePlaybackDuration;
+    private bool voicePlaybackPlaying;
     private string? audioPlaybackEventId;
     private TimeSpan audioPlaybackPosition;
     private TimeSpan audioPlaybackDuration;
@@ -89,6 +94,7 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? ImageDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
+    internal event Action<string, MessageEntry>? VoiceMessagePlaybackRequested;
     internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
     internal event Action<string>? AttachmentError;
 
@@ -200,6 +206,7 @@ internal sealed partial class ChatPane
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption);
         return BuildFileAttachment(message, info, caption, open);
     }
 
@@ -751,6 +758,17 @@ internal sealed partial class ChatPane
         ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
         : $"{value.Minutes}:{value.Seconds:00}";
 
+    private sealed class VoiceCardVisuals(Button owner, TextBlock durationText, ContentControl playIcon,
+        VoiceMessageWaveform waveform, TimeSpan duration)
+    {
+        public Button Owner { get; } = owner;
+        public TextBlock DurationText { get; } = durationText;
+        public ContentControl PlayIcon { get; } = playIcon;
+        public VoiceMessageWaveform Waveform { get; } = waveform;
+        public TimeSpan Duration { get; set; } = duration;
+        public bool? ShowingPause { get; set; }
+    }
+
     private sealed class AudioCardVisuals(Button owner, string name, ContentControl playIcon, TextBlock metadata,
         string sizeText, string fallbackMeta)
     {
@@ -762,6 +780,114 @@ internal sealed partial class ChatPane
         public string FallbackMeta { get; } = fallbackMeta;
         public TimeSpan? Duration { get; set; }
         public bool? ShowingPause { get; set; }
+    }
+
+    private Control BuildVoiceAttachment(MessageEntry message, AttachmentInfo info, string caption)
+    {
+        double width = Math.Clamp(maxBubbleWidth - 24, 204, 276);
+        var playIcon = new ContentControl
+        {
+            Content = Icons.Stroke(Icons.Play, 18, PrimaryBrush, 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var playFrame = new Border
+        {
+            Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
+            Background = Palette.DarkSurface, BorderBrush = Palette.IncomingBorder,
+            BorderThickness = new Thickness(1), Child = playIcon
+        };
+        var waveform = new VoiceMessageWaveform { Height = 32, VerticalAlignment = VerticalAlignment.Center };
+        TimeSpan duration = TimeSpan.FromSeconds(Math.Max(1,
+            (info.Size - VoiceNotePcm.HeaderBytes) / 2.0 / VoiceNotePcm.SampleRate));
+        var durationText = new TextBlock
+        {
+            Text = FormatAudioTime(duration), FontSize = 11.5, Foreground = SecondaryBrush,
+            VerticalAlignment = VerticalAlignment.Center, MinWidth = 30, TextAlignment = TextAlignment.Right
+        };
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
+            VerticalAlignment = VerticalAlignment.Center, Children = { playFrame, waveform, durationText }
+        };
+        Grid.SetColumn(waveform, 1);
+        Grid.SetColumn(durationText, 2);
+        var card = new Button
+        {
+            Content = row, Width = width, MinHeight = 46, Padding = new Thickness(2),
+            CornerRadius = new CornerRadius(8), Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0), Foreground = PrimaryBrush,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        card.Classes.Add("link");
+        card.Classes.Add("attachment-body");
+        card.Classes.Add("media-card");
+        var visuals = new VoiceCardVisuals(card, durationText, playIcon, waveform, duration);
+        card.Click += (_, _) => ActivateAttachment(message, () =>
+        {
+            if (current is not null) VoiceMessagePlaybackRequested?.Invoke(current.Id, message);
+        });
+        RegisterVoiceCard(card, message.Id, visuals);
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(card);
+        if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
+        return stack;
+    }
+
+    private void RegisterVoiceCard(Control owner, string eventId, VoiceCardVisuals visuals)
+    {
+        owner.AttachedToVisualTree += (_, _) =>
+        {
+            voiceCards[eventId] = visuals;
+            ApplyVoiceCard(eventId, visuals);
+        };
+        owner.DetachedFromVisualTree += (_, _) =>
+        {
+            if (voiceCards.TryGetValue(eventId, out var current) && ReferenceEquals(current, visuals))
+                voiceCards.Remove(eventId);
+        };
+        if (owner.IsAttachedToVisualTree())
+        {
+            voiceCards[eventId] = visuals;
+            ApplyVoiceCard(eventId, visuals);
+        }
+    }
+
+    internal void UpdateVoiceMetadata(string eventId, byte[] peaks, TimeSpan duration)
+    {
+        if (!voiceCards.TryGetValue(eventId, out var visuals)) return;
+        visuals.Duration = duration;
+        visuals.Waveform.SetPeaks(peaks);
+        ApplyVoiceCard(eventId, visuals);
+    }
+
+    internal void UpdateVoicePlayback(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
+    {
+        voicePlaybackEventId = eventId;
+        voicePlaybackPosition = position;
+        voicePlaybackDuration = duration;
+        voicePlaybackPlaying = playing;
+        foreach (var pair in voiceCards) ApplyVoiceCard(pair.Key, pair.Value);
+    }
+
+    private void ApplyVoiceCard(string eventId, VoiceCardVisuals visuals)
+    {
+        bool active = voicePlaybackEventId == eventId;
+        bool showingPause = active && voicePlaybackPlaying;
+        string durationLabel = FormatAudioTime(visuals.Duration);
+        if (visuals.ShowingPause != showingPause)
+        {
+            visuals.ShowingPause = showingPause;
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 18, PrimaryBrush, 2);
+            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Stop" : "Play")} voice message, {durationLabel}");
+        }
+        if (!string.Equals(visuals.DurationText.Text, durationLabel, StringComparison.Ordinal))
+            visuals.DurationText.Text = durationLabel;
+        double progress = active && voicePlaybackDuration > TimeSpan.Zero
+            ? Math.Clamp(voicePlaybackPosition.TotalSeconds / voicePlaybackDuration.TotalSeconds, 0, 1) : 0;
+        visuals.Waveform.SetProgress(progress);
     }
 
     private Control BuildFileAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)

@@ -724,6 +724,7 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentCaptionRequested += RequestAttachmentCaption;
         shell.AttachmentTransferCancelRequested += CancelAttachmentTransfer;
         shell.AttachmentPreviewRequested += RequestAttachmentPreview;
+        shell.VoiceMessagePlaybackRequested += RequestVoiceMessagePlayback;
         shell.AttachmentGalleryRequested += RequestAttachmentGallery;
         shell.ImageDraftReviewRequested += RequestImageDraftReview;
         shell.AttachmentDownloadRequested += RequestAttachmentDownload;
@@ -1098,6 +1099,7 @@ public sealed partial class AccountHost : UserControl
         bool saved = true;
         try
         {
+            StopVoiceMessagePlayback();
             if (closingShell is not null)
             {
                 UnwireMediaEvents(closingShell);
@@ -1133,6 +1135,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentCaptionRequested -= RequestAttachmentCaption;
                 closingShell.AttachmentTransferCancelRequested -= CancelAttachmentTransfer;
                 closingShell.AttachmentPreviewRequested -= RequestAttachmentPreview;
+                closingShell.VoiceMessagePlaybackRequested -= RequestVoiceMessagePlayback;
                 closingShell.AttachmentGalleryRequested -= RequestAttachmentGallery;
                 closingShell.ImageDraftReviewRequested -= RequestImageDraftReview;
                 closingShell.AttachmentDownloadRequested -= RequestAttachmentDownload;
