@@ -8,12 +8,15 @@ using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
+    private bool verifyingDevicePresence;
+
     private void UpdateBackgroundDeliveryState()
     {
         if (backgroundDelivery is null) return;
@@ -78,7 +81,7 @@ public sealed partial class AccountHost
             catch (OperationCanceledException)
             {
                 var current = vault.ReadPrivacyPreferences();
-                shell.SetPrivacyState(current.LockMode, current.HasPin, store.CanCreateDeviceUnlock, current.ProtectScreenContent);
+                PresentPrivacy(current);
                 throw;
             }
             vault.SetPinLock(code);
@@ -92,7 +95,7 @@ public sealed partial class AccountHost
         pinFailures = 0;
         UpdateBackgroundDeliveryState();
         var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, privacy.ProtectScreenContent);
+        PresentPrivacy(privacy);
         ShowShellContent();
         Touch();
     }
@@ -107,7 +110,7 @@ public sealed partial class AccountHost
             vault.SetPinLock(code);
             lockMode = AppLockMode.Pin;
             pinFailures = 0;
-            shell.SetPrivacyState(lockMode, true, Store().CanCreateDeviceUnlock, vault.ReadPrivacyPreferences().ProtectScreenContent);
+            PresentPrivacy(vault.ReadPrivacyPreferences());
             ShowShellContent();
             Touch();
         });
@@ -116,7 +119,6 @@ public sealed partial class AccountHost
     private void RequestScreenProtection(bool enabled)
     {
         if (!CanUseWorkspace() || vault is null || shell is null) return;
-        var store = Store();
         bool previous = vault.ReadPrivacyPreferences().ProtectScreenContent;
         try
         {
@@ -134,8 +136,37 @@ public sealed partial class AccountHost
             shell.ShowOperationError("Couldn't change screenshot protection.");
             return;
         }
-        var privacy = vault.ReadPrivacyPreferences();
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, store.CanCreateDeviceUnlock, privacy.ProtectScreenContent);
+        PresentPrivacy(vault.ReadPrivacyPreferences());
+    }
+
+    private void PresentPrivacy(PrivacyPreferences privacy)
+    {
+        var store = Store();
+        shell?.SetPrivacyState(privacy, store.CanCreateDeviceUnlock,
+            verifyDevice is not null && store.CanUseDeviceUnlock && privacy.LockMode != AppLockMode.RequireUnlockKey);
+    }
+
+    private void RequestDownloadVerification(bool enabled)
+    {
+        if (!CanUseWorkspace() || pinLocked || vault is not { } activeVault || !Store().CanUseDeviceUnlock ||
+            lockMode == AppLockMode.RequireUnlockKey || verifyDevice is null) return;
+        long generation = fence.CurrentGeneration;
+        BeginWorkspace(async ct =>
+        {
+            var privacy = activeVault.ReadPrivacyPreferences();
+            if (privacy.VerifyDownloads == enabled) return;
+            try
+            {
+                string action = enabled ? "Turn on" : "Turn off";
+                if (!await ConfirmDevicePresenceAsync($"{action} verification for downloads from YINWYR.", ct)) return;
+                if (ct.IsCancellationRequested || !fence.IsStillValid(generation) || pinLocked ||
+                    stopped || stopping || locking is not null || !ReferenceEquals(vault, activeVault)) return;
+                activeVault.SetDownloadVerification(enabled);
+                PresentPrivacy(activeVault.ReadPrivacyPreferences());
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (DeviceVerificationUnavailableException ex) { shell?.ShowOperationError(ex.Message); }
+        });
     }
 
     private void EnterPinLock(string? message = null, bool cancelOperation = true)
@@ -233,7 +264,7 @@ public sealed partial class AccountHost
     public void HandleSystemLock()
     {
         if (stopped || stopping || vault is null) return;
-        if (exportingAttachments) operationCancellation?.Cancel();
+        if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
         if (lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
     }
 

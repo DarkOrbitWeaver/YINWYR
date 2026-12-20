@@ -169,9 +169,14 @@ public sealed class MessageHistoryTests
                 Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false), vault.ReadPrivacyPreferences());
                 vault.SetScreenProtection(true);
                 Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false, true), vault.ReadPrivacyPreferences());
+                vault.SetDownloadVerification(true);
             }
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false, true, true), vault.ReadPrivacyPreferences());
+                vault.SetDownloadVerification(false);
                 Assert.Equal(new PrivacyPreferences(AppLockMode.RequireUnlockKey, false, true), vault.ReadPrivacyPreferences());
+            }
         }
         finally
         {

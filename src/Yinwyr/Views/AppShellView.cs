@@ -318,6 +318,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
+    internal event Action<bool>? DownloadVerificationRequested;
     internal string ConversationDisplayName(string chatId) =>
         conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
     internal string? ConversationPeerAccountId(string chatId) =>
@@ -332,7 +333,6 @@ public sealed partial class AppShellView : UserControl
     private bool closed;
     private AppLockMode privacyMode = AppLockMode.Normal;
     private bool privacyHasPin;
-    private bool privacyConfigurable;
     private bool privacyProtectScreens;
     private bool notificationPermissionRequired;
     private bool notificationPermissionGranted = true;
@@ -365,7 +365,7 @@ public sealed partial class AppShellView : UserControl
             shell.chatPane.CachedAudioReader = (chatId, eventId, token) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, token);
             shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
             shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
-            shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, true, privacy.ProtectScreenContent);
+            shell.SetPrivacyState(privacy, configurable: true, downloadVerificationAvailable: true);
             shell.ProjectLayout();
             return shell;
         }
@@ -405,7 +405,7 @@ public sealed partial class AppShellView : UserControl
             NotificationSoundEnabled = false;
             NotificationShowPreview = true;
             privacyMode = AppLockMode.Normal;
-            privacyHasPin = privacyConfigurable = false;
+            privacyHasPin = false;
             previewMessagingAccess = false;
             CloseSheet();
             HideStatusBanner();
@@ -972,6 +972,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
         settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
+        settingsPane.DownloadVerificationRequested += enabled => DownloadVerificationRequested?.Invoke(enabled);
         settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
     }
@@ -1055,13 +1056,12 @@ public sealed partial class AppShellView : UserControl
         if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool protectScreens = false)
+    internal void SetPrivacyState(PrivacyPreferences privacy, bool configurable, bool downloadVerificationAvailable)
     {
-        privacyMode = mode;
-        privacyHasPin = hasPin;
-        privacyConfigurable = configurable;
-        privacyProtectScreens = protectScreens;
-        settingsPane.SetPrivacyState(mode, hasPin, configurable, protectScreens);
+        privacyMode = privacy.LockMode;
+        privacyHasPin = privacy.HasPin;
+        privacyProtectScreens = privacy.ProtectScreenContent;
+        settingsPane.SetPrivacyState(privacy, configurable, downloadVerificationAvailable);
         UpdateLockVisibility();
         if (route == AppRoute.Settings) RefreshList();
     }

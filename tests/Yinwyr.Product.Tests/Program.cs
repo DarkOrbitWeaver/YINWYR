@@ -1857,6 +1857,17 @@ internal static class Program
         var single = Bubble("e1");
         Require(single.Classes.Contains("emoji-only") && ReferenceEquals(single.Background, Brushes.Transparent),
             "A single emoji message renders without a bubble surface.");
+        pane.BindTouchMessageActions(single, (MessageEntry)single.Tag!, []);
+        var finger = new Pointer(495, PointerType.Touch, true);
+        var touchAt = single.TranslatePoint(new Point(5, 5), window)!.Value;
+        TouchPress(single, window, finger, touchAt);
+        Require(single.Opacity < 1 && Bubble("e2").Opacity == 1, "Touch feedback affects only the pressed bubble.");
+        TouchRelease(single, window, finger, touchAt);
+        Require(single.Opacity == 1 && ReferenceEquals(single, Bubble("e1")), "A tap restores the same bubble.");
+        TouchPress(single, window, finger, touchAt);
+        TouchMove(single, window, finger, touchAt + new Vector(0, 20));
+        Require(single.Opacity == 1, "Dragging to scroll clears the press feedback.");
+        TouchRelease(single, window, finger, touchAt + new Vector(0, 20));
         double singleSize = single.GetVisualDescendants().OfType<TextBlock>().Max(t => t.FontSize);
         Require(Math.Abs(singleSize - 46) < 0.1, $"Single emoji size is {singleSize:F1}, expected 46.");
         var pair = Bubble("e2");
@@ -2032,7 +2043,7 @@ internal static class Program
         Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
             b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),
             "Normal mode has no lock action.");
-        shell.SetPrivacyState(AppLockMode.Pin, true, true);
+        shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Pin, true), true, true);
         shell.Navigate(AppRoute.Settings);
         shell.SelectSettings(SettingsSection.Privacy);
         await SettleAsync(window);
@@ -2058,13 +2069,23 @@ internal static class Program
         Require(protectionToggle.IsChecked != true, "Screenshot protection defaults off.");
         protectionToggle.IsChecked = true;
         Require(protectionRequested == true, "Enabling screenshot protection requests opt-in.");
-        shell.SetPrivacyState(AppLockMode.Pin, true, true, protectScreens: true);
+        bool? downloadVerificationRequested = null;
+        shell.DownloadVerificationRequested += enabled => downloadVerificationRequested = enabled;
+        var verifyToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Verify downloads");
+        Require(verifyToggle.IsChecked != true, "Download verification defaults off.");
+        verifyToggle.IsChecked = true;
+        Require(downloadVerificationRequested == true && verifyToggle.IsChecked != true,
+            "The download switch reflects the saved policy while the change awaits verification.");
+        shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Pin, true, true, true), true, true);
         await SettleAsync(window);
         Require(shell.ProtectScreenContent && shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
                 AutomationProperties.GetName(t) == "Screenshot protection" && t.IsChecked == true),
             "Enabled screenshot protection is reflected in Privacy.");
+        Require(shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
+            AutomationProperties.GetName(t) == "Verify downloads" && t.IsChecked == true),
+            "The confirmed download preference is shown in Privacy.");
         Capture(window, captures, "settings-privacy.png");
-        shell.SetPrivacyState(AppLockMode.Normal, false, true);
+        shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Normal, false), true, true);
         await SettleAsync(window);
         Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
             b.IsVisible && AutomationProperties.GetName(b) == "Lock now"),

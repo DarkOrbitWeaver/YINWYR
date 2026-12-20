@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -60,11 +61,43 @@ internal sealed partial class ChatPane
         return actions;
     }
 
-    private void BindTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
+    internal void BindTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
     {
+        IPointer? pressed = null;
+        Point pressAt = default;
+        double normalOpacity = 1;
+        void ClearPress(IPointer? pointer = null)
+        {
+            if (pressed is null || (pointer is not null && pointer != pressed)) return;
+            pressed = null;
+            bubble.Opacity = normalOpacity;
+        }
+
+        bubble.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (pressed is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy ||
+                e.Source is Visual source && IsNestedMessageControl(source, bubble)) return;
+            pressed = e.Pointer;
+            pressAt = e.GetPosition(bubble);
+            normalOpacity = bubble.Opacity;
+            bubble.Opacity = normalOpacity * 0.83;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        bubble.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (pressed != e.Pointer) return;
+            Vector movement = e.GetPosition(bubble) - pressAt;
+            if (Math.Abs(movement.X) > 10 || Math.Abs(movement.Y) > 10) ClearPress(e.Pointer);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        bubble.AddHandler(InputElement.PointerReleasedEvent, (_, e) => ClearPress(e.Pointer),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        bubble.PointerCaptureLost += (_, e) => ClearPress(e.Pointer);
+        bubble.PointerExited += (_, e) => ClearPress(e.Pointer);
+        bubble.DetachedFromVisualTree += (_, _) => ClearPress();
+
         bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
         bubble.Holding += (_, e) =>
         {
+            if (e.PointerType == PointerType.Touch) ClearPress();
             if (e.Handled || e.PointerType != PointerType.Touch || e.HoldingState != HoldingState.Started ||
                 workspaceBusy || selectedMessages.Count != 0 || !IsCurrentMessage(message) ||
                 e.Source is Visual source && IsNestedMessageControl(source, bubble))

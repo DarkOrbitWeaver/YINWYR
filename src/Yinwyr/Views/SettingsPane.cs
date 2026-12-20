@@ -39,10 +39,9 @@ internal sealed class SettingsPane : UserControl
     private bool notificationsAvailable;
     private bool notificationPermissionRequired;
     private bool notificationPermissionGranted = true;
-    private AppLockMode privacyMode = AppLockMode.Normal;
-    private bool privacyHasPin;
+    private PrivacyPreferences privacy = new(AppLockMode.Normal, false);
     private bool privacyConfigurable;
-    private bool privacyProtectScreens;
+    private bool downloadVerificationAvailable;
     private bool serviceAvailable;
     private bool localWorkspace;
 
@@ -75,14 +74,13 @@ internal sealed class SettingsPane : UserControl
         if (currentSection == SettingsSection.Notifications) Rebuild();
     }
 
-    internal void SetPrivacyState(AppLockMode mode, bool hasPin, bool configurable, bool protectScreens = false)
+    internal void SetPrivacyState(PrivacyPreferences preferences, bool configurable, bool verificationAvailable)
     {
-        if (privacyMode == mode && privacyHasPin == hasPin && privacyConfigurable == configurable &&
-            privacyProtectScreens == protectScreens) return;
-        privacyMode = mode;
-        privacyHasPin = hasPin;
+        if (privacy == preferences && privacyConfigurable == configurable &&
+            downloadVerificationAvailable == verificationAvailable) return;
+        privacy = preferences;
         privacyConfigurable = configurable;
-        privacyProtectScreens = protectScreens;
+        downloadVerificationAvailable = verificationAvailable;
         if (currentSection == SettingsSection.Privacy) Rebuild();
     }
     private bool serviceAuthenticated;
@@ -108,6 +106,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
+    internal event Action<bool>? DownloadVerificationRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
@@ -216,8 +215,8 @@ internal sealed class SettingsPane : UserControl
         notificationShowPreview = true;
         notificationPermissionRequired = false;
         notificationPermissionGranted = true;
-        privacyMode = AppLockMode.Normal;
-        privacyHasPin = privacyConfigurable = false;
+        privacy = new(AppLockMode.Normal, false);
+        privacyConfigurable = downloadVerificationAvailable = false;
         serviceAvailable = serviceAuthenticated = false;
         body.Children.Clear();
     }
@@ -357,7 +356,7 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildPrivacy()
     {
-        bool pinOn = privacyMode == AppLockMode.Pin && privacyHasPin;
+        bool pinOn = privacy.LockMode == AppLockMode.Pin && privacy.HasPin;
         if (pinOn)
             body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
 
@@ -378,16 +377,32 @@ internal sealed class SettingsPane : UserControl
 
         var screenToggle = new ToggleSwitch
         {
-            IsChecked = privacyProtectScreens, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
+            IsChecked = privacy.ProtectScreenContent, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
         };
         AutomationProperties.SetName(screenToggle, "Screenshot protection");
         screenToggle.IsCheckedChanged += (_, _) =>
         {
             if (!privacyConfigurable) return;
             bool on = screenToggle.IsChecked == true;
-            if (on != privacyProtectScreens) ScreenProtectionRequested?.Invoke(on);
+            if (on != privacy.ProtectScreenContent) ScreenProtectionRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Screenshot protection", screenToggle));
+
+        if (!downloadVerificationAvailable && !privacy.VerifyDownloads) return;
+        var downloadToggle = new ToggleSwitch
+        {
+            IsChecked = privacy.VerifyDownloads, OnContent = "", OffContent = "", IsEnabled = downloadVerificationAvailable
+        };
+        const string downloadLabel = "Verify downloads";
+        AutomationProperties.SetName(downloadToggle, downloadLabel);
+        downloadToggle.IsCheckedChanged += (_, _) =>
+        {
+            bool enabled = downloadToggle.IsChecked == true;
+            if (!downloadVerificationAvailable || enabled == privacy.VerifyDownloads) return;
+            downloadToggle.IsChecked = privacy.VerifyDownloads;
+            DownloadVerificationRequested?.Invoke(enabled);
+        };
+        body.Children.Add(SettingRow(downloadLabel, downloadToggle));
     }
     private void BuildDevices()
     {

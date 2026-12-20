@@ -233,7 +233,8 @@ public sealed partial class EncryptedVault : IDisposable
                 pin_hash BLOB NULL,
                 pin_salt BLOB NULL,
                 pin_iterations INTEGER NOT NULL DEFAULT 0,
-                screen_protection INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))
+                screen_protection INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1)),
+                verify_downloads INTEGER NOT NULL DEFAULT 0 CHECK (verify_downloads IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS account_meta (
@@ -758,6 +759,8 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "account_enrollment", "password_iterations", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "local_privacy", "screen_protection",
                 "INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))");
+            EnsureColumn(conn, tx, "local_privacy", "verify_downloads",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (verify_downloads IN (0, 1))");
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");

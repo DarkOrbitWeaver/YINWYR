@@ -723,13 +723,14 @@ public sealed partial class AccountHost : UserControl
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
+        shell.DownloadVerificationRequested += RequestDownloadVerification;
         shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
         shell.RequestNotificationPermission = RequestNotificationPermissionAsync;
         shell.OpenNotificationSettings = () => backgroundDelivery?.OpenNotificationSettings();
 #if DEBUG
         Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
 #endif
-        shell.SetPrivacyState(privacy.LockMode, privacy.HasPin, Store().CanCreateDeviceUnlock, privacy.ProtectScreenContent);
+        PresentPrivacy(privacy);
         if (backgroundDelivery is not null)
             shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateServiceAccess();
@@ -1130,6 +1131,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
+                closingShell.DownloadVerificationRequested -= RequestDownloadVerification;
                 closingShell.NotificationSettingsChanged -= UpdateBackgroundDeliveryState;
                 closingShell.RequestNotificationPermission = null;
                 closingShell.OpenNotificationSettings = null;

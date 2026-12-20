@@ -571,8 +571,8 @@ public sealed partial class AccountHost
         shell.ShowOperationError(message);
     }
 
-    // Exporting outside the vault always starts with a fresh check that the person at this device
-    // can unlock it. The prompt names every folder the copy can land in.
+    // An external-key vault always proves the unlock key again. Otherwise the device check runs only when
+    // the owner turned on Verify downloads; the prompt names where the unencrypted copy will land.
     private async Task<bool> VerifyExportUnlockAsync(string destination, CancellationToken ct)
     {
         if (lockMode == AppLockMode.RequireUnlockKey || !Store().CanUseDeviceUnlock)
@@ -583,11 +583,18 @@ public sealed partial class AccountHost
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
             return true;
         }
-        if (verifyDevice is null)
-            throw new DeviceVerificationUnavailableException("Device verification isn't available on this device, so the copy wasn't saved.");
+        if (!vault!.ReadPrivacyPreferences().VerifyDownloads) return true;
         string reason = $"Save an unencrypted copy to {destination}. It will be outside YINWYR, and other apps may read or sync it.";
-        DeviceVerificationResult result = await verifyDevice(reason, ct);
-        return result == DeviceVerificationResult.Verified;
+        return await ConfirmDevicePresenceAsync(reason, ct);
+    }
+
+    private async Task<bool> ConfirmDevicePresenceAsync(string reason, CancellationToken ct)
+    {
+        if (verifyDevice is null)
+            throw new DeviceVerificationUnavailableException("Device verification isn't available on this device.");
+        verifyingDevicePresence = true;
+        try { return await verifyDevice(reason, ct) == DeviceVerificationResult.Verified; }
+        finally { verifyingDevicePresence = false; }
     }
 
     // Names where this download will be saved, so the device prompt matches the copy.
