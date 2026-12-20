@@ -81,6 +81,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button emojiButton;
     private string? emojiTarget;
     private MediaPicker? mediaPicker;
+    private Border? pickerPrewarmHost;
     private readonly Border mobilePickerHost;
     private readonly Grid chatSurface;
     internal ContentControl MediaBarHost { get; } = new();
@@ -802,7 +803,12 @@ internal sealed partial class ChatPane : UserControl
             }
         };
         UpdateComposerHint();
-        AttachedToVisualTree += (_, _) => UiTextScale.Apply(this, textScale);
+        AttachedToVisualTree += (_, _) =>
+        {
+            UiTextScale.Apply(this, textScale);
+            if (OperatingSystem.IsAndroid() && mediaPicker is null && Content is Grid)
+                DispatcherTimer.RunOnce(PrewarmPicker, TimeSpan.FromMilliseconds(700));
+        };
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -2717,11 +2723,39 @@ internal sealed partial class ChatPane : UserControl
         composerBox.Focus();
     }
 
+    private void PrewarmPicker()
+    {
+        if (mediaPicker is not null || !this.IsAttachedToVisualTree() || Content is not Grid host) return;
+        var padding = mobilePickerHost.Padding;
+        double width = Math.Clamp((Bounds.Width > 0 ? Bounds.Width : 420) - padding.Left - padding.Right, 320, 560);
+        var picker = CreateMediaPicker(width);
+        picker.SetStickersAvailable(CanPickSticker());
+        picker.SetViewport(width, 520);
+        var warm = new Border
+        {
+            Width = width, Height = 520, Opacity = 0.01, IsHitTestVisible = false, ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            RenderTransform = new TranslateTransform(-2000, 0), Child = picker
+        };
+        host.Children.Insert(0, warm);
+        pickerPrewarmHost = warm;
+        mediaPicker = picker;
+    }
+
     private void OpenMobilePicker()
     {
         if (emojiTarget is null || current?.Id != emojiTarget || !this.IsAttachedToVisualTree()) return;
         var padding = mobilePickerHost.Padding;
-        mediaPicker ??= CreateMediaPicker(Bounds.Width - padding.Left - padding.Right);
+        if (mediaPicker is null)
+        {
+            mediaPicker = CreateMediaPicker(Bounds.Width - padding.Left - padding.Right);
+        }
+        else if (pickerPrewarmHost is not null)
+        {
+            pickerPrewarmHost.Child = null;
+            if (Content is Grid prewarmGrid) prewarmGrid.Children.Remove(pickerPrewarmHost);
+            pickerPrewarmHost = null;
+        }
         mediaPicker.SetStickersAvailable(CanPickSticker());
         mobilePickerHost.Child = mediaPicker;
         mobilePickerHost.IsVisible = true;
@@ -2942,6 +2976,12 @@ internal sealed partial class ChatPane : UserControl
         emojiButton.IsEnabled = false;
         mediaPicker?.Reset();
         if (emojiButton.Flyout is Flyout picker) picker.Content = null;
+        if (pickerPrewarmHost is not null)
+        {
+            pickerPrewarmHost.Child = null;
+            if (Content is Grid prewarmGrid) prewarmGrid.Children.Remove(pickerPrewarmHost);
+            pickerPrewarmHost = null;
+        }
         mediaPicker = null;
         resizeAnchor = null;
         avatarText.Text = titleText.Text = subtitleText.Text = statusBannerText.Text = searchCountText.Text = "";

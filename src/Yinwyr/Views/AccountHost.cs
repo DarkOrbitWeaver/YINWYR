@@ -63,6 +63,8 @@ public sealed partial class AccountHost : UserControl
     private Task? sessionExpiry;
     private CancellationTokenSource? inboxSyncCancellation;
     private Task? inboxSyncTask;
+    private CancellationTokenSource? pendingRetryCancellation;
+    private Task? pendingRetryTask;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -773,6 +775,92 @@ public sealed partial class AccountHost : UserControl
         inboxSyncTask = RunInboxSyncAsync(lifecycle, cancellation);
     }
 
+    public void OnNetworkAvailable()
+    {
+        if (stopped || stopping || locking is not null || lifecycle is null || shell is null) return;
+        var previous = inboxSyncCancellation;
+        inboxSyncCancellation = null;
+        inboxSyncTask = null;
+        previous?.Cancel();
+        StartInboxSync();
+        KickPendingRetry();
+    }
+
+    private void KickPendingRetry()
+    {
+        if (stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
+        if (pendingRetryTask is { IsCompleted: false }) return;
+        var cancellation = new CancellationTokenSource();
+        pendingRetryCancellation = cancellation;
+        pendingRetryTask = RunPendingRetryAsync(cancellation);
+    }
+
+    private async Task RunPendingRetryAsync(CancellationTokenSource cancellation)
+    {
+        var ct = cancellation.Token;
+        int delaySeconds = 2;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct).ConfigureAwait(false);
+                if (stopped || stopping || locking is not null || lifecycle is not { } owner || vault is not { } activeVault)
+                    break;
+                bool hadPending = false;
+                try
+                {
+                    hadPending = await Task.Run(() => activeVault.HasPendingOutbound(), ct).ConfigureAwait(false);
+                    if (!hadPending) break;
+                    InboxSyncResult result = await owner.SyncDirectInboxesAsync(ct).ConfigureAwait(false);
+                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
+                    if (result.Changed)
+                        Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
+                    bool stillPending = await Task.Run(() => activeVault.HasPendingOutbound(), ct).ConfigureAwait(false);
+                    if (!stillPending)
+                    {
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
+                        Dispatcher.UIThread.Post(() => RefreshWorkspaceAfterBackgroundChange());
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or
+                    System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
+                {
+                    if (hadPending)
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                }
+                delaySeconds = Math.Min(12, delaySeconds + 2);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(pendingRetryCancellation, cancellation))
+            {
+                pendingRetryCancellation = null;
+                pendingRetryTask = null;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private void RefreshWorkspaceAfterBackgroundChange()
+    {
+        if (stopped || stopping || locking is not null || shell is null || operation is not null) return;
+        _ = RefreshWorkspaceSafeAsync();
+    }
+
+    private async Task RefreshWorkspaceSafeAsync()
+    {
+        if (shell is not { } workspace) return;
+        try { await workspace.RefreshLocalWorkspaceAsync(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            Trace.TraceWarning($"Background workspace refresh failed ({ex.GetType().Name}).");
+        }
+    }
+
     private async Task RunInboxSyncAsync(AccountLifecycle owner, CancellationTokenSource cancellation)
     {
         var ct = cancellation.Token;
@@ -791,6 +879,7 @@ public sealed partial class AccountHost : UserControl
                         catch (HttpRequestException) { renewed = false; }
                         if (!renewed)
                         {
+                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                             await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
                             continue;
                         }
@@ -799,6 +888,7 @@ public sealed partial class AccountHost : UserControl
                     await owner.ListenForInboxWakeAsync(async token =>
                     {
                         InboxSyncResult result = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                         if (result.Changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
                         await RefreshPendingCallsAsync(owner, token).ConfigureAwait(false);
                     }, ct).ConfigureAwait(false);
@@ -809,7 +899,10 @@ public sealed partial class AccountHost : UserControl
                     InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
                 {
                     if (!ct.IsCancellationRequested)
+                    {
                         Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                    }
                 }
                 if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
                 await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
@@ -823,8 +916,8 @@ public sealed partial class AccountHost : UserControl
             {
                 inboxSyncCancellation = null;
                 inboxSyncTask = null;
-                cancellation.Dispose();
             }
+            cancellation.Dispose();
         }
     }
 
@@ -1088,7 +1181,10 @@ public sealed partial class AccountHost : UserControl
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;
         var closingSyncTask = inboxSyncTask;
+        var closingPendingCancellation = pendingRetryCancellation;
+        var closingPendingTask = pendingRetryTask;
         closingSyncCancellation?.Cancel();
+        closingPendingCancellation?.Cancel();
         var closingShell = shell;
         var closingLifecycle = lifecycle;
         var closingVault = vault;
@@ -1162,6 +1258,12 @@ public sealed partial class AccountHost : UserControl
                 try { await closingSyncTask; }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { Trace.TraceWarning($"Inbox sync stopped with {ex.GetType().Name}."); }
+            }
+            if (closingPendingTask is not null)
+            {
+                try { await closingPendingTask; }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Trace.TraceWarning($"Pending retry stopped with {ex.GetType().Name}."); }
             }
             if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
             else closingVault?.Dispose();

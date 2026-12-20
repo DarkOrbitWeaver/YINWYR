@@ -321,7 +321,9 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         try
         {
             linked.Token.ThrowIfCancellationRequested();
-            return await action(linked.Token).ConfigureAwait(false);
+            // Serialized lifecycle work includes vault reads, signing and MLS updates. Run
+            // it off the caller's UI thread so a send or sync cannot stall rendering.
+            return await Task.Run(() => action(linked.Token), linked.Token).ConfigureAwait(false);
         }
         finally { gate.Release(); }
     }

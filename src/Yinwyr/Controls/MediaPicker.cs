@@ -233,7 +233,11 @@ internal sealed class MediaPicker : UserControl
             UpdateStickerTabVisuals();
         }
         var layout = new StackPanel { Spacing = 4, Children = { browse, notice } };
-        if (docked) layout.Children.Insert(1, BuildTouchSearch());
+        if (docked)
+        {
+            touchSearch = new Grid { IsVisible = false };
+            layout.Children.Insert(1, touchSearch);
+        }
         Content = layout;
         Filter();
     }
@@ -639,8 +643,9 @@ internal sealed class MediaPicker : UserControl
         return button;
     }
 
-    private Grid BuildTouchSearch()
+    private void BuildTouchSearch()
     {
+        if (touchSearch is null || touchSearch.Children.Count > 0) return;
         search.Classes.Remove("login");
         search.Classes.Add("obsidian-inner");
         search.Classes.Add("emoji-search");
@@ -663,11 +668,12 @@ internal sealed class MediaPicker : UserControl
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), MinHeight = 44 };
         var field = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { back, searchFrame } };
         Grid.SetColumn(searchFrame, 1);
-        touchSearch = new Grid { IsVisible = false, RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = 8, Children = { field, searchResultScroll } };
+        touchSearch.RowDefinitions = new RowDefinitions("Auto,Auto");
+        touchSearch.RowSpacing = 8;
+        touchSearch.Children.Add(field);
+        touchSearch.Children.Add(searchResultScroll);
         Grid.SetRow(searchResultScroll, 1);
-        return touchSearch;
     }
-
     private Button CreateSearchResultButton()
     {
         var button = TouchPickerButton(Icons.Smile, "Emoji");
@@ -691,6 +697,7 @@ internal sealed class MediaPicker : UserControl
     private void BeginTouchSearch()
     {
         if (touchSearch is null) return;
+        BuildTouchSearch();
         browse.IsVisible = false;
         touchSearch.IsVisible = true;
         SearchModeChanged?.Invoke();

@@ -123,6 +123,14 @@ internal static class Program
         TouchRelease(friends, window, pointer, halfway);
         Require(shell.CurrentRoute == AppRoute.Settings, "Reduced motion skips the settle animation.");
         Require(Math.Abs(shell.TabIndicatorPosition - 2) < 0.02, "Reduced motion moves the active tab pill immediately.");
+        shell.SetConnectionState(false);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "Offline · messages will send when connected"),
+            "Losing the connection shows a quiet offline banner.");
+        shell.SetConnectionState(true);
+        Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "Offline · messages will send when connected"),
+            "Reconnecting clears the offline banner.");
         window.Width = 1040;
         window.Height = 720;
     }

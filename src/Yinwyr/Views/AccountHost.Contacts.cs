@@ -63,6 +63,8 @@ public sealed partial class AccountHost
         {
             if(fence.IsStillValid(generation) && shell is not null)
             {
+                if (ex is HttpRequestException or System.Net.WebSockets.WebSocketException)
+                    shell.SetConnectionState(false);
                 ClearLinkPage();
                 ShowShellContent();
                 try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
@@ -492,6 +494,10 @@ public sealed partial class AccountHost
         {
             var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId);
             ct.ThrowIfCancellationRequested();
+            if (result.State == MessageDeliveryState.Queued)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+            else if (result.EventId.Length != 0 && result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
             await shell!.RefreshLocalWorkspaceAsync();
             if(result.EventId.Length!=0) shell.CompleteReply(chatId,replyId);
             else shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
@@ -548,9 +554,9 @@ public sealed partial class AccountHost
         if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages)return;
         BeginWorkspace(async ct=>
         {
-            var peers=vault!.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations
-                .Where(c=>c.Kind==ConversationKind.Direct&&!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
-                .Select(c=>Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray();
+            var peers = await Task.Run(() => vault!.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
+                .Where(c => c.Kind == ConversationKind.Direct && !c.IsArchived && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
+                .Select(c => Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray(), ct);
             bool synchronized=await SynchronizeOwnDevicesAsync(ct);
             foreach(var peer in peers)
                 await lifecycle!.ReceiveDirectMessagesAsync(peer,ct);

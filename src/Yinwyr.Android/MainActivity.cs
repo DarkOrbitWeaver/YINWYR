@@ -28,6 +28,8 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private TaskCompletionSource<bool>? microphonePermission;
     private TaskCompletionSource<bool>? notificationPermission;
     private AndroidNotificationPresenter? notificationPresenter;
+    private global::Android.Net.ConnectivityManager? connectivityManager;
+    private global::Android.Net.ConnectivityManager.NetworkCallback? networkCallback;
     private AccountHost? host;
     private Func<LoginView, Control>? configureMobile;
     private TopLevel? backRoot;
@@ -348,6 +350,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         App.ConfigureMobile = configureMobile;
         base.OnCreate(savedInstanceState);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
+        RegisterNetworkMonitoring();
         DeliverPendingCallAction();
     }
 
@@ -435,7 +438,29 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         resumed = true;
         host?.RefreshPlatformState();
         host?.RestorePinGate();
+        host?.OnNetworkAvailable();
         DeliverPendingCallAction();
+    }
+
+    private void RegisterNetworkMonitoring()
+    {
+        try
+        {
+            connectivityManager = GetSystemService(ConnectivityService) as global::Android.Net.ConnectivityManager;
+            if (connectivityManager is null) return;
+            networkCallback = new NetworkAvailableCallback(() => RunOnUiThread(() => host?.OnNetworkAvailable()));
+            connectivityManager.RegisterDefaultNetworkCallback(networkCallback);
+        }
+        catch (Java.Lang.Exception)
+        {
+            networkCallback?.Dispose();
+            networkCallback = null;
+        }
+    }
+
+    private sealed class NetworkAvailableCallback(Action callback) : global::Android.Net.ConnectivityManager.NetworkCallback
+    {
+        public override void OnAvailable(global::Android.Net.Network network) => callback();
     }
 
     protected override void OnPause()
@@ -454,6 +479,14 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     protected override void OnDestroy()
     {
         AndroidCallActions.Detach(this);
+        if (connectivityManager is not null && networkCallback is not null)
+        {
+            try { connectivityManager.UnregisterNetworkCallback(networkCallback); }
+            catch (Java.Lang.Exception) { }
+            networkCallback.Dispose();
+            networkCallback = null;
+        }
+        connectivityManager = null;
         microphonePermission?.TrySetCanceled();
         microphonePermission = null;
         notificationPermission?.TrySetCanceled();

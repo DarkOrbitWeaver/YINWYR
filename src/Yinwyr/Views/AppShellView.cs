@@ -46,6 +46,9 @@ public sealed partial class AppShellView : UserControl
     private readonly Grid shellGrid = new();
     private readonly TextBlock statusBannerText = new();
     private readonly Border statusBanner;
+    private readonly Border connectionBanner = new();
+    private readonly TextBlock connectionBannerText = new();
+    private bool serviceConnected = true;
     private CancellationTokenSource? statusBannerHide;
     private readonly bool UseCompactCallBanner;
     private bool callBannerHidden;
@@ -199,6 +202,15 @@ public sealed partial class AppShellView : UserControl
         chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments);
     }
 
+    internal void SetConnectionState(bool connected)
+    {
+        if (serviceConnected == connected) return;
+        serviceConnected = connected;
+        connectionBanner.IsVisible = !connected;
+        connectionBannerText.Text = connected ? "" : "Offline · messages will send when connected";
+        AutomationProperties.SetName(connectionBanner, connectionBannerText.Text);
+    }
+
     internal void SetWorkspaceBusy(bool busy)
     {
         workspaceBusy=busy;
@@ -227,76 +239,111 @@ public sealed partial class AppShellView : UserControl
 
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
+    private int workspaceRefreshGeneration;
+
     internal async Task RefreshLocalWorkspaceAsync()
     {
-        var session=draftSession;
-        var vault=localVault;
-        if(closed || session is null || vault is null) return;
-        if(!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
-        if(closed || !ReferenceEquals(session,draftSession)) return;
-        CancelHistoryOpen();
-        string? selectedBefore = selectedConversationId;
-        ChatPane.HistoryPosition? readingPosition = null;
-        ConversationEntry? residentConversation = null;
-        if (selectedBefore is not null)
+        var session = draftSession;
+        var vault = localVault;
+        if (closed || session is null || vault is null) return;
+        int generation = ++workspaceRefreshGeneration;
+        WorkspaceSnapshot next = WorkspaceSnapshot.Empty;
+        MessageWindow? preservedRange = null;
+        string? selectedBefore = null;
+        bool reconciled = false;
+
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            readingPosition = chatPane.CaptureHistoryPosition();
-            scrolls[selectedBefore] = readingPosition;
-            residentConversation = conversations.FirstOrDefault(c => c.Id == selectedBefore);
+            if (!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
+            if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
+                !ReferenceEquals(vault, localVault)) return;
+            CancelHistoryOpen();
+            selectedBefore = selectedConversationId;
+            ChatPane.HistoryPosition? readingPosition = null;
+            ConversationEntry? residentConversation = null;
+            if (selectedBefore is not null)
+            {
+                readingPosition = chatPane.CaptureHistoryPosition();
+                scrolls[selectedBefore] = readingPosition;
+                residentConversation = conversations.FirstOrDefault(c => c.Id == selectedBefore);
+            }
+            MessageCursor? oldestCursor = null, newestCursor = null;
+            if (selectedBefore is not null && readingPosition is { FollowLatest: false } &&
+                residentConversation is { Messages.Count: > 0 })
+            {
+                oldestCursor = residentConversation.Messages[0].Cursor;
+                newestCursor = residentConversation.Messages[^1].Cursor;
+            }
+            string chatAtStart = selectedBefore ?? "";
+            bool online = serviceAuthenticated;
+            bool preserveRange = oldestCursor is not null && newestCursor is not null;
+            var built = await Task.Run(() =>
+            {
+                var snapshot = vault.BuildWorkspaceSnapshot(online, hasMissingProof: true,
+                    summariesOnly: true, activeChatId: selectedBefore);
+                MessageWindow? range = null;
+                if (preserveRange)
+                {
+                    try { range = vault.ReadConversationRange(chatAtStart, oldestCursor!, newestCursor!); }
+                    catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                    {
+                        System.Diagnostics.Trace.TraceWarning("Could not refresh the loaded history window.");
+                    }
+                }
+                return (snapshot, range);
+            });
+            if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
+                !ReferenceEquals(vault, localVault)) return;
+            if (selectedConversationId != selectedBefore) continue;
+            if (!session.Reconcile(built.snapshot)) continue;
+            next = built.snapshot;
+            preservedRange = built.range;
+            reconciled = true;
+            break;
         }
-        var next=vault.BuildWorkspaceSnapshot(serviceAuthenticated,hasMissingProof:true,summariesOnly:true,activeChatId:selectedConversationId);
-        if(!session.Reconcile(next)) throw new IOException("Could not reconcile durable drafts.");
-        snapshot=next;
+        if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
+            !ReferenceEquals(vault, localVault)) return;
+        if (!reconciled) throw new IOException("Could not reconcile durable drafts.");
+
+        snapshot = next;
         readInCurrentWindow.Clear();
-        conversations.Clear();conversations.AddRange(next.Conversations);
+        conversations.Clear();
+        conversations.AddRange(next.Conversations);
         foreach (string stale in historyCache.Keys.Where(key => conversations.All(chat => chat.Id != key)).ToArray())
             historyCache.Remove(stale);
-        if (selectedBefore is not null && readingPosition is { FollowLatest: false } &&
-            residentConversation is { Messages.Count: > 0 } &&
-            residentConversation.Messages[0].Cursor is { } oldestCursor &&
-            residentConversation.Messages[^1].Cursor is { } newestCursor)
+        if (preservedRange is not null && selectedBefore is not null)
         {
-            // Keep lazy-loaded pages resident while the user is reading history. The
-            // snapshot carries only the latest page, so refreshing it would drop the range.
             int selectedIndex = conversations.FindIndex(c => c.Id == selectedBefore);
             if (selectedIndex >= 0)
-            {
-                try
+                conversations[selectedIndex] = conversations[selectedIndex] with
                 {
-                    if (vault.ReadConversationRange(selectedBefore, oldestCursor, newestCursor) is { } preserved)
-                        conversations[selectedIndex] = conversations[selectedIndex] with
-                        {
-                            Messages = preserved.Messages,
-                            HasOlderMessages = preserved.HasOlder,
-                            HasNewerMessages = preserved.HasNewer
-                        };
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-                {
-                    System.Diagnostics.Trace.TraceWarning("Could not refresh the loaded history window.");
-                }
-            }
+                    Messages = preservedRange.Messages,
+                    HasOlderMessages = preservedRange.HasOlder,
+                    HasNewerMessages = preservedRange.HasNewer
+                };
         }
-        friends.Clear();friends.AddRange(next.Friends);
-        requests.Clear();requests.AddRange(next.FriendRequests);
+        friends.Clear();
+        friends.AddRange(next.Friends);
+        requests.Clear();
+        requests.AddRange(next.FriendRequests);
         drafts.Clear();
-        foreach(var chat in next.Conversations) if(chat.Draft.Length>0) drafts[chat.Id]=chat.Draft;
-        if(selectedConversationId is not null)
+        foreach (var chat in next.Conversations)
+            if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
+        if (selectedConversationId is not null)
         {
-            var selected=conversations.FirstOrDefault(c=>c.Id==selectedConversationId);
+            var selected = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
             if (selected is null)
             {
                 selectedConversationId = null;
                 chatPane.ClearPrivateText();
             }
-            else chatPane.LoadConversation(selected,selected.Draft,scrolls.GetValueOrDefault(selected.Id),Compact);
+            else chatPane.LoadConversation(selected, selected.Draft, scrolls.GetValueOrDefault(selected.Id), Compact);
         }
-        if(selectedFriendId is not null && !friends.Any(f=>f.Id==selectedFriendId)) selectedFriendId=null;
+        if (selectedFriendId is not null && !friends.Any(f => f.Id == selectedFriendId)) selectedFriendId = null;
 
         RefreshList();
         ProjectLayout();
     }
-
     internal void ShowOperationError(string text)=>ShowLocalError(text);
 
     internal void RefreshAccountSummary()
@@ -606,12 +653,36 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        shellGrid.RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto");
-        Grid.SetRow(workspaceGrid, 1);
+        connectionBannerText.FontSize = 12.5;
+        connectionBannerText.Foreground = WarningText;
+        connectionBannerText.VerticalAlignment = VerticalAlignment.Center;
+        connectionBannerText.TextTrimming = TextTrimming.CharacterEllipsis;
+        connectionBanner.Background = Palette.WarningFill;
+        connectionBanner.BorderBrush = Palette.WarningBorder;
+        connectionBanner.BorderThickness = new Thickness(0, 0, 0, 1);
+        connectionBanner.Padding = new Thickness(12, 6);
+        connectionBanner.IsVisible = false;
+        connectionBanner.Child = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                new Border
+                {
+                    Width = 6, Height = 6, CornerRadius = new CornerRadius(3),
+                    Background = WarningText, VerticalAlignment = VerticalAlignment.Center
+                },
+                connectionBannerText
+            }
+        };
+        shellGrid.RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto");
+        Grid.SetRow(connectionBanner, 0);
+        shellGrid.Children.Add(connectionBanner);
+        Grid.SetRow(workspaceGrid, 2);
         shellGrid.Children.Add(workspaceGrid);
-        Grid.SetRow(callStrip, UseCompactCallBanner ? 0 : 2);
+        Grid.SetRow(callStrip, UseCompactCallBanner ? 1 : 3);
         shellGrid.Children.Add(callStrip);
-        Grid.SetRow(compactNavigation, 3);
+        Grid.SetRow(compactNavigation, 4);
         shellGrid.Children.Add(compactNavigation);
 
         // In-window modal sheet overlay

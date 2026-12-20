@@ -178,19 +178,15 @@ public sealed partial class AppShellView
         }, DispatcherPriority.Background);
     }
 
-    private void MarkChatRead(string chatId, IReadOnlyList<string>? visible = null)
+    private async void MarkChatRead(string chatId, IReadOnlyList<string>? visible = null)
     {
         int index = conversations.FindIndex(chat => chat.Id == chatId);
-        if (closed || index < 0) return;
-        var chat = conversations[index];
+        if (closed || index < 0 || localVault is not { } vault) return;
         int remaining = 0;
         try
         {
-            if (localVault is { } vault)
-            {
-                if (visible is null) vault.MarkConversationRead(chatId);
-                else remaining = vault.MarkVisibleMessagesRead(chatId, visible);
-            }
+            if (visible is null) await Task.Run(() => vault.MarkConversationRead(chatId));
+            else remaining = await Task.Run(() => vault.MarkVisibleMessagesRead(chatId, visible));
         }
         catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -198,15 +194,17 @@ public sealed partial class AppShellView
             else System.Diagnostics.Trace.TraceWarning("Couldn’t update local unread state.");
             return;
         }
-
+        if (closed || !ReferenceEquals(localVault, vault)) return;
+        index = conversations.FindIndex(chat => chat.Id == chatId);
+        if (index < 0) return;
         if (visible is not null) readInCurrentWindow.UnionWith(visible);
         // Keep the displayed message objects and entry divider stable while the badge changes.
+        var chat = conversations[index];
         conversations[index] = chat with { UnreadCount = remaining };
         string? focusedChat = visibleRowButtons.Find(row => row.RowButton.IsFocused).Id;
         RefreshList();
         if (focusedChat is not null) visibleRowButtons.Find(row => row.Id == focusedChat).RowButton?.Focus();
     }
-
     private void CancelHistorySearch()
     {
         var previous = historySearchCancellation;

@@ -181,6 +181,20 @@ public sealed partial class EncryptedVault
             return cmd.ExecuteNonQuery() == 1;
         });
 
+    public bool HasPendingOutbound(string? chatId = null) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM pending_text_sends WHERE ($chat IS NULL OR chat_id=$chat))
+                OR EXISTS(
+                    SELECT 1 FROM outbox_attempts o JOIN events e ON e.event_id=o.event_id
+                    WHERE ($chat IS NULL OR e.chat_id=$chat)
+                      AND o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain'));
+            """;
+        cmd.Parameters.AddWithValue("$chat", (object?)chatId ?? DBNull.Value);
+        return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
+    });
+
     public bool RetryPendingTextSend(string chatId, string eventId) =>
         RunWriteTransaction((conn, tx) =>
         {
