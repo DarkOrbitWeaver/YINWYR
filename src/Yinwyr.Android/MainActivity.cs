@@ -25,8 +25,10 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 {
     private const int MicrophoneRequest = 7421;
     private const int NotificationRequest = 7422;
+    private const int MediaRequest = 7423;
     private TaskCompletionSource<bool>? microphonePermission;
     private TaskCompletionSource<bool>? notificationPermission;
+    private TaskCompletionSource<bool>? mediaPermission;
     private AndroidNotificationPresenter? notificationPresenter;
     private global::Android.Net.ConnectivityManager? connectivityManager;
     private global::Android.Net.ConnectivityManager.NetworkCallback? networkCallback;
@@ -110,6 +112,72 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         {
             if (ReferenceEquals(notificationPermission, request)) notificationPermission = null;
             throw new IOException("Couldn't request notification access.", ex);
+        }
+    }
+
+    internal bool HasImageAccess()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            if (CheckSelfPermission("android.permission.READ_MEDIA_IMAGES") == Permission.Granted) return true;
+            return OperatingSystem.IsAndroidVersionAtLeast(34) &&
+                CheckSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == Permission.Granted;
+        }
+        return CheckSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == Permission.Granted;
+    }
+
+    internal bool HasVideoAccess()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            if (CheckSelfPermission("android.permission.READ_MEDIA_VIDEO") == Permission.Granted) return true;
+            return OperatingSystem.IsAndroidVersionAtLeast(34) &&
+                CheckSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == Permission.Granted;
+        }
+        return CheckSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == Permission.Granted;
+    }
+
+    internal bool HasFullMediaAccess()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            return CheckSelfPermission("android.permission.READ_MEDIA_IMAGES") == Permission.Granted &&
+                CheckSelfPermission("android.permission.READ_MEDIA_VIDEO") == Permission.Granted;
+        return CheckSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == Permission.Granted;
+    }
+
+    internal bool HasMediaAccess() => HasImageAccess() || HasVideoAccess();
+    internal bool IsLimitedMediaAccess => HasMediaAccess() && !HasFullMediaAccess();
+
+    internal Task<bool> RequestMediaAccessAsync(CancellationToken ct) => RequestMediaAccessAsync(ct, false);
+    internal Task<bool> RequestMoreMediaAccessAsync(CancellationToken ct) => RequestMediaAccessAsync(ct, true);
+
+    private async Task<bool> RequestMediaAccessAsync(CancellationToken ct, bool requestAgain)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!requestAgain && HasMediaAccess()) return true;
+        if (mediaPermission is not null) return false;
+        var request = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mediaPermission = request;
+        using var registration = ct.Register(() => request.TrySetCanceled(ct));
+        try
+        {
+            string[] permissions = OperatingSystem.IsAndroidVersionAtLeast(34)
+                ? ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO",
+                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"]
+                : OperatingSystem.IsAndroidVersionAtLeast(33)
+                    ? ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"]
+                    : ["android.permission.READ_EXTERNAL_STORAGE"];
+            RequestPermissions(permissions, MediaRequest);
+            await request.Task;
+            return HasMediaAccess();
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            throw new IOException("Couldn't request photo access.", ex);
+        }
+        finally
+        {
+            if (ReferenceEquals(mediaPermission, request)) mediaPermission = null;
         }
     }
 
@@ -295,6 +363,13 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             var request = notificationPermission;
             notificationPermission = null;
             request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
+            return;
+        }
+        if (requestCode == MediaRequest)
+        {
+            var request = mediaPermission;
+            mediaPermission = null;
+            request?.TrySetResult(true);
         }
     }
 
@@ -327,7 +402,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 notifications: notificationPresenter, backgroundDelivery: this,
                 deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
                 isForeground: () => resumed,
-                mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
+                mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection,
                 androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),
@@ -373,7 +448,7 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             notifications: notificationPresenter, backgroundDelivery: this,
             deviceKeyProtector: () => new AndroidDeviceKeyProtector(),
             isForeground: () => resumed,
-            mediaPlaybackHost: new AndroidMediaPlaybackHost(this),
+            mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
             androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),
@@ -491,6 +566,8 @@ public class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         microphonePermission = null;
         notificationPermission?.TrySetCanceled();
         notificationPermission = null;
+        mediaPermission?.TrySetCanceled();
+        mediaPermission = null;
         StopBackgroundService();
         notificationPresenter?.ClearAll();
         if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;

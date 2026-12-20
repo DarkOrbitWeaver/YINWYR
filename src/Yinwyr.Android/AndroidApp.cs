@@ -4,6 +4,10 @@ using Avalonia;
 using Avalonia.Android;
 
 [assembly: UsesPermission(global::Android.Manifest.Permission.Internet)]
+[assembly: UsesPermission("android.permission.READ_MEDIA_IMAGES")]
+[assembly: UsesPermission("android.permission.READ_MEDIA_VIDEO")]
+[assembly: UsesPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")]
+[assembly: UsesPermission("android.permission.READ_EXTERNAL_STORAGE")]
 [assembly: UsesPermission(global::Android.Manifest.Permission.AccessNetworkState)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.UseBiometric)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.RecordAudio)]

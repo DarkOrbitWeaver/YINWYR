@@ -21,6 +21,7 @@ public sealed partial class AppShellView
     {
         CancelHistoryOpen();
         historyCache.Clear();
+        chatPane.ClearMediaLibraryPreviews();
     }
 
     private void CancelHistoryOpen()

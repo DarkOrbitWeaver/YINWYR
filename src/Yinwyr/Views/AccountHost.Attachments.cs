@@ -48,6 +48,38 @@ public sealed partial class AccountHost
         });
     }
 
+    private void RequestMediaLibrarySelection(string chatId, IReadOnlyList<MediaLibraryItem> items)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || items.Count is < 1 or > AttachmentDraft.MaxFiles)
+            return;
+        BeginWorkspace(async ct =>
+        {
+            shell!.GetDocumentTargetName(chatId, items.Count);
+            if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+            {
+                shell.ShowOperationError("Android couldn’t open the selected items.");
+                return;
+            }
+            var files = new List<IStorageFile>(items.Count);
+            try
+            {
+                foreach (var item in items)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!Uri.TryCreate(item.ContentUri, UriKind.Absolute, out var uri) ||
+                        await storage.TryGetFileFromPathAsync(uri) is not { } file)
+                    {
+                        shell.ShowOperationError("Android couldn’t open one of the selected items. Choose it from Files instead.");
+                        return;
+                    }
+                    files.Add(file);
+                }
+                await StageSelectedFilesAsync(chatId, files, ct);
+            }
+            finally { DisposeDocumentFiles(files); }
+        });
+    }
+
     private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files, IDisposable? clipboardData)
     {
         void Release()

@@ -16,6 +16,7 @@ using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Views;
 
@@ -144,6 +145,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, IReadOnlyList<IStorageFile>, IDisposable?>? AttachmentFilesSelected;
     internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
     internal event Action<string, bool>? AttachmentPickerRequested;
+    internal event Action<string, IReadOnlyList<MediaLibraryItem>>? MediaLibrarySelectionRequested;
     internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, IReadOnlyList<string>>? AttachmentDownloadRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
@@ -157,6 +159,11 @@ public sealed partial class AppShellView : UserControl
     {
         get => chatPane.StickerEntryLoader;
         set => chatPane.StickerEntryLoader = value;
+    }
+    internal IMediaLibrary? MediaLibrary
+    {
+        get => chatPane.MediaLibrary;
+        set => chatPane.MediaLibrary = value;
     }
     internal Func<string, StickerAction, Guid, Task>? StickerActionHandler
     {
@@ -815,6 +822,7 @@ public sealed partial class AppShellView : UserControl
             else bitmap.Dispose();
         };
         chatPane.FilePickerRequested += (c, mediaOnly) => AttachmentPickerRequested?.Invoke(c.Id, mediaOnly);
+        chatPane.MediaLibrarySelectionRequested += (chatId, items) => MediaLibrarySelectionRequested?.Invoke(chatId, items);
         chatPane.AndroidClipboardRequested += c => AndroidClipboardRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {

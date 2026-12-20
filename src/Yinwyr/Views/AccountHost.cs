@@ -41,6 +41,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<bool, bool>? applyScreenProtection;
     private readonly Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
+    private readonly IMediaLibrary? mediaLibrary;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -97,7 +98,8 @@ public sealed partial class AccountHost : UserControl
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
         Func<bool, bool>? applyScreenProtection = null,
         Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave = null,
-        Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null
+        Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
+        IMediaLibrary? mediaLibrary = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -117,6 +119,7 @@ public sealed partial class AccountHost : UserControl
         this.applyScreenProtection = applyScreenProtection;
         this.androidGallerySave = androidGallerySave;
         this.verifyDevice = verifyDevice;
+        this.mediaLibrary = mediaLibrary;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
@@ -710,6 +713,8 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentFilesSelected += RequestAttachmentFiles;
         shell.AttachmentClipboardImageSelected += RequestClipboardImage;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
+        shell.MediaLibrary = mediaLibrary;
+        shell.MediaLibrarySelectionRequested += RequestMediaLibrarySelection;
         shell.AndroidClipboardRequested += RequestAndroidClipboardFiles;
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceComposerStopRequested += StopVoiceForNavigation;
@@ -1214,6 +1219,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentFilesSelected -= RequestAttachmentFiles;
                 closingShell.AttachmentClipboardImageSelected -= RequestClipboardImage;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
+                closingShell.MediaLibrarySelectionRequested -= RequestMediaLibrarySelection;
                 closingShell.AndroidClipboardRequested -= RequestAndroidClipboardFiles;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceComposerStopRequested -= StopVoiceForNavigation;

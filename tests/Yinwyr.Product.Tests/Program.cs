@@ -135,6 +135,90 @@ internal static class Program
         window.Height = 720;
     }
 
+    private static async Task ExerciseMediaLibraryAsync(MainWindow window, string? captures)
+    {
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64) };
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, true);
+        pane.MediaLibrary = new FixtureMediaLibrary();
+        IReadOnlyList<MediaLibraryItem>? selected = null;
+        pane.MediaLibrarySelectionRequested += (_, items) => selected = items;
+        Control? sources = null;
+        pane.TouchActionsRequested += body => sources = body;
+        pane.ShowAttachmentSources();
+        ((Grid)sources!).Children.OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
+            await Task.Delay(20);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"),
+            "The custom Android media library opens its own photo/video browser.");
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Image>()
+                .Count(i => i.IsEffectivelyVisible && i.Source is not null) >= 2,
+            "The media library loads bounded thumbnails for its items.");
+        var clip = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Clip.mp4");
+        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var add = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Add selected media");
+        Require(add.IsEnabled && Equals(add.Content, "Add 1"), "Selecting a video updates the Add action.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "1"),
+            "A selected media tile shows its numbered selection badge.");
+        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(!add.IsEnabled && Equals(add.Content, "Add"), "Tapping a selected item again removes it from the batch.");
+        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(add.IsEnabled && Equals(add.Content, "Add 1"), "A removed item can be selected again.");
+        await SettleAsync(window);
+        Capture(window, captures, "media-library-picker.png");
+        add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(selected?.Single().Name == "Clip.mp4",
+            "Adding returns the selected media item to the encrypted staging flow.");
+        Require(!pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"),
+            "Adding closes the media library before staging begins.");
+
+        selected = null;
+        var existingDrafts = Enumerable.Range(0, 5).Select(i =>
+            new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo($"existing-{i}.png", AttachmentKind.Image, 2048), false)).ToArray();
+        pane.LoadConversation(chat with { AttachmentDrafts = existingDrafts }, "", null, true);
+        await SettleAsync(window);
+        pane.ShowAttachmentSources();
+        ((Grid)sources!).Children.OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
+            await Task.Delay(20);
+        await SettleAsync(window);
+        pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Beach.png")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Clip.mp4")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        add = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Add selected media");
+        Require(add.IsEnabled && Equals(add.Content, "Add 1"),
+            "The picker caps selection to the remaining attachment slots.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Choose up to 1 item."),
+            "Selecting past the remaining slot explains the limit.");
+        add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(selected?.Single().Name == "Beach.png",
+            "Only the allowed selection is staged when existing drafts use the other slots.");
+        window.Width = 1040;
+        window.Height = 720;
+    }
+
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
         await ExerciseTabSwipeAsync(window, captures);
@@ -149,6 +233,7 @@ internal static class Program
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
+        await ExerciseMediaLibraryAsync(window, captures);
         await ExerciseInteractionPolishAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
         await ExercisePendingSendsAsync(window, captures);
@@ -3558,6 +3643,23 @@ internal static class Program
     private static void TouchRelease(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 3) =>
         control.RaiseEvent(new PointerReleasedEventArgs(control, pointer, window, point, timestamp,
             new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+
+    private sealed class FixtureMediaLibrary : IMediaLibrary
+    {
+        public bool IsLimitedAccess => false;
+        public Task<bool> EnsureAccessAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> RequestMoreAccessAsync(CancellationToken ct = default) => Task.FromResult(false);
+
+        public Task<IReadOnlyList<MediaLibraryItem>> ListAsync(int offset, int limit, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<MediaLibraryItem>>(offset > 0 ? [] :
+            [
+                new MediaLibraryItem("image:1", "Beach.png", "image/png", 2048, 0, false, "content://test/1"),
+                new MediaLibraryItem("video:2", "Clip.mp4", "video/mp4", 8192, 42000, true, "content://test/2")
+            ]);
+
+        public Task<MediaLibraryThumbnail?> LoadThumbnailAsync(MediaLibraryItem item, int maxEdge, CancellationToken ct = default) =>
+            Task.FromResult<MediaLibraryThumbnail?>(new MediaLibraryThumbnail(2, 2, Enumerable.Repeat((byte)255, 16).ToArray()));
+    }
 
     private static void Require(bool condition, string message)
     {

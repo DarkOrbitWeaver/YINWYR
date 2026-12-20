@@ -783,7 +783,7 @@ internal sealed partial class ChatPane : UserControl
         if (OperatingSystem.IsAndroid()) ConfigureAndroidAttachmentMenu();
         else attachButton.Click += async (_, _) => await PickAttachmentAsync();
 
-        Content = OperatingSystem.IsAndroid() ? new Grid { Children = { root, mobileAttachmentReview } } : root;
+        Content = new Grid { Children = { root, mobileAttachmentReview, mediaLibraryLayer } };
         SizeChanged += (_, e) =>
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
@@ -833,6 +833,7 @@ internal sealed partial class ChatPane : UserControl
             ClearVoiceMetadata();
             ResetEditState(restoreDraft: false);
             firstUnreadMessageId = null;
+            CloseMediaLibrary();
             CloseMobileAttachmentReview();
             ClosePicker();
             ResetHistoryPaging();
@@ -980,6 +981,7 @@ internal sealed partial class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (mediaLibraryLayer.IsVisible) { CloseMediaLibrary(); return true; }
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this)?.InputPane?.State == InputPaneState.Open &&
             (composerBox.IsFocused || chatSearchBox.IsFocused))
         {
@@ -2949,6 +2951,7 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        CloseMediaLibrary(restoreFocus: false);
         headerAvatar.Child = avatarText;
         savedHeaderLayout = null;
         headerIdentityButton.IsHitTestVisible = true;

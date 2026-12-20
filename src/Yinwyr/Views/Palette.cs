@@ -53,6 +53,7 @@ internal static class Palette
     public static readonly SolidColorBrush OpaqueCanvas = new(Color.FromArgb(255, 8, 8, 8));
     public static readonly SolidColorBrush MediaBackground = Brush("#34444F");
     public static readonly SolidColorBrush MediaSelection = new(Color.FromArgb(48, 245, 245, 245));
+    public static readonly SolidColorBrush SelectionVeil = new(Color.FromArgb(64, 8, 8, 8));
     public static readonly SolidColorBrush PressOverlay = new(Color.FromArgb(31, 255, 255, 255));
     public static readonly SolidColorBrush VoicePlaySurface = Brush("#F5F5F5");
     public static readonly SolidColorBrush VoicePlayInk = Brush("#080808");
@@ -107,6 +108,7 @@ internal static class Palette
         OpaqueCanvas.Color = snow ? Color.FromArgb(255, 247, 247, 245) : Color.FromArgb(255, 8, 8, 8);
         MediaBackground.Color = snow ? Color.Parse("#E4E4E0") : Color.Parse("#34444F");
         MediaSelection.Color = snow ? Color.FromArgb(34, 20, 20, 19) : Color.FromArgb(48, 245, 245, 245);
+        SelectionVeil.Color = snow ? Color.FromArgb(92, 247, 247, 245) : Color.FromArgb(64, 8, 8, 8);
         PressOverlay.Color = snow ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(31, 255, 255, 255);
         VoicePlaySurface.Color = Color.Parse(snow ? "#FFFFFF" : "#F5F5F5");
         VoicePlayInk.Color = Color.Parse(snow ? "#1A1A19" : "#080808");

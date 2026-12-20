@@ -45,7 +45,11 @@ internal sealed partial class ChatPane
             button.Click += (_, _) =>
             {
                 TouchActionsClosed?.Invoke();
-                if (current?.Id == chat.Id && CanAddFiles()) FilePickerRequested?.Invoke(current, mediaOnly);
+                if (current?.Id != chat.Id || !CanAddFiles()) return;
+                if (mediaOnly && MediaLibrary is not null)
+                    _ = OpenMediaLibraryAsync(chat.Id);
+                else
+                    FilePickerRequested?.Invoke(current, mediaOnly);
             };
             return button;
         }
