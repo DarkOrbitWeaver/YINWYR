@@ -53,6 +53,7 @@ internal sealed partial class ChatPane
     private readonly HashSet<string> mediaLibrarySelection = new(StringComparer.Ordinal);
     private readonly List<string> mediaLibrarySelectionOrder = [];
     private readonly List<MediaLibraryItem> mediaLibraryItems = [];
+    private AttachmentImageView? libraryPhotoPreview;
     private ItemsControl? mediaLibraryRowsView;
     private ScrollViewer? mediaLibraryScroll;
     private TextBlock? mediaLibraryStatus;
@@ -115,6 +116,7 @@ internal sealed partial class ChatPane
 
     private void ResetMediaLibraryContents(bool limitedAccess)
     {
+        CloseLibraryPhotoPreview();
         mediaLibraryGeneration++;
         mediaLibraryLoad?.Cancel();
         mediaLibraryLoad?.Dispose();
@@ -473,9 +475,18 @@ internal sealed partial class ChatPane
             AutomationProperties.SetName(button, "Media item");
             MediaCell cell = new(button, image, placeholder, selectionOutline, check, checkText, duration, durationText);
             cells[i] = cell;
+            button.SetValue(InputElement.IsHoldingEnabledProperty, true);
+            button.Holding += (_, e) =>
+            {
+                if (e.Handled || e.HoldingState != HoldingState.Started ||
+                    button.Tag is not MediaLibraryItem { IsVideo: false } item) return;
+                e.Handled = true;
+                _ = PreviewLibraryPhotoAsync(item);
+            };
             button.Click += (_, _) =>
             {
-                if (button.Tag is MediaLibraryItem item) ToggleMediaLibrarySelection(item);
+                if (libraryPhotoPreview is null && button.Tag is MediaLibraryItem item)
+                    ToggleMediaLibrarySelection(item);
             };
             grid.Children.Add(button);
         }
@@ -486,6 +497,42 @@ internal sealed partial class ChatPane
                 BindMediaLibraryCell(cells[i], row is not null && i < row.Length ? row[i] : null);
         };
         return grid;
+    }
+
+    private async Task PreviewLibraryPhotoAsync(MediaLibraryItem item)
+    {
+        if (!mediaLibraryLayer.IsVisible || libraryPhotoPreview is not null ||
+            MediaLibrary is not { } library || mediaLibraryLoad is not { } load) return;
+
+        var token = load.Token;
+        using var view = new AttachmentImageView([new AttachmentGalleryItem(item.Id, item.Name, null)], 0,
+            async (_, ct) =>
+            {
+                var photo = await library.LoadThumbnailAsync(item, 1600, ct);
+                return photo is null ? null : new DecodedAttachmentImage(photo.Width, photo.Height, photo.Pixels);
+            });
+        libraryPhotoPreview = view;
+        Grid.SetRowSpan(view, 3);
+        mediaLibraryLayer.Children.Add(view);
+        try { await view.WaitForCloseAsync(token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            mediaLibraryLayer.Children.Remove(view);
+            if (libraryPhotoPreview == view)
+            {
+                libraryPhotoPreview = null;
+                if (mediaLibraryLayer.IsVisible && mediaLibraryCells.TryGetValue(item.Id, out var cell))
+                    cell.Button.Focus();
+            }
+        }
+    }
+
+    private bool CloseLibraryPhotoPreview()
+    {
+        if (libraryPhotoPreview is not { } preview) return false;
+        preview.Close();
+        return true;
     }
 
     private void UpdateMediaLibraryTileSize(double width)
@@ -518,6 +565,7 @@ internal sealed partial class ChatPane
             cell.Image.Source = null;
             cell.Image.Tag = null;
             cell.Placeholder.IsVisible = true;
+            AutomationProperties.SetHelpText(cell.Button, "");
             AutomationProperties.SetName(cell.Button, "Media item");
             return;
         }
@@ -643,6 +691,7 @@ internal sealed partial class ChatPane
     {
         int position = mediaLibrarySelectionOrder.IndexOf(item.Id);
         bool selected = position >= 0;
+        AutomationProperties.SetHelpText(cell.Button, item.IsVideo ? "" : "Hold to preview and zoom");
         cell.SelectionOutline.IsVisible = selected;
         cell.Check.IsVisible = selected;
         cell.CheckText.Text = selected ? (position + 1).ToString() : "";
@@ -655,7 +704,7 @@ internal sealed partial class ChatPane
         int count = mediaLibrarySelectionOrder.Count;
         if (mediaLibraryCountText is not null)
             mediaLibraryCountText.Text = count == 0
-                ? "Select photos or videos"
+                ? "Hold a photo to preview"
                 : $"{count} of {mediaLibraryCapacity} selected";
         if (mediaLibraryAddButton is not null)
         {

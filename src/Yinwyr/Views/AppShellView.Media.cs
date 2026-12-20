@@ -145,7 +145,34 @@ public sealed partial class AppShellView
         if (!available) HideMediaBar();
     }
 
-    internal void SetVideoPlaybackAvailable(bool available) => chatPane.VideoPlaybackAvailable = available;
+    internal void SetVideoPlaybackHost(IVideoPlaybackHost? host)
+    {
+        chatPane.VideoPlaybackAvailable = host is not null;
+        if (host is null || localVault is not { } vault) return;
+
+        var gate = new SemaphoreSlim(1);
+        chatPane.CachedVideoPosterReader = async (chatId, eventId, ct) =>
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                return await Task.Run(() =>
+                {
+                    if (chatId.Length != 64) return null;
+                    byte[]? bytes = vault.OpenCachedVideoAttachment(chatId, eventId, Convert.FromHexString(chatId), ct);
+                    if (bytes is null) return null;
+                    try
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var frame = host.ReadPoster(bytes);
+                        return frame is null ? null : new DecodedAttachmentImage(frame.Width, frame.Height, frame.Pixels);
+                    }
+                    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+                }, ct);
+            }
+            finally { gate.Release(); }
+        };
+    }
 
     private void InitializeMediaBar()
     {

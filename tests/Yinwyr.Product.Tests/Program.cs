@@ -2252,12 +2252,18 @@ internal static class Program
             "A remote-only image clearly says it needs loading instead of looking like a broken preview.");
         Capture(window, captures, "attachment-remote-image.png");
         pane.VideoPlaybackAvailable = true;
+        byte[] posterBytes = encoded.ToArray();
+        pane.CachedVideoPosterReader = (_, eventId, ct) => Task.FromResult<DecodedAttachmentImage?>(
+            eventId == "vid" ? AttachmentImageDecoder.DecodeThumbnail(posterBytes, ct, 320) : null);
         pane.LoadConversation(chat, "", null, false);
         await SettleAsync(window);
         videoDownload = attachmentOpened = null;
-        pane.GetVisualDescendants().OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Open video walk.mov")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var playableVideo = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open video walk.mov");
+        Require(playableVideo.Bounds.Height > 100 &&
+            playableVideo.GetVisualDescendants().OfType<Image>().Any(i => i.Source is not null),
+            "A playable video uses a large preview with its cached poster.");
+        playableVideo.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(attachmentOpened == "vid" && videoDownload is null,
             "A playback-capable host opens the selected video without exporting it.");
         pane.SetMessagingAccess(false, false);

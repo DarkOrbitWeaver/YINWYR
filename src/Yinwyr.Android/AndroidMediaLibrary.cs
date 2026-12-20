@@ -95,7 +95,7 @@ internal sealed class AndroidMediaLibrary(MainActivity activity) : IMediaLibrary
             var resolver = activity.ContentResolver ?? throw new IOException("The media library is unavailable.");
             var uri = global::Android.Net.Uri.Parse(item.ContentUri);
             if (uri is null) return null;
-            int edge = Math.Clamp(maxEdge, 48, 512);
+            int edge = Math.Clamp(maxEdge, 48, 1600);
             using var signal = new global::Android.OS.CancellationSignal();
             using var registration = ct.Register(signal.Cancel);
             using var loaded = resolver.LoadThumbnail(uri, new global::Android.Util.Size(edge, edge), signal);

@@ -375,6 +375,12 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+#if DEBUG && YINWYR_LOCAL_WORKER
+        long started = SystemClock.UptimeMillis();
+        App.RecordStartup = stage => global::Android.Util.Log.Info("YinwyrStartup",
+            $"{stage} elapsed={SystemClock.UptimeMillis() - started}");
+        App.RecordStartup("activity-create");
+#endif
         // Let content draw into the camera cutout instead of letterboxing it.
         if (Window?.Attributes is { } attributes)
         {
@@ -424,6 +430,9 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         };
         App.ConfigureMobile = configureMobile;
         base.OnCreate(savedInstanceState);
+#if DEBUG && YINWYR_LOCAL_WORKER
+        App.RecordStartup?.Invoke("activity-created");
+#endif
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
         RegisterNetworkMonitoring();
         DeliverPendingCallAction();

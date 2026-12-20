@@ -981,6 +981,7 @@ internal sealed partial class ChatPane : UserControl
 
     public bool CloseTransientSearch()
     {
+        if (CloseLibraryPhotoPreview()) return true;
         if (mediaLibraryLayer.IsVisible) { CloseMediaLibrary(); return true; }
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this)?.InputPane?.State == InputPaneState.Open &&
             (composerBox.IsFocused || chatSearchBox.IsFocused))

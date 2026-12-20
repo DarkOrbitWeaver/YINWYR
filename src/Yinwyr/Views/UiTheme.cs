@@ -9,6 +9,8 @@ internal static class UiTheme
     internal const string Obsidian = "dark";
     internal const string Snow = "snow";
 
+    private static Application? themedApplication;
+
     internal static string Current { get; private set; } = Obsidian;
 
     internal static string Normalize(string? value) =>
@@ -17,10 +19,13 @@ internal static class UiTheme
     internal static void Apply(string? value)
     {
         string next = Normalize(value);
+        var app = Application.Current;
+        if (app is not null && ReferenceEquals(app, themedApplication) && Current == next) return;
         Current = next;
         bool snow = next == Snow;
         Palette.Apply(snow);
-        if (Application.Current is not { } app) return;
+        if (app is null) return;
+        themedApplication = app;
         app.RequestedThemeVariant = snow ? ThemeVariant.Light : ThemeVariant.Dark;
         if (snow)
         {

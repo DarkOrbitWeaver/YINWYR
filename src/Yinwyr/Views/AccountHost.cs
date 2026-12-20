@@ -220,11 +220,11 @@ public sealed partial class AccountHost : UserControl
         var presence = store.Presence;
         if (presence != VaultPresence.Absent)
         {
-            bool canSignIn = presence == VaultPresence.Present && CanSignInLocal();
             if (presence == VaultPresence.Present && store.IsSignedOut)
             {
-                login.SetAvailability(true, canSignIn, false,
-                    message ?? (canSignIn ? "" : "Account access is unavailable."), false, false);
+                bool canSignInAfterSignOut = CanSignInLocal();
+                login.SetAvailability(true, canSignInAfterSignOut, false,
+                    message ?? (canSignInAfterSignOut ? "" : "Account access is unavailable."), false, false);
                 Content = login;
 #if DEBUG
                 debugHooks?.OnEntryShown?.Invoke(this);
@@ -253,6 +253,7 @@ public sealed partial class AccountHost : UserControl
 #endif
                 return;
             }
+            bool canSignIn = presence == VaultPresence.Present && CanSignInLocal();
             login.SetAvailability(true, canSignIn, false,
                 message ?? (presence switch
                 {
@@ -459,7 +460,13 @@ public sealed partial class AccountHost : UserControl
         try
         {
             var store = Store();
+#if DEBUG
+            App.RecordStartup?.Invoke("device-unlock-start");
+#endif
             vault = await store.OpenDeviceAsync(ct);
+#if DEBUG
+            App.RecordStartup?.Invoke("device-unlock-complete");
+#endif
             ct.ThrowIfCancellationRequested();
             // Retire the old secure-lock profile: PIN is the only app lock now.
             if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
@@ -696,10 +703,13 @@ public sealed partial class AccountHost : UserControl
         // authentication never becomes a claim of current identity or membership.
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
+#if DEBUG
+        App.RecordStartup?.Invoke("workspace-load-start");
+#endif
         shell = await AppShellView.OpenLocalWorkspaceAsync(vault, ct);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
-        shell.SetVideoPlaybackAvailable(videoPlaybackHost is not null);
+        shell.SetVideoPlaybackHost(videoPlaybackHost);
         WireMediaEvents(shell);
         WireCallEvents(shell);
         shell.LockRequested += RequestLock;
@@ -767,6 +777,11 @@ public sealed partial class AccountHost : UserControl
         {
             pinLocked = false;
             ShowShellContent();
+#if DEBUG
+            App.RecordStartup?.Invoke("workspace-mounted");
+            if (App.RecordStartup is not null && TopLevel.GetTopLevel(this) is { } top)
+                top.RequestAnimationFrame(_ => App.RecordStartup?.Invoke("workspace-frame"));
+#endif
         }
         Touch();
         idleTimer.Start();

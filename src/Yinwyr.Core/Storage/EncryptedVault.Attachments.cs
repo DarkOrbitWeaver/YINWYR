@@ -546,14 +546,20 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(manifest); }
     });
 
-    // This read never contacts the transport. The caller owns and must clear the returned plaintext.
-    public byte[]? OpenCachedImageAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
+    // These reads never contact the transport. The caller owns and must clear the returned plaintext.
+    public byte[]? OpenCachedImageAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default) =>
+        OpenCachedMediaAttachment(chatId, eventId, group, AttachmentKind.Image, ct);
+
+    public byte[]? OpenCachedVideoAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default) =>
+        OpenCachedMediaAttachment(chatId, eventId, group, AttachmentKind.Video, ct);
+
+    private byte[]? OpenCachedMediaAttachment(string chatId, string eventId, byte[] group, AttachmentKind kind, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         using var stored = ReadMessageAttachment(chatId, eventId, group);
         var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
-        if (descriptor.Info.Kind != AttachmentKind.Image)
-            throw new InvalidDataException("The attachment is not an image.");
+        if (descriptor.Info.Kind != kind)
+            throw new InvalidDataException("The attachment kind changed.");
         if (stored.Ciphertext.Count == 0) return null;
         return AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
     }

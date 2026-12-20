@@ -439,6 +439,9 @@ public sealed partial class AppShellView : UserControl
             var (session, state) = DraftSession.Open(vault);
             return (appearance, notifications, privacy, session, state);
         }, ct);
+#if DEBUG
+        App.RecordStartup?.Invoke("workspace-data-ready");
+#endif
         try
         {
             ct.ThrowIfCancellationRequested();

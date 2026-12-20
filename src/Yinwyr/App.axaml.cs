@@ -12,6 +12,9 @@ public sealed partial class App : Application
 {
     public static Action<MainWindow, LoginView>? ConfigureDesktop { get; set; }
     public static Func<LoginView, Avalonia.Controls.Control>? ConfigureMobile { get; set; }
+#if DEBUG
+    internal static Action<string>? RecordStartup { get; set; }
+#endif
 
     public static AppBuilder UseAndroidEmojiFont(AppBuilder builder) => builder.With(new FontManagerOptions
     {
@@ -45,8 +48,14 @@ public sealed partial class App : Application
         {
             activity.MainViewFactory = () =>
             {
+#if DEBUG
+                RecordStartup?.Invoke("entry-start");
+#endif
                 var login = new LoginView();
                 var view = ConfigureMobile?.Invoke(login) ?? login;
+#if DEBUG
+                RecordStartup?.Invoke("entry-created");
+#endif
                 view.AttachedToVisualTree += (_, _) =>
                 {
                     if (TopLevel.GetTopLevel(view) is { } top) ScrollMomentum.Attach(top);

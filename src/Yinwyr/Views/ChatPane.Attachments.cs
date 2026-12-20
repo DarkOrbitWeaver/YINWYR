@@ -59,6 +59,7 @@ internal sealed partial class ChatPane
     private IReadOnlyList<AttachmentDraft> renderedFiles = [];
     private readonly Dictionary<Guid, WriteableBitmap> fileThumbnails = [];
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedImageReader;
+    internal Func<string, string, CancellationToken, Task<DecodedAttachmentImage?>>? CachedVideoPosterReader;
     internal Func<string, string, CancellationToken, Task<CachedAudioPreview?>>? CachedAudioReader;
     internal Func<string, string, CancellationToken, Task<byte[]?>>? CachedVoiceReader;
     private readonly Dictionary<string, AudioCardVisuals> audioCards = new(StringComparer.Ordinal);
@@ -212,7 +213,7 @@ internal sealed partial class ChatPane
             return BuildAlbumAttachment(message, info, album, caption);
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, voiceFooter);
         return BuildFileAttachment(message, info, caption, open);
@@ -241,14 +242,13 @@ internal sealed partial class ChatPane
         }
         if (items.Count <= 1)
         {
-            Action openOne = () =>
-            {
-                if (CanViewAttachments && !workspaceBusy && current is not null && IsCurrentMessage(anchor))
-                    AttachmentOpenRequested?.Invoke(current.Id, anchor);
-            };
             return info.Kind == AttachmentKind.Image
-                ? BuildImageAttachment(anchor, info, caption, openOne)
-                : BuildVideoAttachment(anchor, info, caption, openOne);
+                ? BuildImageAttachment(anchor, info, caption, () =>
+                {
+                    if (CanViewAttachments && !workspaceBusy && current is { } chat && IsCurrentMessage(anchor))
+                        AttachmentOpenRequested?.Invoke(chat.Id, anchor);
+                })
+                : BuildVideoAttachment(anchor, caption);
         }
 
         double albumWidth = Math.Clamp(maxBubbleWidth - 24, 216, 336);
@@ -314,7 +314,7 @@ internal sealed partial class ChatPane
         return stack;
     }
 
-    private Button CreateAlbumTile(MessageEntry message, double height, bool showMore, int hiddenCount)
+    private Button CreateAlbumTile(MessageEntry message, double height, bool showMore, int hiddenCount, bool single = false)
     {
         var info = message.Attachment!;
         var button = new Button
@@ -334,13 +334,16 @@ internal sealed partial class ChatPane
         button.Classes.Add("attachment-body");
         bool video = info.Kind == AttachmentKind.Video;
         bool download = video && !VideoPlaybackAvailable;
-        AutomationProperties.SetName(button, download ? $"Download {info.Name}" : $"Open {info.Name}");
+        string label = $"Open {info.Name}";
+        if (download) label = $"Download {info.Name}";
+        else if (video) label = $"Open video {info.Name}";
+        AutomationProperties.SetName(button, label);
 
         var placeholder = new ContentControl
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            IsVisible = info.Kind == AttachmentKind.Image,
+            IsVisible = !video,
             Content = Icons.Stroke(Icons.Image, 22, SecondaryBrush)
         };
         var frame = new Border
@@ -401,14 +404,30 @@ internal sealed partial class ChatPane
         button.Content = content;
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (!CanViewAttachments || current is not { } chat) return;
+            if (!CanViewAttachments || workspaceBusy || current is not { } chat || !IsCurrentMessage(message)) return;
             if (download) AttachmentDownloadRequested?.Invoke(chat.Id, message);
             else AttachmentOpenRequested?.Invoke(chat.Id, message);
         });
 
-        if (info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(info) && current is { } chat)
-            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder,
-                cached => downloadBadge.IsVisible = !cached);
+        if (current is { } target)
+        {
+            if (video)
+                AttachCachedThumbnail(button, target.Id, message.Id, frame, placeholder, video: true, single: single);
+            else if (AttachmentPresentation.IsPreviewableImage(info))
+                AttachCachedThumbnail(button, target.Id, message.Id, frame, placeholder,
+                    cached => downloadBadge.IsVisible = !cached);
+        }
+        if (video && single)
+        {
+            content.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)),
+                CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 3),
+                Margin = new Thickness(8), VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false,
+                Child = new TextBlock { Text = AttachmentPresentation.Size(info.Size), Foreground = Brushes.White, FontSize = 11 }
+            });
+        }
         return button;
     }
 
@@ -465,9 +484,9 @@ internal sealed partial class ChatPane
     }
 
     private void AttachCachedThumbnail(Control owner, string chatId, string eventId, Border frame, Control placeholder,
-        Action<bool>? cachedAvailability = null)
+        Action<bool>? cachedAvailability = null, bool video = false, bool single = false)
     {
-        if (CachedImageReader is null) return;
+        if (video ? CachedVideoPosterReader is null : CachedImageReader is null) return;
         CancellationTokenSource? cancellation = null;
         WriteableBitmap? loaded = null;
 
@@ -503,7 +522,7 @@ internal sealed partial class ChatPane
             }, () =>
             {
                 if (ReferenceEquals(cancellation, active)) cachedAvailability?.Invoke(false);
-            });
+            }, video, single ? Stretch.Uniform : Stretch.UniformToFill);
         }
 
         owner.DetachedFromVisualTree += (_, _) => Stop();
@@ -511,45 +530,17 @@ internal sealed partial class ChatPane
         if (owner.IsAttachedToVisualTree()) Start();
     }
 
-    private Control BuildVideoAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    private Control BuildVideoAttachment(MessageEntry message, string caption)
     {
-        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-        var action = new Border
+        double width = Math.Clamp(maxBubbleWidth - 12, 160, 292);
+        var tile = CreateAlbumTile(message, width * 3 / 4, showMore: false, hiddenCount: 0, single: true);
+        tile.CornerRadius = new CornerRadius(12);
+        var frame = new Border
         {
-            Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
-            Background = Palette.VoicePlaySurface, VerticalAlignment = VerticalAlignment.Center,
-            Child = Icons.Stroke(VideoPlaybackAvailable ? Icons.Play : Icons.Download, 19, Palette.VoicePlayInk)
+            Width = width, CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = tile,
+            HorizontalAlignment = HorizontalAlignment.Left
         };
-        var details = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center, Spacing = 2,
-            Children =
-            {
-                new TextBlock { Text = info.Name, FontSize = 13, FontWeight = FontWeight.SemiBold,
-                    Foreground = PrimaryBrush, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis },
-                new TextBlock { Text = $"Video · {AttachmentPresentation.Size(info.Size)}", FontSize = 12,
-                    Foreground = SecondaryBrush }
-            }
-        };
-        Grid.SetColumn(details, 1);
-        content.Children.Add(action);
-        content.Children.Add(details);
-        var button = new Button
-        {
-            Content = content, Background = InsetBrush, Padding = new Thickness(9, 7),
-            CornerRadius = new CornerRadius(14), HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            MaxWidth = maxBubbleWidth, MinWidth = 0
-        };
-        button.Classes.Add("link");
-        button.Classes.Add("attachment-body");
-        AutomationProperties.SetName(button, VideoPlaybackAvailable ? $"Open video {info.Name}" : $"Download {info.Name}");
-        button.Click += (_, _) => ActivateAttachment(message, () =>
-        {
-            if (VideoPlaybackAvailable) open();
-            else if (CanViewAttachments && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
-        });
-        var stack = new StackPanel { Spacing = 4 };
-        stack.Children.Add(button);
+        var stack = new StackPanel { Spacing = 4, Children = { frame } };
         if (caption.Length > 0)
         {
             stack.Children.Add(new Border
@@ -1106,22 +1097,19 @@ internal sealed partial class ChatPane
     }
 
     private async Task LoadBubbleThumbnailAsync(string chatId, string eventId, Border frame, CancellationToken ct,
-        Action<WriteableBitmap> loaded, Action? cacheMissed = null)
+        Action<WriteableBitmap> loaded, Action? cacheMissed, bool video, Stretch stretch)
     {
-        if (CachedImageReader is not { } read) return;
-        byte[]? bytes = null;
         try
         {
-            bytes = await read(chatId, eventId, ct);
-            if (ct.IsCancellationRequested) return;
-            if (bytes is null)
+            using var decoded = video
+                ? await CachedVideoPosterReader!(chatId, eventId, ct)
+                : await ReadBubbleImageAsync(chatId, eventId, ct);
+            ct.ThrowIfCancellationRequested();
+            if (decoded is null)
             {
                 cacheMissed?.Invoke();
                 return;
             }
-            byte[] copy = bytes;
-            using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(copy, ct, 320), ct);
-            ct.ThrowIfCancellationRequested();
             var bitmap = AttachmentBitmap.Create(decoded);
             if (ct.IsCancellationRequested)
             {
@@ -1132,18 +1120,23 @@ internal sealed partial class ChatPane
             frame.Child = new Image
             {
                 Source = bitmap,
-                Stretch = Stretch.UniformToFill
+                Stretch = stretch
             };
             loaded(bitmap);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or CryptographicException or
             Microsoft.Data.Sqlite.SqliteException or IOException) { }
-        finally
-        {
-            if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
-        }
     }
+
+    private async Task<DecodedAttachmentImage?> ReadBubbleImageAsync(string chatId, string eventId, CancellationToken ct)
+    {
+        byte[]? bytes = await CachedImageReader!(chatId, eventId, ct);
+        if (bytes is null) return null;
+        try { return await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, 320), ct); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
     private Border BuildAttachmentBar()
     {
         attachmentTitle.FontWeight = Avalonia.Media.FontWeight.SemiBold;
