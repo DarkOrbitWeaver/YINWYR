@@ -15,8 +15,9 @@ public sealed partial class AppShellView
     internal event Action<string, string, string>? WithdrawRequested;
 
     private bool CanChangeMessage(ConversationEntry chat, MessageEntry message) =>
-        !closed && !workspaceBusy && serviceAuthenticated && AccountAvailability.CanSendMessages &&
-        localVault is not null && chat.PeerAccountId is not null && message.IsOwn && !message.IsWithdrawn &&
+        !closed && !workspaceBusy && localVault is not null && chat.PeerAccountId is not null &&
+        (chat.IsSelfConversation || serviceAuthenticated && AccountAvailability.CanSendMessages) &&
+        message.IsOwn && !message.IsWithdrawn &&
         conversations.Any(c => c.Id == chat.Id && c.Messages.Contains(message));
 
     private void ShowMessageEdit(ConversationEntry chat, MessageEntry message)
@@ -62,9 +63,10 @@ public sealed partial class AppShellView
     private void ShowMessageWithdrawal(ConversationEntry chat, MessageEntry message)
     {
         if (!CanChangeMessage(chat, message)) return;
+        bool saved = chat.IsSelfConversation;
         var cancel = new Button { Content = "Cancel" };
         cancel.Click += (_, _) => CloseSheet();
-        var withdraw = new Button { Content = "Delete for everyone" };
+        var withdraw = new Button { Content = saved ? "Delete" : "Delete for everyone" };
         withdraw.Classes.Add("danger");
         withdraw.Click += (_, _) =>
         {
@@ -72,9 +74,11 @@ public sealed partial class AppShellView
             CloseSheet();
             WithdrawRequested?.Invoke(chat.PeerAccountId!, chat.Id, message.Id);
         };
-        ShowSheet("Delete for everyone?", new TextBlock
+        ShowSheet(saved ? "Delete saved message?" : "Delete for everyone?", new TextBlock
         {
-            Text = "Ask the other devices to remove this message. Copies they already kept may remain.",
+            Text = saved
+                ? "Removes this message from Saved messages on this device."
+                : "Ask the other devices to remove this message. Copies they already kept may remain.",
             TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush
         }, cancel, withdraw);
     }

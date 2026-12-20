@@ -92,8 +92,16 @@ internal sealed partial class ChatPane
     internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
     internal event Action<string>? AttachmentError;
 
-    private bool CanUseAttachments() => attachmentAccess && messagingAccess && !workspaceBusy &&
-        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+    private bool CanViewAttachments => current?.IsSelfConversation == true
+        ? AccountAvailability.CanSendAttachments
+        : attachmentAccess;
+
+    private bool CanShowAttachments => current?.IsSelfConversation == true
+        ? AccountAvailability.CanSendAttachments
+        : attachmentAccess && messagingAccess;
+
+    private bool CanUseAttachments() => CanViewAttachments && !workspaceBusy && current is { } chat &&
+        (chat.IsSelfConversation || messagingAccess && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
 
     private bool CanAddFiles(int count = 1) => CanUseAttachments() && current is { } chat && count > 0 &&
         count <= AttachmentDraft.MaxFiles - chat.StagedFiles.Count && chat.StagedFiles.All(d => d.IsRegularFile);
@@ -180,7 +188,7 @@ internal sealed partial class ChatPane
         }
         Action open = () =>
         {
-            if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(message))
+            if (CanViewAttachments && !workspaceBusy && current is not null && IsCurrentMessage(message))
                 AttachmentOpenRequested?.Invoke(current.Id, message);
         };
 
@@ -218,7 +226,7 @@ internal sealed partial class ChatPane
         {
             Action openOne = () =>
             {
-                if (attachmentAccess && !workspaceBusy && current is not null && IsCurrentMessage(anchor))
+                if (CanViewAttachments && !workspaceBusy && current is not null && IsCurrentMessage(anchor))
                     AttachmentOpenRequested?.Invoke(current.Id, anchor);
             };
             return info.Kind == AttachmentKind.Image
@@ -375,7 +383,7 @@ internal sealed partial class ChatPane
         button.Content = content;
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (!attachmentAccess || current is not { } chat) return;
+            if (!CanViewAttachments || current is not { } chat) return;
             if (video) AttachmentDownloadRequested?.Invoke(chat.Id, message);
             else AttachmentOpenRequested?.Invoke(chat.Id, message);
         });
@@ -509,7 +517,7 @@ internal sealed partial class ChatPane
         AutomationProperties.SetName(button, $"Download {info.Name}");
         button.Click += (_, _) => ActivateAttachment(message, () =>
         {
-            if (attachmentAccess && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
+            if (CanViewAttachments && current is { } chat) AttachmentDownloadRequested?.Invoke(chat.Id, message);
         });
         var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(button);
@@ -933,11 +941,11 @@ internal sealed partial class ChatPane
             if (dropOverlay is not null) dropOverlay.IsVisible = false;
             return;
         }
-        attachButton.IsVisible = attachmentAccess && messagingAccess && current is not null;
+        attachButton.IsVisible = CanShowAttachments && current is not null;
         attachButton.IsEnabled = CanAddFiles();
         var draft = SpecialAttachment;
         var files = current?.StagedFiles ?? [];
-        voiceButton.IsVisible = attachmentAccess && messagingAccess && AccountAvailability.CanUseVoiceNotes &&
+        voiceButton.IsVisible = CanShowAttachments && AccountAvailability.CanUseVoiceNotes &&
             current is not null && files.Count == 0 && string.IsNullOrWhiteSpace(composerBox.Text);
         voiceButton.IsEnabled = CanUseAttachments();
         sendButton.IsVisible = !voiceButton.IsVisible;
@@ -951,7 +959,7 @@ internal sealed partial class ChatPane
             attachmentIcon.Content = draft is null ? null : Icons.Stroke(AttachmentPresentation.Icon(draft.Info.Kind), 23, SecondaryBrush);
             if (draft is not null && pendingTextReview?.ChatId == current?.Id) pendingTextReview = null;
         }
-        attachmentBar.IsVisible = attachmentAccess && messagingAccess && files.Count > 0;
+        attachmentBar.IsVisible = CanShowAttachments && files.Count > 0;
         if (dropOverlay is not null && !CanAddFiles()) dropOverlay.IsVisible = false;
         specialAttachmentTile.IsVisible = draft is not null;
         bool showDesktopStage = !OperatingSystem.IsAndroid() && draft is null && attachmentBar.IsVisible;

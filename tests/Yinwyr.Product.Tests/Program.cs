@@ -348,10 +348,10 @@ internal static class Program
         await SettleAsync(window);
         var saveBubble = pane.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is MessageEntry m && m.Id == "edited");
         bool saveRequested = false;
-        pane.SaveMessageRequested += (_, m, saved) => saveRequested = m.Id == "edited" && saved;
-        saveBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Add to Saved"))
+        pane.SaveMessageRequested += (_, m) => saveRequested = m.Id == "edited";
+        saveBubble.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Save to Saved messages"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
-        Require(saveRequested, "Saving a message requests a local bookmark for the selected message.");
+        Require(saveRequested, "Saving a message requests a copy in Saved Messages.");
         var linkChat = states with { Messages =
         [
             new MessageEntry("safe-link", "Ren", "Read https://example.com/page", "12:34", false, false, MessageDeliveryState.Delivered),
@@ -1512,53 +1512,133 @@ internal static class Program
         Require(LongText().Text!.Length > 1500, "More expands the next chunk instead of showing the whole message at once.");
         longPane.ClearPrivateText();
 
-        var directory = Directory.CreateTempSubdirectory("yinwyr-saved-ui-");
-        byte[] key = RandomNumberGenerator.GetBytes(32);
-        byte[] peer = RandomNumberGenerator.GetBytes(32);
-        EncryptedVault? vault = null;
+        var savedDirectory = Directory.CreateTempSubdirectory("yinwyr-saved-ui-");
+        byte[] savedKey = RandomNumberGenerator.GetBytes(32);
+        byte[] savedAccount = RandomNumberGenerator.GetBytes(32);
+        byte[] savedDevice = RandomNumberGenerator.GetBytes(16);
+        byte[] savedPeer = RandomNumberGenerator.GetBytes(32);
+        EncryptedVault? savedVault = null;
+        AppShellView? savedShell = null;
         try
         {
-            vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
-            vault.EnsureConversation(new StoredConversation("chat", peer, new byte[32], false, false, false, 1));
-            vault.RunWriteTransaction((conn, tx) =>
+            savedVault = EncryptedVault.OpenOrCreate(Path.Combine(savedDirectory.FullName, "vault.db"), savedKey);
+            savedVault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                byte[] zero = new byte[32];
+                cmd.CommandText = """
+                    INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                        service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                        wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                        is_retired,is_frozen)
+                    VALUES(1,$account,'me','Me',$device,1,$zero,$zero,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                    """;
+                cmd.Parameters.AddWithValue("$account", savedAccount);
+                cmd.Parameters.AddWithValue("$device", savedDevice);
+                cmd.Parameters.AddWithValue("$zero", zero);
+                cmd.ExecuteNonQuery();
+            });
+            var saved = savedVault.EnsureSavedConversation() ?? throw new InvalidOperationException();
+            savedVault.SaveDraft(saved.ChatId, "Saved note", 99);
+            savedVault.AppendSavedText(saved.ChatId, "Saved note", null, 1700000100);
+            savedVault.UpsertContact(new StoredContact(savedPeer, new byte[32], "mira", "Mira",
+                FriendTrustState.Verified, null, null, "fp", null, 1));
+            savedVault.EnsureConversation(new StoredConversation("direct-chat", savedPeer,
+                RandomNumberGenerator.GetBytes(32), false, false, false, 1700000200));
+            savedVault.RunWriteTransaction((conn, tx) =>
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = """
                     INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
                         body_text,delivery_state,created_at,is_unread)
-                    VALUES('saved1','chat',$peer,$device,1,'text','Saved note',5,1700000000,0);
-                    INSERT INTO saved_messages(event_id,saved_at) VALUES('saved1',1700000100);
+                    VALUES('mira-note','direct-chat',$peer,$device,1,'text','Hello',5,1700000200,0);
                     """;
-                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$peer", savedPeer);
                 cmd.Parameters.AddWithValue("$device", new byte[16]);
                 cmd.ExecuteNonQuery();
             });
-            var savedView = new SavedMessagesView();
-            window.SetView(savedView);
+            string savedEventId = savedVault.BuildWorkspaceSnapshot(false, false).Conversations
+                .Single(c => c.Id == saved.ChatId).Messages.Single().Id;
+
+            window.Width = 1120;
+            window.Height = 740;
+            savedShell = await AppShellView.OpenLocalWorkspaceAsync(savedVault);
+            window.SetView(savedShell);
             await SettleAsync(window);
-            savedView.Load(vault);
+            Capture(window, captures, "saved-messages-list.png");
+            Require(savedShell.VisibleNames.FirstOrDefault() == "Saved messages",
+                "Saved Messages is the first conversation row in Messages.");
+            savedShell.SelectConversation(saved.ChatId);
             await SettleAsync(window);
-            Require(savedView.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved note"),
-                "Saved messages render inline in the main surface.");
-            SavedMessageEntry? opened = null, removed = null;
-            savedView.OpenRequested += entry => opened = entry;
-            savedView.RemoveRequested += entry => removed = entry;
-            savedView.GetVisualDescendants().OfType<Button>()
-                .First(b => AutomationProperties.GetName(b)?.StartsWith("Open saved message from", StringComparison.Ordinal) == true)
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            Require(opened?.EventId == "saved1", "A saved row opens its original message.");
-            savedView.GetVisualDescendants().OfType<Button>()
-                .First(b => AutomationProperties.GetName(b)?.StartsWith("Remove saved message from", StringComparison.Ordinal) == true)
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            Require(removed?.EventId == "saved1", "A saved row can remove its bookmark.");
-            savedView.ClearPrivateText();
+            Capture(window, captures, "saved-messages-conversation.png");
+            var savedPane = savedShell.GetVisualDescendants().OfType<ChatPane>().Single();
+            Require(savedPane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved on this device"),
+                "Saved Messages opens as a private conversation instead of a bookmark list.");
+            Require(!savedPane.GetVisualDescendants().OfType<Button>()
+                    .Single(b => AutomationProperties.GetName(b) == "More actions").IsEffectivelyVisible,
+                "Saved Messages has no chat settings menu.");
+            var savedComposer = savedPane.GetVisualDescendants().OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == "Message");
+            savedComposer.Text = "Private note";
+            await SettleAsync(window);
+            var savedSend = savedPane.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Send message");
+            Require(savedSend.IsEnabled, "Saved Messages can be written to without a service session.");
+            string? sentSavedText = null;
+            bool sentFromSavedConversation = false;
+            savedPane.SendRequested += (chat, text, _) =>
+            {
+                sentSavedText = text;
+                sentFromSavedConversation = chat.IsSelfConversation;
+            };
+            savedSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(sentSavedText == "Private note" && sentFromSavedConversation,
+                "Saved Messages sends through the ordinary conversation composer.");
+            var savedBubble = savedPane.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is MessageEntry m && m.Id == savedEventId);
+            var savedMenu = savedBubble.ContextMenu!.Items.OfType<MenuItem>()
+                .Select(item => item.Header?.ToString()).ToArray();
+            Require(savedMenu.Contains("Edit message") && savedMenu.Contains("Delete message") &&
+                    !savedMenu.Contains("Delete for me") && !savedMenu.Contains("Save to Saved messages"),
+                "Saved Messages offers normal own-message edits and deletes without bookmark actions.");
+            savedPane.ClearPrivateText();
         }
         finally
         {
-            vault?.Dispose();
-            CryptographicOperations.ZeroMemory(key);
-            if (Directory.Exists(directory.FullName)) directory.Delete(true);
+            if (savedShell is not null) await savedShell.CloseLocalWorkspaceAsync();
+            savedVault?.Dispose();
+            CryptographicOperations.ZeroMemory(savedKey);
+            if (Directory.Exists(savedDirectory.FullName)) savedDirectory.Delete(true);
+        }
+
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            var savedAttachment = new MessageEntry("saved-photo", "You", "photo.png", "14:30", true, false,
+                MessageDeliveryState.Saved, Attachment: new AttachmentInfo("photo.png", AttachmentKind.Image, 2048));
+            var savedAttachmentChat = new ConversationEntry("saved-attachment", "Saved messages", "", "", "photo.png", "14:30",
+                0, true, false, false, FriendTrustState.Verified, null, [savedAttachment],
+                PeerAccountId: new string('b', 64), Kind: ConversationKind.SavedMessages);
+            var offlineSavedPane = new ChatPane();
+            offlineSavedPane.SetLocalWorkspace();
+            offlineSavedPane.SetMessagingAccess(false, false, false);
+            window.SetView(offlineSavedPane);
+            await SettleAsync(window);
+            offlineSavedPane.LoadConversation(savedAttachmentChat, "", null, false);
+            await SettleAsync(window);
+            Require(offlineSavedPane.GetVisualDescendants().OfType<Button>()
+                    .Single(b => AutomationProperties.GetName(b) == "Attach file").IsEffectivelyVisible,
+                "Saved Messages keeps local attachments available without a service session.");
+            Require(offlineSavedPane.GetVisualDescendants().OfType<Button>()
+                    .Any(b => AutomationProperties.GetName(b) == "Open photo.png"),
+                "Saved attachments render as local media instead of unavailable files.");
+            offlineSavedPane.ClearPrivateText();
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
         }
     }
 
@@ -1915,7 +1995,7 @@ internal static class Program
         Require(queuedHeaders.Contains("Cancel send") && queuedHeaders.Contains("Info") && !queuedHeaders.Contains("Retry send"),
             "Queued message menu offers Cancel and Info only.");
         Require(!queuedHeaders.Any(h => h is "Reply" or "Edit message" or "Delete for everyone" or "Forward" or
-            "Add to Saved" or "Select messages" or "Delete for me"),
+            "Save to Saved messages" or "Select messages" or "Delete for me"),
             "Pending messages hide actions that require a committed event.");
         var failedBubble = Bubble("p2");
         Require(failedBubble.GetVisualDescendants().OfType<Viewbox>().Any(v =>

@@ -14,6 +14,8 @@ public sealed partial class AccountLifecycle
             RequireServiceSession();
             StoredConversation conversation = vault.LoadConversation(chatId)
                 ?? throw new InvalidOperationException("Conversation is unavailable.");
+            if (conversation.Kind != ConversationKind.Direct)
+                throw new InvalidOperationException("Calls are available only in direct conversations.");
             byte[] peerId = conversation.PeerAccountId.ToArray();
             var (groupId, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
             if (!groupId.AsSpan().SequenceEqual(conversation.GroupId))
@@ -47,6 +49,7 @@ public sealed partial class AccountLifecycle
                 StoredConversation? match = null;
                 foreach (StoredConversation conversation in conversations)
                 {
+                    if (conversation.Kind != ConversationKind.Direct) continue;
                     if (!conversation.PeerAccountId.AsSpan().SequenceEqual(pending.CallerAccountId)) continue;
                     if (!CryptographicOperations.FixedTimeEquals(CallContextHash.Derive(conversation.GroupId), pending.ContextHash)) continue;
                     if (match is not null) { match = null; break; }
@@ -69,6 +72,8 @@ public sealed partial class AccountLifecycle
             RequireServiceSession();
             StoredConversation conversation = vault.LoadConversation(chatId)
                 ?? throw new InvalidOperationException("Conversation is unavailable.");
+            if (conversation.Kind != ConversationKind.Direct)
+                throw new InvalidOperationException("Calls are available only in direct conversations.");
             ValidatePendingCall(conversation, pending);
             var (groupId, own, peer) = await PrepareDirectSendAsync(conversation.PeerAccountId, chatId, token)
                 .ConfigureAwait(false);
@@ -92,6 +97,8 @@ public sealed partial class AccountLifecycle
             RequireServiceSession();
             StoredConversation conversation = vault.LoadConversation(chatId)
                 ?? throw new InvalidOperationException("Conversation is unavailable.");
+            if (conversation.Kind != ConversationKind.Direct)
+                throw new InvalidOperationException("Calls are available only in direct conversations.");
             ValidatePendingCall(conversation, pending);
             await wire.DeclineCallAsync(pending.CallId, token).ConfigureAwait(false);
             return true;

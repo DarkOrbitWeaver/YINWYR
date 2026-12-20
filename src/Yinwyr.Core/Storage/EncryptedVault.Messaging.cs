@@ -122,12 +122,13 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity)
-            VALUES($cid, $peer, $gid, $pin, $mute, $arch, $ts)
+            INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind)
+            VALUES($cid, $peer, $gid, $pin, $mute, $arch, $ts, $kind)
             ON CONFLICT(chat_id) DO UPDATE SET
                 last_activity = MAX(conversations.last_activity, excluded.last_activity)
             WHERE conversations.peer_account_id = excluded.peer_account_id
-              AND conversations.group_id_hex = excluded.group_id_hex;
+              AND conversations.group_id_hex = excluded.group_id_hex
+              AND conversations.conversation_kind = excluded.conversation_kind;
             """;
         cmd.Parameters.AddWithValue("$cid", conv.ChatId);
         cmd.Parameters.AddWithValue("$peer", conv.PeerAccountId);
@@ -136,6 +137,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$mute", conv.IsMuted ? 1 : 0);
         cmd.Parameters.AddWithValue("$arch", conv.IsArchived ? 1 : 0);
         cmd.Parameters.AddWithValue("$ts", conv.LastActivityUnixSeconds);
+        cmd.Parameters.AddWithValue("$kind", (int)conv.Kind);
         if (cmd.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Conversation belongs to a different peer or group.");
     }
@@ -977,7 +979,7 @@ public sealed partial class EncryptedVault
             cmd.CommandText = """
                 UPDATE conversations SET is_pinned = $pin, is_muted = $mute, is_archived = $archive
                 WHERE chat_id = $id AND peer_account_id = $peer AND is_pinned = $oldPin
-                    AND is_muted = $oldMute AND is_archived = $oldArchive;
+                    AND is_muted = $oldMute AND is_archived = $oldArchive AND conversation_kind = 0;
                 """;
             cmd.Parameters.AddWithValue("$id", expected.Id);
             cmd.Parameters.AddWithValue("$peer", Convert.FromHexString(expected.PeerAccountId));
@@ -1103,14 +1105,16 @@ public sealed partial class EncryptedVault
                     string chatId = (string)cr["chat_id"];
                     string peerKey = Convert.ToHexString((byte[])cr["peer_account_id"]);
                     contactsById.TryGetValue(peerKey, out var peer);
-                    string name = aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
+                    bool isSaved = (ConversationKind)Convert.ToInt32(cr["conversation_kind"]) == ConversationKind.SavedMessages;
+                    string name = isSaved ? "Saved messages" : aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
 
                     int limit = summariesOnly && chatId != activeChatId ? 1 : MessageWindowSize;
-                    var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId, limit: limit);
+                    var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId, isSaved, limit: limit);
                     var messages = window.Messages;
                     int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
                     string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
+                    // Saved is local-only. Remote consumers must exclude IsSelfConversation before using Trust as contact verification.
                     conversations.Add(new ConversationEntry(
                         chatId,
                         name,
@@ -1122,12 +1126,13 @@ public sealed partial class EncryptedVault
                         Convert.ToInt32(cr["is_pinned"]) != 0,
                         Convert.ToInt32(cr["is_muted"]) != 0,
                         Convert.ToInt32(cr["is_archived"]) != 0,
-                        peer?.Trust ?? FriendTrustState.PendingVerification,
+                        isSaved ? FriendTrustState.Verified : peer?.Trust ?? FriendTrustState.PendingVerification,
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
                         cr["draft_text"] as string ?? "", attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
-                        window.HasOlder, window.HasNewer));
+                        window.HasOlder, window.HasNewer,
+                        isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct));
                 }
             }
 
@@ -1173,7 +1178,7 @@ public sealed partial class EncryptedVault
         string chatId,
         string ownName,
         string peerName,
-        byte[]? ownAccountId, MessageSelection selection)
+        byte[]? ownAccountId, MessageSelection selection, bool isSavedConversation)
     {
         var reactionsByEvent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var ownReactions = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1214,8 +1219,7 @@ public sealed partial class EncryptedVault
                    p.is_deleted_local AS reply_deleted,
                    a.file_name AS attachment_name,a.file_kind AS attachment_kind,a.byte_count AS attachment_size,a.caption AS attachment_caption,
                    a.album_id,a.album_index,a.album_count,
-                   d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision,
-                   EXISTS(SELECT 1 FROM saved_messages s WHERE s.event_id=e.event_id) AS is_saved
+                   d.body_text AS edit_draft,d.revision_order AS draft_order,d.revision_id AS draft_revision
             FROM selected s JOIN events e ON e.event_id=s.event_id
             LEFT JOIN events p ON p.event_id = e.reply_to_id AND p.chat_id = e.chat_id
             LEFT JOIN message_attachments a ON a.event_id=e.event_id
@@ -1280,8 +1284,7 @@ public sealed partial class EncryptedVault
                 ownReactions.GetValueOrDefault(eventId), attachment, revision, editDraft, draftRevision,
                 CanForward: !isWithdrawn && ((string)r["event_type"] == "text" ||
                     (string)r["event_type"] == "attachment" && attachment is not null) && r["expires_at"] == DBNull.Value,
-                CanSave: !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
-                IsSaved: Convert.ToInt32(r["is_saved"]) != 0,
+                CanSave: !isSavedConversation && !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
                 Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId),
                 Album: !isWithdrawn && attachment is not null ? ReadAlbumItem(r, r.GetOrdinal("album_id")) : null));
         }

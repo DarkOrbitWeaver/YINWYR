@@ -96,6 +96,14 @@ public sealed partial class AccountHost
                 if (vault is null || lifecycle is null) return;
                 var conversation = vault.LoadConversation(chatId)
                     ?? throw new InvalidOperationException("Conversation is unavailable.");
+                if (conversation.Kind == ConversationKind.SavedMessages)
+                {
+                    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    await Task.Run(() => vault.AppendSavedAttachment(chatId, draft.Id, null, now, ct), ct);
+                    ct.ThrowIfCancellationRequested();
+                    await shell.RefreshLocalWorkspaceAsync();
+                    return;
+                }
                 byte[] peer = conversation.PeerAccountId.ToArray();
                 try
                 {

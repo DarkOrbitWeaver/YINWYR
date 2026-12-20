@@ -41,6 +41,13 @@ internal sealed partial class ChatPane
     private List<TouchAction> BuildConversationActions(ConversationEntry chat)
     {
         bool StillCurrent() => chat.Id == current?.Id && !workspaceBusy;
+        if (chat.IsSelfConversation)
+        {
+            var savedActions = new List<TouchAction>();
+            if (!string.IsNullOrEmpty(composerBox.Text))
+                savedActions.Add(new("Clear text", Icons.Close, () => composerBox.Text = "", StillCurrent, Destructive: true));
+            return savedActions;
+        }
         var actions = new List<TouchAction>
         {
             new("Contact details", Icons.User, () => DetailsRequested?.Invoke(), StillCurrent),

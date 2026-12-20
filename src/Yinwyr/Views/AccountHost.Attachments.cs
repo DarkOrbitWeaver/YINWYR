@@ -241,8 +241,11 @@ public sealed partial class AccountHost
 
     private void RequestAttachmentSend(string peerId, string chatId, IReadOnlyList<AttachmentDraft> drafts, string? originalText)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || !TryHex(peerId, 32, out var peer) ||
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments ||
             drafts.Count is < 1 or > AttachmentDraft.MaxFiles || drafts.Count > 1 && drafts.Any(d => !d.IsRegularFile)) return;
+        bool saved = vault!.IsSavedConversation(chatId);
+        byte[]? peer = null;
+        if (!saved && !TryHex(peerId, 32, out peer)) return;
         BeginWorkspace(async ct =>
         {
             if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
@@ -251,10 +254,6 @@ public sealed partial class AccountHost
                 int number = i + 1;
                 var draft = drafts[i];
                 ct.ThrowIfCancellationRequested();
-                var progress = new Progress<AttachmentProgress>(value =>
-                {
-                    if (!ct.IsCancellationRequested) shell?.ShowAttachmentProgress(chatId, value, draft.Info.Name, number, drafts.Count);
-                });
                 if (draft.IsRegularFile && draft.Info.Kind is AttachmentKind.File or AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio)
                 {
                     try { await lifecycle!.SetDirectAttachmentCaptionAsync(chatId, draft.Id, draft.Info.Caption, ct); }
@@ -264,7 +263,20 @@ public sealed partial class AccountHost
                         break;
                     }
                 }
-                var result = await lifecycle!.SendDirectAttachmentAsync(peer, chatId, draft.Id,
+                if (saved)
+                {
+                    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    await Task.Run(() => vault.AppendSavedAttachment(chatId, draft.Id,
+                        draft.IsTextDraft ? originalText : null, now, ct), ct);
+                    ct.ThrowIfCancellationRequested();
+                    await shell!.RefreshLocalWorkspaceAsync();
+                    continue;
+                }
+                var progress = new Progress<AttachmentProgress>(value =>
+                {
+                    if (!ct.IsCancellationRequested) shell?.ShowAttachmentProgress(chatId, value, draft.Info.Name, number, drafts.Count);
+                });
+                var result = await lifecycle!.SendDirectAttachmentAsync(peer!, chatId, draft.Id,
                     draft.IsTextDraft ? originalText : null, progress, ct);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();

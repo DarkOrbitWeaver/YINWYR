@@ -16,6 +16,12 @@ public enum AppRoute
     Settings
 }
 
+public enum ConversationKind
+{
+    Direct = 0,
+    SavedMessages = 1
+}
+
 public enum SettingsSection
 {
     Account,
@@ -40,7 +46,8 @@ public enum MessageDeliveryState
     Uncertain,
     Cancelled,
     Expired,
-    Synced
+    Synced,
+    Saved
 }
 
 public enum FriendTrustState
@@ -62,7 +69,7 @@ public sealed record InboxSyncChat(string ChatId, int Count, bool IsMuted, strin
 public sealed record InboxSyncResult(bool Changed, IReadOnlyList<InboxSyncChat> Received);
 
 public sealed record MessageDetails(string Author, bool IsOwn, long CreatedAt, long? EditedAt, long? ExpiresAt,
-    bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave, bool IsSaved);
+    bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave);
 
 public enum SharedAttachmentFilter { All, Media, Files, Audio, Links }
 
@@ -91,13 +98,10 @@ public sealed record MessageEntry(
     MessageRevision? EditDraftRevision = null,
     bool CanForward = false,
     bool CanSave = false,
-    bool IsSaved = false,
     MessageCursor? Cursor = null,
     AttachmentAlbumItem? Album = null,
     bool IsPendingSend = false,
     string? DeliveryNote = null);
-
-public sealed record SavedMessageEntry(string ChatId, string EventId, string ChatName, string Preview, long SavedAt);
 
 public sealed record ConversationEntry(
     string Id,
@@ -118,9 +122,11 @@ public sealed record ConversationEntry(
     IReadOnlyList<AttachmentDraft>? AttachmentDrafts = null,
     string? ProfileName = null,
     bool HasOlderMessages = false,
-    bool HasNewerMessages = false)
+    bool HasNewerMessages = false,
+    ConversationKind Kind = ConversationKind.Direct)
 {
     public string ContactId => PeerAccountId ?? Id;
+    public bool IsSelfConversation => Kind == ConversationKind.SavedMessages;
     public IReadOnlyList<AttachmentDraft> StagedFiles => AttachmentDrafts ?? [];
 }
 

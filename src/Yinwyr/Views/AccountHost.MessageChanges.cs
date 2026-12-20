@@ -34,7 +34,21 @@ public sealed partial class AccountHost
 
     private void RequestMessageEdit(string peerId, string chatId, string eventId, string body, MessageRevision revision)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
+        if (!CanUseWorkspace()) return;
+        if (vault!.IsSavedConversation(chatId))
+        {
+            BeginWorkspace(async ct =>
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                bool saved = await Task.Run(() => vault.EditSavedMessage(chatId, eventId, body, revision, now), ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                if (saved) shell.CompleteMessageEdit(chatId, eventId);
+                else shell.ShowOperationError("The saved message changed before this edit was saved.");
+            });
+            return;
+        }
+        if (!AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
         BeginWorkspace(async ct =>
         {
             var result = await lifecycle!.EditDirectMessageAsync(peer, chatId, eventId, body, revision, ct);
@@ -49,7 +63,20 @@ public sealed partial class AccountHost
 
     private void RequestMessageWithdrawal(string peerId, string chatId, string eventId)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
+        if (!CanUseWorkspace()) return;
+        if (vault!.IsSavedConversation(chatId))
+        {
+            BeginWorkspace(async ct =>
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                bool saved = await Task.Run(() => vault.WithdrawSavedMessage(chatId, eventId, now), ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                if (!saved) shell.ShowOperationError("The saved message is no longer available.");
+            });
+            return;
+        }
+        if (!AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
         BeginWorkspace(async ct =>
         {
             var result = await lifecycle!.WithdrawDirectMessageAsync(peer, chatId, eventId, ct);

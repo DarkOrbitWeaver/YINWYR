@@ -10,7 +10,7 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity
+                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind
                 FROM conversations WHERE chat_id = $chat AND is_hidden_local = 0;
                 """;
             cmd.Parameters.AddWithValue("$chat", chatId);
@@ -26,7 +26,7 @@ public sealed partial class EncryptedVault
             var result = new List<StoredConversation>();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity
+                SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind
                 FROM conversations WHERE is_hidden_local = 0 ORDER BY last_activity DESC, chat_id;
                 """;
             using var reader = cmd.ExecuteReader();
@@ -43,7 +43,8 @@ public sealed partial class EncryptedVault
             Convert.ToInt32(reader["is_pinned"]) != 0,
             Convert.ToInt32(reader["is_muted"]) != 0,
             Convert.ToInt32(reader["is_archived"]) != 0,
-            Convert.ToInt64(reader["last_activity"]));
+            Convert.ToInt64(reader["last_activity"]),
+            (ConversationKind)Convert.ToInt32(reader["conversation_kind"]));
 
     internal static void RevealConversationInTx(SqliteConnection conn, SqliteTransaction tx, string chatId)
     {
@@ -60,7 +61,7 @@ public sealed partial class EncryptedVault
         cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$now", now);
-        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0;";
+        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0 AND conversation_kind=0;";
         if (cmd.ExecuteScalar() is null) return false;
         cmd.CommandText = """
             INSERT INTO deleted_suppression(event_id,chat_id,suppressed_at)
@@ -93,7 +94,8 @@ public sealed partial class EncryptedVault
             cmd.Transaction = tx;
             cmd.CommandText = """
                 UPDATE conversations SET is_hidden_local=0 WHERE peer_account_id=$peer AND is_hidden_local=1
-                    AND is_archived=0 AND (SELECT COUNT(*) FROM conversations WHERE peer_account_id=$peer
+                    AND conversation_kind=0 AND is_archived=0 AND (SELECT COUNT(*) FROM conversations WHERE peer_account_id=$peer
+                        AND conversation_kind=0
                         AND is_hidden_local=1 AND is_archived=0)=1;
                 """;
             cmd.Parameters.AddWithValue("$peer", peerId);

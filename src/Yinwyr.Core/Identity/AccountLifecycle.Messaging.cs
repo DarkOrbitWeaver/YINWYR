@@ -133,7 +133,7 @@ public sealed partial class AccountLifecycle
         {
             RequireServiceSession();
             var summaries=vault.BuildWorkspaceSnapshot(false,false,summariesOnly:true).Conversations
-                .Where(c=>c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
+                .Where(c=>c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null&&!c.IsSelfConversation)
                 .ToArray();
             var peers=summaries.Select(c=>Convert.FromHexString(c.PeerAccountId!))
                 .DistinctBy(Convert.ToHexString)

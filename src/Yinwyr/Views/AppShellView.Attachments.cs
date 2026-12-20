@@ -42,7 +42,8 @@ public sealed partial class AppShellView
         send.Click += (_, _) =>
         {
             if (workspaceBusy || selectedConversationId != chat.Id ||
-                conversations.SingleOrDefault(c => c.Id == chat.Id) is not { Trust: FriendTrustState.Verified } live ||
+                conversations.SingleOrDefault(c => c.Id == chat.Id) is not { } live ||
+                !live.IsSelfConversation && live.Trust != FriendTrustState.Verified ||
                 !live.StagedFiles.Select(d => d.Id).SequenceEqual(files.Select(d => d.Id))) { CloseSheet(); return; }
             CloseSheet();
             AttachmentSendRequested?.Invoke(peer, chat.Id, files, null);
@@ -58,8 +59,11 @@ public sealed partial class AppShellView
     internal string GetDocumentTargetName(string chatId, int filesToAdd)
     {
         var chat = conversations.SingleOrDefault(c => c.Id == chatId);
-        if (!serviceAuthenticated || chat is not { Trust: FriendTrustState.Verified, PeerAccountId: not null } ||
-            filesToAdd > 0 && (chat.StagedFiles.Count + filesToAdd > AttachmentDraft.MaxFiles ||
+        if (chat is null || !(chat.IsSelfConversation
+                ? localVault is not null
+                : serviceAuthenticated && chat.Trust == FriendTrustState.Verified && chat.PeerAccountId is not null))
+            throw new InvalidOperationException("The conversation changed.");
+        if (filesToAdd > 0 && (chat.StagedFiles.Count + filesToAdd > AttachmentDraft.MaxFiles ||
                 chat.StagedFiles.Any(d => !d.IsRegularFile)))
             throw new InvalidOperationException("The conversation changed.");
         return chat.DisplayName;
@@ -106,7 +110,8 @@ public sealed partial class AppShellView
 
     private void OpenAttachmentItem(string chatId, string eventId, AttachmentInfo info)
     {
-        if (!serviceAuthenticated || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
+        bool saved = conversations.FirstOrDefault(c => c.Id == chatId)?.IsSelfConversation == true;
+        if ((!saved && !serviceAuthenticated) || !AccountAvailability.CanSendAttachments || workspaceBusy) return;
         switch (info.Kind)
         {
             case AttachmentKind.Image when AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages:

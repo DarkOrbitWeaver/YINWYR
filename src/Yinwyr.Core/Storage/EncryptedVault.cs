@@ -540,7 +540,8 @@ public sealed partial class EncryptedVault : IDisposable
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 is_muted INTEGER NOT NULL DEFAULT 0,
                 is_archived INTEGER NOT NULL DEFAULT 0,
-                last_activity INTEGER NOT NULL
+                last_activity INTEGER NOT NULL,
+                conversation_kind INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))
             );
 
             CREATE TABLE IF NOT EXISTS events (
@@ -561,11 +562,6 @@ public sealed partial class EncryptedVault : IDisposable
 
             DROP INDEX IF EXISTS idx_events_chat_time;
             CREATE INDEX IF NOT EXISTS idx_events_chat_cursor ON events(chat_id, created_at, logical_seq, event_id);
-
-            CREATE TABLE IF NOT EXISTS saved_messages (
-                event_id TEXT PRIMARY KEY NOT NULL REFERENCES events(event_id) ON DELETE CASCADE,
-                saved_at INTEGER NOT NULL
-            );
 
             CREATE TABLE IF NOT EXISTS outbox_attempts (
                 attempt_id TEXT PRIMARY KEY,
@@ -786,6 +782,8 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "conversations", "conversation_kind",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
             EnsureColumn(conn, tx, "staged_attachments", "is_forward", "INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))");
@@ -828,12 +826,6 @@ public sealed partial class EncryptedVault : IDisposable
                     WHEN NEW.is_withdrawn <> 0 OR NEW.is_deleted_local <> 0
                     BEGIN
                         DELETE FROM message_attachments WHERE event_id = NEW.event_id;
-                    END;
-                    CREATE TRIGGER IF NOT EXISTS remove_unavailable_saved_message
-                    AFTER UPDATE OF is_withdrawn,is_deleted_local,expires_at ON events
-                    WHEN NEW.is_withdrawn<>0 OR NEW.is_deleted_local<>0 OR NEW.expires_at IS NOT NULL
-                    BEGIN
-                        DELETE FROM saved_messages WHERE event_id=NEW.event_id;
                     END;
                     """;
                 trigger.ExecuteNonQuery();

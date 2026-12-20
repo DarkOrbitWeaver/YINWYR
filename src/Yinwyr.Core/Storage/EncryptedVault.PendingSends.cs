@@ -258,7 +258,6 @@ public sealed partial class EncryptedVault
                 EditDraftRevision: null,
                 CanForward: false,
                 CanSave: false,
-                IsSaved: false,
                 Cursor: new MessageCursor(createdAt, logicalSeq, eventId),
                 Album: null,
                 IsPendingSend: true,

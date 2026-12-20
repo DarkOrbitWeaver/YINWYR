@@ -467,7 +467,21 @@ public sealed partial class AccountHost
 
     private void RequestSendText(string peerId,string chatId,string body,string? replyId)
     {
-        if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
+        if(!CanUseWorkspace())return;
+        if(vault!.IsSavedConversation(chatId))
+        {
+            BeginWorkspace(async ct=>
+            {
+                ct.ThrowIfCancellationRequested();
+                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                await Task.Run(()=>vault.AppendSavedText(chatId,body,replyId,now),ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                shell.CompleteReply(chatId,replyId);
+            });
+            return;
+        }
+        if(!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
         BeginWorkspace(async ct=>
         {
             var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId);
@@ -484,7 +498,7 @@ public sealed partial class AccountHost
 
     private void RequestSendReaction(string peerId,string chatId,string messageId,string glyph)
     {
-        if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
+        if(!CanUseWorkspace()||vault!.IsSavedConversation(chatId)||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
         BeginWorkspace(async ct=>
         {
             var result=await lifecycle!.SendDirectReactionAsync(id,chatId,messageId,glyph,ct);
@@ -529,7 +543,7 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct=>
         {
             var peers=vault!.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Conversations
-                .Where(c=>!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
+                .Where(c=>!c.IsSelfConversation&&!c.IsArchived&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
                 .Select(c=>Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray();
             bool synchronized=await SynchronizeOwnDevicesAsync(ct);
             foreach(var peer in peers)

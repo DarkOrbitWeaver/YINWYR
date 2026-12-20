@@ -66,13 +66,15 @@ public sealed partial class EncryptedVault
     }
 
     private static MessageWindow LoadMessageWindow(SqliteConnection conn, string chatId, string ownName, string peerName,
-        byte[]? ownAccountId, MessageCursor? cursor = null, bool before = true, bool inclusive = false, int limit = MessageWindowSize) =>
-        LoadMessageSelection(conn, chatId, ownName, peerName, ownAccountId, WindowSelection(chatId, cursor, before, inclusive, limit));
+        byte[]? ownAccountId, bool isSavedConversation, MessageCursor? cursor = null, bool before = true, bool inclusive = false,
+        int limit = MessageWindowSize) =>
+        LoadMessageSelection(conn, chatId, ownName, peerName, ownAccountId, isSavedConversation,
+            WindowSelection(chatId, cursor, before, inclusive, limit));
 
     private static MessageWindow LoadMessageSelection(SqliteConnection conn, string chatId, string ownName, string peerName,
-        byte[]? ownAccountId, MessageSelection selection)
+        byte[]? ownAccountId, bool isSavedConversation, MessageSelection selection)
     {
-        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, selection);
+        var messages = LoadMessagesForChat(conn, chatId, ownName, peerName, ownAccountId, selection, isSavedConversation);
         bool hasOlder = false, hasNewer = false;
         if (messages.Count > 0)
         {
@@ -111,11 +113,13 @@ public sealed partial class EncryptedVault
         }
         return new MessageWindow(messages, hasOlder, hasNewer);
     }
-    private static (string OwnName, string PeerName, byte[]? OwnAccountId)? ReadConversationHeader(SqliteConnection conn, string chatId)
+    private static (string OwnName, string PeerName, byte[]? OwnAccountId, bool IsSavedConversation)? ReadConversationHeader(
+        SqliteConnection conn, string chatId)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT COALESCE(a.display_name,'You'),a.account_id,COALESCE(n.alias,p.display_name,substr(hex(c.peer_account_id),1,8))
+            SELECT COALESCE(a.display_name,'You'),a.account_id,COALESCE(n.alias,p.display_name,substr(hex(c.peer_account_id),1,8)),
+                c.conversation_kind
             FROM conversations c LEFT JOIN account_meta a ON a.id=1 LEFT JOIN contacts p ON p.account_id=c.peer_account_id
                 LEFT JOIN contact_aliases n ON n.account_id=c.peer_account_id
             WHERE c.chat_id=$chat AND c.is_hidden_local=0;
@@ -123,7 +127,9 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$chat", chatId);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
-        return (reader.GetString(0), reader.GetString(2), reader.IsDBNull(1) ? null : (byte[])reader[1]);
+        bool isSaved = (ConversationKind)reader.GetInt32(3) == ConversationKind.SavedMessages;
+        return (reader.GetString(0), isSaved ? "Saved messages" : reader.GetString(2),
+            reader.IsDBNull(1) ? null : (byte[])reader[1], isSaved);
     }
     private static int CountUnreadMessages(SqliteConnection conn, string chatId, SqliteTransaction? tx = null)
     {
@@ -153,6 +159,7 @@ public sealed partial class EncryptedVault
         {
             if (ReadConversationHeader(conn, chatId) is not { } header) return null;
             return LoadMessageWindow(conn, chatId, header.OwnName, header.PeerName, header.OwnAccountId,
+                header.IsSavedConversation,
                 cursor, before, inclusive, Math.Clamp(limit, 1, MaxMessageRangeSize));
         });
 
@@ -164,6 +171,7 @@ public sealed partial class EncryptedVault
             if (ReadConversationHeader(conn, chatId) is not { } header) return null;
             if (CompareCursor(oldest, newest) > 0) return new MessageWindow([], false, false);
             return LoadMessageSelection(conn, chatId, header.OwnName, header.PeerName, header.OwnAccountId,
+                header.IsSavedConversation,
                 RangeSelection(chatId, oldest, newest, MaxMessageRangeSize));
         });
     public MessageCursor? ReadMessageCursor(string chatId, string eventId) => RunRead(conn =>

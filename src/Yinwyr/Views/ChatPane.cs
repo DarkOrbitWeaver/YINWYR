@@ -48,6 +48,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button backButton;
     private readonly Button headerIdentityButton;
     private readonly TextBlock avatarText;
+    private readonly Border headerAvatar;
     private readonly TextBlock titleText;
     private readonly TextBlock subtitleText;
     private readonly Button searchToggleButton;
@@ -156,7 +157,7 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, MessageEntry, string, MessageRevision>? EditSubmitRequested;
     internal event Action<ConversationEntry, MessageEntry>? WithdrawMessageRequested;
     internal event Action<ConversationEntry, MessageEntry>? ForwardMessageRequested;
-    internal event Action<ConversationEntry, MessageEntry, bool>? SaveMessageRequested;
+    internal event Action<ConversationEntry, MessageEntry>? SaveMessageRequested;
     public event Action<ConversationEntry, string, string>? ReactionRequested;
     internal event Action<ConversationEntry, MessageEntry>? CancelPendingSendRequested;
     internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
@@ -276,7 +277,7 @@ internal sealed partial class ChatPane : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var avatar = new Border
+        headerAvatar = new Border
         {
             Width = OperatingSystem.IsAndroid() ? 40 : 36,
             Height = OperatingSystem.IsAndroid() ? 40 : 36,
@@ -309,7 +310,7 @@ internal sealed partial class ChatPane : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                avatar,
+                headerAvatar,
                 new StackPanel
                 {
                     Spacing = 1,
@@ -812,7 +813,14 @@ internal sealed partial class ChatPane : UserControl
         backButton.IsVisible = compact;
         UpdateCallButton();
 
-        avatarText.Text = entry.Initial;
+        bool savedConversation = entry.IsSelfConversation;
+        avatarText.Text = savedConversation ? "" : entry.Initial;
+        headerAvatar.Child = savedConversation ? Icons.Stroke(Icons.Bookmark, 17, PrimaryBrush) : avatarText;
+        headerIdentityButton.IsHitTestVisible = !savedConversation;
+        headerIdentityButton.Focusable = !savedConversation;
+        AutomationProperties.SetName(headerIdentityButton, savedConversation ? "Saved messages" : "Contact details");
+        ToolTip.SetTip(headerIdentityButton, savedConversation ? null : "Contact details");
+        moreButton.IsVisible = !savedConversation;
         titleText.Text = entry.DisplayName;
 
         string trustLabel = entry.Trust switch
@@ -823,10 +831,18 @@ internal sealed partial class ChatPane : UserControl
             FriendTrustState.Blocked => "Blocked",
             _ => ""
         };
-        string handleLabel = string.IsNullOrEmpty(entry.Handle) ||
-            string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}";
-        subtitleText.Text = string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0));
-        subtitleText.IsVisible = subtitleText.Text.Length > 0;
+        if (savedConversation)
+        {
+            subtitleText.Text = "Saved on this device";
+            subtitleText.IsVisible = true;
+        }
+        else
+        {
+            string handleLabel = string.IsNullOrEmpty(entry.Handle) ||
+                string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}";
+            subtitleText.Text = string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0));
+            subtitleText.IsVisible = subtitleText.Text.Length > 0;
+        }
 
         UpdateStatusBanner(entry);
 
@@ -987,6 +1003,12 @@ internal sealed partial class ChatPane : UserControl
     private void UpdateStatusBanner(ConversationEntry entry)
     {
         bool wasVisible = statusBanner.IsVisible;
+        if (entry.IsSelfConversation)
+        {
+            statusBanner.IsVisible = false;
+            bannerMotion?.Cancel();
+            return;
+        }
         bool warning = entry.Trust == FriendTrustState.IdentityChanged || !string.IsNullOrWhiteSpace(entry.StatusNote);
         statusBannerIcon.Content = Icons.Stroke(warning ? Icons.Alert : Icons.Info, 16, warning ? WarningText : SecondaryBrush);
         if (entry.Trust == FriendTrustState.IdentityChanged)
@@ -1334,7 +1356,7 @@ internal sealed partial class ChatPane : UserControl
         IReadOnlyList<MessageEntry>? albumMessages = null)
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
-        bool inlineMedia = attachmentAccess && !msg.IsWithdrawn && !msg.IsPendingSend &&
+        bool inlineMedia = CanViewAttachments && !msg.IsWithdrawn && !msg.IsPendingSend &&
             msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio;
         bool transparentChrome = largeEmoji || inlineMedia;
         double outer = 14;
@@ -1389,7 +1411,7 @@ internal sealed partial class ChatPane : UserControl
                 TextWrapping = TextWrapping.Wrap
             };
         }
-        else if (attachmentAccess && msg.Attachment is { } info)
+        else if (CanViewAttachments && msg.Attachment is { } info)
             body = AttachmentMessageBody(msg, info, albumMessages);
         else if (msg.Attachment is { } unavailable)
             body = GatedAttachmentRow(unavailable);
@@ -1419,7 +1441,7 @@ internal sealed partial class ChatPane : UserControl
                 contentStack.Children.Add(body);
                 contentStack.Children.Add(meta);
             }
-            else if (msg.Attachment is not null && attachmentAccess)
+            else if (msg.Attachment is not null && CanViewAttachments)
             {
                 contentStack.Children.Add(body);
                 contentStack.Children.Add(meta);
@@ -1541,21 +1563,26 @@ internal sealed partial class ChatPane : UserControl
                 AddAction("Copy", Icons.Copy, () => CopyMessageRequested?.Invoke(msg), () => IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
                 AddAction("Select text", Icons.Select, () => SelectTextRequested?.Invoke(msg), () => IsCurrentMessage(msg));
+            bool selfChat = current?.IsSelfConversation == true;
             if (msg.IsOwn)
             {
                 if (msg.Revision.HasValue)
                     AddAction("Edit message", Icons.Edit, () => EditMessageRequested?.Invoke(current!, msg), () => CanChangeOwnMessage(msg));
-                AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
-                    () => CanChangeOwnMessage(msg), destructive: true);
+                if (selfChat)
+                    AddAction("Delete message", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
+                        () => !workspaceBusy && IsCurrentMessage(msg), destructive: true);
+                else
+                    AddAction("Delete for everyone", Icons.Trash, () => WithdrawMessageRequested?.Invoke(current!, msg),
+                        () => CanChangeOwnMessage(msg), destructive: true);
             }
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
             if (msg.Attachment is not null)
                 AddAction("Download", Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
-                    () => attachmentAccess && !workspaceBusy && IsCurrentMessage(msg));
-            if (msg.CanSave && localWorkspace)
-                AddAction(msg.IsSaved ? "Remove from Saved" : "Add to Saved", Icons.Bookmark,
-                    () => SaveMessageRequested?.Invoke(current!, msg, !msg.IsSaved), () => !workspaceBusy && IsCurrentMessage(msg));
+                    () => CanViewAttachments && !workspaceBusy && IsCurrentMessage(msg));
+            if (msg.CanSave && localWorkspace && !selfChat)
+                AddAction("Save to Saved messages", Icons.Bookmark,
+                    () => SaveMessageRequested?.Invoke(current!, msg), () => !workspaceBusy && IsCurrentMessage(msg));
             if (OperatingSystem.IsAndroid() && msg.Attachment is null)
             {
                 bubble.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
@@ -1571,7 +1598,7 @@ internal sealed partial class ChatPane : UserControl
         if (localWorkspace && !msg.IsPendingSend)
             AddAction("Select messages", Icons.Select, () => ToggleMessageSelection(msg));
         AddAction("Info", Icons.Info, () => ToggleMessageInfo(msg), () => IsCurrentMessage(msg));
-        if (!msg.IsPendingSend)
+        if (!msg.IsPendingSend && current?.IsSelfConversation != true)
         {
             if (!OperatingSystem.IsAndroid()) menu.Items.Add(new Separator());
             AddAction("Delete for me", Icons.Trash, () => DeleteMessageRequested?.Invoke(msg),
@@ -1677,16 +1704,18 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn && !message.IsPendingSend &&
-        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+        current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
-        !workspaceBusy && IsMessagingEnabled() && message.IsOwn && !message.IsWithdrawn && !message.IsPendingSend &&
-        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+        !workspaceBusy && message.IsOwn && !message.IsWithdrawn && !message.IsPendingSend && IsCurrentMessage(message) &&
+        current is { } chat && (chat.IsSelfConversation ||
+            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
 
     private bool CanForwardMessage(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn && !message.IsPendingSend &&
         (message.Attachment is null || CanUseAttachments()) &&
-        current is { Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+        current is { } chat && (chat.IsSelfConversation ||
+            chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null }) && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message, bool fullCatalog = false)
     {
@@ -2064,7 +2093,8 @@ internal sealed partial class ChatPane : UserControl
             bool withdrawn = info?.IsWithdrawn ?? msg.IsWithdrawn;
             if (ownMessage || withdrawn)
                 lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
-            lines.Children.Add(InfoRow(msg.IsOwn ? "Sent" : "Received", time, PrimaryBrush));
+            string timeRow = current?.IsSelfConversation == true ? "Saved" : msg.IsOwn ? "Sent" : "Received";
+            lines.Children.Add(InfoRow(timeRow, time, PrimaryBrush));
             if (msg.IsPendingSend && !string.IsNullOrWhiteSpace(msg.DeliveryNote))
                 lines.Children.Add(InfoRow("Details", msg.DeliveryNote!, SecondaryBrush));
             // The bubble already says "Edited"; add a row only when the edit time is known.
@@ -2072,8 +2102,7 @@ internal sealed partial class ChatPane : UserControl
                 lines.Children.Add(InfoRow("Edited", LocalMessageTime(edited), SecondaryBrush));
             if (info?.ExpiresAt is { } expires)
                 lines.Children.Add(InfoRow("Expires", LocalMessageTime(expires), SecondaryBrush));
-            // Info stays read-only. Saving lives in the message menu and sheet ("Add to Saved"),
-            // so the card no longer repeats a second "Save on this device" control.
+            // Info stays read-only; saving lives in the message menu so the card does not repeat it.
         }
 
         var close = IconActionButton(Icons.Close, "Hide message info", 12);
@@ -2166,7 +2195,9 @@ internal sealed partial class ChatPane : UserControl
 
     internal bool BeginMessageEdit(ConversationEntry chat, MessageEntry message, string body, MessageRevision revision)
     {
-        if (current?.Id != chat.Id || workspaceBusy || !IsMessagingEnabled() || message.IsWithdrawn) return false;
+        bool allowed = chat.IsSelfConversation ||
+            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+        if (current?.Id != chat.Id || workspaceBusy || !allowed || message.IsWithdrawn) return false;
         if (editingMessage is not null) ResetEditState(restoreDraft: true);
         draftBeforeEdit = composerBox.Text ?? "";
         editingMessage = message;
@@ -2384,6 +2415,7 @@ internal sealed partial class ChatPane : UserControl
         MessageDeliveryState.Delivered => "Delivered",
         MessageDeliveryState.Sent => "Sent",
         MessageDeliveryState.Synced => "Sent from your other device",
+        MessageDeliveryState.Saved => "Saved on this device",
         MessageDeliveryState.Queued => "Waiting for network",
         MessageDeliveryState.WaitingProof => "Checking devices",
         MessageDeliveryState.Sending => "Sending",
@@ -2471,15 +2503,15 @@ internal sealed partial class ChatPane : UserControl
         bool hasStagedFiles = !editing && current is { StagedFiles.Count: > 0 };
         bool reviewChangedText = !editing && SpecialAttachment?.IsTextDraft == true &&
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
+        bool messaging = current?.IsSelfConversation == true ||
+            IsMessagingEnabled() && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
         bool canSend = editing
-            ? IsMessagingEnabled() && current is not null && current.PeerAccountId is not null &&
+            ? messaging && current is not null && current.PeerAccountId is not null &&
                 !workspaceBusy && !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
             : hasStagedFiles
                 ? CanUseAttachments() && persistentDrafts != false && !replies.ContainsKey(current!.Id) &&
                     (!reviewChangedText || byteCount is > MaxUtf8Bytes and <= AttachmentDraft.MaxFileBytes)
-                : IsMessagingEnabled() &&
-                           current is not null &&
-                           current.Trust == FriendTrustState.Verified && current.PeerAccountId is not null &&
+                : messaging && current is not null && current.PeerAccountId is not null &&
                            !workspaceBusy && persistentDrafts != false &&
                            (!replies.TryGetValue(current.Id, out var replyId) || current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn)) &&
                            !string.IsNullOrWhiteSpace(text) &&
@@ -2538,7 +2570,7 @@ internal sealed partial class ChatPane : UserControl
     private void UpdateCallButton()
     {
         callButton.IsVisible = callAccess && IsMessagingEnabled() &&
-            current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+            current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null };
         callButton.IsEnabled = !workspaceBusy;
     }
 
@@ -2791,6 +2823,10 @@ internal sealed partial class ChatPane : UserControl
 
     internal void ClearPrivateText()
     {
+        headerAvatar.Child = avatarText;
+        headerIdentityButton.IsHitTestVisible = true;
+        headerIdentityButton.Focusable = true;
+        moreButton.IsVisible = true;
         editingMessage = null;
         editingRevision = null;
         draftBeforeEdit = null;
@@ -2868,7 +2904,7 @@ internal sealed partial class ChatPane : UserControl
 
     private void OpenHeaderMenu()
     {
-        if (current is not { } chat) return;
+        if (current is not { IsSelfConversation: false } chat) return;
         headerMenu?.Hide();
         var actions = BuildConversationActions(chat);
         if (OperatingSystem.IsAndroid())

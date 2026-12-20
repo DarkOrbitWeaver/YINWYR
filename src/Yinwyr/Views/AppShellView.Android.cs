@@ -102,7 +102,7 @@ public sealed partial class AppShellView
         double startOffset = 0;
 
         bool CanSwipe() => !closed && IsEnabled && this.IsAttachedToVisualTree() && Compact && !compactDetailOpen &&
-            !viewingArchived && !savedMessagesOpen && !inspectorOpen && !sharedScrim.IsVisible &&
+            !viewingArchived && !inspectorOpen && !sharedScrim.IsVisible &&
             !sheetScrim.IsVisible && !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible;
 
         double DragOffset(double deltaX)

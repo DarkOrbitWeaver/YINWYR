@@ -42,7 +42,8 @@ public sealed record StoredConversation(
     bool IsPinned,
     bool IsMuted,
     bool IsArchived,
-    long LastActivityUnixSeconds);
+    long LastActivityUnixSeconds,
+    ConversationKind Kind = ConversationKind.Direct);
 
 public sealed record StoredChatEvent(
     string EventId,
