@@ -1111,6 +1111,7 @@ internal sealed partial class ChatPane : UserControl
         bool ShowInfo = false, bool SuppressedByAlbum = false, IReadOnlyList<MessageEntry>? AlbumMessages = null)
     {
         public bool AnimateReactions { get; set; }
+        public bool AnimateInsert { get; set; }
     }
 
     private sealed class MessageBubble : Border
@@ -1231,6 +1232,8 @@ internal sealed partial class ChatPane : UserControl
             int oldCount = timelineRows.Count - prefix - suffix;
             int newCount = rows.Count - prefix - suffix;
             int overlap = Math.Min(oldCount, newCount);
+            bool appendedRows = animateReactions && prefix == timelineRows.Count && suffix == 0 &&
+                oldCount == 0 && newCount > 0;
             for (int i = prefix; i < prefix + overlap; i++)
             {
                 var before = timelineRows[i];
@@ -1242,7 +1245,11 @@ internal sealed partial class ChatPane : UserControl
                 timelineRows[i] = after;
             }
             for (int i = overlap; i < oldCount; i++) timelineRows.RemoveAt(prefix + overlap);
-            for (int i = overlap; i < newCount; i++) timelineRows.Insert(prefix + i, rows[prefix + i]);
+            for (int i = overlap; i < newCount; i++)
+            {
+                if (appendedRows) rows[prefix + i].AnimateInsert = true;
+                timelineRows.Insert(prefix + i, rows[prefix + i]);
+            }
         }
         UpdateSearchMatches(previousMatch, bringIntoView: false);
     }
@@ -1292,6 +1299,15 @@ internal sealed partial class ChatPane : UserControl
         }
         if (!msg.IsWithdrawn && !msg.IsPendingSend) AttachReplySwipe(messageRow, bubble, msg);
         panel.Children.Add(messageRow);
+        if (row.AnimateInsert && !reducedMotion && this.IsAttachedToVisualTree())
+        {
+            panel.AttachedToVisualTree += async (_, _) =>
+            {
+                if (!row.AnimateInsert) return;
+                row.AnimateInsert = false;
+                await ViewMotion.EnterAsync(panel, MotionPrefs.TabSwap(false), y: 8, initialOpacity: 0.55);
+            };
+        }
         if (this.IsAttachedToVisualTree()) UiTextScale.Apply(panel, textScale);
         return panel;
     }
