@@ -8,6 +8,7 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
+    internal const int CurrentSchemaVersion = 1;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -109,6 +110,8 @@ public sealed partial class EncryptedVault : IDisposable
                 CryptographicOperations.ZeroMemory(keyLiteral);
             }
 
+            if (ReadSchemaVersion(conn) > CurrentSchemaVersion)
+                throw new InvalidDataException("This vault was written by a newer YINWYR version.");
             EnsureSchema(conn);
             return new EncryptedVault(fullPath, lockStream, conn, raw256BitKey);
         }
@@ -885,6 +888,12 @@ public sealed partial class EncryptedVault : IDisposable
             }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            using (var version = conn.CreateCommand())
+            {
+                version.Transaction = tx;
+                version.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion};";
+                version.ExecuteNonQuery();
+            }
             tx.Commit();
         }
         catch
@@ -892,6 +901,13 @@ public sealed partial class EncryptedVault : IDisposable
             try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
             throw;
         }
+    }
+
+    private static int ReadSchemaVersion(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
     private static bool EnsureColumn(SqliteConnection conn, SqliteTransaction tx, string table, string column, string definition)

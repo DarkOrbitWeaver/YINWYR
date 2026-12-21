@@ -254,4 +254,78 @@ public sealed class ProtectedVaultTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public void NewerVaultSchemaVersionIsRejectedBeforeMigration()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                int version = vault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA user_version;";
+                    return Convert.ToInt32(cmd.ExecuteScalar());
+                });
+                Assert.Equal(EncryptedVault.CurrentSchemaVersion, version);
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "PRAGMA user_version = 99;";
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            Assert.Throws<InvalidDataException>(() => EncryptedVault.OpenExisting(path, key));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
+        }
+    }
+
+    [Fact]
+    public async Task DescriptorVersionRollbackAndPlaintextResidueAreRejected()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string canary = "CANARY_VAULT_RESIDUE_991";
+        using var protector = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            using (var vault = await store.CreateAsync())
+            {
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                vault.SaveDraft("chat", canary, 1);
+            }
+            string descriptor = Path.Combine(root, "vault.key");
+            byte[] original = await File.ReadAllBytesAsync(descriptor);
+            byte[] rolled = original.ToArray();
+            rolled[0] = 2;
+            await File.WriteAllBytesAsync(descriptor, rolled);
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.OpenAsync());
+            await File.WriteAllBytesAsync(descriptor, original);
+
+            byte[] marker = System.Text.Encoding.UTF8.GetBytes(canary);
+            foreach (string file in Directory.GetFiles(root))
+            {
+                string name = Path.GetFileName(file);
+                Assert.False(name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+                Assert.False(name.EndsWith("-journal", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("-wal", StringComparison.OrdinalIgnoreCase));
+                byte[] bytes = await File.ReadAllBytesAsync(file);
+                Assert.True(bytes.AsSpan().IndexOf(marker) < 0, $"Plaintext residue found in {name}.");
+            }
+            using var reopened = await store.OpenAsync();
+            Assert.Equal("ok", reopened.VerifyIntegrity());
+            Assert.Equal(canary, Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations).Draft);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
 }
