@@ -98,14 +98,14 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Trace.TraceWarning($"Video frame failed ({ex.GetType().Name}: {ex.Message})");
+            Trace.TraceWarning($"Video frame failed ({ex.GetType().Name})");
             failed("Video could not be sent.");
         }
     }
 
     private void OnSourceFailed(Exception exception)
     {
-        Trace.TraceWarning($"Video capture stopped ({exception.GetType().Name}: {exception.Message})");
+        Trace.TraceWarning($"Video capture stopped ({exception.GetType().Name})");
         failed("Video capture stopped.");
     }
 

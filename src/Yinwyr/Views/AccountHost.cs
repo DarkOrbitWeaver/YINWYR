@@ -659,7 +659,9 @@ public sealed partial class AccountHost : UserControl
             recovery.Clear();
             password.Clear();
             confirm.Clear();
+            LeaveSensitiveSurface();
         };
+        EnterSensitiveSurface();
         Content = Page("Reset password", "Use the recovery key from when you created your account.",
             recovery, password, confirm, error, submit, back);
         recovery.FocusInput();
@@ -730,7 +732,7 @@ public sealed partial class AccountHost : UserControl
             malformedPinReset = true;
             privacy = vault.ReadPrivacyPreferences();
         }
-        applyScreenProtection?.Invoke(privacy.ProtectScreenContent);
+        ApplyScreenProtectionPreference(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
         if (authenticated) pinFailures = 0;
         lifecycle ??= CreateLifecycle(vault);
@@ -1547,6 +1549,7 @@ public sealed partial class AccountHost : UserControl
         };
 
         using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+        EnterSensitiveSurface();
         Content = panel;
         Touch();
         key.Focus();
@@ -1556,6 +1559,7 @@ public sealed partial class AccountHost : UserControl
         {
             Clear();
             clearPrompt = null;
+            LeaveSensitiveSurface();
         }
     }
     private static byte[]? ParseSecret(string text) =>
@@ -1652,6 +1656,7 @@ public sealed partial class AccountHost : UserControl
             };
 
             using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+            EnterSensitiveSurface();
             Content = panel;
             Touch();
             shown.Focus();
@@ -1662,6 +1667,7 @@ public sealed partial class AccountHost : UserControl
                 Clear();
                 clearPrompt = null;
                 if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "", Progress(), LinkCancel());
+                LeaveSensitiveSurface();
             }
         }
 
@@ -1719,6 +1725,7 @@ public sealed partial class AccountHost : UserControl
 
         using (ct.Register(() => Dispatcher.UIThread.Post(CancelInput)))
         {
+            EnterSensitiveSurface();
             Content = inputPanel;
             input.Focus();
             try { return await result.Task; }
@@ -1727,6 +1734,7 @@ public sealed partial class AccountHost : UserControl
                 ClearInput();
                 clearPrompt = null;
                 if (ReferenceEquals(Content, inputPanel)) Content = Page("Please wait", "", Progress(), LinkCancel());
+                LeaveSensitiveSurface();
             }
         }
     }

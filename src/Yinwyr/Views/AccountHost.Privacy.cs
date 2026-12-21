@@ -146,6 +146,45 @@ public sealed partial class AccountHost
         });
     }
 
+    private int sensitiveSurfaceDepth;
+
+    // Recovery keys, private-key prompts and PIN setup must not be capturable
+    // even when the ordinary screenshot setting is off.
+    private void EnterSensitiveSurface()
+    {
+        if (Interlocked.Increment(ref sensitiveSurfaceDepth) == 1)
+            applyScreenProtection?.Invoke(true);
+    }
+
+    private void LeaveSensitiveSurface()
+    {
+        int depth = Interlocked.Decrement(ref sensitiveSurfaceDepth);
+        if (depth > 0) return;
+        if (depth < 0)
+        {
+            Interlocked.Exchange(ref sensitiveSurfaceDepth, 0);
+            return;
+        }
+        applyScreenProtection?.Invoke(ScreenProtectionEnabledForCurrentState());
+    }
+
+    private bool ScreenProtectionEnabledForCurrentState()
+    {
+        if (shell?.ProtectScreenContent == true) return true;
+        try { return vault?.ReadPrivacyPreferences().ProtectScreenContent == true; }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return true;
+        }
+    }
+
+    private bool ApplyScreenProtectionPreference(bool enabled)
+    {
+        bool requested = enabled || Volatile.Read(ref sensitiveSurfaceDepth) > 0;
+        if (applyScreenProtection is null) return true;
+        return applyScreenProtection(requested);
+    }
+
     private void RequestScreenProtection(bool enabled)
     {
         if (!CanUseWorkspace() || vault is null || shell is null) return;
@@ -153,10 +192,10 @@ public sealed partial class AccountHost
         try
         {
             vault.SetScreenProtection(enabled);
-            if (applyScreenProtection is not null && !applyScreenProtection(enabled))
+            if (!ApplyScreenProtectionPreference(enabled))
             {
                 vault.SetScreenProtection(previous);
-                applyScreenProtection(previous);
+                ApplyScreenProtectionPreference(previous);
                 shell.ShowOperationError("Couldn't change screenshot protection on this device.");
                 return;
             }
@@ -429,6 +468,7 @@ public sealed partial class AccountHost
         input.OnKeyDown(Key.Escape, Cancel);
 
         using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
+        EnterSensitiveSurface();
         Content = panel;
         Touch();
         input.FocusInput();
@@ -437,6 +477,7 @@ public sealed partial class AccountHost
         {
             input.Clear();
             clearPrompt = null;
+            LeaveSensitiveSurface();
         }
     }
 }

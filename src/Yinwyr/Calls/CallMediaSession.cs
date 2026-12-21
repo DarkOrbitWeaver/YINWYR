@@ -340,7 +340,7 @@ public sealed class CallMediaSession : ICallMedia
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
                     InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
                 {
-                    Trace.TraceWarning($"Call monitor error ({ex.GetType().Name}: {ex.Message})");
+                    Trace.TraceWarning($"Call monitor error ({ex.GetType().Name})");
                     if (!ct.IsCancellationRequested && state is not (CallConnectionState.Ended or CallConnectionState.Failed))
                         SetState(CallConnectionState.Reconnecting);
                     delay = 1000;

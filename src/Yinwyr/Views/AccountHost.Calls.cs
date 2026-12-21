@@ -544,7 +544,7 @@ public sealed partial class AccountHost
         catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
             CryptographicException or InvalidDataException or NotSupportedException)
         {
-            Trace.TraceWarning($"Call media failed ({ex.GetType().Name}: {ex.Message})");
+            Trace.TraceWarning($"Call media failed ({ex.GetType().Name})");
             await Dispatcher.UIThread.InvokeAsync(() => { if (ReferenceEquals(activeCall, media)) OnCallFailed(media, "Call failed."); });
         }
     }

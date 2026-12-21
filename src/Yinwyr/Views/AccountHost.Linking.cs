@@ -45,6 +45,7 @@ public sealed partial class AccountHost
             password.Clear();
             confirm.Clear();
             check.IsChecked = false;
+            LeaveSensitiveSurface();
         };
         recover.Click += (_, _) =>
         {
@@ -91,6 +92,7 @@ public sealed partial class AccountHost
         record.OnKeyDown(Avalonia.Input.Key.Enter, () => password.FocusInput());
         password.OnKeyDown(Avalonia.Input.Key.Enter, () => confirm.FocusInput());
         confirm.OnKeyDown(Avalonia.Input.Key.Enter, () => recover.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
+        EnterSensitiveSurface();
         Content = Page("Recover account", "Old devices are signed out and previous messages are not restored.",
             record, password, confirm, check, error, recover, back);
         record.FocusInput();
