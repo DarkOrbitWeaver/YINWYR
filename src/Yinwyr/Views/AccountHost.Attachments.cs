@@ -761,7 +761,7 @@ public sealed partial class AccountHost
                     (itemIndex, token) => gallery[itemIndex].Kind == AttachmentKind.Video
                         ? ReadCachedPoster(itemIndex, token)
                         : ReadCachedFrame(itemIndex, token),
-                    LoadVideoPageAsync);
+                    LoadVideoPageAsync, shell?.ConversationDisplayName(chatId));
                 bool viewerDownloading = false;
                 async Task DownloadFromViewerAsync(IReadOnlyList<string> eventIds)
                 {

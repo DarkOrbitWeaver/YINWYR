@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
@@ -32,6 +33,10 @@ internal sealed partial class ChatPane
     private string? mobileReviewAudioIdleStatus;
     private Button? desktopAudioPreviewButton;
     private string? desktopAudioPreviewEvent;
+    private DraftImagePreview? mobileReviewImagePreview;
+    private HorizontalSwipePager? mobileReviewPager;
+    private bool mobileReviewRefreshPending;
+    private readonly List<WriteableBitmap> deferredThumbnailDisposals = [];
 
     internal static string DraftAudioEventId(Guid id) => "draft:" + id.ToString("N");
 
@@ -109,7 +114,18 @@ internal sealed partial class ChatPane
 
     internal void ShowMobileAttachmentReviewFromPicker(string chatId, IReadOnlyList<Guid> orderedDraftIds, Guid activeDraftId)
     {
-        if (!OperatingSystem.IsAndroid() || current?.Id != chatId || orderedDraftIds.Count == 0) return;
+        if (!OperatingSystem.IsAndroid()) return;
+        ShowMobileAttachmentReviewFromPickerCore(chatId, orderedDraftIds, activeDraftId);
+    }
+
+#if DEBUG
+    internal void ShowMobileAttachmentReviewFromPickerForPreview(string chatId, IReadOnlyList<Guid> orderedDraftIds, Guid activeDraftId) =>
+        ShowMobileAttachmentReviewFromPickerCore(chatId, orderedDraftIds, activeDraftId);
+#endif
+
+    private void ShowMobileAttachmentReviewFromPickerCore(string chatId, IReadOnlyList<Guid> orderedDraftIds, Guid activeDraftId)
+    {
+        if (current?.Id != chatId || orderedDraftIds.Count == 0) return;
         mobileReviewReturnToPicker = true;
         mobileReviewScope = orderedDraftIds.ToArray();
         ShowMobileAttachmentReviewCore(chatId, activeDraftId);
@@ -151,6 +167,10 @@ internal sealed partial class ChatPane
         bool returnToPicker = mobileReviewReturnToPicker && mediaLibraryLayer.IsVisible;
         mobileAttachmentReview.IsVisible = false;
         mobileAttachmentReview.Child = null;
+        mobileReviewImagePreview = null;
+        mobileReviewPager = null;
+        mobileReviewRefreshPending = false;
+        DisposeDeferredThumbnails();
         if (returnToPicker && current is { } chat && mediaLibraryChatId == chat.Id)
             SyncMediaLibraryCaptionsFromReview(chat);
         mobileReviewFiles = [];
@@ -210,7 +230,16 @@ internal sealed partial class ChatPane
             return;
         }
         mobileAttachmentReview.IsEnabled = !workspaceBusy && !mediaLibraryActionBusy;
-        if (!force && mobileReviewFiles.SequenceEqual(files)) return;
+        bool sameFiles = mobileReviewFiles.SequenceEqual(files);
+        if ((force || !sameFiles) && IsMobileReviewInteracting())
+        {
+            mobileReviewRefreshPending = true;
+            return;
+        }
+        if (!force && sameFiles) return;
+        mobileReviewImagePreview = null;
+        mobileReviewPager = null;
+        mobileReviewRefreshPending = false;
         var previous = mobileReviewFiles;
         mobileReviewFiles = files;
         mobileReviewAudioToggle = null;
@@ -293,7 +322,25 @@ internal sealed partial class ChatPane
         Grid.SetRow(stage, 1);
         Grid.SetRow(footer, 2);
         mobileAttachmentReview.Child = layout;
+        DisposeDeferredThumbnails();
         if (force && chatSurface.IsEnabled) close.Focus();
+    }
+
+    private bool IsMobileReviewInteracting() =>
+        mobileReviewImagePreview?.IsInteracting == true || mobileReviewPager?.IsInteracting == true;
+
+    private void OnMobileReviewInteractionEnded()
+    {
+        if (!mobileReviewRefreshPending || !mobileAttachmentReview.IsVisible) return;
+        mobileReviewRefreshPending = false;
+        RefreshMobileAttachmentReview(force: true);
+    }
+
+    private void DisposeDeferredThumbnails()
+    {
+        foreach (var bitmap in deferredThumbnailDisposals)
+            AttachmentBitmap.ClearAndDispose(bitmap);
+        deferredThumbnailDisposals.Clear();
     }
 
     private void DiscardMobileAttachmentReview()
@@ -427,11 +474,11 @@ internal sealed partial class ChatPane
         return new Border { Background = Palette.Canvas, Child = stack };
     }
 
-    private static bool IsInteractiveReviewVisual(Visual source)
+    private static bool CanStartReviewSwipeFrom(Visual source)
     {
         foreach (var ancestor in source.GetSelfAndVisualAncestors())
-            if (ancestor is TextBox or Button or Slider or ScrollBar) return true;
-        return false;
+            if (ancestor is TextBox or Button or Slider or ScrollBar) return false;
+        return true;
     }
 
     private Control CreateMobileReviewStage(ConversationEntry chat, AttachmentDraft draft)
@@ -509,9 +556,17 @@ internal sealed partial class ChatPane
         {
             var preview = new DraftImagePreview(thumbnail, Math.Max(0, position), mobileReviewFiles.Count, reducedMotion,
                 index => index >= 0 && index < mobileReviewFiles.Count ? CreateMobileReviewPeek(mobileReviewFiles[index]) : null);
+            mobileReviewImagePreview = preview;
+            preview.InteractionEnded += () =>
+            {
+                if (ReferenceEquals(mobileReviewImagePreview, preview))
+                    OnMobileReviewInteractionEnded();
+            };
             preview.SwipeRequested += direction =>
             {
-                if (!CanUseAttachments() || current?.Id != chat.Id) return;
+                // Browsing the review is local UI navigation and must keep working
+                // while a session is expired or thumbnails are still loading.
+                if (current?.Id != chat.Id) return;
                 int next = position + direction;
                 if ((uint)next < mobileReviewFiles.Count)
                     SelectMobileReviewFile(mobileReviewFiles[next].Id);
@@ -581,7 +636,8 @@ internal sealed partial class ChatPane
         if (actions.Children.Count > 0) detailsPanel.Children.Add(actions);
         if (CanCaption(draft))
         {
-            var caption = CreateCaptionBox(chat, draft, touch: true);
+            var caption = CreateCaptionBox(chat, draft, touch: true,
+                placeholder: mobileReviewFiles.Count > 1 ? $"Add a caption for {draft.Info.Name}" : null);
             caption.Margin = new Thickness(0, 6, 0, 0);
             detailsPanel.Children.Add(caption);
         }
@@ -611,17 +667,18 @@ internal sealed partial class ChatPane
             Children = { peekLayer, page }
         };
         AutomationProperties.SetHelpText(host, "Swipe sideways to switch attachments.");
-        _ = new HorizontalSwipePager(host, peekLayer, currentOffset, peekOffset, position, mobileReviewFiles.Count,
-            () => !workspaceBusy && CanUseAttachments(),
-            IsInteractiveReviewVisual,
+        mobileReviewPager = new HorizontalSwipePager(host, peekLayer, currentOffset, peekOffset, position,
+            mobileReviewFiles.Count,
+            () => current?.Id == chat.Id && mobileAttachmentReview.IsVisible,
+            CanStartReviewSwipeFrom,
             index => CreateMobileReviewPeek(mobileReviewFiles[index]),
             direction =>
             {
                 int next = position + direction;
-                if (!workspaceBusy && CanUseAttachments() && (uint)next < mobileReviewFiles.Count)
+                if (current?.Id == chat.Id && (uint)next < mobileReviewFiles.Count)
                     SelectMobileReviewFile(mobileReviewFiles[next].Id);
             },
-            reducedMotion);
+            reducedMotion, onSettled: OnMobileReviewInteractionEnded);
         return host;
     }
 

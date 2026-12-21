@@ -33,15 +33,25 @@ internal static class Program
             App.ConfigureDesktop = (window, _) => window.Opened += (_, _) => OpenPreview(window);
             return BuildApp().StartWithClassicDesktopLifetime([]);
         }
-        string? captureDirectory = args.Length == 1 ? Path.GetFullPath(args[0]) : null;
+        string? captureDirectory = null;
+        string? focus = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--focus")
+            {
+                if (i + 1 >= args.Length) throw new ArgumentException("--focus needs a test name.");
+                focus = args[++i];
+            }
+            else captureDirectory = Path.GetFullPath(args[i]);
+        }
         App.ConfigureDesktop = (window, _) => window.Opened += async (_, _) =>
         {
             window.Title = "YINWYR — Product tests";
             int exitCode = 0;
             try
             {
-                await ExerciseAsync(window, captureDirectory);
-                Console.WriteLine("Product interaction checks passed.");
+                await ExerciseAsync(window, captureDirectory, focus);
+                Console.WriteLine(focus is null ? "Product interaction checks passed." : $"Product check '{focus}' passed.");
             }
             catch (Exception ex)
             {
@@ -205,8 +215,8 @@ internal static class Program
         preview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == 2 &&
                 selections[0].Item.Name == "Clip.mp4" && selections[1].Item.Name == "Beach.png" &&
-                selections[0].Caption == "Launch clip",
-            "Preview requests the ordered selection and caption without staging or sending by itself.");
+                selections[0].Caption == "Launch clip" && selections[1].Caption == "Launch clip",
+            "Preview requests the ordered selection with the shared picker caption on every selected item.");
         Require(selections!.All(item => item.DraftId is null),
             "A fresh picker selection has no staged draft identity yet.");
         pane.CompleteMediaLibraryAction(chat.Id,
@@ -292,6 +302,210 @@ internal static class Program
         window.Width = 1040;
         window.Height = 720;
     }
+    private static async Task ExercisePickerCaptionStateAsync(MainWindow window, string? captures)
+    {
+        var baseChat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64) };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(baseChat, "", null, true);
+        pane.MediaLibrary = new FixtureMediaLibrary();
+        IReadOnlyList<MediaLibrarySelection>? selections = null;
+        MediaLibraryAction? requestedAction = null;
+        pane.MediaLibraryActionRequested += (_, items, action) =>
+        {
+            selections = items;
+            requestedAction = action;
+        };
+        IReadOnlyList<Guid>? discarded = null;
+        pane.AttachmentDraftsDiscardRequested += (_, ids) => discarded = ids;
+        Control? sources = null;
+        pane.TouchActionsRequested += body => sources = body;
+        Button Named(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name);
+        Button Tile(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Tag is MediaLibraryItem item && item.Name == name);
+        Button ReviewButton(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name &&
+                b.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        TextBox CaptionBox() => pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => AutomationProperties.GetName(t) == "Caption for selected media");
+        TextBox ReviewCaption(string name) => pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == $"Caption for {name}" &&
+                t.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        async Task ClickAsync(Button button)
+        {
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+        }
+        async Task<IReadOnlyList<MediaLibrarySelection>> RequestPreviewAsync(int count)
+        {
+            selections = null;
+            requestedAction = null;
+            await ClickAsync(Named($"Review {count} selected media"));
+            Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == count,
+                $"Review requests the {count} selected items and their current captions.");
+            return selections!;
+        }
+        async Task OpenReviewAsync(IReadOnlyList<Guid> ordered)
+        {
+            pane.ShowMobileAttachmentReviewFromPickerForPreview(baseChat.Id, ordered, ordered[0]);
+            await SettleAsync(window);
+        }
+
+        pane.ShowAttachmentSources();
+        await ClickAsync(((Grid)sources!).Children.OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Photos and videos"));
+        for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
+            await Task.Delay(20);
+        await SettleAsync(window);
+        await ClickAsync(Tile("Clip.mp4"));
+        await ClickAsync(Tile("Beach.png"));
+        var box = CaptionBox();
+        Require(box.IsEnabled && Named("Review 2 selected media").IsEnabled,
+            "Selecting two library items enables the shared caption field and review action.");
+        box.Text = "  Shared caption  ";
+        await SettleAsync(window);
+        Require(box.Text == "  Shared caption  " && box.PlaceholderText == "Caption for all selected",
+            "The picker footer caption applies to every selected item while multiple items are selected.");
+        Capture(window, captures, "picker-caption-shared.png");
+
+        var first = await RequestPreviewAsync(2);
+        Require(first[0].Item.Name == "Clip.mp4" && first[1].Item.Name == "Beach.png" &&
+                first[0].Caption == "Shared caption" && first[1].Caption == "Shared caption",
+            "Preview requests the normalized shared caption on every selected item.");
+        var clipDraft = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("Clip.mp4", AttachmentKind.Video, 8192, "Shared caption"), false);
+        var beachDraft = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("Beach.png", AttachmentKind.Image, 2048, "Shared caption"), false);
+        pane.LoadConversation(baseChat with { AttachmentDrafts = [clipDraft, beachDraft] }, "", null, true);
+        await SettleAsync(window);
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("video:2", clipDraft.Id), new MediaLibraryStagedItem("image:1", beachDraft.Id)],
+            MediaLibraryAction.Preview, true);
+        await SettleAsync(window);
+        await OpenReviewAsync([clipDraft.Id, beachDraft.Id]);
+        Require(ReviewCaption("Clip.mp4").Text == "Shared caption",
+            "Review starts with the shared picker caption on the first staged item.");
+        await ClickAsync(ReviewButton("Beach.png"));
+        Require(ReviewCaption("Beach.png").Text == "Shared caption",
+            "Review keeps the shared picker caption on the second staged item.");
+        await ClickAsync(ReviewButton("Back"));
+        box = CaptionBox();
+        Require(box.Text == "Shared caption" && box.PlaceholderText == "Caption for all selected",
+            "Returning from review with equal captions shows the common caption in the picker footer.");
+
+        var second = await RequestPreviewAsync(2);
+        Require(second[0].Caption == "Shared caption" && second[1].Caption == "Shared caption",
+            "A second review keeps the shared caption on both items.");
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("video:2", clipDraft.Id), new MediaLibraryStagedItem("image:1", beachDraft.Id)],
+            MediaLibraryAction.Preview, true);
+        await SettleAsync(window);
+        await OpenReviewAsync([clipDraft.Id, beachDraft.Id]);
+        ReviewCaption("Clip.mp4").Text = "Alpha";
+        await SettleAsync(window);
+        await ClickAsync(ReviewButton("Beach.png"));
+        ReviewCaption("Beach.png").Text = "Beta";
+        await SettleAsync(window);
+        await ClickAsync(ReviewButton("Back"));
+        box = CaptionBox();
+        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+            "Returning from review with per-item captions clears the shared field and explains how to replace them.");
+        Capture(window, captures, "picker-caption-mixed.png");
+
+        var mixed = await RequestPreviewAsync(2);
+        Require(mixed[0].Caption == "Alpha" && mixed[1].Caption == "Beta",
+            "Reviewing mixed captions again preserves each item's caption.");
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("video:2", clipDraft.Id), new MediaLibraryStagedItem("image:1", beachDraft.Id)],
+            MediaLibraryAction.Preview, false);
+        await SettleAsync(window);
+        box = CaptionBox();
+        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+            "A declined preview keeps the mixed caption state and the shared field empty.");
+
+        discarded = null;
+        await ClickAsync(Tile("Clip.mp4"));
+        box = CaptionBox();
+        Require(discarded?.SequenceEqual([clipDraft.Id]) == true && box.Text == "Beta" &&
+                box.PlaceholderText == "Add a caption" && Named("Review 1 selected media").IsEnabled,
+            "Deselecting one item from mixed captions keeps the remaining item's own caption.");
+        pane.LoadConversation(baseChat with { AttachmentDrafts = [beachDraft] }, "", null, true);
+        await SettleAsync(window);
+        await ClickAsync(Tile("Clip.mp4"));
+        box = CaptionBox();
+        Require(box.Text == "Beta" && box.PlaceholderText == "Caption for all selected",
+            "Reselecting an item applies the current shared caption to it instead of reviving a discarded caption.");
+
+        box.Text = "Fresh";
+        await SettleAsync(window);
+        Require(box.Text == "Fresh" && box.PlaceholderText == "Caption for all selected",
+            "Typing in the picker footer updates the shared caption for the new selection.");
+        var fresh = await RequestPreviewAsync(2);
+        Require(fresh[0].Item.Name == "Beach.png" && fresh[1].Item.Name == "Clip.mp4" &&
+                fresh[0].Caption == "Fresh" && fresh[1].Caption == "Fresh",
+            "The shared footer caption reaches every item in the current selection order.");
+        var clipDraftAgain = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("Clip.mp4", AttachmentKind.Video, 8192, "Fresh"), false);
+        pane.LoadConversation(baseChat with { AttachmentDrafts = [beachDraft, clipDraftAgain] }, "", null, true);
+        await SettleAsync(window);
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("image:1", beachDraft.Id), new MediaLibraryStagedItem("video:2", clipDraftAgain.Id)],
+            MediaLibraryAction.Preview, true);
+        await SettleAsync(window);
+        await OpenReviewAsync([beachDraft.Id, clipDraftAgain.Id]);
+        ReviewCaption("Beach.png").Text = "Alpha";
+        await SettleAsync(window);
+        await ClickAsync(ReviewButton("Clip.mp4"));
+        ReviewCaption("Clip.mp4").Text = "Omega";
+        await SettleAsync(window);
+        await ClickAsync(ReviewButton("Back"));
+        box = CaptionBox();
+        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+            "Review edits can make captions differ again after an earlier shared caption.");
+        box.Text = "Final";
+        await SettleAsync(window);
+        Require(box.Text == "Final" && box.PlaceholderText == "Caption for all selected",
+            "Typing in the shared field replaces mixed per-item captions.");
+        var final = await RequestPreviewAsync(2);
+        Require(final[0].Item.Name == "Beach.png" && final[1].Item.Name == "Clip.mp4" &&
+                final[0].Caption == "Final" && final[1].Caption == "Final",
+            "Replacing mixed captions sends the new shared caption for every selected item.");
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("image:1", beachDraft.Id), new MediaLibraryStagedItem("video:2", clipDraftAgain.Id)],
+            MediaLibraryAction.Preview, true);
+        await SettleAsync(window);
+        await OpenReviewAsync([beachDraft.Id, clipDraftAgain.Id]);
+        Require(ReviewCaption("Beach.png").Text == "Final",
+            "Reopening review shows the replacement caption on the first item.");
+        await ClickAsync(ReviewButton("Clip.mp4"));
+        Require(ReviewCaption("Clip.mp4").Text == "Final",
+            "Reopening review shows the replacement caption on the second item.");
+        await ClickAsync(ReviewButton("Back"));
+        box = CaptionBox();
+        Require(box.Text == "Final" && box.PlaceholderText == "Caption for all selected",
+            "Returning from review with equal replacement captions shows the shared caption.");
+
+        selections = null;
+        requestedAction = null;
+        await ClickAsync(Named("Send 2 selected media"));
+        Require(requestedAction == MediaLibraryAction.Send && selections?.Count == 2 &&
+                selections[0].Caption == "Final" && selections[1].Caption == "Final",
+            "Direct Send applies the shared caption to every selected item.");
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("image:1", beachDraft.Id), new MediaLibraryStagedItem("video:2", clipDraftAgain.Id)],
+            MediaLibraryAction.Send, false);
+        await SettleAsync(window);
+        Require(pane.CloseTransientSearch(), "Back closes the picker after the caption checks.");
+        pane.ClearPrivateText();
+        window.Width = 1040;
+        window.Height = 720;
+    }
     private static async Task ExerciseReviewAndProfileActionsAsync(MainWindow window, string? captures)
     {
         window.Width = 410;
@@ -315,12 +529,14 @@ internal static class Program
         var pointer = new Pointer(401, PointerType.Touch, true);
         var start = host.TranslatePoint(new Point(80, 240), window)!.Value;
         TouchPress(host, window, pointer, start);
+        Require(pager.IsInteracting, "A pager press marks the control as interacting before movement.");
         TouchMove(host, window, pointer, start + new Vector(140, 0));
         Require(pager.IsDragging && currentOffset.X > 100 && pager.IsPeeking && pager.PeekContent is Border,
             "Dragging right from the audio page follows the finger and reveals the adjacent photo.");
         TouchRelease(host, window, pointer, start + new Vector(140, 0));
         for (int i = 0; i < 40 && committed is null; i++) await Task.Delay(20);
-        Require(committed == -1, "The reverse swipe from audio commits to the previous item.");
+        Require(committed == -1 && !pager.IsInteracting,
+            "The reverse swipe from audio commits to the previous item and releases interaction state.");
         committed = null;
         var cancelPointer = new Pointer(402, PointerType.Touch, true);
         TouchPress(host, window, cancelPointer, start);
@@ -328,7 +544,7 @@ internal static class Program
         TouchMove(host, window, cancelPointer, start - new Vector(18, 0));
         TouchRelease(host, window, cancelPointer, start - new Vector(18, 0));
         await Task.Delay(260);
-        Require(committed is null && Math.Abs(currentOffset.X) < 0.5 && !pager.IsPeeking,
+        Require(committed is null && Math.Abs(currentOffset.X) < 0.5 && !pager.IsPeeking && !pager.IsInteracting,
             "A reversed short pager drag cancels and settles without switching pages.");
         var flickPointer = new Pointer(404, PointerType.Touch, true);
         TouchPress(host, window, flickPointer, start);
@@ -355,7 +571,8 @@ internal static class Program
         Require(Math.Abs(reducedCurrent.X) < 0.01 && !reducedPager.IsPeeking,
             "Reduced motion skips drag translation and adjacent preview movement.");
         TouchRelease(reducedHost, window, reducedPointer, reducedStart + new Vector(120, 0));
-        Require(reducedCommit == -1, "Reduced motion switches pages immediately on release.");
+        Require(reducedCommit == -1 && !reducedPager.IsInteracting,
+            "Reduced motion switches pages immediately on release without a settling phase.");
 
         string peerId = new string('b', 64);
         var friend = new FriendEntry(peerId, "Mira", "mira", "M", FriendTrustState.Verified,
@@ -452,8 +669,25 @@ internal static class Program
         window.Height = 720;
         await SettleAsync(window);
     }
-    private static async Task ExerciseAsync(MainWindow window, string? captures)
+    private static async Task ExerciseAsync(MainWindow window, string? captures, string? focus = null)
     {
+        if (focus is not null)
+        {
+            switch (focus)
+            {
+                case "mobile-mixed-review":
+                    await ExerciseMobileMixedReviewPagingAsync(window, captures);
+                    return;
+                case "picker-captions":
+                    await ExercisePickerCaptionStateAsync(window, captures);
+                    return;
+                case "attachment-previews":
+                    await ExerciseAttachmentPreviewsAsync(window, captures);
+                    return;
+                default:
+                    throw new ArgumentException($"Unknown focused check '{focus}'.");
+            }
+        }
         await ExerciseTabSwipeAsync(window, captures);
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
@@ -466,10 +700,12 @@ internal static class Program
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseMixedMediaViewerAsync(window, captures);
         await ExerciseMobileAudioReviewAsync(window, captures);
+        await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseMediaLibraryAsync(window, captures);
+        await ExercisePickerCaptionStateAsync(window, captures);
         await ExerciseReviewAndProfileActionsAsync(window, captures);
         await ExerciseInteractionPolishAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
@@ -1947,6 +2183,117 @@ internal static class Program
             "Leaving audio review returns to the chat and preserves the typed draft.");
         pane.ClearPrivateText();
     }
+    private static async Task ExerciseMobileMixedReviewPagingAsync(MainWindow window, string? captures)
+    {
+        using var image = new SKBitmap(240, 180);
+        using (var canvas = new SKCanvas(image))
+        {
+            canvas.Clear(new SKColor(0x30, 0x42, 0x52));
+            using var paint = new SKPaint { Color = new SKColor(0xE8, 0xCF, 0x8A), IsAntialias = true };
+            canvas.DrawCircle(120, 90, 58, paint);
+        }
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+        WriteableBitmap Thumbnail() => AttachmentBitmap.Create(AttachmentImageDecoder.DecodeThumbnail(png, default, 96));
+        var photoOne = new AttachmentDraft(Guid.NewGuid(), new("Photo one.png", AttachmentKind.Image, png.Length), false);
+        var photoTwo = new AttachmentDraft(Guid.NewGuid(), new("Photo two.png", AttachmentKind.Image, png.Length), false);
+        var song = new AttachmentDraft(Guid.NewGuid(), new("Long song.mp3", AttachmentKind.Audio, 2400000), false);
+        var chat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = new string('a', 64),
+            AttachmentDrafts = [photoOne, photoTwo, song]
+        };
+        AccountAvailability.SetDebugOverride(true);
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, true);
+        await SettleAsync(window);
+        var firstThumb = Thumbnail();
+        var secondThumb = Thumbnail();
+        Require(pane.SetFileThumbnail(chat.Id, photoOne.Id, firstThumb) &&
+                pane.SetFileThumbnail(chat.Id, photoTwo.Id, secondThumb),
+            "Mixed review fixtures stage ordered photo thumbnails.");
+        pane.ShowMobileAttachmentReviewForPreview(chat.Id);
+        await SettleAsync(window);
+        bool ActiveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == $"Remove {name}" &&
+                b.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        DraftImagePreview VisiblePreview() => pane.GetVisualDescendants().OfType<DraftImagePreview>()
+            .Single(p => p.IsEffectivelyVisible);
+        Grid AudioPagerHost() => pane.GetVisualDescendants().OfType<Grid>()
+            .Single(g => g.IsEffectivelyVisible &&
+                AutomationProperties.GetHelpText(g) == "Swipe sideways to switch attachments.");
+
+        var preview = VisiblePreview();
+        var forward = new Pointer(701, PointerType.Touch, true);
+        var previewCenter = preview.TranslatePoint(new Point(preview.Bounds.Width / 2, preview.Bounds.Height / 2), window)!.Value;
+        TouchPress(preview, window, forward, previewCenter);
+        TouchMove(preview, window, forward, previewCenter - new Vector(150, 0));
+        Require(preview.IsPeeking, "Swiping the first review photo reveals the second photo while dragging.");
+        TouchRelease(preview, window, forward, previewCenter - new Vector(150, 0));
+        for (int i = 0; i < 60 && !ActiveTile("Photo two.png"); i++) await Task.Delay(20);
+        await SettleAsync(window);
+        Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
+            "The photo review pager advances to the second ordered image.");
+
+        var audio = new Pointer(702, PointerType.Touch, true);
+        preview = VisiblePreview();
+        previewCenter = preview.TranslatePoint(new Point(preview.Bounds.Width / 2, preview.Bounds.Height / 2), window)!.Value;
+        TouchPress(preview, window, audio, previewCenter);
+        TouchMove(preview, window, audio, previewCenter - new Vector(150, 0));
+        TouchRelease(preview, window, audio, previewCenter - new Vector(150, 0));
+        for (int i = 0; i < 80 && !ActiveTile("Long song.mp3"); i++) await Task.Delay(20);
+        string visibleActions = string.Join(", ", pane.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible)
+            .Select(b => AutomationProperties.GetName(b))
+            .Where(n => !string.IsNullOrEmpty(n) && (n.Contains("Remove ") || n.Contains("audio preview"))));
+        Require(ActiveTile("Long song.mp3") &&
+                pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+                    AutomationProperties.GetName(b) == "Play audio preview"),
+            $"The mixed review pager opens the song page without a black stage ({visibleActions}).");
+        await SettleAsync(window);
+
+        var audioHost = AudioPagerHost();
+        var reverse = new Pointer(703, PointerType.Touch, true);
+        var audioCenter = audioHost.TranslatePoint(new Point(audioHost.Bounds.Width / 2, audioHost.Bounds.Height / 2), window)!.Value;
+        TouchPress(audioHost, window, reverse, audioCenter);
+        TouchMove(audioHost, window, reverse, audioCenter + new Vector(150, 0));
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Photo two.png"),
+            "Swiping back from the song reveals the previous photo while the finger is down.");
+        var artwork = Thumbnail();
+        Require(pane.SetFileThumbnail(chat.Id, song.Id, artwork),
+            "Song artwork arriving mid-swipe is accepted without losing the active review page.");
+        Require(ReferenceEquals(audioHost, AudioPagerHost()),
+            "A thumbnail update during a swipe keeps the active review pager attached.");
+        TouchRelease(audioHost, window, reverse, audioCenter + new Vector(150, 0));
+        for (int i = 0; i < 80 && !ActiveTile("Photo two.png"); i++) await Task.Delay(20);
+        Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
+            "Swipe back from the song commits to the previous photo after a mid-drag thumbnail update.");
+        Capture(window, captures, "mobile-review-mixed-photo.png");
+
+        preview = VisiblePreview();
+        var cancel = new Pointer(704, PointerType.Touch, true);
+        previewCenter = preview.TranslatePoint(new Point(preview.Bounds.Width / 2, preview.Bounds.Height / 2), window)!.Value;
+        TouchPress(preview, window, cancel, previewCenter, 1000);
+        TouchMove(preview, window, cancel, previewCenter - new Vector(36, 0), 1200);
+        var replacement = Thumbnail();
+        Require(pane.SetFileThumbnail(chat.Id, photoOne.Id, replacement) && ReferenceEquals(preview, VisiblePreview()),
+            "A thumbnail update during a short drag does not replace the active photo pager.");
+        TouchRelease(preview, window, cancel, previewCenter - new Vector(36, 0), 1310);
+        await Task.Delay(360);
+        Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
+            "A canceled mixed-review swipe settles back to the same photo after deferred thumbnails refresh.");
+        Capture(window, captures, "mobile-review-mixed-cancel.png");
+        pane.ClearPrivateText();
+        AccountAvailability.SetDebugOverride(false);
+        window.Width = 1040;
+        window.Height = 720;
+    }
     private static async Task ExerciseMixedMediaViewerAsync(MainWindow window, string? captures)
     {
         using var image = new SKBitmap(320, 240);
@@ -2067,6 +2414,26 @@ internal static class Program
             await Task.Delay(40);
             Require(host.Sessions.Count == 4 && !host.Sessions[3].IsPlaying,
                 "The player rechecks foreground authorization before starting autoplay.");
+        }
+        using (var titled = new AttachmentImageView(
+            [new AttachmentGalleryItem("a", "Random name one.png", null),
+             new AttachmentGalleryItem("b", "Random name two.png", null)], 0,
+            (index, progress, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
+            albumTitle: "Mira"))
+        {
+            window.SetView(titled);
+            await SettleAsync(window);
+            Require(titled.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Mira") &&
+                    !titled.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Random name one.png"),
+                "A grouped viewer keeps the conversation title instead of flashing the first file name.");
+            titled.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Next item")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 40 && !titled.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text == "2 of 2"); i++) await Task.Delay(20);
+            Require(titled.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Mira") &&
+                    !titled.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Random name two.png"),
+                "Paging grouped media keeps one stable header title instead of swapping file names.");
         }
         Require(AccountHost.SignOutResultMessage(true, false).Contains("didn't confirm", StringComparison.Ordinal) &&
             AccountHost.SignOutResultMessage(true, true) == "Signed out.",
@@ -2659,6 +3026,16 @@ internal static class Program
         canvas.DrawCircle(240, 150, 74, paint);
         using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
         byte[] png = encoded.ToArray();
+        byte[] coverPng;
+        using (var cover = new SKBitmap(96, 96))
+        {
+            using var coverCanvas = new SKCanvas(cover);
+            coverCanvas.Clear(new SKColor(0xF2, 0xD7, 0x8A));
+            using var coverPaint = new SKPaint { Color = new SKColor(0x36, 0x46, 0x54), IsAntialias = true };
+            coverCanvas.DrawCircle(48, 48, 22, coverPaint);
+            using var coverEncoded = cover.Encode(SKEncodedImageFormat.Png, 90);
+            coverPng = coverEncoded.ToArray();
+        }
 
         var chat = MakeChat("mira", "Mira", [
             new MessageEntry("img", "Mira", "Sunset", "12:30", false, false, MessageDeliveryState.Delivered,
@@ -2668,15 +3045,24 @@ internal static class Program
             new MessageEntry("vid", "Mira", "", "12:32", false, false, MessageDeliveryState.Delivered,
                 Attachment: new AttachmentInfo("walk.mov", AttachmentKind.Video, 4200000)),
             new MessageEntry("aud", "You", "", "12:33", true, false, MessageDeliveryState.Delivered,
-                Attachment: new AttachmentInfo("Night walk.m4a", AttachmentKind.Audio, 2400000))
+                Attachment: new AttachmentInfo("Night walk.m4a", AttachmentKind.Audio, 2400000)),
+            new MessageEntry("aud-art", "Mira", "", "12:34", false, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("Bright cover.m4a", AttachmentKind.Audio, 1800000))
         ]);
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
         var thumbnailBytes = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
         pane.CachedImageReader = (chatId, eventId, ct) =>
             eventId == "img" ? thumbnailBytes.Task.WaitAsync(ct) : Task.FromResult<byte[]?>(null);
-        pane.CachedAudioReader = (chatId, eventId, ct) => Task.FromResult<CachedAudioPreview?>(
-            eventId == "aud" ? new CachedAudioPreview(TimeSpan.FromSeconds(290), null) : null);
+        pane.CachedAudioReader = (chatId, eventId, ct) =>
+        {
+            if (eventId == "aud")
+                return Task.FromResult<CachedAudioPreview?>(new CachedAudioPreview(TimeSpan.FromSeconds(290), null));
+            if (eventId != "aud-art") return Task.FromResult<CachedAudioPreview?>(null);
+            using var decoded = AttachmentImageDecoder.DecodeThumbnail(coverPng, ct, 96);
+            return Task.FromResult<CachedAudioPreview?>(new CachedAudioPreview(TimeSpan.FromSeconds(200),
+                AttachmentBitmap.Create(decoded)));
+        };
         window.Width = 1120;
         window.Height = 1000;
         window.SetView(pane);
@@ -2739,15 +3125,45 @@ internal static class Program
             ReferenceEquals(audioButton.Background, Brushes.Transparent),
             "Audio attachments use one unified bubble with title, duration and size.");
         var audioArtwork = audioButton.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Width == 40 && b.Height == 40 && b.Child is Grid);
-        Require(audioArtwork.CornerRadius == new CornerRadius(20) &&
+            .Single(b => b.Width == 44 && b.Height == 44 && b.Child is Grid);
+        Require(audioArtwork.CornerRadius == new CornerRadius(22) &&
                 audioArtwork.GetVisualDescendants().OfType<Viewbox>().Count(v => v.IsEffectivelyVisible) == 1,
             "Audio card uses one leading circular artwork control carrying the play state.");
         var playBadge = audioButton.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Width == 24 && b.Height == 24 && b.Child is ContentControl);
-        Require(ReferenceEquals(playBadge.Background, Palette.VoicePlaySurface) &&
-                ReferenceEquals(playBadge.BorderBrush, Palette.VoicePlayBorder),
-            "The song play badge uses fixed contrast tokens instead of a white glyph over artwork.");
+            .Single(b => b.Width == 26 && b.Height == 26 && b.Child is ContentControl);
+        Require(ReferenceEquals(audioArtwork.Background, Palette.VoicePlaySurface) &&
+                ReferenceEquals(audioArtwork.BorderBrush, Palette.VoicePlayBorder) && playBadge.Background is null,
+            "The bare song disc keeps one clean fixed-contrast circle without a nested double ring.");
+        var idleGlyph = (Avalonia.Controls.Shapes.Path)playBadge.GetVisualDescendants().OfType<Viewbox>()
+            .Single(v => v.IsEffectivelyVisible).Child!;
+        Require(ReferenceEquals(idleGlyph.Stroke, Palette.VoicePlayInk),
+            "The song play glyph stays on the fixed dark ink token in both themes.");
+        var artworkButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play Bright cover.m4a");
+        for (int i = 0; i < 40 && !artworkButton.GetVisualDescendants().OfType<Image>()
+            .Any(image => image.IsVisible && image.Source is not null); i++) await Task.Delay(20);
+        var coveredFrame = artworkButton.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 44 && b.Height == 44 && b.Child is Grid);
+        var coveredBadge = artworkButton.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 26 && b.Height == 26 && b.Child is ContentControl);
+        var coveredGlyph = (Avalonia.Controls.Shapes.Path)coveredBadge.GetVisualDescendants().OfType<Viewbox>()
+            .Single(v => v.IsEffectivelyVisible).Child!;
+        Require(artworkButton.GetVisualDescendants().OfType<Image>().Any(image => image.IsVisible && image.Source is not null) &&
+                ReferenceEquals(coveredBadge.Background, Palette.VoicePlayScrim) &&
+                ReferenceEquals(coveredFrame.BorderBrush, Brushes.Transparent) &&
+                coveredFrame.BorderThickness == new Thickness(0) &&
+                ReferenceEquals(coveredGlyph.Stroke, Brushes.White),
+            "Song cover art removes the bare disc ring and puts a fixed dark scrim behind the white play glyph.");
+        Capture(window, captures, "attachment-audio-artwork.png");
+        UiTheme.Apply(UiTheme.Snow);
+        await SettleAsync(window);
+        Require(ReferenceEquals(coveredBadge.Background, Palette.VoicePlayScrim) &&
+                ReferenceEquals(coveredGlyph.Stroke, Brushes.White) &&
+                ReferenceEquals(coveredFrame.BorderBrush, Brushes.Transparent),
+            "The cover-art scrim, white glyph and hidden ring stay fixed in Snow.");
+        Capture(window, captures, "attachment-audio-artwork-snow.png");
+        UiTheme.Apply(UiTheme.Obsidian);
+        await SettleAsync(window);
         Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "12:33") &&
                 !audioButton.GetVisualDescendants().OfType<Border>().Any(b => b.Width == 36 && b.Height == 36),
             "Audio keeps timestamp and checks on its second line with no duplicate trailing play control.");
@@ -4248,8 +4664,8 @@ internal static class Program
         bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
     }
 
-    private static void TouchPress(Control control, Window window, IPointer pointer, Point point) =>
-        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, window, point, 1,
+    private static void TouchPress(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 1) =>
+        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, window, point, timestamp,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
 
     private static void TouchMove(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 2) =>

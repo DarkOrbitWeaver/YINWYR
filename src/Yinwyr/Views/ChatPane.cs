@@ -96,6 +96,8 @@ internal sealed partial class ChatPane : UserControl
     private bool displayedReviewAction;
     private bool displayedEditing;
     private readonly Grid composerActions;
+    private readonly Button mobileDraftReviewButton;
+    private readonly TextBlock mobileDraftReviewText;
     private readonly Border composerFrame;
     private bool reducedMotion;
     private readonly Border voiceComposer;
@@ -672,6 +674,30 @@ internal sealed partial class ChatPane : UserControl
         if (OperatingSystem.IsAndroid())
             voiceButton.AddHandler(InputElement.PointerPressedEvent, OnVoiceTouchPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         composerActions = new Grid { Children = { sendButton, voiceButton } };
+        mobileDraftReviewText = new TextBlock
+        {
+            FontSize = 13, FontWeight = Avalonia.Media.FontWeight.Medium, Foreground = PrimaryBrush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        mobileDraftReviewButton = new Button
+        {
+            IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(4, 0, 4, 4), Padding = new Thickness(12, 6),
+            MinHeight = 36, CornerRadius = new CornerRadius(18),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children = { Icons.Stroke(Icons.Paperclip, 15, SecondaryBrush), mobileDraftReviewText }
+            }
+        };
+        mobileDraftReviewButton.Classes.Add("secondary");
+        mobileDraftReviewButton.Click += (_, _) =>
+        {
+            if (HasMobileFiles && !workspaceBusy && current is { } chat)
+                ShowMobileAttachmentReview(chat.Id);
+        };
 
         var composerInnerGrid = new Grid
         {
@@ -769,7 +795,7 @@ internal sealed partial class ChatPane : UserControl
             IsVisible = false, Background = InsetBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12), Padding = new Thickness(8, 2)
         };
-        var composerStack = new StackPanel { Children = { replyBar, editBar, attachmentBar, composerFrame, voiceComposer, composerLimit, composerHintText } };
+        var composerStack = new StackPanel { Children = { replyBar, editBar, attachmentBar, mobileDraftReviewButton, composerFrame, voiceComposer, composerLimit, composerHintText } };
         composerColumn = new Grid
         {
             MaxWidth = 880,
@@ -2655,12 +2681,11 @@ internal sealed partial class ChatPane : UserControl
             1 => "Send attachment",
             _ => "Send message"
         };
-        if (HasMobileFiles && !mobileAttachmentReview.IsVisible) label = "Review attachments";
         AutomationProperties.SetName(sendButton, label);
         ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
         UpdateMobileReviewSend(canSend, label);
         int countLabel = !editing && current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
-        bool reviewAction = !editing && (HasMobileFiles || reviewChangedText);
+        bool reviewAction = !editing && reviewChangedText;
         if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction ||
             displayedEditing != editing)
         {
@@ -2982,11 +3007,6 @@ internal sealed partial class ChatPane : UserControl
         if (current.StagedFiles.Count > 0)
         {
             if (!CanUseAttachments() || replies.ContainsKey(current.Id)) return;
-            if (HasMobileFiles && !reviewed)
-            {
-                ShowMobileAttachmentReview(current.Id);
-                return;
-            }
             bool textFile = SpecialAttachment?.IsTextDraft == true;
             if (textFile && !string.Equals(reviewedText, text, StringComparison.Ordinal))
             {

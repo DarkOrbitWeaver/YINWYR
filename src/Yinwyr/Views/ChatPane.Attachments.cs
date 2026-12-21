@@ -566,32 +566,30 @@ internal sealed partial class ChatPane
         RenderOptions.SetBitmapInterpolationMode(artworkImage, BitmapInterpolationMode.HighQuality);
         var playIcon = new ContentControl
         {
-            Content = Icons.Stroke(Icons.Play, 13, Palette.VoicePlayInk, 2),
+            Content = Icons.Stroke(Icons.Play, 18, Palette.VoicePlayInk, 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        // A fixed-contrast chip carries the play state over any cover art, including
-        // bright Snow-theme thumbnails. The artwork itself is the single media control.
-        var playChip = new Border
+        // The outer disc is the single media control. Without artwork it carries the
+        // play glyph directly; over bright cover art a fixed dark scrim keeps it readable.
+        var playBadge = new Border
         {
-            Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
-            Background = Palette.VoicePlaySurface,
-            BorderBrush = Palette.VoicePlayBorder,
-            BorderThickness = new Thickness(1),
+            Width = 26, Height = 26, CornerRadius = new CornerRadius(13),
+            Background = null,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Child = playIcon
         };
         var artworkFrame = new Border
         {
-            Width = 40,
-            Height = 40,
-            CornerRadius = new CornerRadius(20),
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(22),
             Background = Palette.VoicePlaySurface,
             BorderBrush = Palette.VoicePlayBorder,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
-            Child = new Grid { Children = { artworkImage, playChip } }
+            Child = new Grid { Children = { artworkImage, playBadge } }
         };
 
         var titleText = new TextBlock
@@ -660,7 +658,7 @@ internal sealed partial class ChatPane
         card.Classes.Add("attachment-body");
         AutomationProperties.SetName(card, $"Play {info.Name}");
         card.Click += (_, _) => ActivateAttachment(message, open);
-        var visuals = new AudioCardVisuals(card, info.Name, playIcon, metadataText, sizeText, fallbackMeta);
+        var visuals = new AudioCardVisuals(card, info.Name, playIcon, playBadge, artworkFrame, metadataText, sizeText, fallbackMeta);
         RegisterAudioCard(card, message.Id, visuals);
         var stack = new StackPanel { Spacing = 5 };
         stack.Children.Add(card);
@@ -706,12 +704,20 @@ internal sealed partial class ChatPane
     {
         bool active = audioPlaybackEventId == eventId;
         bool showingPause = active && audioPlaybackPlaying;
-        if (visuals.ShowingPause != showingPause)
+        bool pauseChanged = visuals.ShowingPause != showingPause;
+        if (pauseChanged || visuals.ShowingArtwork != visuals.HasArtwork)
         {
-            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 13, Palette.VoicePlayInk, 2);
+            IBrush ink = visuals.HasArtwork ? Brushes.White : Palette.VoicePlayInk;
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 18, ink, 2);
+            visuals.PlayBadge.Background = visuals.HasArtwork ? Palette.VoicePlayScrim : null;
+            visuals.ArtworkFrame.Background = visuals.HasArtwork ? Palette.DarkSurface : Palette.VoicePlaySurface;
+            visuals.ArtworkFrame.BorderBrush = visuals.HasArtwork ? Brushes.Transparent : Palette.VoicePlayBorder;
+            visuals.ArtworkFrame.BorderThickness = new Thickness(visuals.HasArtwork ? 0 : 1);
             visuals.ShowingPause = showingPause;
-            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} {visuals.Name}");
+            visuals.ShowingArtwork = visuals.HasArtwork;
         }
+        if (pauseChanged)
+            AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} {visuals.Name}");
         string staticText = visuals.Duration is { } cached
             ? $"{FormatAudioTime(cached)} · {visuals.SizeText}"
             : visuals.FallbackMeta;
@@ -741,6 +747,7 @@ internal sealed partial class ChatPane
                 artworkImage.IsVisible = false;
             }
             visuals.Duration = value?.Duration;
+            visuals.HasArtwork = value?.Artwork is not null;
             ApplyAudioCard(eventId, visuals);
         }
         void Stop()
@@ -804,17 +811,21 @@ internal sealed partial class ChatPane
         public bool? ShowingPause { get; set; }
     }
 
-    private sealed class AudioCardVisuals(Button owner, string name, ContentControl playIcon, TextBlock metadata,
-        string sizeText, string fallbackMeta)
+    private sealed class AudioCardVisuals(Button owner, string name, ContentControl playIcon, Border playBadge,
+        Border artworkFrame, TextBlock metadata, string sizeText, string fallbackMeta)
     {
         public Button Owner { get; } = owner;
         public string Name { get; } = name;
         public ContentControl PlayIcon { get; } = playIcon;
+        public Border PlayBadge { get; } = playBadge;
+        public Border ArtworkFrame { get; } = artworkFrame;
         public TextBlock Metadata { get; } = metadata;
         public string SizeText { get; } = sizeText;
         public string FallbackMeta { get; } = fallbackMeta;
         public TimeSpan? Duration { get; set; }
+        public bool HasArtwork { get; set; }
         public bool? ShowingPause { get; set; }
+        public bool? ShowingArtwork { get; set; }
     }
 
     internal event Action<string, TimeSpan>? VoiceSeekRequested;
@@ -1228,6 +1239,7 @@ internal sealed partial class ChatPane
             voiceButton.IsVisible = false;
             sendButton.IsVisible = true;
             attachmentBar.IsVisible = false;
+            mobileDraftReviewButton.IsVisible = false;
             if (dropOverlay is not null) dropOverlay.IsVisible = false;
             return;
         }
@@ -1252,6 +1264,18 @@ internal sealed partial class ChatPane
         }
         bool uploadActive = workspaceBusy && files.Count > 0 &&
             (attachmentProgress is not null || transferFileName is not null);
+        bool showMobileDraftReview = HasMobileFiles && current is not null && !uploadActive &&
+            !replies.ContainsKey(current.Id);
+        mobileDraftReviewButton.IsVisible = showMobileDraftReview;
+        if (showMobileDraftReview)
+        {
+            string count = files.Count == 1 ? "1 attachment" : $"{files.Count} attachments";
+            string label = $"Review {count}";
+            if (!string.Equals(mobileDraftReviewText.Text, label, StringComparison.Ordinal))
+                mobileDraftReviewText.Text = label;
+            AutomationProperties.SetName(mobileDraftReviewButton, label);
+            ToolTip.SetTip(mobileDraftReviewButton, "Review attachments");
+        }
         UpdatePendingUploadCard(current, uploadActive);
         bool hasFiles = CanShowAttachments && files.Count > 0;
         attachmentBar.IsVisible = hasFiles && (!HasMobileFiles || uploadActive || replies.ContainsKey(current!.Id));
@@ -1952,15 +1976,25 @@ internal sealed partial class ChatPane
         fileThumbnails.Remove(id, out var previous);
         fileThumbnails.Add(id, bitmap);
         RefreshFileTray(thumbnailChanged: true);
-        RefreshMobileAttachmentReview(force: true);
+        if (mobileAttachmentReview.IsVisible && IsMobileReviewInteracting())
+        {
+            // Keep the active pager and its bitmap alive until the finger settles.
+            mobileReviewRefreshPending = true;
+            if (previous is not null) deferredThumbnailDisposals.Add(previous);
+        }
+        else
+        {
+            RefreshMobileAttachmentReview(force: true);
+            if (previous is not null) AttachmentBitmap.ClearAndDispose(previous);
+        }
         if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
-        if (previous is not null) AttachmentBitmap.ClearAndDispose(previous);
         return true;
     }
 
     internal void ClearFileThumbnails()
     {
         CloseMobileAttachmentReview();
+        DisposeDeferredThumbnails();
         if (fileThumbnails.Count == 0) return;
         var previous = fileThumbnails.Values.ToArray();
         fileThumbnails.Clear();

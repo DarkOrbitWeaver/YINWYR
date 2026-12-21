@@ -78,7 +78,9 @@ internal sealed partial class ChatPane
     private int mediaLibraryCapacity = AttachmentDraft.MaxFiles;
     private double mediaLibraryTileSize = 96;
     private bool mediaLibraryLoading, mediaLibraryAtEnd, mediaLibraryBuilt, mediaLibraryReady;
-    private bool mediaLibraryActionBusy, mediaLibraryUpdatingCaption;
+    private bool mediaLibraryActionBusy;
+    private string mediaLibraryGeneralCaption = "";
+    private bool mediaLibraryMixedCaptions;
 
     private async Task OpenMediaLibraryAsync(string chatId)
     {
@@ -144,6 +146,8 @@ internal sealed partial class ChatPane
         mediaLibraryItemCaptions.Clear();
         mediaLibrarySessionDrafts.Clear();
         mediaLibraryActionBusy = false;
+        mediaLibraryGeneralCaption = "";
+        mediaLibraryMixedCaptions = false;
         SetMediaLibraryCaptionText("");
         ClearMediaLibraryThumbnails();
         UpdateMediaLibraryLimitedBar(limitedAccess);
@@ -300,7 +304,7 @@ internal sealed partial class ChatPane
         mediaLibraryPreviewButton.Click += (_, _) => StartMediaLibraryAction(MediaLibraryAction.Preview);
         mediaLibraryCaptionBox = new TextBox
         {
-            PlaceholderText = "Add a caption", MinHeight = 48, FontSize = 14,
+            PlaceholderText = "Caption for selected media", MinHeight = 48, FontSize = 14,
             Padding = new Thickness(10, 8), BorderThickness = new Thickness(0),
             Background = Brushes.Transparent, IsEnabled = false,
             VerticalContentAlignment = VerticalAlignment.Center
@@ -309,7 +313,9 @@ internal sealed partial class ChatPane
         AutomationProperties.SetName(mediaLibraryCaptionBox, "Caption for selected media");
         mediaLibraryCaptionBox.TextChanged += (_, _) =>
         {
-            if (mediaLibraryUpdatingCaption) return;
+            string text = mediaLibraryCaptionBox.Text ?? "";
+            string expected = mediaLibraryMixedCaptions ? "" : mediaLibraryGeneralCaption;
+            if (string.Equals(text, expected, StringComparison.Ordinal)) return;
             ApplyMediaLibraryCaptionToSelection();
         };
         var captionFrame = new Border
@@ -743,9 +749,8 @@ internal sealed partial class ChatPane
             }
             mediaLibrarySelection.Add(item.Id);
             mediaLibrarySelectionOrder.Add(item.Id);
-            if (!mediaLibraryItemCaptions.ContainsKey(item.Id))
-                mediaLibraryItemCaptions[item.Id] = mediaLibraryCaptionBox?.Text ?? "";
         }
+        RecomputeMediaLibraryCaptionSummary();
         if (mediaLibrarySelectionOrder.Count > 0)
             SetMediaLibraryStatus("", false);
         foreach (var cell in mediaLibraryCells.Values)
@@ -778,7 +783,11 @@ internal sealed partial class ChatPane
                 count > 0 ? $"Review {count} selected media" : "Review selected media");
             ToolTip.SetTip(mediaLibraryPreviewButton, count > 0 ? $"Review {count} selected media" : "Review selected media");
         }
-        if (mediaLibraryCaptionBox is not null) mediaLibraryCaptionBox.IsEnabled = enabled;
+        if (mediaLibraryCaptionBox is not null)
+        {
+            mediaLibraryCaptionBox.IsEnabled = enabled;
+            UpdateMediaLibraryCaptionHint();
+        }
         if (mediaLibrarySendButton is not null)
         {
             mediaLibrarySendButton.IsEnabled = enabled;
@@ -787,6 +796,17 @@ internal sealed partial class ChatPane
             AutomationProperties.SetName(mediaLibrarySendButton, name);
             ToolTip.SetTip(mediaLibrarySendButton, name);
         }
+    }
+
+    private void UpdateMediaLibraryCaptionHint()
+    {
+        if (mediaLibraryCaptionBox is null) return;
+        int count = mediaLibrarySelectionOrder.Count;
+        mediaLibraryCaptionBox.PlaceholderText = count == 0
+            ? "Caption for selected media"
+            : mediaLibraryMixedCaptions
+                ? "Captions differ — type to replace all"
+                : count > 1 ? "Caption for all selected" : "Add a caption";
     }
 
     private Control BuildMediaLibraryPreviewContent(int count)
@@ -834,45 +854,87 @@ internal sealed partial class ChatPane
 
     private void SetMediaLibraryCaptionText(string text)
     {
-        if (mediaLibraryCaptionBox is null) return;
-        mediaLibraryUpdatingCaption = true;
+        if (mediaLibraryCaptionBox is null ||
+            string.Equals(mediaLibraryCaptionBox.Text ?? "", text, StringComparison.Ordinal)) return;
         mediaLibraryCaptionBox.Text = text;
-        mediaLibraryUpdatingCaption = false;
     }
 
     private void ApplyMediaLibraryCaptionToSelection()
     {
         string text = mediaLibraryCaptionBox?.Text ?? "";
+        mediaLibraryGeneralCaption = text;
+        mediaLibraryMixedCaptions = false;
+        mediaLibraryItemCaptions.Clear();
+        foreach (string id in mediaLibrarySelectionOrder)
+            if (mediaLibraryItemDrafts.TryGetValue(id, out var draftId)) pendingCaptions[draftId] = text;
+        UpdateMediaLibraryCaptionHint();
+    }
+
+    private void RecomputeMediaLibraryCaptionSummary()
+    {
+        if (mediaLibrarySelectionOrder.Count == 0)
+        {
+            mediaLibraryGeneralCaption = "";
+            mediaLibraryMixedCaptions = false;
+            if ((mediaLibraryCaptionBox?.Text ?? "").Length > 0) SetMediaLibraryCaptionText("");
+            UpdateMediaLibraryCaptionHint();
+            return;
+        }
+        bool first = true;
+        bool same = true;
+        string common = "";
         foreach (string id in mediaLibrarySelectionOrder)
         {
-            mediaLibraryItemCaptions[id] = text;
-            if (mediaLibraryItemDrafts.TryGetValue(id, out var draftId)) pendingCaptions[draftId] = text;
+            string caption = mediaLibraryItemCaptions.TryGetValue(id, out var item)
+                ? item
+                : mediaLibraryGeneralCaption;
+            if (first)
+            {
+                common = caption;
+                first = false;
+            }
+            else if (!string.Equals(common, caption, StringComparison.Ordinal))
+            {
+                same = false;
+            }
         }
+        if (same)
+        {
+            mediaLibraryGeneralCaption = common;
+            mediaLibraryMixedCaptions = false;
+            mediaLibraryItemCaptions.Clear();
+            if (!string.Equals(mediaLibraryCaptionBox?.Text ?? "", common, StringComparison.Ordinal))
+                SetMediaLibraryCaptionText(common);
+        }
+        else
+        {
+            // Keep per-item captions intact. Typing in the shared field replaces all of them.
+            foreach (string id in mediaLibrarySelectionOrder)
+                if (!mediaLibraryItemCaptions.ContainsKey(id))
+                    mediaLibraryItemCaptions[id] = mediaLibraryGeneralCaption;
+            mediaLibraryGeneralCaption = "";
+            mediaLibraryMixedCaptions = true;
+            if ((mediaLibraryCaptionBox?.Text ?? "").Length > 0) SetMediaLibraryCaptionText("");
+        }
+        UpdateMediaLibraryCaptionHint();
     }
 
     private void SyncMediaLibraryCaptionsFromReview(ConversationEntry chat)
     {
         if (mediaLibraryChatId != chat.Id) return;
+        mediaLibraryItemCaptions.Clear();
         foreach (string itemId in mediaLibrarySelectionOrder)
         {
-            if (!mediaLibraryItemDrafts.TryGetValue(itemId, out var draftId)) continue;
+            if (!mediaLibraryItemDrafts.TryGetValue(itemId, out Guid draftId)) continue;
+            if (pendingCaptions.TryGetValue(draftId, out string? pending))
+            {
+                mediaLibraryItemCaptions[itemId] = pending;
+                continue;
+            }
             var draft = chat.StagedFiles.FirstOrDefault(d => d.Id == draftId);
-            if (draft is null && !pendingCaptions.ContainsKey(draftId)) continue;
-            string caption = pendingCaptions.TryGetValue(draftId, out var pending)
-                ? pending
-                : draft?.Info.Caption ?? "";
-            mediaLibraryItemCaptions[itemId] = caption;
+            mediaLibraryItemCaptions[itemId] = draft?.Info.Caption ?? "";
         }
-        bool any = false, same = true;
-        string? common = null;
-        foreach (string itemId in mediaLibrarySelectionOrder)
-        {
-            any = true;
-            string caption = mediaLibraryItemCaptions.GetValueOrDefault(itemId) ?? "";
-            if (common is null) common = caption;
-            else if (common != caption) same = false;
-        }
-        SetMediaLibraryCaptionText(any && same ? common ?? "" : "");
+        RecomputeMediaLibraryCaptionSummary();
     }
 
     private void RemoveMediaLibraryItemForDraft(Guid draftId)
@@ -884,6 +946,7 @@ internal sealed partial class ChatPane
         mediaLibrarySelection.Remove(itemId);
         mediaLibrarySelectionOrder.Remove(itemId);
         mediaLibrarySessionDrafts.Remove(draftId);
+        RecomputeMediaLibraryCaptionSummary();
         UpdateMediaLibraryFooter();
         UpdateMobileReviewBusy();
     }
@@ -895,7 +958,8 @@ internal sealed partial class ChatPane
             return;
         var byId = new Dictionary<string, MediaLibraryItem>(StringComparer.Ordinal);
         foreach (var item in mediaLibraryItems) byId.TryAdd(item.Id, item);
-        string pickerCaption = mediaLibraryCaptionBox?.Text ?? "";
+        string pickerCaption = mediaLibraryGeneralCaption;
+        if (mediaLibraryMixedCaptions) pickerCaption = "";
         var selections = new List<MediaLibrarySelection>(mediaLibrarySelectionOrder.Count);
         foreach (string id in mediaLibrarySelectionOrder)
         {
@@ -940,6 +1004,7 @@ internal sealed partial class ChatPane
                     mediaLibrarySessionDrafts.Remove(draftId);
                 if (entry.DraftId is { } sentId) mediaLibrarySessionDrafts.Remove(sentId);
             }
+            RecomputeMediaLibraryCaptionSummary();
             foreach (var entry in staged)
             {
                 if (entry.Sent || entry.DraftId is not { } draftId || !mediaLibrarySelectionOrder.Contains(entry.ItemId)) continue;
@@ -982,11 +1047,16 @@ internal sealed partial class ChatPane
             if (entry.DraftId is not { } draftId || !mediaLibrarySelectionOrder.Contains(entry.ItemId)) continue;
             mediaLibraryItemDrafts[entry.ItemId] = draftId;
             mediaLibrarySessionDrafts.Add(draftId);
-            string? caption = pendingCaptions.TryGetValue(draftId, out var pending)
-                ? pending
-                : mediaLibraryItemCaptions.GetValueOrDefault(entry.ItemId);
+            string? caption;
+            if (pendingCaptions.TryGetValue(draftId, out string? pending))
+                caption = pending;
+            else if (mediaLibraryItemCaptions.TryGetValue(entry.ItemId, out string? existing))
+                caption = existing;
+            else
+                caption = current?.StagedFiles.FirstOrDefault(d => d.Id == draftId)?.Info.Caption;
             mediaLibraryItemCaptions[entry.ItemId] = caption ?? "";
         }
+        RecomputeMediaLibraryCaptionSummary();
         if (accepted && action == MediaLibraryAction.Preview)
         {
             var ordered = new List<Guid>();
@@ -1014,6 +1084,8 @@ internal sealed partial class ChatPane
         mediaLibraryItemCaptions.Clear();
         mediaLibrarySessionDrafts.Clear();
         mediaLibraryActionBusy = false;
+        mediaLibraryGeneralCaption = "";
+        mediaLibraryMixedCaptions = false;
         SetMediaLibraryCaptionText("");
         UpdateMediaLibraryFooter();
         UpdateMobileReviewBusy();
@@ -1097,6 +1169,8 @@ internal sealed partial class ChatPane
         mediaLibraryItemCaptions.Clear();
         mediaLibrarySessionDrafts.Clear();
         mediaLibraryActionBusy = false;
+        mediaLibraryGeneralCaption = "";
+        mediaLibraryMixedCaptions = false;
         SetMediaLibraryCaptionText("");
         mediaLibraryChatId = null;
         var previousFocus = mediaLibraryReturnFocus;

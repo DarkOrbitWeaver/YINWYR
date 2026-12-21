@@ -20,6 +20,7 @@ internal sealed class HorizontalSwipePager
     private readonly Action<int>? commit;
     private readonly bool reduceMotion;
     private readonly Action? onActivity;
+    private readonly Action? onSettled;
     private readonly int position;
     private readonly int count;
     private IPointer? pointer;
@@ -31,13 +32,14 @@ internal sealed class HorizontalSwipePager
     private bool captured;
     private bool disposed;
     private bool committing;
+    private bool settling;
     private int motionGeneration;
     private int peekIndex = -1;
 
     internal HorizontalSwipePager(Control host, Border peekLayer,
         TranslateTransform currentOffset, TranslateTransform peekOffset, int position, int count,
         Func<bool> canStart, Func<Visual, bool>? canStartFrom, Func<int, Control?> peekFactory,
-        Action<int>? commit, bool reduceMotion, Action? onActivity = null)
+        Action<int>? commit, bool reduceMotion, Action? onActivity = null, Action? onSettled = null)
     {
         this.host = host;
         this.peekLayer = peekLayer;
@@ -51,6 +53,7 @@ internal sealed class HorizontalSwipePager
         this.commit = commit;
         this.reduceMotion = reduceMotion;
         this.onActivity = onActivity;
+        this.onSettled = onSettled;
         host.AddHandler(InputElement.PointerPressedEvent, OnPressed,
             Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         host.AddHandler(InputElement.PointerMovedEvent, OnMoved,
@@ -62,6 +65,7 @@ internal sealed class HorizontalSwipePager
     }
 
     internal bool IsDragging => pointer is not null && horizontal;
+    internal bool IsInteracting => !disposed && (pointer is not null || committing || settling);
     internal bool IsPeeking => peekLayer.IsVisible;
     internal double DragOffset => currentOffset.X;
     internal Control? PeekContent => peekLayer.Child;
@@ -80,6 +84,7 @@ internal sealed class HorizontalSwipePager
         var active = pointer;
         pointer = null;
         horizontal = false;
+        settling = false;
         if (captured && active is not null) active.Capture(null);
         captured = false;
         if (!settle || reduceMotion || disposed)
@@ -87,17 +92,19 @@ internal sealed class HorizontalSwipePager
             motionGeneration++;
             currentOffset.X = 0;
             ResetPeek();
+            if (!disposed) onSettled?.Invoke();
             return;
         }
         if (Math.Abs(currentOffset.X) < 0.01)
         {
             currentOffset.X = 0;
             ResetPeek();
+            onSettled?.Invoke();
             return;
         }
         double pageWidth = Math.Max(1, host.Bounds.Width);
         double peekEnd = peekOffset.X >= 0 ? pageWidth : -pageWidth;
-        AnimateTo(0, peekEnd, ResetPeek);
+        AnimateTo(0, peekEnd, () => { ResetPeek(); onSettled?.Invoke(); });
     }
 
     private void OnPressed(object? sender, PointerPressedEventArgs e)
@@ -112,6 +119,7 @@ internal sealed class HorizontalSwipePager
         pressTime = lastTime = e.Timestamp;
         lastX = velocity = 0;
         horizontal = captured = false;
+        settling = false;
         motionGeneration++;
         currentOffset.Transitions = null;
         peekOffset.Transitions = null;
@@ -133,6 +141,7 @@ internal sealed class HorizontalSwipePager
             {
                 pointer = null;
                 ResetPeek();
+                onSettled?.Invoke();
                 return;
             }
             if (Math.Abs(delta.X) < 8 || Math.Abs(delta.X) <= Math.Abs(delta.Y) * 1.2) return;
@@ -191,6 +200,7 @@ internal sealed class HorizontalSwipePager
         if (!wasHorizontal)
         {
             ResetPeek();
+            onSettled?.Invoke();
             return;
         }
         onActivity?.Invoke();
@@ -207,6 +217,7 @@ internal sealed class HorizontalSwipePager
         {
             ResetPeek();
             if (go) commit?.Invoke(direction);
+            onSettled?.Invoke();
             return;
         }
         if (go)
@@ -219,12 +230,13 @@ internal sealed class HorizontalSwipePager
                 if (disposed) return;
                 ResetPeek();
                 commit?.Invoke(direction);
+                onSettled?.Invoke();
             });
         }
         else
         {
             double peekEnd = peekOffset.X >= 0 ? pageWidth : -pageWidth;
-            AnimateTo(0, peekEnd, ResetPeek);
+            AnimateTo(0, peekEnd, () => { ResetPeek(); onSettled?.Invoke(); });
         }
     }
 
@@ -240,11 +252,13 @@ internal sealed class HorizontalSwipePager
         if (reduceMotion || TopLevel.GetTopLevel(host) is not { } top ||
             MotionPrefs.GalleryIn(false) is not { TotalMilliseconds: > 0 } duration)
         {
+            settling = false;
             currentOffset.X = targetX;
             if (peekLayer.IsVisible) peekOffset.X = targetPeek;
             done?.Invoke();
             return;
         }
+        settling = true;
         double fromX = currentOffset.X, fromPeek = peekOffset.X;
         TimeSpan? started = null;
         void Frame(TimeSpan now)
@@ -260,6 +274,7 @@ internal sealed class HorizontalSwipePager
                 top.RequestAnimationFrame(Frame);
                 return;
             }
+            settling = false;
             currentOffset.X = targetX;
             if (peekLayer.IsVisible) peekOffset.X = targetPeek;
             done?.Invoke();

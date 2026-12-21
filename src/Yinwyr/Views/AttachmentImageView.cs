@@ -27,6 +27,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private static readonly IBrush ViewerFrame = Palette.Inset;
     private static readonly IBrush ViewerFrameActive = Palette.Selected;
     private readonly IReadOnlyList<AttachmentGalleryItem> items;
+    private readonly string? albumTitle;
     private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? loader;
     private readonly Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader;
     private readonly bool reduceMotion;
@@ -110,27 +111,30 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     internal event Action? DownloadAllRequested;
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded, bool reduceMotion = false)
-        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, reduceMotion, null, null) { }
+        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, reduceMotion, null, null, null) { }
 
     public AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>> load)
-        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false, null, null) { }
+        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false, null, null, null) { }
 
     internal AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load,
         Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader = null,
-        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader = null)
-        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader, videoLoader) { }
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader = null,
+        string? albumTitle = null)
+        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader, videoLoader, albumTitle) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
         DecodedAttachmentImage? initial, Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader,
         bool reduceMotion, Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader,
-        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader)
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader,
+        string? albumTitle)
     {
         if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one media item.", nameof(galleryItems));
         items = galleryItems;
+        this.albumTitle = albumTitle;
         loader = load;
         this.thumbnailLoader = thumbnailLoader;
         this.cachedFrameLoader = cachedFrameLoader;
@@ -580,11 +584,23 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         return button;
     }
 
+    private void HighlightThumbnail(int target)
+    {
+        for (int i = 0; i < thumbnailFrames.Count; i++)
+        {
+            bool active = i == target;
+            thumbnailFrames[i].BorderBrush = active ? ViewerInk : Brushes.Transparent;
+            thumbnailFrames[i].Background = active ? ViewerFrameActive : ViewerFrame;
+        }
+    }
+
     private void UpdateHeader()
     {
         var item = items[index];
         bool video = item.Kind == AttachmentKind.Video;
-        titleText.Text = item.Name;
+        titleText.Text = items.Count > 1 && !string.IsNullOrWhiteSpace(albumTitle)
+            ? albumTitle!
+            : item.Name;
         counterText.Text = $"{index + 1} of {items.Count}";
         counterText.IsVisible = items.Count > 1;
         captionText.Text = item.Caption ?? "";
@@ -606,12 +622,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             zoomBar.Margin = new Thickness(0, 0, 0, hasStrip && !touch ? 76 : 18);
             captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? (touch ? 78 : 126) : 78);
         }
-        for (int i = 0; i < thumbnailFrames.Count; i++)
-        {
-            bool active = i == index;
-            thumbnailFrames[i].BorderBrush = active ? ViewerInk : Brushes.Transparent;
-            thumbnailFrames[i].Background = active ? ViewerFrameActive : ViewerFrame;
-        }
+        HighlightThumbnail(index);
+        if (thumbnailStripHost.IsVisible) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
         ApplyControlsVisibility();
     }
 
@@ -672,8 +684,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         previousButton.IsVisible = controlsVisible && hasStrip && !touch;
         nextButton.IsVisible = controlsVisible && hasStrip && !touch;
         zoomBar.IsVisible = controlsVisible && imageReady && !touch && !video;
-        thumbnailStripHost.IsVisible = controlsVisible && hasStrip;
-        if (thumbnailStripHost.IsVisible) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
+        bool showStrip = controlsVisible && hasStrip;
+        bool stripOpening = showStrip && !thumbnailStripHost.IsVisible;
+        thumbnailStripHost.IsVisible = showStrip;
+        if (stripOpening) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
         captionBar.IsVisible = controlsVisible && hasCaption;
         activeVideo?.SetEmbeddedChromeVisible(controlsVisible);
     }
@@ -751,6 +765,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 loadingPanel.IsVisible = false;
                 retryButton.IsVisible = false;
             }
+            else if (hasVisibleFrame)
+            {
+                // Keep the previously loaded frame intact while the next one loads.
+                // Showing the loading overlay immediately makes fast swipes flash.
+                loadingBar.IsVisible = false;
+                loadingPanel.IsVisible = false;
+                retryButton.IsVisible = false;
+                scroll.Opacity = 1;
+            }
             else
             {
                 loadingText.Text = "Loading photo…";
@@ -762,8 +785,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 loadingBar.IsVisible = true;
                 loadingPanel.IsVisible = true;
                 retryButton.IsVisible = false;
-                if (hasVisibleFrame) scroll.Opacity = 0.45;
-                else image.IsVisible = false;
+                image.IsVisible = false;
             }
             imageReady = hasVisibleFrame;
         }
@@ -902,6 +924,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void UpdateLoadingProgress(AttachmentProgress progress)
     {
         if (progress.Phase != AttachmentPhase.Downloading || progress.TotalBytes <= 0) return;
+        loadingPanel.IsVisible = true;
+        loadingPanel.IsHitTestVisible = false;
         int completed = Math.Clamp(progress.CompletedBytes, 0, progress.TotalBytes);
         loadingBar.IsIndeterminate = false;
         loadingBar.Minimum = 0;
@@ -931,6 +955,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
         zoomGeneration++;
         activeVideo?.PauseForBackground();
+        counterText.Text = $"{target + 1} of {items.Count}";
+        HighlightThumbnail(target);
         if (target == index && image.Source is not null && image.IsVisible)
         {
             CancelLoad();

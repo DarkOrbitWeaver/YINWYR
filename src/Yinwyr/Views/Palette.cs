@@ -59,6 +59,7 @@ internal static class Palette
     public static readonly SolidColorBrush VoicePlaySurface = Brush("#F5F5F5");
     public static readonly SolidColorBrush VoicePlayInk = Brush("#080808");
     public static readonly SolidColorBrush VoicePlayBorder = Brush("#F5F5F5");
+    public static readonly SolidColorBrush VoicePlayScrim = new(Color.FromArgb(176, 0, 0, 0));
 
     internal static void Apply(bool snow)
     {

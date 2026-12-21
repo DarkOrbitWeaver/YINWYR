@@ -33,6 +33,8 @@ internal sealed class DraftImagePreview : UserControl
     private bool disposed;
 
     internal event Action<int>? SwipeRequested;
+    internal event Action? InteractionEnded;
+    internal bool IsInteracting => !disposed && pager.IsInteracting;
     internal double ZoomScale => scale;
     internal bool IsFit => fit;
     internal bool IsPeeking => pager.IsPeeking;
@@ -135,7 +137,8 @@ internal sealed class DraftImagePreview : UserControl
             index => peekFactory?.Invoke(index),
             direction => SwipeRequested?.Invoke(direction),
             reduceMotion,
-            () => lastSwipeAt = Environment.TickCount64);
+            () => lastSwipeAt = Environment.TickCount64,
+            () => InteractionEnded?.Invoke());
 
         AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
