@@ -4358,6 +4358,179 @@ internal static class Program
             buttons.Single(b => AutomationProperties.GetName(b) == "Close").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await closed;
 
+            // Resize keeps fit, fit-relative zoom and the centre point; a pinch or double-tap
+            // zoom in progress is rebased onto the new viewport instead of keeping old targets.
+            using var largeSource = new SKBitmap(800, 600);
+            using (var largeCanvas = new SKCanvas(largeSource))
+            {
+                largeCanvas.Clear(SKColors.DarkSlateGray);
+                using var paint = new SKPaint { Color = SKColors.LightGray, IsAntialias = true };
+                largeCanvas.DrawCircle(400, 300, 160, paint);
+            }
+            using var resizeImage = SKImage.FromBitmap(largeSource);
+            using var resizeData = resizeImage.Encode(SKEncodedImageFormat.Jpeg, 90) ?? throw new Exception("Fixture encoding failed.");
+            using var largeDecoded = AttachmentImageDecoder.Decode(resizeData.ToArray());
+            using var largeView = new AttachmentImageView("Photo.jpg", largeDecoded);
+            window.Width = 1120;
+            window.Height = 740;
+            window.SetView(largeView);
+            await SettleAsync(window);
+            var largePreview = largeView.GetVisualDescendants().OfType<Image>().Single();
+            var largeScroll = largeView.GetVisualDescendants().OfType<ScrollViewer>().First();
+            double FitWidth() => Math.Min(800, Math.Min(largeScroll.Bounds.Width, largeScroll.Bounds.Height * 800.0 / 600));
+            double CentreFractionX()
+            {
+                double pad = Math.Max(0, (largeScroll.Bounds.Width - largePreview.Width) / 2);
+                return (largeScroll.Offset.X + largeScroll.Bounds.Width / 2 - pad) / largePreview.Width;
+            }
+            void ClickViewerButton(string name) => largeView.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == name)
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(Math.Abs(largePreview.Width - FitWidth()) < 1.5, "The large photo starts fitted to the viewport.");
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            Require(Math.Abs(largePreview.Width - FitWidth()) < 1.5 && largeScroll.Offset.X == 0 && largeScroll.Offset.Y == 0,
+                "Fit mode refits the photo after narrowing the window.");
+            window.Width = 1120;
+            window.Height = 740;
+            await SettleAsync(window);
+            double fittedWidth = largePreview.Width;
+            ClickViewerButton("Zoom in");
+            await SettleAsync(window);
+            largeScroll.Offset = new Vector(largeScroll.Offset.X * 0.5, largeScroll.Offset.Y);
+            await SettleAsync(window);
+            double zoomedWidth = largePreview.Width;
+            double centreBefore = CentreFractionX();
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            Require(Math.Abs(largePreview.Width - FitWidth() * (zoomedWidth / fittedWidth)) < 2,
+                "Resizing keeps the same fit-relative zoom.");
+            Require(largePreview.Width >= FitWidth() - 1.5, "Resizing never leaves the photo zoomed below fit.");
+            if (largePreview.Width > largeScroll.Bounds.Width)
+                Require(Math.Abs(CentreFractionX() - centreBefore) < 0.02, "Resizing keeps the panned centre subject.");
+            window.Width = 1120;
+            window.Height = 740;
+            await SettleAsync(window);
+            Require(Math.Abs(largePreview.Width - zoomedWidth) < 2, "Resizing back restores the zoomed photo.");
+            ClickViewerButton("Fit");
+            await SettleAsync(window);
+            var pinchPoint = new Point(largeScroll.Bounds.Width / 2, largeScroll.Bounds.Height / 2);
+            largePreview.RaiseEvent(new PinchEventArgs(1.5, pinchPoint) { RoutedEvent = InputElement.PinchEvent });
+            await SettleAsync(window);
+            Require(largePreview.Width > FitWidth() * 1.4, "Pinch zooms the photo in.");
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            largePreview.RaiseEvent(new PinchEventArgs(1.6, pinchPoint) { RoutedEvent = InputElement.PinchEvent });
+            await SettleAsync(window);
+            Require(Math.Abs(largePreview.Width - 1.6 * FitWidth()) < 2,
+                "A pinch continued after resize keeps its fit-relative factor.");
+            largePreview.RaiseEvent(new PinchEndedEventArgs { RoutedEvent = InputElement.PinchEndedEvent });
+            ClickViewerButton("Fit");
+            window.Width = 1120;
+            window.Height = 740;
+            await SettleAsync(window);
+            double fittedWidth2 = largePreview.Width;
+            void DoubleTap(ulong timestamp)
+            {
+                var tapPoint = largePreview.TranslatePoint(new Point(largePreview.Bounds.Width / 2, largePreview.Bounds.Height / 2), window)!.Value;
+                var tapArgs = new PointerPressedEventArgs(largePreview, new Pointer(812, PointerType.Touch, true), window, tapPoint, timestamp,
+                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None);
+                largePreview.RaiseEvent(new TappedEventArgs(InputElement.DoubleTappedEvent, tapArgs));
+            }
+            DoubleTap(1000);
+            await Task.Delay(400);
+            await SettleAsync(window);
+            Require(largePreview.Width > fittedWidth2, "Double-tap zooms the photo in.");
+            ClickViewerButton("Fit");
+            await SettleAsync(window);
+            DoubleTap(2000);
+            window.Width = 410;
+            window.Height = 520;
+            await Task.Delay(400);
+            await SettleAsync(window);
+            Require(largePreview.Width >= FitWidth() - 1.5 && largePreview.Width <= 2.5 * FitWidth() + 2,
+                "Resizing during the double-tap zoom animation lands in the new viewport zoom range.");
+
+            var longItems = new AttachmentGalleryItem[20];
+            for (int i = 0; i < 20; i++) longItems[i] = new AttachmentGalleryItem($"evt-{i}", $"Photo {i + 1}", null);
+            using var longGallery = new AttachmentImageView(longItems, 0,
+                (index, progress, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(encoded, ct)),
+                (index, ct) =>
+                {
+                    using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(encoded, ct, 64);
+                    return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
+                });
+            window.Width = 1120;
+            window.Height = 740;
+            window.SetView(longGallery);
+            await SettleAsync(window);
+            await Task.Delay(220);
+            await SettleAsync(window);
+            var lastThumb = longGallery.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "View Photo 20");
+            lastThumb.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            TouchMove(longGallery, window, new Pointer(950, PointerType.Mouse, true), new Point(600, 300));
+            var stripScroll = longGallery.GetVisualDescendants().OfType<ScrollViewer>()
+                .Single(s => s.HorizontalScrollBarVisibility == Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden);
+            bool ActiveThumbVisible()
+            {
+                // TranslatePoint into the strip scroll viewer is already in viewport
+                // coordinates (the scroll offset is part of the transform).
+                var point = lastThumb.TranslatePoint(default, stripScroll);
+                return point is { } at && at.X >= -1 &&
+                    at.X + lastThumb.Bounds.Width <= stripScroll.Viewport.Width + 1;
+            }
+            Require(ActiveThumbVisible(), "The filmstrip shows the active thumbnail before resizing.");
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            TouchMove(longGallery, window, new Pointer(950, PointerType.Mouse, true), new Point(200, 300));
+            Require(ActiveThumbVisible(), "Narrowing the window keeps the active thumbnail visible in the filmstrip.");
+            longGallery.Close();
+
+            var videoHost = new FixtureVideoHost();
+            using var videoView = new AttachmentImageView(
+                [new AttachmentGalleryItem("clip", "clip.mp4", null, AttachmentKind.Video)], 0,
+                (_, _, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+                videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
+                    new VideoPlayerView("clip.mp4", videoHost, [1, 2, 3], ct, playOnOpen: true, embedded: true)));
+            window.Width = 1120;
+            window.Height = 740;
+            window.SetView(videoView);
+            await SettleAsync(window);
+            for (int i = 0; i < 50 && (videoHost.Sessions.Count == 0 || !videoHost.Sessions[0].IsPlaying); i++) await Task.Delay(20);
+            Require(videoHost.Sessions.Count == 1 && videoHost.Sessions[0].IsPlaying, "The resize-check video starts playing.");
+            videoView.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Pause video")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(40);
+            await videoHost.Sessions[0].SeekAsync(TimeSpan.FromSeconds(10));
+            await SettleAsync(window);
+            var sessionView = videoHost.Sessions[0].View;
+            double videoWidthBefore = sessionView.Bounds.Width;
+            var seekTrack = videoView.GetVisualDescendants().OfType<Border>()
+                .Single(b => AutomationProperties.GetName(b) == "Seek video");
+            double seekWidthBefore = seekTrack.Bounds.Width;
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            Require(!videoHost.Sessions[0].Disposed && videoHost.Sessions[0].Position == TimeSpan.FromSeconds(10),
+                "Resizing preserves video position and session.");
+            Require(sessionView.Bounds.Height > 0 && Math.Abs(sessionView.Bounds.Width / sessionView.Bounds.Height - 640.0 / 360) < 0.02 &&
+                sessionView.Bounds.Width < videoWidthBefore,
+                "Resizing refits the video surface at its aspect ratio.");
+            Require(seekTrack.Bounds.Width < seekWidthBefore, "Resizing narrows the video transport.");
+            Require(videoView.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:10"),
+                "Resizing preserves the displayed video position.");
+            videoView.Close();
+            window.Width = 1120;
+            window.Height = 740;
+            await SettleAsync(window);
+
             var draftBitmap = AttachmentBitmap.Create(decoded);
             var draftPeek = new Border { Width = 20, Height = 20 };
             var draftPreview = new DraftImagePreview(draftBitmap, 0, 2, reduceMotion: false, _ => draftPeek);

@@ -86,6 +86,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private double scale = 1;
     private double? pinchStart;
     private bool fit = true;
+    private Size lastViewportSize;
     private int index, width, height;
     private int lastRequestedIndex;
     private bool disposed;
@@ -317,7 +318,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             swipePointer = null;
             SettleSwipeDrag();
         };
-        scroll.SizeChanged += (_, _) => { if (fit) ApplyFit(); };
+        scroll.SizeChanged += (_, _) => PreserveOnViewportResize();
 
         closeButton = OperatingSystem.IsAndroid()
             ? RoundButton(Icons.ChevronLeft, "Back", Close, 48)
@@ -486,6 +487,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = strip
             }
+        };
+        thumbnailStripHost.SizeChanged += (_, _) =>
+        {
+            if (thumbnailStripHost.IsVisible) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
         };
 
         if (!reduceMotion) videoStageHost.RenderTransform = swipeTransform;
@@ -1358,12 +1363,54 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
-    private double FitScale()
+    private double FitScale() => FitScale(scroll.Bounds.Size);
+
+    private double FitScale(Size viewport)
     {
         if (width <= 0 || height <= 0) return 1;
-        double viewportWidth = Math.Max(1, scroll.Bounds.Width);
-        double viewportHeight = Math.Max(1, scroll.Bounds.Height);
+        double viewportWidth = Math.Max(1, viewport.Width);
+        double viewportHeight = Math.Max(1, viewport.Height);
         return Math.Min(1, Math.Min(viewportWidth / width, viewportHeight / height));
+    }
+
+    // A resize keeps the same fit-relative zoom and centre point (fit is just relative zoom 1),
+    // so the framing survives rotation, split-screen and window drags. A double-tap zoom
+    // animation targets the old viewport, so cancel it; a pinch in progress still has its
+    // cumulative factor coming, so rebase its starting scale by the same ratio.
+    private void PreserveOnViewportResize()
+    {
+        Size newViewport = scroll.Bounds.Size;
+        Size oldViewport = lastViewportSize;
+        lastViewportSize = newViewport;
+        if (width <= 0 || height <= 0 || newViewport.Width <= 0 || newViewport.Height <= 0 ||
+            !scroll.IsVisible) return;
+        zoomGeneration++;
+        if (oldViewport.Width <= 0 || oldViewport.Height <= 0)
+        {
+            // First layout of this viewer: there is no old viewport to preserve from,
+            // so a fitted photo just takes the new fit size.
+            if (fit) ApplyFit();
+            return;
+        }
+        double oldFit = FitScale(oldViewport);
+        double newFit = FitScale(newViewport);
+        double imageWidth = width * scale;
+        double imageHeight = height * scale;
+        double centreX = Math.Clamp((scroll.Offset.X + oldViewport.Width / 2 -
+            Math.Max(0, oldViewport.Width - imageWidth) / 2) / imageWidth, 0, 1);
+        double centreY = Math.Clamp((scroll.Offset.Y + oldViewport.Height / 2 -
+            Math.Max(0, oldViewport.Height - imageHeight) / 2) / imageHeight, 0, 1);
+        double target = Math.Clamp(newFit * Math.Max(1, scale / oldFit), Math.Min(newFit, 4), 4);
+        if (pinchStart is { } pinchBaseline && scale > 0) pinchStart = pinchBaseline * (target / scale);
+        SetScale(target);
+        fit = Math.Abs(target - newFit) < 0.001;
+        double newWidth = width * target;
+        double newHeight = height * target;
+        scroll.Offset = new Vector(
+            Math.Clamp(centreX * newWidth + Math.Max(0, newViewport.Width - newWidth) / 2 - newViewport.Width / 2,
+                0, Math.Max(0, newWidth - newViewport.Width)),
+            Math.Clamp(centreY * newHeight + Math.Max(0, newViewport.Height - newHeight) / 2 - newViewport.Height / 2,
+                0, Math.Max(0, newHeight - newViewport.Height)));
     }
 
     private void ApplyFit()
