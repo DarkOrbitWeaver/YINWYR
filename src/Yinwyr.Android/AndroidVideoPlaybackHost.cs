@@ -44,15 +44,18 @@ internal sealed class AndroidVideoPlaybackHost(MainActivity activity) : IVideoPl
 internal sealed class AndroidVideoSurfaceView : NativeControlHost
 {
     private readonly global::Android.Widget.FrameLayout container;
-    private readonly global::Android.Widget.ImageView badge;
-
-    public event Action? ToggleRequested;
+    private readonly float density;
+    private bool touching;
+    private bool dragging;
+    private double downX, downY;
+    public event Action<double, double>? DragMoved;
+    public event Action<double, double>? DragEnded;
+    public event Action<double, double>? GestureTapped;
 
     public void SetPlaybackState(bool ready, bool playing)
     {
         container.Enabled = ready;
         container.ContentDescription = playing ? "Pause video" : "Play video";
-        badge.Visibility = ready && !playing ? ViewStates.Visible : ViewStates.Gone;
     }
 
     public event Action<SurfaceTexture>? SurfaceAvailable;
@@ -60,21 +63,56 @@ internal sealed class AndroidVideoSurfaceView : NativeControlHost
 
     public AndroidVideoSurfaceView(Context context)
     {
-        container = new(context);
+        density = context.Resources?.DisplayMetrics?.Density ?? 1f;
+        container = new GestureFrameLayout(context, OnTouch);
         var view = new TextureView(context);
-        container.AddView(view);
-        int size = (int)(64 * (context.Resources?.DisplayMetrics?.Density ?? 1));
-        var circle = new global::Android.Graphics.Drawables.GradientDrawable();
-        circle.SetShape(global::Android.Graphics.Drawables.ShapeType.Oval);
-        circle.SetColor(Color.Argb(155, 0, 0, 0));
-        badge = new(context) { Background = circle };
-        badge.SetImageResource(global::Android.Resource.Drawable.IcMediaPlay);
-        badge.SetColorFilter(Color.White);
-        badge.SetPadding(size / 4, size / 4, size / 4, size / 4);
-        container.AddView(badge, new global::Android.Widget.FrameLayout.LayoutParams(size, size, GravityFlags.Center));
-        container.Click += (_, _) => ToggleRequested?.Invoke();
+        container.AddView(view, new global::Android.Widget.FrameLayout.LayoutParams(
+            global::Android.Views.ViewGroup.LayoutParams.MatchParent,
+            global::Android.Views.ViewGroup.LayoutParams.MatchParent));
         SetPlaybackState(false, false);
         view.SurfaceTextureListener = new SurfaceListener(this);
+    }
+
+    private void OnTouch(MotionEvent motion)
+    {
+        double x = motion.GetX() / density, y = motion.GetY() / density;
+        switch (motion.ActionMasked)
+        {
+            case MotionEventActions.Down:
+                touching = true;
+                dragging = false;
+                downX = x;
+                downY = y;
+                break;
+            case MotionEventActions.Move:
+                if (!touching) return;
+                double dx = x - downX, dy = y - downY;
+                if (!dragging && Math.Abs(dx) > 8 && Math.Abs(dx) > Math.Abs(dy)) dragging = true;
+                if (!dragging && dy > 8 && dy > Math.Abs(dx)) dragging = true;
+                if (dragging) DragMoved?.Invoke(dx, dy);
+                break;
+            case MotionEventActions.Up:
+                if (!touching) return;
+                touching = false;
+                double upX = x - downX, upY = y - downY;
+                if (dragging) DragEnded?.Invoke(upX, upY);
+                else GestureTapped?.Invoke(x, y);
+                dragging = false;
+                break;
+            case MotionEventActions.Cancel:
+                if (touching && dragging) DragEnded?.Invoke(0, 0);
+                touching = dragging = false;
+                break;
+        }
+    }
+
+    private sealed class GestureFrameLayout(Context context, Action<MotionEvent> handler) : global::Android.Widget.FrameLayout(context)
+    {
+        public override bool DispatchTouchEvent(MotionEvent? ev)
+        {
+            if (ev is not null) handler(ev);
+            return true;
+        }
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent) =>
@@ -98,7 +136,7 @@ internal sealed class AndroidVideoSurfaceView : NativeControlHost
     }
 }
 
-internal sealed class AndroidVideoSession : IVideoPlaybackSession
+internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGestureSource
 {
     private readonly MainActivity activity;
     private readonly MemoryMediaDataSource source;
@@ -135,8 +173,26 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession
     public bool IsPlaying => IsReady && player is not null && SafeIsPlaying(player);
     public event Action? ToggleRequested
     {
-        add => surface.ToggleRequested += value;
-        remove => surface.ToggleRequested -= value;
+        add { }
+        remove { }
+    }
+
+    public event Action<double, double>? DragMoved
+    {
+        add => surface.DragMoved += value;
+        remove => surface.DragMoved -= value;
+    }
+
+    public event Action<double, double>? DragEnded
+    {
+        add => surface.DragEnded += value;
+        remove => surface.DragEnded -= value;
+    }
+
+    public event Action<double, double>? Tapped
+    {
+        add => surface.GestureTapped += value;
+        remove => surface.GestureTapped -= value;
     }
 
     public event Action? StateChanged;

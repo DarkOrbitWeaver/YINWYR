@@ -15,7 +15,7 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
-internal sealed record AttachmentGalleryItem(string EventId, string Name, string? Caption);
+internal sealed record AttachmentGalleryItem(string EventId, string Name, string? Caption, AttachmentKind Kind = AttachmentKind.Image);
 
 internal sealed class AttachmentImageView : UserControl, IDisposable
 {
@@ -91,41 +91,51 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private int adjacentClearGeneration;
     private long lastSwipeAt;
     private readonly Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader;
+    private readonly Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader;
+    private readonly Grid videoStageHost = new() { IsVisible = false };
+    private VideoPlayerView? activeVideo;
+    private Task activeVideoDispose = Task.CompletedTask;
+    private bool videoDragActive;
+    private bool videoDragHorizontal;
+    private bool videoDragVertical;
     private CancellationTokenSource? prefetchCancellation;
 
     internal event Action<int>? DownloadRequested;
     internal event Action? DownloadAllRequested;
 
     public AttachmentImageView(string name, DecodedAttachmentImage decoded, bool reduceMotion = false)
-        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, reduceMotion, null) { }
+        : this([new AttachmentGalleryItem("", name, null)], 0, null, decoded, null, reduceMotion, null, null) { }
 
     public AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>> load)
-        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false, null) { }
+        : this(galleryItems, startIndex, (index, _, ct) => load(index, ct), null, null, false, null, null) { }
 
     internal AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load,
         Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false,
-        Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader = null)
-        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader) { }
+        Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader = null,
+        Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader = null)
+        : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader, videoLoader) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
         DecodedAttachmentImage? initial, Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader,
-        bool reduceMotion, Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader)
+        bool reduceMotion, Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader,
+        Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader)
     {
-        if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one image.", nameof(galleryItems));
+        if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one media item.", nameof(galleryItems));
         items = galleryItems;
         loader = load;
         this.thumbnailLoader = thumbnailLoader;
         this.cachedFrameLoader = cachedFrameLoader;
+        this.videoLoader = videoLoader;
         this.reduceMotion = reduceMotion;
         index = Math.Clamp(startIndex, 0, items.Count - 1);
         lastRequestedIndex = index;
         Background = Palette.Canvas;
         Focusable = true;
         ClipToBounds = true;
-        AutomationProperties.SetName(this, items.Count > 1 ? "Photo gallery" : "Photo viewer");
+        AutomationProperties.SetName(this, items.Count > 1 ? "Media gallery" : "Media viewer");
 
         scroll = new ScrollViewer
         {
@@ -248,7 +258,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                     bool atEdge = delta.X > 0 && lastRequestedIndex == 0 ||
                         delta.X < 0 && lastRequestedIndex == items.Count - 1;
                     double distance = atEdge ? delta.X * 0.2 : delta.X;
-                    double pageWidth = Math.Max(1, scroll.Bounds.Width);
+                    double pageWidth = Math.Max(1, Bounds.Width);
                     swipeTransform.X = Math.Clamp(swipeOrigin + distance, -pageWidth, pageWidth);
                     int direction = swipeTransform.X < 0 ? 1 : -1;
                     adjacentOffset.X = swipeTransform.X + direction * pageWidth;
@@ -288,11 +298,11 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         closeButton = OperatingSystem.IsAndroid()
             ? RoundButton(Icons.ChevronLeft, "Back", Close, 48)
             : RoundButton(Icons.Close, "Close", Close);
-        previousButton = RoundButton(Icons.ChevronLeft, "Previous photo", () => NavigateTo(lastRequestedIndex - 1), 44);
+        previousButton = RoundButton(Icons.ChevronLeft, "Previous item", () => NavigateTo(lastRequestedIndex - 1), 44);
         previousButton.HorizontalAlignment = HorizontalAlignment.Left;
         previousButton.VerticalAlignment = VerticalAlignment.Center;
         previousButton.Margin = new Thickness(12, 0, 0, 0);
-        nextButton = RoundButton(Icons.ChevronRight, "Next photo", () => NavigateTo(lastRequestedIndex + 1), 44);
+        nextButton = RoundButton(Icons.ChevronRight, "Next item", () => NavigateTo(lastRequestedIndex + 1), 44);
         nextButton.HorizontalAlignment = HorizontalAlignment.Right;
         nextButton.VerticalAlignment = VerticalAlignment.Center;
         nextButton.Margin = new Thickness(0, 0, 12, 0);
@@ -312,9 +322,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             Margin = new Thickness(0, 10, 0, 0)
         };
         retryButton.Classes.Add("secondary");
-        AutomationProperties.SetName(retryButton, "Retry photo");
+        AutomationProperties.SetName(retryButton, "Retry item");
         retryButton.Click += (_, _) => TrackFrame(LoadCurrentAsync(requestedIndex: lastRequestedIndex));
-        moreButton = RoundButton(Icons.More, "More", () => { }, OperatingSystem.IsAndroid() ? 48 : 40);
+        moreButton = RoundButton(Icons.More, "More options", () => { }, OperatingSystem.IsAndroid() ? 48 : 40);
         moreButton.IsVisible = false;
         var downloadMenu = new MenuFlyout();
         var saveItem = new MenuItem { Header = "Download", Icon = Icons.Stroke(Icons.Download, 17, Palette.Secondary) };
@@ -327,7 +337,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             downloadMenu.Items.Add(saveAll);
         }
         moreButton.Flyout = downloadMenu;
-        controlsTimer.Tick += (_, _) => SetControlsVisible(false);
+        controlsTimer.Tick += (_, _) => OnControlsTimerTick();
 
         var separator = new TextBlock
         {
@@ -385,7 +395,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         for (int i = 0; i < items.Count; i++)
         {
             int target = i;
-            var placeholder = Icons.Stroke(Icons.Image, 16, Palette.Secondary);
+            bool videoItem = items[i].Kind == AttachmentKind.Video;
+            var placeholder = Icons.Stroke(videoItem ? Icons.Video : Icons.Image, 16, Palette.Secondary);
             var thumbImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
             var frame = new Border
             {
@@ -422,7 +433,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 VerticalContentAlignment = VerticalAlignment.Center
             };
             button.Classes.Add("icon-btn");
-            AutomationProperties.SetName(button, $"View {items[i].Name}");
+            AutomationProperties.SetName(button, videoItem ? $"View video {items[i].Name}" : $"View {items[i].Name}");
             button.Click += (_, _) => NavigateTo(target);
             strip.Children.Add(button);
         }
@@ -445,8 +456,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
         };
 
+        if (!reduceMotion) videoStageHost.RenderTransform = swipeTransform;
         var layout = new Grid();
         layout.Children.Add(scroll);
+        layout.Children.Add(videoStageHost);
         if (items.Count > 1 && cachedFrameLoader is not null) layout.Children.Add(adjacent);
         layout.Children.Add(captionBar);
         layout.Children.Add(loadingPanel);
@@ -512,6 +525,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void UpdateHeader()
     {
         var item = items[index];
+        bool video = item.Kind == AttachmentKind.Video;
         titleText.Text = item.Name;
         counterText.Text = $"{index + 1} of {items.Count}";
         counterText.IsVisible = items.Count > 1;
@@ -520,8 +534,20 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         bool hasStrip = items.Count > 1;
         bool touch = OperatingSystem.IsAndroid();
         UpdateNavigationButtons();
-        zoomBar.Margin = new Thickness(0, 0, 0, hasStrip && !touch ? 76 : 18);
-        captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? (touch ? 78 : 126) : 78);
+        scroll.IsVisible = !video;
+        videoStageHost.IsVisible = video;
+        controlsTimer.Interval = video ? TimeSpan.FromMilliseconds(2800) : TimeSpan.FromMilliseconds(1100);
+        if (video)
+        {
+            UpdateVideoOverlayMargins();
+            captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? 138 : 84);
+            zoomBar.Margin = new Thickness(0, 0, 0, 18);
+        }
+        else
+        {
+            zoomBar.Margin = new Thickness(0, 0, 0, hasStrip && !touch ? 76 : 18);
+            captionBar.Margin = new Thickness(16, 0, 16, hasStrip ? (touch ? 78 : 126) : 78);
+        }
         for (int i = 0; i < thumbnailFrames.Count; i++)
         {
             bool active = i == index;
@@ -541,6 +567,19 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         CancelLoad();
         prefetchCancellation?.Cancel();
         thumbnailCancellation?.Cancel();
+        _ = StopActiveVideoAsync();
+    }
+
+    private void OnControlsTimerTick()
+    {
+        if (disposed) return;
+        if (items[index].Kind == AttachmentKind.Video &&
+            (activeVideo is not { IsPlayingState: true } || activeVideo.IsSeeking))
+        {
+            controlsTimer.Stop();
+            return;
+        }
+        SetControlsVisible(false);
     }
 
     private void UpdateNavigationButtons()
@@ -554,21 +593,30 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         controlsVisible = visible;
         ApplyControlsVisibility();
         controlsTimer.Stop();
-        if (visible && !disposed && !OperatingSystem.IsAndroid()) controlsTimer.Start();
+        if (!visible || disposed) return;
+        bool video = items[index].Kind == AttachmentKind.Video;
+        if (!OperatingSystem.IsAndroid() ||
+            video && activeVideo is { IsPlayingState: true } && !activeVideo.IsSeeking)
+        {
+            controlsTimer.Interval = video ? TimeSpan.FromMilliseconds(2800) : TimeSpan.FromMilliseconds(1100);
+            controlsTimer.Start();
+        }
     }
 
     private void ApplyControlsVisibility()
     {
         bool touch = OperatingSystem.IsAndroid();
         bool hasStrip = items.Count > 1;
+        bool video = items[index].Kind == AttachmentKind.Video;
         bool hasCaption = !string.IsNullOrWhiteSpace(items[index].Caption);
         topBar.IsVisible = controlsVisible;
         previousButton.IsVisible = controlsVisible && hasStrip && !touch;
         nextButton.IsVisible = controlsVisible && hasStrip && !touch;
-        zoomBar.IsVisible = controlsVisible && imageReady && !touch;
+        zoomBar.IsVisible = controlsVisible && imageReady && !touch && !video;
         thumbnailStripHost.IsVisible = controlsVisible && hasStrip;
         if (thumbnailStripHost.IsVisible) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
         captionBar.IsVisible = controlsVisible && hasCaption;
+        activeVideo?.SetEmbeddedChromeVisible(controlsVisible);
     }
 
     private void CenterThumbnail()
@@ -596,7 +644,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     private async Task LoadCurrentAsync(int? requestedIndex = null)
     {
-        if (loader is null || disposed || close.Task.IsCompleted) return;
+        if ((loader is null && videoLoader is null) || disposed || close.Task.IsCompleted) return;
         int loadIndex = requestedIndex ?? index;
         CancelLoad();
         CancelPrefetch();
@@ -607,19 +655,20 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadCancellation = cancellation;
         adjacentClearGeneration++;
         adjacent.Source = null;
-        bool cachedReady = preloaded.Remove(loadIndex, out var prefetched);
-        bool hasVisibleFrame = image.Source is not null && image.IsVisible;
-        if (cachedReady)
+        bool wantsVideo = items[loadIndex].Kind == AttachmentKind.Video;
+        await StopActiveVideoAsync();
+        if (token.IsCancellationRequested || disposed || !ReferenceEquals(loadCancellation, cancellation))
         {
-            // Neighbours are prefetched in the background; take the decoded frame directly
-            // instead of showing a loading pause for the swipe.
-            loadingBar.IsVisible = false;
-            loadingPanel.IsVisible = false;
-            retryButton.IsVisible = false;
+            if (ReferenceEquals(loadCancellation, cancellation)) loadCancellation = null;
+            cancellation.Dispose();
+            return;
         }
-        else
+        WriteableBitmap? prefetched = null;
+        if (wantsVideo)
         {
-            loadingText.Text = "Loading photo…";
+            scroll.IsVisible = false;
+            videoStageHost.IsVisible = true;
+            loadingText.Text = "Loading video…";
             loadingPanel.IsHitTestVisible = false;
             loadingBar.IsIndeterminate = true;
             loadingBar.Minimum = 0;
@@ -628,20 +677,45 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             loadingBar.IsVisible = true;
             loadingPanel.IsVisible = true;
             retryButton.IsVisible = false;
-            if (hasVisibleFrame)
+            scroll.Opacity = 1;
+            imageReady = false;
+        }
+        else
+        {
+            videoStageHost.IsVisible = false;
+            scroll.IsVisible = true;
+            bool cachedReady = preloaded.Remove(loadIndex, out prefetched);
+            bool hasVisibleFrame = image.Source is not null && image.IsVisible;
+            if (cachedReady)
             {
-                // Keep the current frame dimmed behind the progress until the next image is ready.
-                scroll.Opacity = 0.45;
+                loadingBar.IsVisible = false;
+                loadingPanel.IsVisible = false;
+                retryButton.IsVisible = false;
             }
             else
             {
-                image.IsVisible = false;
+                loadingText.Text = "Loading photo…";
+                loadingPanel.IsHitTestVisible = false;
+                loadingBar.IsIndeterminate = true;
+                loadingBar.Minimum = 0;
+                loadingBar.Maximum = 1;
+                loadingBar.Value = 0;
+                loadingBar.IsVisible = true;
+                loadingPanel.IsVisible = true;
+                retryButton.IsVisible = false;
+                if (hasVisibleFrame) scroll.Opacity = 0.45;
+                else image.IsVisible = false;
             }
+            imageReady = hasVisibleFrame;
         }
-        imageReady = hasVisibleFrame;
         ApplyControlsVisibility();
         try
         {
+            if (wantsVideo)
+            {
+                await LoadVideoPageAsync(loadIndex, cancellation, token);
+                return;
+            }
             if (prefetched is not null)
             {
                 ReplaceBitmap(prefetched, prefetched.PixelSize.Width, prefetched.PixelSize.Height);
@@ -653,7 +727,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                     if (token.IsCancellationRequested || disposed || !ReferenceEquals(loadCancellation, cancellation)) return;
                     UpdateLoadingProgress(update);
                 });
-                using var decoded = await loader(loadIndex, progress, token);
+                using var decoded = await loader!(loadIndex, progress, token);
                 if (token.IsCancellationRequested || disposed) return;
                 if (decoded is null)
                 {
@@ -686,18 +760,78 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             Microsoft.Data.Sqlite.SqliteException)
         {
             if (!token.IsCancellationRequested && !disposed)
-                ShowError("This photo couldn't be opened. It may be damaged or in an unsupported format.");
+                ShowError(wantsVideo
+                    ? "This video couldn't be opened. It may be damaged or in an unsupported format."
+                    : "This photo couldn't be opened. It may be damaged or in an unsupported format.");
         }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or InvalidOperationException or
             OperationCanceledException or TimeoutException)
         {
             if (!token.IsCancellationRequested && !disposed)
-                ShowError("Couldn't download this photo. Check your connection and try again.");
+                ShowError(wantsVideo
+                    ? "Couldn't download this video. Check your connection and try again."
+                    : "Couldn't download this photo. Check your connection and try again.");
         }
         finally
         {
             if (ReferenceEquals(loadCancellation, cancellation)) loadCancellation = null;
             cancellation.Dispose();
+        }
+    }
+
+    private async Task LoadVideoPageAsync(int loadIndex, CancellationTokenSource cancellation, CancellationToken token)
+    {
+        if (videoLoader is null)
+        {
+            ShowError("Video playback is unavailable.");
+            return;
+        }
+        VideoPlayerView? video = null;
+        try
+        {
+            video = await videoLoader(loadIndex, token);
+            if (token.IsCancellationRequested || disposed || !ReferenceEquals(loadCancellation, cancellation))
+            {
+                if (video is not null) await video.DisposeAsync();
+                return;
+            }
+            if (video is null)
+            {
+                ShowError("This video couldn't be opened.");
+                return;
+            }
+            activeVideo = video;
+            AttachVideoEvents(video);
+            videoStageHost.Children.Clear();
+            videoStageHost.Children.Add(video);
+            index = loadIndex;
+            imageReady = false;
+            fit = true;
+            loadingPanel.IsVisible = false;
+            loadingBar.IsVisible = false;
+            retryButton.IsVisible = false;
+            videoStageHost.IsVisible = true;
+            scroll.IsVisible = false;
+            UpdateHeader();
+            SetControlsVisible(true);
+            UpdateVideoOverlayMargins();
+            LoadThumbnailIfMissing(index);
+            PrefetchNeighbors();
+            Focus();
+        }
+        catch
+        {
+            if (video is not null)
+            {
+                if (ReferenceEquals(activeVideo, video))
+                {
+                    DetachVideoEvents(video);
+                    activeVideo = null;
+                    videoStageHost.Children.Remove(video);
+                }
+                await video.DisposeAsync();
+            }
+            throw;
         }
     }
 
@@ -732,6 +866,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             return;
 
         zoomGeneration++;
+        activeVideo?.PauseForBackground();
         if (target == index && image.Source is not null && image.IsVisible)
         {
             CancelLoad();
@@ -792,7 +927,33 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (target < 0 || target >= items.Count || preloaded.ContainsKey(target))
                 continue;
-            TrackFrame(PrefetchAsync(target, cancellation.Token));
+            if (items[target].Kind == AttachmentKind.Video)
+            {
+                if (thumbnailLoader is not null) TrackFrame(PrefetchPosterAsync(target, cancellation.Token));
+            }
+            else TrackFrame(PrefetchAsync(target, cancellation.Token));
+        }
+    }
+
+    private async Task PrefetchPosterAsync(int target, CancellationToken token)
+    {
+        if (thumbnailLoader is null) return;
+        try
+        {
+            var next = await thumbnailLoader(target, token);
+            if (next is null) return;
+            if (token.IsCancellationRequested || disposed || preloaded.ContainsKey(target))
+            {
+                AttachmentBitmap.ClearAndDispose(next);
+                return;
+            }
+            preloaded[target] = next;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidDataException or System.Security.Cryptography.CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException or IOException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not preload a cached video poster.");
         }
     }
 
@@ -813,6 +974,138 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
+    private void AttachVideoEvents(VideoPlayerView video)
+    {
+        video.UiStateChanged += OnActiveVideoStateChanged;
+        video.SurfaceTapped += OnActiveVideoSurfaceTapped;
+        video.GestureDragMoved += OnActiveVideoDragMoved;
+        video.GestureDragEnded += OnActiveVideoDragEnded;
+    }
+
+    private void DetachVideoEvents(VideoPlayerView video)
+    {
+        video.UiStateChanged -= OnActiveVideoStateChanged;
+        video.SurfaceTapped -= OnActiveVideoSurfaceTapped;
+        video.GestureDragMoved -= OnActiveVideoDragMoved;
+        video.GestureDragEnded -= OnActiveVideoDragEnded;
+    }
+
+    private Task StopActiveVideoAsync()
+    {
+        var video = activeVideo;
+        activeVideo = null;
+        videoDragActive = videoDragHorizontal = videoDragVertical = false;
+        if (video is null) return activeVideoDispose;
+        DetachVideoEvents(video);
+        videoStageHost.Children.Remove(video);
+        activeVideoDispose = DisposeVideoAsync(video);
+        return activeVideoDispose;
+    }
+
+    private static async Task DisposeVideoAsync(VideoPlayerView video)
+    {
+        try { await video.DisposeAsync(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Video close failed ({ex.GetType().Name}).");
+        }
+    }
+
+    internal void PauseForBackground() => activeVideo?.PauseForBackground();
+
+    private void UpdateVideoOverlayMargins()
+    {
+        if (activeVideo is not { } video) return;
+        video.SetEmbeddedBottomMargin(items.Count > 1 ? 70 : 16);
+        video.SetEmbeddedStageMargins(64, items.Count > 1 ? 138 : activeVideo is not null && !string.IsNullOrWhiteSpace(items[index].Caption) ? 136 : 84);
+    }
+
+    private void OnActiveVideoStateChanged()
+    {
+        if (disposed || activeVideo is not { } video) return;
+        UpdateVideoOverlayMargins();
+        if (!video.IsPlayingState || video.IsSeeking)
+        {
+            if (video.IsSeeking && !controlsVisible) SetControlsVisible(true);
+            else if (!video.IsPlayingState && !controlsVisible) SetControlsVisible(true);
+            ApplyControlsVisibility();
+            return;
+        }
+        if (controlsVisible && video.IsPlayingState)
+        {
+            controlsTimer.Stop();
+            controlsTimer.Interval = TimeSpan.FromMilliseconds(2800);
+            controlsTimer.Start();
+        }
+    }
+
+    private void OnActiveVideoSurfaceTapped()
+    {
+        if (disposed || activeVideo is null) return;
+        if (activeVideo.IsPlayingState) SetControlsVisible(!controlsVisible);
+        else SetControlsVisible(true);
+    }
+
+    private void OnActiveVideoDragMoved(Vector delta)
+    {
+        if (disposed || activeVideo is null || items[index].Kind != AttachmentKind.Video) return;
+        if (!videoDragActive)
+        {
+            videoDragActive = true;
+            videoDragHorizontal = videoDragVertical = false;
+            adjacentClearGeneration++;
+            StopSwipeTransition();
+        }
+        if (!videoDragHorizontal && !videoDragVertical)
+        {
+            videoDragVertical = delta.Y > 12 && delta.Y > 1.4 * Math.Abs(delta.X);
+            videoDragHorizontal = items.Count > 1 && !videoDragVertical &&
+                Math.Abs(delta.X) > 8 && Math.Abs(delta.X) > 1.2 * Math.Abs(delta.Y);
+            if (videoDragVertical || videoDragHorizontal)
+            {
+                lastSwipeAt = Environment.TickCount64;
+                SetControlsVisible(false);
+            }
+        }
+        if (videoDragVertical)
+        {
+            if (!reduceMotion) swipeTransform.Y = Math.Max(0, delta.Y);
+            return;
+        }
+        if (!videoDragHorizontal || reduceMotion) return;
+        bool atEdge = delta.X > 0 && lastRequestedIndex == 0 ||
+            delta.X < 0 && lastRequestedIndex == items.Count - 1;
+        double distance = atEdge ? delta.X * 0.2 : delta.X;
+        double pageWidth = Math.Max(1, Bounds.Width);
+        swipeTransform.X = Math.Clamp(distance, -pageWidth, pageWidth);
+        int direction = swipeTransform.X < 0 ? 1 : -1;
+        adjacentOffset.X = swipeTransform.X + direction * pageWidth;
+        adjacent.Source = preloaded.GetValueOrDefault(lastRequestedIndex + direction);
+    }
+
+    private void OnActiveVideoDragEnded(Vector delta)
+    {
+        if (!videoDragActive) return;
+        bool horizontal = videoDragHorizontal, vertical = videoDragVertical;
+        videoDragActive = videoDragHorizontal = videoDragVertical = false;
+        lastSwipeAt = Environment.TickCount64;
+        if (vertical)
+        {
+            if (Math.Abs(delta.Y) >= Math.Clamp(Bounds.Height * 0.18, 72, 160))
+            {
+                Close();
+                return;
+            }
+        }
+        else if (horizontal && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5)
+        {
+            NavigateTo(lastRequestedIndex + (delta.X < 0 ? 1 : -1), fromSwipe: true);
+            SettleSwipeDrag();
+            return;
+        }
+        SetControlsVisible(true);
+        SettleSwipeDrag();
+    }
     private void StopSwipeTransition()
     {
         if (reduceMotion) return;
@@ -864,7 +1157,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         swipeTransform.Y = swipeTransform.X = 0;
         if (adjacent.Source is not null)
         {
-            double pageWidth = Math.Max(1, scroll.Bounds.Width);
+            double pageWidth = Math.Max(1, Bounds.Width);
             adjacentOffset.Transitions = new Transitions
             {
                 new DoubleTransition
@@ -1069,6 +1362,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             // The workspace can dispose the vault as soon as this operation returns.
             Close();
+            await StopActiveVideoAsync();
             var drained = Task.WhenAll(frameTasks);
             _ = drained.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -1082,6 +1376,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         disposed = true;
         adjacentClearGeneration++;
         controlsTimer.Stop();
+        _ = StopActiveVideoAsync();
         thumbnailCancellation?.Cancel();
         thumbnailCancellation?.Dispose();
         thumbnailCancellation = null;

@@ -655,9 +655,11 @@ public sealed partial class AccountHost
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.Info.Kind != AttachmentKind.Image || !AttachmentPresentation.IsPreviewableImage(entry.Info)) continue;
+            bool image = entry.Info.Kind == AttachmentKind.Image && AttachmentPresentation.IsPreviewableImage(entry.Info);
+            bool video = entry.Info.Kind == AttachmentKind.Video && videoPlaybackHost is not null;
+            if (!image && !video) continue;
             if (i == start) selected = gallery.Count;
-            gallery.Add(new AttachmentGalleryItem(entry.EventId, entry.Info.Name, entry.Info.Caption));
+            gallery.Add(new AttachmentGalleryItem(entry.EventId, entry.Info.Name, entry.Info.Caption, entry.Info.Kind));
         }
         if (gallery.Count == 0) return;
         if (selected < 0) selected = Math.Clamp(start, 0, gallery.Count - 1);
@@ -685,6 +687,41 @@ public sealed partial class AccountHost
                     }, token);
                 }
 
+                Task<DecodedAttachmentImage?> ReadCachedPoster(int itemIndex, CancellationToken token)
+                {
+                    if (groupId is null || videoPlaybackHost is not { } posterHost) return Task.FromResult<DecodedAttachmentImage?>(null);
+                    return Task.Run<DecodedAttachmentImage?>(() =>
+                    {
+                        byte[]? bytes = galleryVault.OpenCachedVideoAttachment(chatId, gallery[itemIndex].EventId, groupId, token);
+                        if (bytes is null) return null;
+                        try
+                        {
+                            var poster = posterHost.ReadPoster(bytes);
+                            return poster is null ? null : new DecodedAttachmentImage(poster.Width, poster.Height, poster.Pixels);
+                        }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
+                    }, token);
+                }
+
+                async Task<VideoPlayerView?> LoadVideoPageAsync(int itemIndex, CancellationToken token)
+                {
+                    if (videoPlaybackHost is not { } host) return null;
+                    var item = gallery[itemIndex];
+                    if (item.Kind != AttachmentKind.Video) return null;
+                    byte[]? videoBytes = null;
+                    if (groupId is not null)
+                        videoBytes = await Task.Run(
+                            () => galleryVault.OpenCachedVideoAttachment(chatId, item.EventId, groupId, token), token);
+                    videoBytes ??= await lifecycle!.OpenDirectAttachmentAsync(chatId, item.EventId, token);
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                            () => new VideoPlayerView(item.Name, host, videoBytes, token, playOnOpen: true, embedded: true));
+                    }
+                    finally { CryptographicOperations.ZeroMemory(videoBytes); }
+                }
+
                 using var view = new AttachmentImageView(gallery, selected, async (itemIndex, progress, token) =>
                 {
                     // Cached images are local reads; bypass the network-operation gate so
@@ -703,7 +740,9 @@ public sealed partial class AccountHost
                 {
                     try
                     {
-                        using var decoded = await ReadCachedFrame(itemIndex, token, thumbnailSize: 96);
+                        using var decoded = gallery[itemIndex].Kind == AttachmentKind.Video
+                            ? await ReadCachedPoster(itemIndex, token)
+                            : await ReadCachedFrame(itemIndex, token, thumbnailSize: 96);
                         return decoded is null ? null : AttachmentBitmap.Create(decoded);
                     }
                     catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
@@ -712,7 +751,11 @@ public sealed partial class AccountHost
                         System.Diagnostics.Trace.TraceWarning("Could not load a cached gallery thumbnail.");
                         return null;
                     }
-                }, shell?.MotionReduced == true, (itemIndex, token) => ReadCachedFrame(itemIndex, token));
+                }, shell?.MotionReduced == true,
+                    (itemIndex, token) => gallery[itemIndex].Kind == AttachmentKind.Video
+                        ? ReadCachedPoster(itemIndex, token)
+                        : ReadCachedFrame(itemIndex, token),
+                    LoadVideoPageAsync);
                 int? downloadIndex = null;
                 bool downloadAll = false;
                 view.EnableDownloads();
@@ -733,24 +776,6 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestAttachmentVideo(string chatId, string eventId, AttachmentInfo info)
-    {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
-        if (videoPlaybackHost is null)
-        {
-            RequestAttachmentDownload(chatId, [eventId]);
-            return;
-        }
-        BeginWorkspace(async ct =>
-        {
-            byte[] bytes = await Task.Run(() => lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct), ct);
-            try
-            {
-                await ReviewVideoAsync(videoPlaybackHost, info.Name, bytes, ct);
-            }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
-        });
-    }
 
     private async Task ReviewVideoAsync(IVideoPlaybackHost host, string name, byte[] bytes, CancellationToken ct, bool playOnOpen = false)
     {

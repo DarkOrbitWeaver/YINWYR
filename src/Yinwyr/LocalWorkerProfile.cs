@@ -14,7 +14,7 @@ using Yinwyr.Views;
 namespace Yinwyr;
 
 internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] witnessSeed, byte[] witnessPublicKey,
-    Uri? serviceOrigin = null, string? stagingAccessKey = null)
+    Uri? serviceOrigin = null, string? stagingAccessKey = null, bool deviceLocalTestProtection = false)
 {
     internal static readonly Uri TestOrigin = new("https://yinwyr.test");
     internal static readonly Uri LoopbackEndpoint = new("http://127.0.0.1:8787");
@@ -22,7 +22,7 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
 
     internal Uri ServiceOrigin { get; } = serviceOrigin ?? TestOrigin;
     internal string AccountDirectory => Path.Combine(directory, "account");
-    internal IVaultKeyProtector CreateProtector() => new DevFileVaultProtector(Path.Combine(directory, "protector.key"));
+    internal IVaultKeyProtector CreateProtector() => new DevFileVaultProtector(Path.Combine(directory, "protector.key"), deviceLocalTestProtection);
     internal HttpMessageHandler CreateWireHandler() => new DevWireHandler(endpoint, ServiceOrigin, stagingAccessKey);
 
     internal HttpFreshnessWitness CreateWitness()
@@ -68,11 +68,14 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
         };
     }
     // Local test vaults use a file key in place of platform key protection.
-    private sealed class DevFileVaultProtector(string keyPath) : IVaultKeyProtector
+    private sealed class DevFileVaultProtector(string keyPath, bool deviceLocalTestProtection = false) : IVaultKeyProtector
     {
         public PlatformQualificationReport ProbeQualification() =>
             OperatingSystem.IsAndroid()
-                ? new(KeyProtectionKind.SoftwareTestOnly, false, false, "Imported local Worker test key")
+                ? deviceLocalTestProtection
+                    ? new(KeyProtectionKind.DeviceLocalKey, false, false,
+                        "Debug staging local file key (Debug only)", IsDeviceLocalProtectionQualified: true)
+                    : new(KeyProtectionKind.SoftwareTestOnly, false, false, "Imported local Worker test key")
                 : new(KeyProtectionKind.ExternalSecret, false, false, "Debug-only local file protector", true);
 
         public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)

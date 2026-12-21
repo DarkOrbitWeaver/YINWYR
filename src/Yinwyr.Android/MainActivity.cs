@@ -441,6 +441,15 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 #if DEBUG && YINWYR_LOCAL_WORKER
     private AccountHost CreateLocalWorkerHost(LoginView login)
     {
+#if YINWYR_STAGING_PROFILE
+        string directory = Path.Combine(FilesDir!.AbsolutePath, "local-staging");
+        var stagingEndpoint = AndroidStagingEndpoint();
+        string stagingKey = AndroidStagingKey();
+        string witnessFile = Path.Combine(directory, "witness.key");
+        var (stagingSeed, stagingPublicKey) = LoadOrCreateStagingWitness(witnessFile);
+        var profile = new LocalWorkerProfile(directory, stagingEndpoint, stagingSeed, stagingPublicKey,
+            stagingEndpoint, stagingKey, deviceLocalTestProtection: true);
+#else
         string directory = Path.Combine(FilesDir!.AbsolutePath, "local-worker");
         string witnessFile = Path.Combine(directory, "witness.key");
         LocalWorkerProfile? profile = null;
@@ -449,6 +458,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             var (seed, publicKey) = LocalWorkerProfile.ReadWitnessKeys(witnessFile);
             profile = new LocalWorkerProfile(directory, LocalWorkerProfile.LoopbackEndpoint, seed, publicKey);
         }
+#endif
 
         AccountAvailability.SetDebugOverride(profile is not null);
         return new AccountHost(login, Path.Combine(directory, "account"),
@@ -464,6 +474,36 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
+
+#if YINWYR_STAGING_PROFILE
+    private static System.Uri AndroidStagingEndpoint()
+    {
+        if (!System.Uri.TryCreate(LocalStagingConfig.Endpoint, System.UriKind.Absolute, out var uri) ||
+            uri.Scheme != System.Uri.UriSchemeHttps || uri.Port != 443 || uri.AbsolutePath != "/" ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0 || uri.IsLoopback ||
+            System.Uri.CheckHostName(uri.IdnHost) != System.UriHostNameType.Dns)
+            throw new InvalidDataException("Android staging profile needs a valid HTTPS origin.");
+        return uri;
+    }
+
+    private static string AndroidStagingKey()
+    {
+        string key = LocalStagingConfig.AccessKey.Trim();
+        if (key.Length != 64 || key.Any(c => !System.Uri.IsHexDigit(c)))
+            throw new InvalidDataException("Android staging profile needs a 64-hex staging access key.");
+        return key;
+    }
+
+    private static (byte[] Seed, byte[] PublicKey) LoadOrCreateStagingWitness(string path)
+    {
+        if (File.Exists(path)) return LocalWorkerProfile.ReadWitnessKeys(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var (seed, publicKey) = Yinwyr.Core.Crypto.SignaturePrimitives.Generate(
+            Yinwyr.Core.Crypto.SignatureAlgorithmKind.MlDsa44);
+        File.WriteAllLines(path, [Convert.ToBase64String(seed), Convert.ToBase64String(publicKey)]);
+        return (seed, publicKey);
+    }
+#endif
 #endif
 
     protected override void OnNewIntent(Intent? intent)

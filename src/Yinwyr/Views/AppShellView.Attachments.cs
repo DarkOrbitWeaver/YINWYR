@@ -97,7 +97,9 @@ public sealed partial class AppShellView
             RequestAudioQueue(chatId, message.Id, info);
             return;
         }
-        if (AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages && localVault is { } vault)
+        bool previewableImage = AttachmentPresentation.IsPreviewableImage(info) && AccountAvailability.CanPreviewImages;
+        bool playableVideo = info.Kind == AttachmentKind.Video && chatPane.VideoPlaybackAvailable;
+        if ((previewableImage || playableVideo) && localVault is { } vault)
         {
             IReadOnlyList<SharedAttachmentEntry> entries = [new(message.Id, info, 0)];
             int start = 0;
@@ -107,7 +109,7 @@ public sealed partial class AppShellView
                 try { album = vault.ReadSharedAttachmentAlbum(chatId, message.Id); }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    ShowOperationError("Couldn’t open this photo.");
+                    ShowOperationError("Couldn’t open this media.");
                     return;
                 }
                 if (album is { Items.Count: > 0 })
@@ -144,7 +146,7 @@ public sealed partial class AppShellView
                 PlayVoiceMessage(chatId, eventId, info);
                 return;
             case AttachmentKind.Video when chatPane.VideoPlaybackAvailable:
-                AttachmentVideoRequested?.Invoke(chatId, eventId, info);
+                AttachmentGalleryRequested?.Invoke(chatId, [new SharedAttachmentEntry(eventId, info, 0)], 0);
                 return;
             default:
                 AttachmentDownloadRequested?.Invoke(chatId, [eventId]);

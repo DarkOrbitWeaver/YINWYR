@@ -445,6 +445,7 @@ internal static class Program
         await ExerciseStatusBannerAsync(window, captures);
         await ExerciseAudioCardActionAsync(window, captures);
         await ExerciseAlbumBubblesAsync(window, captures);
+        await ExerciseMixedMediaViewerAsync(window, captures);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
@@ -1926,6 +1927,96 @@ internal static class Program
                 pane.CurrentDraft == "Keep caption",
             "Leaving audio review returns to the chat and preserves the typed draft.");
         pane.ClearPrivateText();
+    }
+    private static async Task ExerciseMixedMediaViewerAsync(MainWindow window, string? captures)
+    {
+        using var image = new SKBitmap(320, 240);
+        using (var canvas = new SKCanvas(image))
+        {
+            canvas.Clear(new SKColor(0x2B, 0x3D, 0x52));
+            using var paint = new SKPaint { Color = new SKColor(0xE0, 0xC9, 0x8A), IsAntialias = true };
+            canvas.DrawCircle(160, 120, 70, paint);
+        }
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+        var host = new FixtureVideoHost();
+        int imageLoads = 0;
+        AttachmentGalleryItem[] items =
+        [
+            new("a", "First photo", "First caption"),
+            new("v", "clip.mp4", "Clip caption", AttachmentKind.Video),
+            new("b", "Second photo", null)
+        ];
+        using var gallery = new AttachmentImageView(items, 1,
+            (index, progress, ct) =>
+            {
+                Interlocked.Increment(ref imageLoads);
+                return Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct));
+            },
+            (index, ct) =>
+            {
+                using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(png, ct, 64);
+                return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
+            },
+            cachedFrameLoader: (index, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
+            videoLoader: (index, ct) => Task.FromResult<VideoPlayerView?>(
+                new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true)));
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(gallery);
+        await SettleAsync(window);
+        for (int i = 0; i < 50 && (host.Sessions.Count == 0 || !host.Sessions[0].IsPlaying); i++) await Task.Delay(20);
+        Require(host.Sessions.Count == 1 && host.Sessions[0].IsPlaying,
+            "Opening a video page in the shared gallery starts playback automatically.");
+        Require(AutomationProperties.GetName(gallery) == "Media gallery" &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "clip.mp4") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 3") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Clip caption"),
+            "The shared viewer shows the video title, media-neutral counter and caption.");
+        var seek = gallery.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Seek video");
+        Require(seek.Height >= 32 && gallery.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Pause video"),
+            "The video page exposes a large seek hit target and an explicit Pause control.");
+        gallery.EnableDownloads();
+        var more = gallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "More options");
+        var labels = ((MenuFlyout)more.Flyout!).Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
+        Require(labels.Contains("Download") && labels.Contains("Download all (3)"),
+            "The shared menu offers Download and Download all across mixed photos and video.");
+        var thumbs = gallery.GetVisualDescendants().OfType<Button>()
+            .Where(b => AutomationProperties.GetName(b)?.StartsWith("View ", StringComparison.Ordinal) == true)
+            .Select(b => AutomationProperties.GetName(b)).ToArray();
+        Require(thumbs.Contains("View First photo") && thumbs.Contains("View video clip.mp4") && thumbs.Contains("View Second photo"),
+            "Mixed filmstrip tiles name their media type.");
+        var pause = gallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Pause video");
+        pause.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(40);
+        Require(!host.Sessions[0].IsPlaying && gallery.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Play video"),
+            "Pausing the video exposes the centered Play action with fixed contrast.");
+        var next = gallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Next item");
+        next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 40 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3 of 3"); i++)
+            await Task.Delay(20);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo") &&
+                gallery.GetVisualDescendants().OfType<Image>().Any(i => i.IsEffectivelyVisible && i.Source is not null) &&
+                host.Sessions[0].Disposed,
+            "Moving off a video page disposes its playback session and opens the next photo.");
+        var previous = gallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Previous item");
+        previous.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 50 && (host.Sessions.Count < 2 || !host.Sessions[1].IsPlaying); i++) await Task.Delay(20);
+        Require(host.Sessions.Count == 2 && host.Sessions[1].IsPlaying,
+            "Returning to the video creates one fresh session and autoplays again.");
+        gallery.PauseForBackground();
+        Require(!host.Sessions[1].IsPlaying, "Backgrounding pauses the shared gallery video.");
+        var closed = gallery.WaitForCloseAsync(default);
+        gallery.Close();
+        await closed.WaitAsync(TimeSpan.FromSeconds(1));
+        Require(host.Sessions[1].Disposed, "Closing the shared gallery disposes the active video.");
     }
     private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
     {
@@ -3410,14 +3501,14 @@ internal static class Program
             Require(firstThumb.BorderBrush is ISolidColorBrush firstBrush && firstBrush.Color == activeColor &&
                 secondThumb.BorderBrush is ISolidColorBrush secondBrush && secondBrush.Color.A < 32,
                 "The active gallery thumbnail has the highlighted border.");            gallery.EnableDownloads();
-            var morePhoto = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "More");
+            var morePhoto = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "More options");
             Require(morePhoto.IsVisible && morePhoto.Flyout is MenuFlyout,
                 "The album viewer exposes its download menu when downloads are enabled.");
             var downloadLabels = ((MenuFlyout)morePhoto.Flyout!).Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
             Require(downloadLabels.Contains("Download") && downloadLabels.Contains("Download all (2)"),
                 "The album download menu offers the current photo and names the whole-group count.");
             Capture(window, captures, "album-gallery-fixture.png");
-            var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo");
+            var next = gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next item");
             Require(next.IsEnabled, "Album navigation is available on the first photo.");
             next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"); i++)
@@ -3426,10 +3517,10 @@ internal static class Program
             Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second caption") &&
                 gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
-                "Next photo moves through the album in order.");
+                "Next item moves through the album in order.");
             Require(secondThumb.BorderBrush is ISolidColorBrush activeSecond && activeSecond.Color == activeColor,
                 "Navigating the gallery moves the active thumbnail highlight.");
-            Require(!gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next photo").IsEnabled,
+            Require(!gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next item").IsEnabled,
                 "Album navigation stops at the last photo.");
             var galleryScroll = gallery.GetVisualDescendants().OfType<ScrollViewer>().First();
             var swipeStart = galleryScroll.TranslatePoint(new Point(620, 370), window)!.Value;
@@ -3499,7 +3590,7 @@ internal static class Program
             var retainingImage = retaining.GetVisualDescendants().OfType<Image>().Single(image => image.Source is not null && image.IsVisible);
             var retainedSource = retainingImage.Source;
             retaining.GetVisualDescendants().OfType<Button>()
-                .Single(b => AutomationProperties.GetName(b) == "Next photo")
+                .Single(b => AutomationProperties.GetName(b) == "Next item")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Require(switchStarted.Task.IsCompletedSuccessfully, "Opening an uncached photo starts loading without waiting for an exit animation.");
             window.UpdateLayout();
@@ -3541,13 +3632,13 @@ internal static class Program
             Capture(window, captures, "photo-download-progress.png");
             downloadGate.SetResult();
             for (int i = 0; i < 30 && !remote.GetVisualDescendants().OfType<Button>()
-                .Any(b => AutomationProperties.GetName(b) == "Retry photo" && b.IsVisible); i++)
+                .Any(b => AutomationProperties.GetName(b) == "Retry item" && b.IsVisible); i++)
             {
                 await SettleAsync(window);
                 await Task.Delay(20);
             }
             var retryPhoto = remote.GetVisualDescendants().OfType<Button>()
-                .Single(b => AutomationProperties.GetName(b) == "Retry photo");
+                .Single(b => AutomationProperties.GetName(b) == "Retry item");
             Require(retryPhoto.IsVisible && remote.GetVisualDescendants().OfType<TextBlock>()
                 .Any(t => t.Text?.StartsWith("Couldn't download this photo", StringComparison.Ordinal) == true),
                 "A failed photo download explains the failure and offers retry.");
@@ -4087,6 +4178,55 @@ internal static class Program
         control.RaiseEvent(new PointerReleasedEventArgs(control, pointer, window, point, timestamp,
             new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
 
+    private sealed class FixtureVideoHost : IVideoPlaybackHost
+    {
+        public List<FixtureVideoSession> Sessions { get; } = [];
+        public MediaLibraryThumbnail? ReadPoster(byte[] bytes) => new(64, 36, new byte[64 * 36 * 4]);
+        public IVideoPlaybackSession Open(byte[] bytes, string fileName, CancellationToken ct)
+        {
+            var session = new FixtureVideoSession();
+            Sessions.Add(session);
+            return session;
+        }
+    }
+
+    private sealed class FixtureVideoSession : IVideoPlaybackSession
+    {
+        public Control View { get; } = new Border { Background = Brushes.Black };
+        public bool IsReady => true;
+        public string? Error => null;
+        public int VideoWidth => 640;
+        public int VideoHeight => 360;
+        public TimeSpan Position { get; private set; }
+        public TimeSpan Duration => TimeSpan.FromSeconds(30);
+        public bool IsPlaying { get; private set; }
+        public bool Disposed { get; private set; }
+        public event Action? StateChanged;
+        public event Action? ToggleRequested { add { } remove { } }
+        public Task PlayAsync()
+        {
+            IsPlaying = true;
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+        public void Pause()
+        {
+            IsPlaying = false;
+            StateChanged?.Invoke();
+        }
+        public Task SeekAsync(TimeSpan position)
+        {
+            Position = position;
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            IsPlaying = false;
+            return ValueTask.CompletedTask;
+        }
+    }
     private sealed class FixtureMediaLibrary : IMediaLibrary
     {
         public bool IsLimitedAccess => false;

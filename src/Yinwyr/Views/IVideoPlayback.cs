@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Yinwyr.Core.Platform;
 
@@ -26,4 +27,12 @@ public interface IVideoPlaybackSession : IAsyncDisposable
     Task PlayAsync();
     void Pause();
     Task SeekAsync(TimeSpan position);
+}
+
+// Optional native surface gestures for viewers that need paging over embedded video.
+public interface IVideoGestureSource
+{
+    event Action<double, double>? DragMoved;
+    event Action<double, double>? DragEnded;
+    event Action<double, double>? Tapped;
 }

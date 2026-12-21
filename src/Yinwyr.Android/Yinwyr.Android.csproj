@@ -37,4 +37,16 @@
   </ItemGroup>
   <ItemGroup>
     <AndroidAsset Include="..\..\THIRD-PARTY-NOTICES.md" Link="Assets\THIRD-PARTY-NOTICES.md" />
-  </ItemGroup></Project>
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true' and '$(YinwyrStagingUrl)' != '' and '$(YinwyrStagingKey)' != ''">
+    <DefineConstants>$(DefineConstants);YINWYR_STAGING_PROFILE</DefineConstants>
+  </PropertyGroup>
+  <Target Name="GenerateAndroidStagingConfig" BeforeTargets="CoreCompile"
+          Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true' and '$(YinwyrStagingUrl)' != '' and '$(YinwyrStagingKey)' != ''">
+    <WriteLinesToFile File="$(IntermediateOutputPath)LocalStagingConfig.g.cs" Overwrite="true"
+                      Lines="namespace Yinwyr.Android%3B internal static class LocalStagingConfig { internal const string Endpoint = &quot;$(YinwyrStagingUrl)&quot;%3B internal const string AccessKey = &quot;$(YinwyrStagingKey)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)LocalStagingConfig.g.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

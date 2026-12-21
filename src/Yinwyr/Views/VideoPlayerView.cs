@@ -60,7 +60,9 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     private static readonly IBrush ViewerMuted = Palette.Secondary;
 
     private readonly IVideoPlaybackSession session;
+    private readonly bool embedded;
     private readonly AspectRatioPanel stage = new() { AspectRatio = 16d / 9d };
+    private readonly Border stageFrame;
     private readonly Border loadingPanel;
     private readonly TextBlock loadingText = new()
     {
@@ -73,10 +75,13 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         HorizontalAlignment = HorizontalAlignment.Center, IsVisible = true
     };
     private readonly Button closeButton;
+    private readonly Button transportPlayButton;
+    private readonly Button centerPlayButton;
+    private readonly Border transport;
     private readonly Border seekTrack = new()
     {
-        Height = 22, Background = Brushes.Transparent, Focusable = true,
-        Cursor = new Cursor(StandardCursorType.Hand)
+        Height = 36, Background = Brushes.Transparent, Focusable = true,
+        Cursor = new Cursor(StandardCursorType.Hand), VerticalAlignment = VerticalAlignment.Center
     };
     private readonly Grid seekSurface = new();
     private readonly Border seekFill = new()
@@ -87,14 +92,20 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     };
     private readonly Border seekThumb = new()
     {
-        Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = ViewerInk,
+        Width = 14, Height = 14, CornerRadius = new CornerRadius(7), Background = ViewerInk,
         HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
         IsHitTestVisible = false, IsVisible = false
     };
     private readonly TranslateTransform seekThumbOffset = new();
-    private readonly TextBlock timeText = new()
+    private readonly TextBlock elapsedText = new()
     {
-        Text = "0:00 / 0:00", FontSize = 12, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center
+        Text = "0:00", FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center,
+        MinWidth = 30
+    };
+    private readonly TextBlock durationText = new()
+    {
+        Text = "0:00", FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 30
     };
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly TaskCompletionSource close = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,23 +114,35 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     private bool closeRequested;
     private bool playWhenReady;
     private bool disposed;
+    private bool embeddedChromeVisible = true;
     private string? playbackError;
     private double displayedRatio;
 
-    public VideoPlayerView(string name, IVideoPlaybackHost host, byte[] bytes, CancellationToken ct, bool playOnOpen)
+    internal event Action? UiStateChanged;
+    internal event Action? SurfaceTapped;
+    internal event Action<Vector>? GestureDragMoved;
+    internal event Action<Vector>? GestureDragEnded;
+
+    internal bool IsSeeking => draggingSeek;
+    internal bool IsPlayingState => IsReadyState && session.IsPlaying;
+    internal bool IsReadyState => !disposed && session.IsReady && (session.Error ?? playbackError) is null;
+
+    public VideoPlayerView(string name, IVideoPlaybackHost host, byte[] bytes, CancellationToken ct, bool playOnOpen,
+        bool embedded = false)
     {
+        this.embedded = embedded;
         playWhenReady = playOnOpen;
         session = host.Open(bytes, name, ct);
-        Background = Palette.Canvas;
+        Background = embedded ? Brushes.Transparent : Palette.Canvas;
         Focusable = true;
         ClipToBounds = true;
         AutomationProperties.SetName(this, "Video player");
 
         stage.Children.Add(session.View);
-        var stageFrame = new Border
+        stageFrame = new Border
         {
-            Background = Palette.Canvas, ClipToBounds = true,
-            Margin = new Thickness(0, 58, 0, 68), Child = stage
+            Background = embedded ? Brushes.Transparent : Palette.Canvas, ClipToBounds = true,
+            Margin = embedded ? new Thickness(0, 64, 0, 84) : new Thickness(0, 58, 0, 68), Child = stage
         };
 
         loadingPanel = new Border
@@ -137,28 +160,27 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
             OperatingSystem.IsAndroid() ? 48 : 40, true);
         closeButton.Click += (_, _) => RequestClose();
 
-        var title = new TextBlock
+        double playSize = OperatingSystem.IsAndroid() ? 72 : 64;
+        centerPlayButton = new Button
         {
-            Text = name, FontSize = 13.5, Foreground = ViewerInk, MaxLines = 1,
-            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
-        };
-        var titlePill = new Border
-        {
-            Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 5), MaxWidth = 320,
+            Width = playSize, Height = playSize, MinWidth = playSize, MinHeight = playSize,
+            Padding = new Thickness(0), CornerRadius = new CornerRadius(playSize / 2),
+            Background = Palette.VoicePlaySurface, BorderBrush = Palette.VoicePlayBorder,
+            BorderThickness = new Thickness(1.5),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Child = title
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Content = Icons.Stroke(Icons.Play, OperatingSystem.IsAndroid() ? 28 : 24, Palette.VoicePlayInk, 2),
+            IsVisible = false
         };
-        var topBar = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
-            Margin = new Thickness(14, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top,
-            Children = { closeButton, titlePill, new Border { Width = closeButton.Width, Height = closeButton.Height } }
-        };
-        Grid.SetColumn(titlePill, 1);
-        Grid.SetColumn(topBar.Children[2], 2);
+        AutomationProperties.SetName(centerPlayButton, "Play video");
+        ToolTip.SetTip(centerPlayButton, "Play");
+        centerPlayButton.Click += (_, _) => _ = TogglePlaybackAsync();
 
-        session.ToggleRequested += OnToggleRequested;
+        double transportSize = OperatingSystem.IsAndroid() ? 48 : 40;
+        transportPlayButton = ViewerButton(Icons.Play, "Play video", transportSize, true);
+        transportPlayButton.Click += (_, _) => _ = TogglePlaybackAsync();
+
+        if (session is not IVideoGestureSource) session.ToggleRequested += OnToggleRequested;
         seekThumb.RenderTransform = seekThumbOffset;
         seekSurface.Children.Add(new Border
         {
@@ -221,45 +243,80 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         AutomationProperties.SetName(seekTrack, "Seek video");
         ToolTip.SetTip(seekTrack, "Drag to seek");
 
-        DockPanel.SetDock(timeText, Dock.Right);
-        timeText.Margin = new Thickness(12, 0, 0, 0);
-        var transport = new Border
+        var transportGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
+            ColumnSpacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { transportPlayButton, elapsedText, seekTrack, durationText }
+        };
+        Grid.SetColumn(elapsedText, 1);
+        Grid.SetColumn(seekTrack, 2);
+        Grid.SetColumn(durationText, 3);
+        transport = new Border
         {
             Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 8),
+            CornerRadius = new CornerRadius(16), Padding = new Thickness(10, 6),
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(16, 0, 16, 18),
-            Child = new DockPanel { Children = { timeText, seekTrack } }
+            Margin = new Thickness(16, 0, 16, 18), Child = transportGrid
         };
 
         var layout = new Grid();
         layout.Children.Add(stageFrame);
         layout.Children.Add(loadingPanel);
-        layout.Children.Add(topBar);
+        layout.Children.Add(centerPlayButton);
+        if (!embedded)
+        {
+            var title = new TextBlock
+            {
+                Text = name, FontSize = 13.5, Foreground = ViewerInk, MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+            };
+            var titlePill = new Border
+            {
+                Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 5), MaxWidth = 320,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Child = title
+            };
+            var topBar = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
+                Margin = new Thickness(14, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top,
+                Children = { closeButton, titlePill, new Border { Width = closeButton.Width, Height = closeButton.Height } }
+            };
+            Grid.SetColumn(titlePill, 1);
+            Grid.SetColumn(topBar.Children[2], 2);
+            layout.Children.Add(topBar);
+
+            AddHandler(InputElement.KeyDownEvent, (_, e) =>
+            {
+                if (e.Key == Key.Escape) { RequestClose(); e.Handled = true; }
+                else if (e.Key == Key.Space) { _ = TogglePlaybackAsync(); e.Handled = true; }
+                else if (e.Key is Key.Left or Key.Right && CanSeek())
+                {
+                    _ = SeekRelativeAsync(e.Key == Key.Left ? -5 : 5);
+                    e.Handled = true;
+                }
+            }, RoutingStrategies.Tunnel);
+        }
         layout.Children.Add(transport);
         Content = layout;
-
-        AddHandler(InputElement.KeyDownEvent, (_, e) =>
-        {
-            if (e.Key == Key.Escape) { RequestClose(); e.Handled = true; }
-            else if (e.Key == Key.Space) { _ = TogglePlaybackAsync(); e.Handled = true; }
-            else if (e.Key is Key.Left or Key.Right && CanSeek())
-            {
-                double delta = e.Key == Key.Left ? -5 : 5;
-                double target = Math.Clamp(session.Position.TotalSeconds + delta, 0, session.Duration.TotalSeconds);
-                _ = SeekToAsync(TimeSpan.FromSeconds(target));
-                e.Handled = true;
-            }
-        }, RoutingStrategies.Tunnel);
 
         progressTimer.Tick += (_, _) =>
         {
             if (!disposed && !draggingSeek && session.IsReady) UpdateProgress(session.Position);
         };
         session.StateChanged += OnSessionStateChanged;
+        if (session is IVideoGestureSource gestures)
+        {
+            gestures.DragMoved += OnGestureDragMoved;
+            gestures.DragEnded += OnGestureDragEnded;
+            gestures.Tapped += OnGestureTapped;
+        }
         AttachedToVisualTree += (_, _) =>
         {
-            Dispatcher.UIThread.Post(() => Focus());
+            if (!embedded) Dispatcher.UIThread.Post(() => Focus());
             UpdateState();
         };
         DetachedFromVisualTree += (_, _) => progressTimer.Stop();
@@ -270,6 +327,60 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     {
         playWhenReady = false;
         if (!closeRequested) session.Pause();
+    }
+
+    internal void SetEmbeddedChromeVisible(bool visible)
+    {
+        if (!embedded) return;
+        embeddedChromeVisible = visible;
+        ApplyChromeVisibility();
+    }
+
+    internal void SetEmbeddedBottomMargin(double bottom)
+    {
+        if (!embedded) return;
+        var margin = transport.Margin;
+        double next = Math.Max(0, bottom);
+        if (Math.Abs(margin.Bottom - next) > 0.1)
+            transport.Margin = new Thickness(margin.Left, margin.Top, margin.Right, next);
+    }
+
+    internal void SetEmbeddedStageMargins(double top, double bottom)
+    {
+        if (!embedded) return;
+        var margin = stageFrame.Margin;
+        top = Math.Max(0, top);
+        bottom = Math.Max(0, bottom);
+        if (Math.Abs(margin.Top - top) > 0.1 || Math.Abs(margin.Bottom - bottom) > 0.1)
+            stageFrame.Margin = new Thickness(margin.Left, top, margin.Right, bottom);
+    }
+
+    internal Task TogglePlaybackAsync()
+    {
+        if (!session.IsReady || (session.Error ?? playbackError) is not null) return Task.CompletedTask;
+        return TogglePlaybackCoreAsync();
+    }
+
+    private async Task TogglePlaybackCoreAsync()
+    {
+        try
+        {
+            playbackError = null;
+            if (session.IsPlaying) session.Pause();
+            else await session.PlayAsync();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or ObjectDisposedException)
+        {
+            playbackError = "This video couldn't be played.";
+        }
+        UpdateState();
+    }
+
+    internal Task SeekRelativeAsync(double seconds)
+    {
+        if (!CanSeek()) return Task.CompletedTask;
+        double target = Math.Clamp(session.Position.TotalSeconds + seconds, 0, session.Duration.TotalSeconds);
+        return SeekToAsync(TimeSpan.FromSeconds(target));
     }
 
     public async Task WaitForCloseAsync(CancellationToken ct)
@@ -287,6 +398,33 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         if (disposed) return;
         if (Dispatcher.UIThread.CheckAccess()) UpdateState();
         else Dispatcher.UIThread.Post(UpdateState);
+    }
+
+    private void OnGestureDragMoved(double x, double y) => GestureDragMoved?.Invoke(new Vector(x, y));
+    private void OnGestureDragEnded(double x, double y) => GestureDragEnded?.Invoke(new Vector(x, y));
+
+    private void OnGestureTapped(double x, double y)
+    {
+        if (disposed) return;
+        if (!embedded)
+        {
+            _ = TogglePlaybackCoreAsync();
+            return;
+        }
+        if (IsReadyState && !session.IsPlaying)
+        {
+            _ = TogglePlaybackCoreAsync();
+            return;
+        }
+        SurfaceTapped?.Invoke();
+    }
+
+    private void ApplyChromeVisibility()
+    {
+        bool ready = IsReadyState;
+        bool playing = ready && session.IsPlaying;
+        transport.IsVisible = !embedded || embeddedChromeVisible;
+        centerPlayButton.IsVisible = ready && !playing && (!embedded || embeddedChromeVisible);
     }
 
     private void UpdateState()
@@ -315,11 +453,17 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         if (ready && playWhenReady && !closeRequested)
         {
             playWhenReady = false;
-            _ = TogglePlaybackAsync();
+            _ = TogglePlaybackCoreAsync();
             return;
         }
         progressTimer.IsEnabled = ready && session.IsPlaying && !closeRequested;
         session.View.IsVisible = error is null;
+        bool playing = ready && session.IsPlaying;
+        transportPlayButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play,
+            OperatingSystem.IsAndroid() ? 22 : 19, Palette.Canvas);
+        AutomationProperties.SetName(transportPlayButton, playing ? "Pause video" : "Play video");
+        ToolTip.SetTip(transportPlayButton, playing ? "Pause" : "Play");
+        AutomationProperties.SetName(centerPlayButton, "Play video");
         if (ready)
         {
             seekThumb.IsVisible = true;
@@ -328,8 +472,11 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         else
         {
             seekThumb.IsVisible = false;
-            timeText.Text = "0:00";
+            elapsedText.Text = "0:00";
+            durationText.Text = "0:00";
         }
+        ApplyChromeVisibility();
+        UiStateChanged?.Invoke();
     }
 
     private bool CanSeek() => !disposed && session.IsReady && session.Error is null && session.Duration > TimeSpan.Zero;
@@ -348,7 +495,8 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         double elapsed = Math.Clamp(position.TotalSeconds, 0, total);
         displayedRatio = total > 0 ? elapsed / total : 0;
         UpdateSeekVisual(displayedRatio);
-        timeText.Text = $"{FormatTime(TimeSpan.FromSeconds(elapsed))} / {FormatTime(session.Duration)}";
+        elapsedText.Text = FormatTime(TimeSpan.FromSeconds(elapsed));
+        durationText.Text = FormatTime(session.Duration);
     }
 
     private void UpdateSeekVisual(double ratio)
@@ -357,30 +505,23 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         if (width <= 0) return;
         ratio = Math.Clamp(ratio, 0, 1);
         seekFill.Width = width * ratio;
-        seekThumbOffset.X = Math.Clamp(width * ratio - 6, 0, Math.Max(0, width - 12));
+        seekThumbOffset.X = Math.Clamp(width * ratio - 7, 0, Math.Max(0, width - 14));
     }
 
-    private void OnToggleRequested() => _ = TogglePlaybackAsync();
-
-    private async Task TogglePlaybackAsync()
+    private void OnToggleRequested()
     {
-        if (!session.IsReady || (session.Error ?? playbackError) is not null) return;
-        try
-        {
-            if (session.IsPlaying) session.Pause();
-            else await session.PlayAsync();
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or ObjectDisposedException)
-        {
-            playbackError = "This video couldn't be played.";
-        }
-        UpdateState();
+        if (embedded) SurfaceTapped?.Invoke();
+        else _ = TogglePlaybackCoreAsync();
     }
 
     private async Task SeekToAsync(TimeSpan position)
     {
         if (!CanSeek()) return;
-        try { await session.SeekAsync(position); }
+        try
+        {
+            await session.SeekAsync(position);
+            playbackError = null;
+        }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or ObjectDisposedException)
         {
             playbackError = "This video couldn't seek.";
@@ -409,18 +550,14 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     {
         var button = new Button
         {
-            Content = Icons.Stroke(icon, size >= 44 ? 21 : 18, ViewerInk),
+            Content = Icons.Stroke(icon, size >= 44 ? 22 : 18, strong ? Palette.Canvas : ViewerInk),
             Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(0),
             CornerRadius = new CornerRadius(size / 2), HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Background = strong ? Palette.Primary : OverlaySurface,
             BorderBrush = strong ? Palette.Primary : OverlayBorder, BorderThickness = new Thickness(1)
         };
-        if (strong)
-        {
-            button.Content = Icons.Stroke(icon, size >= 44 ? 21 : 18, Palette.Canvas);
-        }
-        else button.Classes.Add("icon-btn");
+        if (!strong) button.Classes.Add("icon-btn");
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
         return button;
@@ -431,8 +568,14 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         if (disposed) return;
         disposed = true;
         progressTimer.Stop();
-        session.ToggleRequested -= OnToggleRequested;
+        if (session is not IVideoGestureSource) session.ToggleRequested -= OnToggleRequested;
         session.StateChanged -= OnSessionStateChanged;
+        if (session is IVideoGestureSource gestures)
+        {
+            gestures.DragMoved -= OnGestureDragMoved;
+            gestures.DragEnded -= OnGestureDragEnded;
+            gestures.Tapped -= OnGestureTapped;
+        }
         await session.DisposeAsync();
     }
 }
