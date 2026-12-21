@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
 using Xunit;
@@ -285,6 +286,143 @@ public sealed class ProtectedVaultTests
             CryptographicOperations.ZeroMemory(key);
             if (File.Exists(path)) File.Delete(path);
             if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
+        }
+    }
+
+    [Fact]
+    public async Task SecondWriterIsRejectedWhileFirstVaultIsOpen()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var protector = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            var first = await store.CreateAsync();
+            try
+            {
+                first.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                first.SaveDraft("chat", "first-writer-marker", 1);
+
+                // The vault lockfile rejects a second writer before any key check,
+                // and the lifecycle guard rejects recreating an existing vault.
+                await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAsync());
+                string database = Assert.Single(Directory.GetFiles(root, "*.vault"));
+                var secondOpen = Assert.Throws<InvalidOperationException>(
+                    () => EncryptedVault.OpenExisting(database, RandomNumberGenerator.GetBytes(32)));
+                Assert.Contains("already owns", secondOpen.Message);
+                await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => new ProtectedVault(root, protector).OpenAsync());
+
+                // The first writer is unaffected and keeps its committed draft.
+                Assert.Equal("ok", first.VerifyIntegrity());
+                first.SaveDraft("chat", "still-first-writer", 2);
+            }
+            finally { first.Dispose(); }
+
+            using var reopened = await store.OpenAsync();
+            Assert.Equal("ok", reopened.VerifyIntegrity());
+            Assert.Equal("still-first-writer",
+                Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations).Draft);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void FullDiskWriteRollsBackAndVaultStaysIntact()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    CREATE TABLE scratch_full(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
+                    INSERT INTO scratch_full(data) VALUES (zeroblob(64));
+                    """;
+                cmd.ExecuteNonQuery();
+            });
+            vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "VACUUM;";
+                cmd.ExecuteNonQuery();
+                return true;
+            });
+            int pageCount = vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA page_count;";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            });
+
+            // Cap the file at its current size, then try to grow it by 1 MiB in
+            // one transaction. This trips the pager limit (SQLITE_FULL); a real
+            // ENOSPC surfaces as SQLITE_IOERR_WRITE through the same rollback path.
+            vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"PRAGMA max_page_count = {pageCount};";
+                cmd.ExecuteNonQuery();
+                return true;
+            });
+            var full = Assert.Throws<SqliteException>(() => vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO scratch_full(data) VALUES (zeroblob(1048576));";
+                cmd.ExecuteNonQuery();
+            }));
+            Assert.Equal(13, full.SqliteErrorCode);
+
+            // The failed transaction left no partial row, journal, or damage.
+            Assert.Equal(1, vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT count(*) FROM scratch_full;";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }));
+            Assert.Equal("ok", vault.VerifyIntegrity());
+            Assert.False(File.Exists(path + "-journal"));
+            Assert.Equal(EncryptedVault.CurrentSchemaVersion, vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA user_version;";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }));
+
+            vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA max_page_count = 1000000;";
+                cmd.ExecuteNonQuery();
+                return true;
+            });
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO scratch_full(data) VALUES (zeroblob(1048576));";
+                cmd.ExecuteNonQuery();
+            });
+            Assert.Equal(2, vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT count(*) FROM scratch_full;";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }));
+            Assert.Equal("ok", vault.VerifyIntegrity());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
+            if (File.Exists(path + "-journal")) File.Delete(path + "-journal");
         }
     }
 
