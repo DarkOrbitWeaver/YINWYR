@@ -302,6 +302,118 @@ internal static class Program
         window.Width = 1040;
         window.Height = 720;
     }
+    private static async Task ExerciseMediaLibraryAlbumsAsync(MainWindow window, string? captures)
+    {
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64) };
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "", null, true);
+        pane.MediaLibrary = new FixtureMediaLibrary(withAlbums: true);
+        IReadOnlyList<MediaLibrarySelection>? selections = null;
+        MediaLibraryAction? requestedAction = null;
+        pane.MediaLibraryActionRequested += (_, items, action) =>
+        {
+            selections = items;
+            requestedAction = action;
+        };
+        Control? sources = null;
+        pane.TouchActionsRequested += body => sources = body;
+        async Task OpenLibraryAsync()
+        {
+            pane.ShowAttachmentSources();
+            ((Grid)sources!).Children.OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<ComboBox>()
+                .Any(c => c.IsEffectivelyVisible && AutomationProperties.GetName(c) == "Photo album"); i++)
+                await Task.Delay(20);
+            await SettleAsync(window);
+        }
+        Button Named(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name);
+        Button Tile(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Tag is MediaLibraryItem item && item.Name == name);
+        bool HasTile(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Any(b => b.IsEffectivelyVisible && b.Tag is MediaLibraryItem item && item.Name == name);
+        ComboBox AlbumBox() => pane.GetVisualDescendants().OfType<ComboBox>()
+            .Single(c => c.IsEffectivelyVisible && AutomationProperties.GetName(c) == "Photo album");
+        TextBox CaptionBox() => pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => AutomationProperties.GetName(t) == "Caption for selected media");
+        async Task SwitchAlbumAsync(int index)
+        {
+            AlbumBox().SelectedIndex = index;
+            await SettleAsync(window);
+        }
+        void Click(Button button) =>
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        await OpenLibraryAsync();
+        var albumBox = AlbumBox();
+        Require(albumBox.SelectedItem is MediaLibraryAlbum { Id: null, Name: "Recents" },
+            "The picker opens on Recents with the album switcher visible.");
+        Require(albumBox.Items.OfType<MediaLibraryAlbum>().Select(album => album.Count).SequenceEqual([3, 2, 1]),
+            "Album counts come from the library.");
+        Click(Tile("Beach.png"));
+        CaptionBox().Text = "Launch clip";
+        await SettleAsync(window);
+        Capture(window, captures, "album-picker.png");
+        Require(Named("Send 1 selected media").IsEnabled,
+            "Selecting in Recents enables the picker actions.");
+
+        await SwitchAlbumAsync(1);
+        Require(HasTile("Beach.png") && HasTile("Sunset.png") && !HasTile("Clip.mp4"),
+            "Switching albums replaces the grid with that album only.");
+        Require(AutomationProperties.GetName(Tile("Beach.png")) == "Beach.png, selected 1",
+            "A selection carries its number into another album.");
+        Require(Named("Send 1 selected media").IsEnabled && CaptionBox().Text == "Launch clip",
+            "Switching albums keeps the selection and caption.");
+        Click(Tile("Sunset.png"));
+        Require(Named("Send 2 selected media").IsEnabled,
+            "Items from the new album join the same selection.");
+
+        await SwitchAlbumAsync(2);
+        Require(HasTile("Screenshot.png") && !HasTile("Beach.png"),
+            "The third album shows only its own items.");
+        Require(Named("Send 2 selected media").IsEnabled,
+            "Selections from other albums stay counted.");
+        Click(Named("Review 2 selected media"));
+        Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == 2 &&
+                selections[0].Item.Id == "image:1" && selections[1].Item.Id == "image:3" &&
+                selections[0].Caption == "Launch clip" && selections[1].Caption == "Launch clip",
+            "Preview resolves selections made in other albums, in order, with the caption.");
+        pane.CompleteMediaLibraryAction(chat.Id,
+            [new MediaLibraryStagedItem("image:1", null), new MediaLibraryStagedItem("image:3", null)],
+            MediaLibraryAction.Preview, false);
+
+        await SwitchAlbumAsync(0);
+        Require(HasTile("Clip.mp4") && AutomationProperties.GetName(Tile("Beach.png")) == "Beach.png, selected 1" &&
+                Named("Send 2 selected media").IsEnabled,
+            "Switching back to Recents restores its grid with the selection intact.");
+        Require(pane.CloseTransientSearch(), "Back closes the album picker session.");
+
+        pane.MediaLibrary = new FixtureMediaLibrary(withAlbums: true, limited: true);
+        await OpenLibraryAsync();
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Only items you selected are shown"),
+            "Limited access still shows its notice when albums are listed.");
+        Require(AlbumBox().IsEffectivelyVisible,
+            "Granted albums still switch under limited access.");
+        Require(pane.CloseTransientSearch(), "Back closes the limited album session.");
+
+        pane.MediaLibrary = new FixtureMediaLibrary();
+        await OpenLibraryAsync();
+        Require(!pane.GetVisualDescendants().OfType<ComboBox>()
+                .Any(c => c.IsEffectivelyVisible && AutomationProperties.GetName(c) == "Photo album"),
+            "A single album library hides the album switcher.");
+        Require(HasTile("Beach.png"), "A single album library still loads Recents.");
+        Require(pane.CloseTransientSearch(), "Back closes the single album session.");
+        window.Width = 1040;
+        window.Height = 720;
+    }
     private static async Task ExercisePickerCaptionStateAsync(MainWindow window, string? captures)
     {
         var baseChat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64) };
@@ -752,6 +864,9 @@ internal static class Program
                 case "picker-captions":
                     await ExercisePickerCaptionStateAsync(window, captures);
                     return;
+                case "picker-albums":
+                    await ExerciseMediaLibraryAlbumsAsync(window, captures);
+                    return;
                 case "attachment-previews":
                     await ExerciseAttachmentPreviewsAsync(window, captures);
                     return;
@@ -784,6 +899,7 @@ internal static class Program
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseMediaLibraryAsync(window, captures);
         await ExercisePickerCaptionStateAsync(window, captures);
+        await ExerciseMediaLibraryAlbumsAsync(window, captures);
         await ExerciseReviewAndProfileActionsAsync(window, captures);
         await ExerciseInteractionPolishAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
@@ -5049,18 +5165,32 @@ internal static class Program
             return ValueTask.CompletedTask;
         }
     }
-    private sealed class FixtureMediaLibrary : IMediaLibrary
+    private sealed class FixtureMediaLibrary(bool withAlbums = false, bool limited = false) : IMediaLibrary
     {
-        public bool IsLimitedAccess => false;
+        private static readonly MediaLibraryItem Beach = new("image:1", "Beach.png", "image/png", 2048, 0, false, "content://test/1");
+        private static readonly MediaLibraryItem Clip = new("video:2", "Clip.mp4", "video/mp4", 8192, 42000, true, "content://test/2");
+        private static readonly MediaLibraryItem Sunset = new("image:3", "Sunset.png", "image/png", 3072, 0, false, "content://test/3");
+        private static readonly MediaLibraryItem Screenshot = new("image:4", "Screenshot.png", "image/png", 1024, 0, false, "content://test/4");
+
+        public bool IsLimitedAccess => limited;
         public Task<bool> EnsureAccessAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task<bool> RequestMoreAccessAsync(CancellationToken ct = default) => Task.FromResult(false);
 
-        public Task<IReadOnlyList<MediaLibraryItem>> ListAsync(int offset, int limit, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<MediaLibraryItem>>(offset > 0 ? [] :
-            [
-                new MediaLibraryItem("image:1", "Beach.png", "image/png", 2048, 0, false, "content://test/1"),
-                new MediaLibraryItem("video:2", "Clip.mp4", "video/mp4", 8192, 42000, true, "content://test/2")
-            ]);
+        public Task<IReadOnlyList<MediaLibraryAlbum>> ListAlbumsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<MediaLibraryAlbum>>(withAlbums
+                ? [new(null, "Recents", 3), new("10", "Camera", 2), new("20", "Screenshots", 1)]
+                : [new(null, "Recents", 2)]);
+
+        public Task<IReadOnlyList<MediaLibraryItem>> ListAsync(int offset, int limit, string? albumId, CancellationToken ct = default)
+        {
+            IReadOnlyList<MediaLibraryItem> items = albumId switch
+            {
+                "10" => [Beach, Sunset],
+                "20" => [Screenshot],
+                _ => withAlbums ? [Sunset, Beach, Clip] : [Beach, Clip]
+            };
+            return Task.FromResult<IReadOnlyList<MediaLibraryItem>>(items.Skip(offset).Take(limit).ToArray());
+        }
 
         public Task<MediaLibraryThumbnail?> LoadThumbnailAsync(MediaLibraryItem item, int maxEdge, CancellationToken ct = default) =>
             Task.FromResult<MediaLibraryThumbnail?>(new MediaLibraryThumbnail(2, 2, Enumerable.Repeat((byte)255, 16).ToArray()));

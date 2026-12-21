@@ -61,6 +61,12 @@ internal sealed partial class ChatPane
     private readonly Dictionary<string, string> mediaLibraryItemCaptions = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> mediaLibrarySessionDrafts = [];
     private readonly List<MediaLibraryItem> mediaLibraryItems = [];
+    private readonly ObservableCollection<MediaLibraryAlbum> mediaLibraryAlbums = [];
+    // Every item loaded this picker session, by id. Selections made in one album
+    // must still be sendable after switching to another album.
+    private readonly Dictionary<string, MediaLibraryItem> mediaLibraryKnownItems = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, double> mediaLibraryAlbumScroll = new(StringComparer.Ordinal);
+    private ComboBox? mediaLibraryAlbumBox;
     private AttachmentImageView? libraryPhotoPreview;
     private ItemsControl? mediaLibraryRowsView;
     private ScrollViewer? mediaLibraryScroll;
@@ -75,11 +81,13 @@ internal sealed partial class ChatPane
     private Control? mediaLibraryReturnFocus;
     private CancellationTokenSource? mediaLibraryLoad;
     private string? mediaLibraryChatId;
+    private string? mediaLibraryCurrentAlbumId;
+    private double? mediaLibraryPendingScroll;
     private int mediaLibraryGeneration, mediaLibraryOffset;
     private int mediaLibraryCapacity = AttachmentDraft.MaxFiles;
     private double mediaLibraryTileSize = 96;
     private bool mediaLibraryLoading, mediaLibraryAtEnd, mediaLibraryBuilt, mediaLibraryReady;
-    private bool mediaLibraryActionBusy;
+    private bool mediaLibraryActionBusy, mediaLibraryLoadingAlbums;
     private string mediaLibraryGeneralCaption = "";
     private bool mediaLibraryMixedCaptions;
 
@@ -124,6 +132,7 @@ internal sealed partial class ChatPane
         }
         UpdateMediaLibraryLimitedBar(library.IsLimitedAccess);
         mediaLibraryReady = true;
+        _ = LoadMediaLibraryAlbumsAsync(generation);
         await LoadMediaLibraryPageAsync(generation);
     }
 
@@ -141,6 +150,17 @@ internal sealed partial class ChatPane
         mediaLibraryItems.Clear();
         mediaLibraryRows.Clear();
         mediaLibrarySeenIds.Clear();
+        mediaLibraryKnownItems.Clear();
+        mediaLibraryAlbums.Clear();
+        mediaLibraryAlbumScroll.Clear();
+        mediaLibraryCurrentAlbumId = null;
+        mediaLibraryPendingScroll = null;
+        mediaLibraryLoadingAlbums = false;
+        if (mediaLibraryAlbumBox is not null)
+        {
+            mediaLibraryAlbumBox.SelectedItem = null;
+            mediaLibraryAlbumBox.IsVisible = false;
+        }
         mediaLibrarySelection.Clear();
         mediaLibrarySelectionOrder.Clear();
         mediaLibraryItemDrafts.Clear();
@@ -181,12 +201,97 @@ internal sealed partial class ChatPane
         mediaLibraryReady = true;
         if (chatId is not null && draftIds.Length > 0)
             AttachmentDraftsDiscardRequested?.Invoke(chatId, draftIds);
+        _ = LoadMediaLibraryAlbumsAsync(mediaLibraryGeneration);
         await LoadMediaLibraryPageAsync(mediaLibraryGeneration);
     }
 
     private void UpdateMediaLibraryLimitedBar(bool limitedAccess)
     {
         if (mediaLibraryLimitedBar is not null) mediaLibraryLimitedBar.IsVisible = limitedAccess;
+    }
+
+    private async Task LoadMediaLibraryAlbumsAsync(int generation)
+    {
+        if (MediaLibrary is not { } library || mediaLibraryLoad is not { } load || mediaLibraryLoadingAlbums) return;
+        mediaLibraryLoadingAlbums = true;
+        try
+        {
+            var albums = await library.ListAlbumsAsync(load.Token);
+            if (generation != mediaLibraryGeneration || load.Token.IsCancellationRequested || !mediaLibraryLayer.IsVisible)
+                return;
+            mediaLibraryAlbums.Clear();
+            foreach (var album in albums) mediaLibraryAlbums.Add(album);
+            if (albums.Count == 0) return;
+
+            // First loaded page used Recents, and the first album is Recents.
+            mediaLibraryCurrentAlbumId = albums[0].Id;
+            if (mediaLibraryAlbumBox is not null) mediaLibraryAlbumBox.SelectedItem = albums[0];
+            UpdateMediaLibraryAlbumBox();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            if (generation == mediaLibraryGeneration)
+            {
+                // No albums is fine: the picker just stays on the flat Recents grid.
+                mediaLibraryAlbums.Clear();
+                UpdateMediaLibraryAlbumBox();
+                System.Diagnostics.Trace.TraceWarning("Couldn't load the media albums.");
+            }
+        }
+        finally
+        {
+            if (generation == mediaLibraryGeneration) mediaLibraryLoadingAlbums = false;
+        }
+    }
+
+    private void UpdateMediaLibraryAlbumBox()
+    {
+        if (mediaLibraryAlbumBox is null) return;
+        mediaLibraryAlbumBox.IsVisible = mediaLibraryAlbums.Count > 1;
+        mediaLibraryAlbumBox.IsEnabled = !mediaLibraryActionBusy;
+    }
+
+    // Switching albums resets paging and the grid only. The selection,
+    // drafts and captions are session state keyed by item id and stay put.
+    private void SwitchMediaLibraryAlbum(MediaLibraryAlbum album)
+    {
+        if (mediaLibraryActionBusy || libraryPhotoPreview is not null || !mediaLibraryReady ||
+            !mediaLibraryLayer.IsVisible || mediaLibraryLoad is null) return;
+        if (string.Equals(album.Id, mediaLibraryCurrentAlbumId, StringComparison.Ordinal)) return;
+
+        string fromKey = mediaLibraryCurrentAlbumId ?? "";
+        if (mediaLibraryScroll is not null) mediaLibraryAlbumScroll[fromKey] = mediaLibraryScroll.Offset.Y;
+
+        mediaLibraryGeneration++;
+        int generation = mediaLibraryGeneration;
+        mediaLibraryLoad.Cancel();
+        mediaLibraryLoad.Dispose();
+        mediaLibraryLoad = new CancellationTokenSource();
+        mediaLibraryCurrentAlbumId = album.Id;
+        mediaLibraryPendingScroll = mediaLibraryAlbumScroll.TryGetValue(album.Id ?? "", out double savedY) ? savedY : null;
+        mediaLibraryOffset = 0;
+        mediaLibraryAtEnd = false;
+        mediaLibraryLoading = false;
+        mediaLibraryLoadingAlbums = false;
+        mediaLibraryReady = false;
+        mediaLibraryItems.Clear();
+        mediaLibraryRows.Clear();
+        mediaLibrarySeenIds.Clear();
+
+        // Keep the thumbnail cache (keyed by item id, trimmed to a limit already);
+        // just unbind the cells. Loads still in flight get dropped by their guards.
+        foreach (var cell in mediaLibraryCells.Values)
+        {
+            cell.Image.Source = null;
+            cell.Placeholder.IsVisible = true;
+        }
+        mediaLibraryCells.Clear();
+        mediaLibraryThumbLoading.Clear();
+        if (mediaLibraryScroll is not null) mediaLibraryScroll.Offset = new Vector(0, 0);
+        SetMediaLibraryStatus("Loading photos and videos…", true);
+        mediaLibraryReady = true;
+        _ = LoadMediaLibraryPageAsync(generation);
     }
 
     private void EnsureMediaLibraryUi()
@@ -250,7 +355,31 @@ internal sealed partial class ChatPane
             Background = Palette.Inset, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 2),
             Margin = new Thickness(12, 0, 12, 6), IsVisible = false, Child = limitedGrid
         };
-        var headerHost = new StackPanel { Children = { header, mediaLibraryLimitedBar } };
+        mediaLibraryAlbumBox = new ComboBox
+        {
+            MinHeight = 48, Margin = new Thickness(12, 0, 12, 6),
+            HorizontalAlignment = HorizontalAlignment.Stretch, IsVisible = false
+        };
+        AutomationProperties.SetName(mediaLibraryAlbumBox, "Photo album");
+        ToolTip.SetTip(mediaLibraryAlbumBox, "Photo album");
+        mediaLibraryAlbumBox.ItemTemplate = new FuncDataTemplate<MediaLibraryAlbum>((album, _) =>
+        {
+            // The selection box builds this with no selection while albums clear.
+            if (album is null) return new TextBlock { FontSize = 14 };
+            string count = album.Count == 1 ? "1 item" : album.Count + " items";
+            return new TextBlock
+            {
+                Text = album.Name + " · " + count, FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+        });
+        mediaLibraryAlbumBox.ItemsSource = mediaLibraryAlbums;
+        mediaLibraryAlbumBox.SelectionChanged += (_, _) =>
+        {
+            if (mediaLibraryAlbumBox?.SelectedItem is MediaLibraryAlbum album)
+                SwitchMediaLibraryAlbum(album);
+        };
+        var headerHost = new StackPanel { Children = { header, mediaLibraryAlbumBox, mediaLibraryLimitedBar } };
 
         mediaLibraryRowsView = new ItemsControl
         {
@@ -433,21 +562,50 @@ internal sealed partial class ChatPane
             const int maxDuplicatePages = 4;
             for (int attempt = 0; attempt < maxDuplicatePages; attempt++)
             {
-                var page = await library.ListAsync(mediaLibraryOffset, MediaLibraryPageSize, token);
+                var page = await library.ListAsync(mediaLibraryOffset, MediaLibraryPageSize, mediaLibraryCurrentAlbumId, token);
                 if (generation != mediaLibraryGeneration || token.IsCancellationRequested || !mediaLibraryLayer.IsVisible)
                     return;
                 mediaLibraryOffset += page.Count;
                 if (page.Count < MediaLibraryPageSize) mediaLibraryAtEnd = true;
                 int before = mediaLibraryItems.Count;
                 foreach (var item in page)
+                {
+                    mediaLibraryKnownItems.TryAdd(item.Id, item);
                     if (mediaLibrarySeenIds.Add(item.Id))
                         mediaLibraryItems.Add(item);
+                }
                 if (mediaLibraryItems.Count > before || page.Count < MediaLibraryPageSize) break;
             }
             if (mediaLibraryItems.Count > previousCount)
                 SyncMediaLibraryRows(previousCount);
+            if (mediaLibraryPendingScroll is { } restoreY && mediaLibraryItems.Count > 0)
+            {
+                mediaLibraryPendingScroll = null;
+                double y = Math.Max(0, restoreY);
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (generation == mediaLibraryGeneration && mediaLibraryScroll is not null)
+                        mediaLibraryScroll.Offset = new Vector(0, y);
+                });
+            }
             if (mediaLibraryItems.Count == 0)
-                SetMediaLibraryStatus("No photos or videos yet", true);
+            {
+                if (mediaLibraryCurrentAlbumId is null)
+                    SetMediaLibraryStatus("No photos or videos yet", true);
+                else
+                {
+                    string albumName = "this album";
+                    foreach (var album in mediaLibraryAlbums)
+                    {
+                        if (album.Id == mediaLibraryCurrentAlbumId)
+                        {
+                            albumName = album.Name;
+                            break;
+                        }
+                    }
+                    SetMediaLibraryStatus("No photos or videos in " + albumName, true);
+                }
+            }
             else
                 SetMediaLibraryStatus("", false);
         }
@@ -803,6 +961,8 @@ internal sealed partial class ChatPane
             AutomationProperties.SetName(mediaLibrarySendButton, name);
             ToolTip.SetTip(mediaLibrarySendButton, name);
         }
+        if (mediaLibraryAlbumBox is not null)
+            mediaLibraryAlbumBox.IsEnabled = !mediaLibraryActionBusy;
     }
 
     // Mixed per-item captions have no text in the shared field, so the note
@@ -985,8 +1145,10 @@ internal sealed partial class ChatPane
         if (mediaLibraryActionBusy || workspaceBusy || mediaLibraryChatId is not { } chatId ||
             current?.Id != chatId || mediaLibrarySelectionOrder.Count == 0 || !CanUseAttachmentsForDisplay)
             return;
+        // Known items, not the current album page: a selection made in another
+        // album must still resolve here.
         var byId = new Dictionary<string, MediaLibraryItem>(StringComparer.Ordinal);
-        foreach (var item in mediaLibraryItems) byId.TryAdd(item.Id, item);
+        foreach (var item in mediaLibraryKnownItems.Values) byId.TryAdd(item.Id, item);
         string pickerCaption = mediaLibraryGeneralCaption;
         if (mediaLibraryMixedCaptions) pickerCaption = "";
         var selections = new List<MediaLibrarySelection>(mediaLibrarySelectionOrder.Count);
@@ -1197,6 +1359,17 @@ internal sealed partial class ChatPane
         mediaLibraryRows.Clear();
         mediaLibraryItems.Clear();
         mediaLibrarySeenIds.Clear();
+        mediaLibraryKnownItems.Clear();
+        mediaLibraryAlbums.Clear();
+        mediaLibraryAlbumScroll.Clear();
+        mediaLibraryCurrentAlbumId = null;
+        mediaLibraryPendingScroll = null;
+        mediaLibraryLoadingAlbums = false;
+        if (mediaLibraryAlbumBox is not null)
+        {
+            mediaLibraryAlbumBox.SelectedItem = null;
+            mediaLibraryAlbumBox.IsVisible = false;
+        }
         mediaLibrarySelection.Clear();
         mediaLibrarySelectionOrder.Clear();
         mediaLibraryItemDrafts.Clear();

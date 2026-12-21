@@ -18,14 +18,46 @@ internal sealed class AndroidMediaLibrary(MainActivity activity) : IMediaLibrary
         MediaStore.Files.IFileColumns.MediaType
     ];
 
+    private static readonly string[] AlbumColumns =
+    [
+        MediaStore.IMediaColumns.BucketId,
+        MediaStore.IMediaColumns.BucketDisplayName
+    ];
+
     public bool IsLimitedAccess => activity.IsLimitedMediaAccess;
     public Task<bool> EnsureAccessAsync(CancellationToken ct) => activity.RequestMediaAccessAsync(ct);
     public Task<bool> RequestMoreAccessAsync(CancellationToken ct) => activity.RequestMoreMediaAccessAsync(ct);
 
-    public Task<IReadOnlyList<MediaLibraryItem>> ListAsync(int offset, int limit, CancellationToken ct) =>
-        Task.Run(() => QueryPage(offset, limit, ct), ct);
+    public Task<IReadOnlyList<MediaLibraryItem>> ListAsync(int offset, int limit, string? albumId, CancellationToken ct) =>
+        Task.Run(() => QueryPage(offset, limit, albumId, ct), ct);
 
-    private IReadOnlyList<MediaLibraryItem> QueryPage(int offset, int limit, CancellationToken ct)
+    public Task<IReadOnlyList<MediaLibraryAlbum>> ListAlbumsAsync(CancellationToken ct) =>
+        Task.Run(() => QueryAlbums(ct), ct);
+
+    // One selection for paging and album counts so the two cannot drift apart.
+    // Null means there is nothing to query (no access, or a bad album id).
+    private (string Selection, string[]? Args)? BuildSelection(string? albumId)
+    {
+        var mediaTypes = new List<int>(2);
+        if (activity.HasImageAccess()) mediaTypes.Add((int)global::Android.Provider.MediaType.Image);
+        if (activity.HasVideoAccess()) mediaTypes.Add((int)global::Android.Provider.MediaType.Video);
+        if (mediaTypes.Count == 0) return null;
+
+        string mediaType = MediaStore.Files.IFileColumns.MediaType;
+        string typeFilter = mediaTypes.Count == 1
+            ? $"{mediaType}={mediaTypes[0].ToString(CultureInfo.InvariantCulture)}"
+            : $"{mediaType} IN ({mediaTypes[0].ToString(CultureInfo.InvariantCulture)},{mediaTypes[1].ToString(CultureInfo.InvariantCulture)})";
+        string selection = $"({typeFilter} AND {MediaStore.IMediaColumns.IsPending}=0 AND " +
+            $"{MediaStore.IMediaColumns.IsTrashed}=0 AND {MediaStore.IMediaColumns.Size}>0)";
+        if (albumId is null) return (selection, null);
+        if (!long.TryParse(albumId, NumberStyles.Integer, CultureInfo.InvariantCulture, out long bucketId)) return null;
+
+        // Album ids come from our own album query, but pass it as an argument anyway.
+        string filter = selection + " AND " + MediaStore.IMediaColumns.BucketId + "=?";
+        return (filter, [bucketId.ToString(CultureInfo.InvariantCulture)]);
+    }
+
+    private IReadOnlyList<MediaLibraryAlbum> QueryAlbums(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
@@ -33,20 +65,75 @@ internal sealed class AndroidMediaLibrary(MainActivity activity) : IMediaLibrary
             var resolver = activity.ContentResolver ?? throw new IOException("The media library is unavailable.");
             var collection = MediaStore.Files.GetContentUri("external")
                 ?? throw new IOException("The media library is unavailable.");
-            var mediaTypes = new List<int>(2);
-            if (activity.HasImageAccess()) mediaTypes.Add((int)global::Android.Provider.MediaType.Image);
-            if (activity.HasVideoAccess()) mediaTypes.Add((int)global::Android.Provider.MediaType.Video);
-            if (mediaTypes.Count == 0) return [];
+            var built = BuildSelection(null);
+            if (built is null) return [];
 
-            string mediaType = MediaStore.Files.IFileColumns.MediaType;
-            string typeFilter = mediaTypes.Count == 1
-                ? $"{mediaType}={mediaTypes[0].ToString(CultureInfo.InvariantCulture)}"
-                : $"{mediaType} IN ({mediaTypes[0].ToString(CultureInfo.InvariantCulture)},{mediaTypes[1].ToString(CultureInfo.InvariantCulture)})";
-            string selection = $"({typeFilter} AND {MediaStore.IMediaColumns.IsPending}=0 AND " +
-                $"{MediaStore.IMediaColumns.IsTrashed}=0 AND {MediaStore.IMediaColumns.Size}>0)";
+            var queryArgs = new global::Android.OS.Bundle();
+            queryArgs.PutString(ContentResolver.QueryArgSqlSelection, built.Value.Selection);
+            queryArgs.PutString(ContentResolver.QueryArgSqlSortOrder,
+                $"{MediaStore.IMediaColumns.DateAdded} DESC, {IBaseColumns.Id} DESC");
+            using var cursor = resolver.Query(collection, AlbumColumns, queryArgs, null);
+            if (cursor is null) throw new IOException("The media library didn't return a result.");
+
+            // Sorted newest first, so a bucket's first row is its newest item:
+            // first-seen order here is the album order, no second sort needed.
+            int total = 0;
+            var bucketIds = new List<long>();
+            var bucketNames = new List<string>();
+            var bucketCounts = new List<int>();
+            var bucketIndex = new Dictionary<long, int>();
+            while (cursor.MoveToNext())
+            {
+                ct.ThrowIfCancellationRequested();
+                total++;
+                if (cursor.IsNull(0)) continue;
+                long bucketId = cursor.GetLong(0);
+                if (bucketIndex.TryGetValue(bucketId, out int index))
+                {
+                    bucketCounts[index]++;
+                    continue;
+                }
+                string name = cursor.IsNull(1) ? "" : cursor.GetString(1) ?? "";
+                if (string.IsNullOrWhiteSpace(name)) name = "Unknown album";
+                bucketIndex[bucketId] = bucketIds.Count;
+                bucketIds.Add(bucketId);
+                bucketNames.Add(name);
+                bucketCounts.Add(1);
+            }
+            if (total == 0) return [];
+            var albums = new List<MediaLibraryAlbum>(bucketIds.Count + 1) { new(null, "Recents", total) };
+            for (int i = 0; i < bucketIds.Count; i++)
+                albums.Add(new MediaLibraryAlbum(
+                    bucketIds[i].ToString(CultureInfo.InvariantCulture), bucketNames[i], bucketCounts[i]));
+            return albums;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Java.Lang.SecurityException ex)
+        {
+            throw new UnauthorizedAccessException("Photo access is unavailable.", ex);
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            throw new IOException("Couldn't read photos and videos.", ex);
+        }
+    }
+
+    private IReadOnlyList<MediaLibraryItem> QueryPage(int offset, int limit, string? albumId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var resolver = activity.ContentResolver ?? throw new IOException("The media library is unavailable.");
+            var collection = MediaStore.Files.GetContentUri("external")
+                ?? throw new IOException("The media library is unavailable.");
+            var built = BuildSelection(albumId);
+            if (built is null) return [];
+            var (selection, selectionArgs) = built.Value;
             int pageSize = Math.Clamp(limit, 1, 120);
             var queryArgs = new global::Android.OS.Bundle();
             queryArgs.PutString(ContentResolver.QueryArgSqlSelection, selection);
+            if (selectionArgs is not null)
+                queryArgs.PutStringArray(ContentResolver.QueryArgSqlSelectionArgs, selectionArgs);
             queryArgs.PutString(ContentResolver.QueryArgSqlSortOrder,
                 $"{MediaStore.IMediaColumns.DateAdded} DESC, {IBaseColumns.Id} DESC");
             queryArgs.PutInt(ContentResolver.QueryArgLimit, pageSize);
