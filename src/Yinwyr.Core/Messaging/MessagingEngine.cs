@@ -312,6 +312,7 @@ public sealed class MessagingEngine
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
+        bool targetIsPending = false;
 
         await writerGate.WaitAsync(ct).ConfigureAwait(false);
         StoredAccountState? account = null;
@@ -390,6 +391,17 @@ public sealed class MessagingEngine
             if (kind == ApplicationEventKind.Reaction && targetEventId is not null)
             {
                 long? priorOrder = vault.ReadReactionOrder(chatId, targetEventId, account.AccountId);
+                if (!priorOrder.HasValue)
+                {
+                    // The target may still be an unsealed pending send with no event
+                    // row. The reaction queues behind it instead of being dropped.
+                    long? pendingOrder = vault.TryReadPendingReactionOrder(chatId, targetEventId, account.AccountId);
+                    if (pendingOrder.HasValue)
+                    {
+                        priorOrder = pendingOrder;
+                        targetIsPending = true;
+                    }
+                }
                 if (!priorOrder.HasValue || priorOrder.Value >= 253402300799)
                     return new SendOutcome("", MessageDeliveryState.Failed, "This message is no longer available.");
                 logicalSeq = Math.Max(nowUnixSeconds, checked(priorOrder.Value + 1));
@@ -501,9 +513,13 @@ public sealed class MessagingEngine
                     if (kind == ApplicationEventKind.EditMessage && targetEventId is not null &&
                         EncryptedVault.ReadEditRevisionInTx(conn, tx, chatId, targetEventId, account.AccountId) != editRevision)
                         throw new InvalidOperationException("The message changed before the edit was saved.");
+                    if (targetIsPending && targetEventId is not null &&
+                        !EncryptedVault.PendingSendExistsInTx(conn, tx, chatId, targetEventId) &&
+                        !EncryptedVault.ReplyTargetExistsInTx(conn, tx, chatId, targetEventId))
+                        throw new InvalidOperationException("This message or change is no longer available.");
                     if (kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage or ApplicationEventKind.Reaction &&
                         targetEventId is not null && !EncryptedVault.ApplyMessageControlInTx(conn, tx, chatId, targetEventId,
-                            account.AccountId, kind, bodyText, logicalSeq, eventId, nowUnixSeconds, deferMissing: false))
+                            account.AccountId, kind, bodyText, logicalSeq, eventId, nowUnixSeconds, deferMissing: targetIsPending))
                         throw new InvalidOperationException("This message or change is no longer available.");
                     if (kind == ApplicationEventKind.EditMessage && targetEventId is not null && editRevision is { } revision)
                         EncryptedVault.ClearMatchingEditDraftInTx(conn, tx, chatId, targetEventId, bodyText, revision);
@@ -517,7 +533,9 @@ public sealed class MessagingEngine
             writerGate.Release();
         }
 
-        if (queueOnly) return new SendOutcome(eventId, MessageDeliveryState.Queued);
+        // A reaction queued behind a pending target stays sealed in the outbox
+        // until the retry pass, after the target itself has been dispatched.
+        if (queueOnly || targetIsPending) return new SendOutcome(eventId, MessageDeliveryState.Queued);
         var finalState = await DispatchOutboxAttemptsAsync(attempts, ownChain, peerChain, ownProof, peerProof, nowUnixSeconds, ct).ConfigureAwait(false);
         return new SendOutcome(eventId, finalState);
     }

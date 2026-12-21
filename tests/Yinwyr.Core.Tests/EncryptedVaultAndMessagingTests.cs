@@ -1465,4 +1465,194 @@ public sealed class EncryptedVaultAndMessagingTests
             Directory.Delete(dir, true);
         }
     }
+    // A reaction whose target is still undispatched must not be lost or delivered
+    // twice: it queues behind the target locally, the receiver defers it until
+    // the target arrives, and retries/duplicates do not apply it twice.
+    [Fact]
+    public async Task ReactionToUndispatchedTargetsQueuesBehindThemAndArrivesOnce()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-pending-reaction-");
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32), bobKey = RandomNumberGenerator.GetBytes(32);
+        byte[] png = Convert.FromHexString(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489" +
+            "00000010494441547801010500faff00ff0000ff050001fffa5c88d10000000049454e44ae426082");
+        try
+        {
+            string alicePath = Path.Combine(directory.FullName, "alice.vault");
+            string bobPath = Path.Combine(directory.FullName, "bob.vault");
+            var (alice, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bob, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32), bobCap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(alice.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bob.OwnDeviceId, bobCap);
+            byte[] group = PairingCeremony.DeriveCanonicalDirectGroupId(alice.AccountId, bob.AccountId);
+            long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long t = Now();
+            var aliceProof = IdentityAndFreshnessTests.SignedProof(aliceChain, t);
+            var bobProof = IdentityAndFreshnessTests.SignedProof(bobChain, t);
+            Task<DirectSendAuthority> Authority(CancellationToken _)
+            {
+                long now = Now();
+                return Task.FromResult(new DirectSendAuthority(aliceChain, bobChain,
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, now),
+                    IdentityAndFreshnessTests.SignedProof(bobChain, now)));
+            }
+
+            using var aliceVault = EncryptedVault.OpenOrCreate(alicePath, aliceKey);
+            using var bobVault = EncryptedVault.OpenOrCreate(bobPath, bobKey);
+            aliceVault.SaveInitialAccount(alice, [], aliceChain);
+            bobVault.SaveInitialAccount(bob, [], bobChain);
+            aliceVault.UpsertContact(new StoredContact(bob.AccountId, bobChain.RecoveryPublicKey, bob.Handle,
+                bob.DisplayName, FriendTrustState.Verified, bobCap, null, "Bob", null, t));
+            bobVault.UpsertContact(new StoredContact(alice.AccountId, aliceChain.RecoveryPublicKey, alice.Handle,
+                alice.DisplayName, FriendTrustState.Verified, aliceCap, null, "Alice", null, t));
+            InstallGrant(aliceVault, alice, aliceChain, bob, bobChain, bobCap, t);
+            InstallGrant(bobVault, bob, bobChain, alice, aliceChain, aliceCap, t);
+            PinPeer(aliceVault, bobChain, t, bobGenesis);
+            PinPeer(bobVault, aliceChain, t, aliceGenesis);
+            using (var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
+                MlsCredential.Basic(bob.OwnDeviceId), bob.MlsSigningPrivateSeed, bob.MlsSigningPublicKey,
+                (ulong)(t - 60), (ulong)(t + 3600)))
+            using (var start = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, group,
+                MlsCredential.Basic(alice.OwnDeviceId), alice.MlsSigningPrivateSeed, alice.MlsSigningPublicKey))
+            using (var commit = start.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: package.KeyPackage)]))
+            using (var joined = MlsGroupSession.JoinFromWelcome(commit.WelcomeBytes!, package))
+            {
+                aliceVault.SaveMlsGroupSession(commit.NextSession, t);
+                bobVault.SaveMlsGroupSession(joined, t);
+            }
+            aliceVault.EnsureConversation(new StoredConversation("chat-bob", bob.AccountId, group, false, false, false, t));
+
+            var aliceEngine = new MessagingEngine(aliceVault, relay);
+            var bobEngine = new MessagingEngine(bobVault, relay);
+            long PendingControlCount()
+            {
+                return bobVault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT COUNT(*) FROM pending_message_controls;";
+                    return Convert.ToInt64(cmd.ExecuteScalar());
+                });
+            }
+
+            // Sealed but undispatched target: the reaction is dispatched at once
+            // and the receiver defers it until the target arrives.
+            var text1 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, "first", null, t, queueOnly: true);
+            Assert.Equal(MessageDeliveryState.Queued, text1.State);
+            Assert.Equal(0, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t));
+            var react1 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, text1.EventId, "👍", t + 1);
+            Assert.Equal(MessageDeliveryState.Sent, react1.State);
+            relay.DuplicateNextPull = true;
+            await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 1);
+            Assert.Equal(1, PendingControlCount());
+            Assert.DoesNotContain(bobVault.BuildWorkspaceSnapshot(true, false).Conversations
+                .SelectMany(c => c.Messages), m => m.Id == text1.EventId);
+            Assert.Equal(1, await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain,
+                aliceProof, bobProof, t + 2));
+            Assert.Equal(1, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 2));
+            var bobText1 = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == text1.EventId);
+            Assert.Equal(["👍"], bobText1.Reactions);
+            Assert.Equal(0, PendingControlCount());
+
+            // Unsealed pending target (queued offline, no event row yet): the
+            // reaction must queue behind it instead of being dropped, seal and
+            // resolve locally when the target seals, then dispatch on retry.
+            var queued2 = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "second", null, t + 3);
+            Assert.NotNull(queued2);
+            Assert.Equal(MessageDeliveryState.Queued, queued2!.State);
+            var react2 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queued2.EventId, "❤️", t + 4);
+            Assert.Equal(MessageDeliveryState.Queued, react2.State);
+            Assert.False(string.IsNullOrEmpty(react2.EventId));
+            Assert.Contains(aliceVault.GetPendingOutboxAttempts(bob.AccountId),
+                a => a.EventId == react2.EventId);
+            Assert.Equal(0, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 4));
+            var pending2 = Assert.Single(aliceVault.LoadPendingTextSends("chat-bob", bob.AccountId, includeFailed: false));
+            var sealed2 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, pending2.Body, pending2.ReplyToId, t + 5,
+                existingEventId: pending2.EventId, eventCreatedAtUnixSeconds: pending2.CreatedAtUnixSeconds,
+                eventLogicalSequence: pending2.LogicalSequence);
+            Assert.Equal(MessageDeliveryState.Sent, sealed2.State);
+            var aliceText2 = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queued2.EventId);
+            Assert.Equal(["❤️"], aliceText2.Reactions);
+            await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain, aliceProof, bobProof, t + 6);
+            Assert.Equal(2, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 6));
+            var bobText2 = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queued2.EventId);
+            Assert.Equal(["❤️"], bobText2.Reactions);
+
+            // Sticker sent while an earlier text is still undispatched: both are
+            // sealed locally, then retry delivers each exactly once.
+            var text3 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, "third", null, t + 7, queueOnly: true);
+            Assert.Equal(MessageDeliveryState.Queued, text3.State);
+            Guid stickerId = aliceVault.SaveLocalSticker("Red", png);
+            Guid stickerDraft = aliceVault.StageLocalSticker(group, "chat-bob", stickerId, default);
+            var stickerOutcome = await aliceEngine.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
+                stickerDraft, null, Authority, queueOnly: true);
+            Assert.Equal(MessageDeliveryState.Queued, stickerOutcome.State);
+            long stickerNow = Now();
+            var aliceProofNow = IdentityAndFreshnessTests.SignedProof(aliceChain, stickerNow);
+            var bobProofNow = IdentityAndFreshnessTests.SignedProof(bobChain, stickerNow);
+            Assert.Equal(0, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProofNow, aliceProofNow, 0, stickerNow));
+            long retryNow = Math.Max(stickerNow, t + 7);
+            var aliceRetryProof = IdentityAndFreshnessTests.SignedProof(aliceChain, retryNow);
+            var bobRetryProof = IdentityAndFreshnessTests.SignedProof(bobChain, retryNow);
+            await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain, aliceRetryProof, bobRetryProof, retryNow);
+            Assert.True(await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobRetryProof, aliceRetryProof, 0, retryNow) >= 2);
+            var bobMessages = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages;
+            Assert.Equal(4, bobMessages.Count);
+            var bobSticker = Assert.Single(bobMessages, m => m.Id == stickerOutcome.EventId);
+            Assert.Equal(AttachmentKind.Sticker, bobSticker.Attachment?.Kind);
+
+            // Reaction to a pending file attachment follows the same queue.
+            byte[] fileBytes = RandomNumberGenerator.GetBytes(512);
+            Guid fileDraft = await aliceVault.StageFileAttachmentAsync(group, "photo.png",
+                new MemoryStream(fileBytes, writable: false), default, "chat-bob");
+            CryptographicOperations.ZeroMemory(fileBytes);
+            var queuedSticker = aliceVault.QueuePendingAttachmentSend(bob.AccountId, "chat-bob", group, fileDraft, t + 8);
+            Assert.Equal(MessageDeliveryState.Queued, queuedSticker.State);
+            var reactSticker = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queuedSticker.EventId, "🔥", t + 9);
+            Assert.Equal(MessageDeliveryState.Queued, reactSticker.State);
+            var pendingSticker = Assert.Single(aliceVault.LoadPendingAttachmentSends("chat-bob", bob.AccountId, includeFailed: false));
+            var sealedSticker = await aliceEngine.SendStagedAttachmentAsync("chat-bob", group, bob.AccountId,
+                pendingSticker.AttachmentId, null, Authority, queueOnly: false,
+                existingEventId: pendingSticker.EventId,
+                eventCreatedAtUnixSeconds: pendingSticker.CreatedAtUnixSeconds,
+                eventLogicalSequence: pendingSticker.LogicalSequence);
+            Assert.Equal(MessageDeliveryState.Sent, sealedSticker.State);
+            var aliceSticker = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queuedSticker.EventId);
+            Assert.Equal(["🔥"], aliceSticker.Reactions);
+            long endNow = Math.Max(Now(), t + 9);
+            var aliceEndProof = IdentityAndFreshnessTests.SignedProof(aliceChain, endNow);
+            var bobEndProof = IdentityAndFreshnessTests.SignedProof(bobChain, endNow);
+            await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain, aliceEndProof, bobEndProof, endNow);
+            Assert.True(await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobEndProof, aliceEndProof, 0, endNow) >= 1);
+            var bobSticker2 = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queuedSticker.EventId);
+            Assert.Equal(["🔥"], bobSticker2.Reactions);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            CryptographicOperations.ZeroMemory(png);
+            Directory.Delete(directory.FullName, true);
+        }
+    }
 }

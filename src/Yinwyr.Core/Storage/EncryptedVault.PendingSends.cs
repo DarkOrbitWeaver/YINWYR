@@ -28,6 +28,49 @@ public sealed partial class EncryptedVault
         string.IsNullOrWhiteSpace(replyToId) ||
         RunRead(conn => ReplyTargetExistsInTx(conn, null, chatId, replyToId));
 
+    internal static bool PendingSendExistsInTx(SqliteConnection conn, SqliteTransaction? tx, string chatId, string eventId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM pending_text_sends WHERE chat_id=$chat AND event_id=$event AND delivery_state<>$failed
+            UNION ALL
+            SELECT 1 FROM pending_attachment_sends WHERE chat_id=$chat AND event_id=$event AND delivery_state<>$failed;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    // Order base for a reaction whose target is still a pending send: the pending
+    // row's logical sequence, bumped past any reaction already deferred for it.
+    internal long? TryReadPendingReactionOrder(string chatId, string targetEventId, byte[] authorAccountId) =>
+        RunRead<long?>(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT MAX(seq) FROM (
+                    SELECT logical_seq AS seq FROM pending_text_sends
+                    WHERE chat_id=$chat AND event_id=$target AND delivery_state<>$failed
+                    UNION ALL
+                    SELECT logical_seq FROM pending_attachment_sends
+                    WHERE chat_id=$chat AND event_id=$target AND delivery_state<>$failed
+                );
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$target", targetEventId);
+            cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+            if (cmd.ExecuteScalar() is not long pendingSeq) return null;
+            cmd.CommandText = """
+                SELECT control_order FROM pending_message_controls
+                WHERE chat_id=$chat AND target_id=$target AND author_id=$author AND kind=$kind;
+                """;
+            cmd.Parameters.AddWithValue("$author", authorAccountId);
+            cmd.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.Reaction);
+            return cmd.ExecuteScalar() is long deferred ? Math.Max(pendingSeq, deferred) : pendingSeq;
+        });
+
     internal static void ClearMatchingDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
         string bodyText, long draftRevision)
     {

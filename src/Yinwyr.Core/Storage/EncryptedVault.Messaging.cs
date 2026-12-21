@@ -344,6 +344,9 @@ public sealed partial class EncryptedVault
                     pending.Parameters.AddWithValue("$eid", chatEvent.EventId);
                     pending.ExecuteNonQuery();
                 }
+                // A control deferred while this event was still a pending send
+                // (for example our own reaction to it) resolves on seal, as on receive.
+                ResolvePendingControlsInTx(conn, tx, chatEvent.ChatId, chatEvent.EventId);
                 RevealConversationInTx(conn, tx, chatEvent.ChatId);
                 localMutation?.Invoke(conn, tx);
 
