@@ -15,6 +15,7 @@ internal static class AndroidMediaExport
     private const string PreferencesName = "yinwyr_media_export";
     private const string NamespaceKey = "pending_namespace";
     private static readonly object ReconcileGate = new();
+    private static readonly object NamespaceGate = new();
     private static bool reconciled;
 
     internal static async Task<string?> SaveAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
@@ -73,15 +74,24 @@ internal static class AndroidMediaExport
 
     private static string PendingNamespace(Context context)
     {
-        var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private)
-            ?? throw new InvalidOperationException("Export preferences are unavailable.");
-        string? current = preferences.GetString(NamespaceKey, null);
-        if (current is { Length: 32 } && current.All(IsLowerHex)) return current;
-        string created = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var editor = preferences.Edit() ?? throw new InvalidOperationException("Export preferences are unavailable.");
-        editor.PutString(NamespaceKey, created);
-        editor.Apply();
-        return created;
+        // Startup reconciliation and a first export can race to mint the
+        // token; one lock keeps a single durable value for both.
+        lock (NamespaceGate)
+        {
+            var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private)
+                ?? throw new InvalidOperationException("Export preferences are unavailable.");
+            string? current = preferences.GetString(NamespaceKey, null);
+            if (current is { Length: 32 } && current.All(IsLowerHex)) return current;
+            string created = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            var editor = preferences.Edit() ?? throw new InvalidOperationException("Export preferences are unavailable.");
+            editor.PutString(NamespaceKey, created);
+            // Commit synchronously: if the process dies right after minting the
+            // token, Apply() may lose it and orphan this install's pending rows
+            // beyond the startup pattern match. A failed commit fails the
+            // export instead of proceeding with a token that may not survive.
+            if (!editor.Commit()) throw new InvalidOperationException("Export preferences could not be saved.");
+            return created;
+        }
     }
 
     private static bool IsLowerHex(char c) => c is (>= '0' and <= '9') or (>= 'a' and <= 'f');

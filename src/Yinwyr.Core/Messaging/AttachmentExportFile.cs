@@ -127,16 +127,36 @@ public static class AttachmentExportFile
         {
             await using (file.ConfigureAwait(false))
                 await file.WriteAsync(bytes, ct).ConfigureAwait(false);
-            string path = UniquePath(directory, name);
             ct.ThrowIfCancellationRequested();
             if (stillAuthorized is not null && !stillAuthorized()) throw new OperationCanceledException();
-            void Publish() => File.Move(staging, path, overwrite: false);
+            string? published = null;
+            // Pick the final name inside the commit. Another export or program
+            // can take the name between an early pick and the move, so retry
+            // with the next numbered name instead of failing the export.
+            void Publish()
+            {
+                for (int attempt = 0; attempt < 100; attempt++)
+                {
+                    string candidate = UniquePath(directory, name);
+                    try
+                    {
+                        File.Move(staging, candidate, overwrite: false);
+                        published = candidate;
+                        return;
+                    }
+                    catch (IOException) when (File.Exists(candidate) || Directory.Exists(candidate))
+                    {
+                        // The candidate was taken after UniquePath saw it free.
+                    }
+                }
+                throw new IOException("No free file name is available.");
+            }
             if (commitGate is null)
             {
                 Publish();
                 if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
                 {
-                    try { File.Delete(path); }
+                    try { File.Delete(published!); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
                         throw new IOException("Couldn't remove an export after cancellation.", ex);
@@ -149,7 +169,7 @@ public static class AttachmentExportFile
             {
                 throw new OperationCanceledException();
             }
-            return Path.GetFileName(path);
+            return Path.GetFileName(published!);
         }
         finally
         {

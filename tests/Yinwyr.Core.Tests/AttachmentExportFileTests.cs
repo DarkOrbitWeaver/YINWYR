@@ -161,6 +161,60 @@ public sealed class AttachmentExportFileTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ParallelSameNameWritesGetDistinctNumberedFiles(bool gated)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-export-");
+        try
+        {
+            var gate = gated ? new AttachmentExportGate() : null;
+            string[] names = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+                AttachmentExportFile.WriteAsync(directory.FullName, "photo.jpg", [(byte)i],
+                    CancellationToken.None, () => true, gate)));
+            Assert.Equal(
+                ["photo (1).jpg", "photo (2).jpg", "photo (3).jpg", "photo (4).jpg",
+                 "photo (5).jpg", "photo (6).jpg", "photo (7).jpg", "photo.jpg"],
+                names.OrderBy(name => name, StringComparer.Ordinal));
+            var contents = new HashSet<byte>();
+            foreach (string name in names)
+                Assert.True(contents.Add((await File.ReadAllBytesAsync(
+                    Path.Combine(directory.FullName, name))).Single()));
+            Assert.Equal(8, directory.GetFiles().Length);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CleanupKeepsInProgressPartialAndLeavesOtherFiles()
+    {
+        // FileShare.None is only enforced on Windows, the desktop target here.
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateTempSubdirectory("yinwyr-export-");
+        try
+        {
+            string live = Path.Combine(directory.FullName, ".yinwyr-live.partial");
+            using (new FileStream(live, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                File.WriteAllBytes(Path.Combine(directory.FullName, ".yinwyr-stale.partial"), [1]);
+                File.WriteAllBytes(Path.Combine(directory.FullName, "keep.txt"), [2]);
+                string subdir = Path.Combine(directory.FullName, "sub");
+                Directory.CreateDirectory(subdir);
+                File.WriteAllBytes(Path.Combine(subdir, ".yinwyr-sub.partial"), [3]);
+                // The live partial belongs to an export still writing in this process.
+                Assert.Equal(1, AttachmentExportFile.CleanupStalePartials(directory.FullName));
+                Assert.True(File.Exists(live));
+                Assert.True(File.Exists(Path.Combine(directory.FullName, "keep.txt")));
+                Assert.True(File.Exists(Path.Combine(subdir, ".yinwyr-sub.partial")));
+            }
+            // Once that export is gone, its residue is cleaned like any other.
+            Assert.Equal(1, AttachmentExportFile.CleanupStalePartials(directory.FullName));
+            Assert.False(File.Exists(live));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void DownloadDestinationAndSavedSummaryUseResolvedFolders()
     {
