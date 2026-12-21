@@ -7,6 +7,14 @@ using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 
+// The service session is missing or expired. Callers that can queue work
+// locally (pending sends) treat this like a network outage; the message for
+// UI surfaces that cannot queue stays the sign-in prompt.
+internal sealed class SessionExpiredException : InvalidOperationException
+{
+    public SessionExpiredException() : base("Sign in before using the service.") { }
+}
+
 // Owns one unlocked installation and its in-memory service session. The host must
 // drain its workspace writers and network consumers before disposing this owner.
 public sealed partial class AccountLifecycle : IAsyncDisposable

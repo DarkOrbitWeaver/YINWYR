@@ -52,9 +52,9 @@ public sealed partial class AccountLifecycle
                     draftRevision: draftRevision).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
-                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException or SessionExpiredException))
             {
-                // Fresh proofs need a witness round trip, so an offline send stays an encrypted
+                // Fresh proofs need a witness round trip, so an offline or expired-session send stays an encrypted
                 // local intent and is sealed by the next online sync pass. Other failures surface.
                 if (vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision) is { } queued)
                     return queued;
@@ -292,8 +292,10 @@ public sealed partial class AccountLifecycle
                     }
                 }
             }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or CryptographicException)
+            catch (Exception ex) when (ex is (InvalidOperationException and not SessionExpiredException) or InvalidDataException or CryptographicException)
             {
+                // Session expiry is not a permanent rejection: leave the row
+                // Queued for the next authenticated pass instead of failing it.
                 vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed,
                     ex.Message.Length > 0 ? ex.Message : "Couldn't send.");
                 sealedPending = true;

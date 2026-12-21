@@ -167,7 +167,7 @@ public sealed partial class AccountLifecycle
                     eventLogicalSequence: pending?.LogicalSequence, draftRevision: draftRevision).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
-                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException or SessionExpiredException))
             {
                 // Keep the staged ciphertext and a stable event ID; reconnect uploads and seals it once.
                 if (pending is not null && !vault.HasAttachmentDraft(chatId, group, id))

@@ -139,7 +139,7 @@ public sealed partial class AccountLifecycle
     private void RequireServiceSession()
     {
         if(SessionExpiresAtUnixSeconds<=DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            throw new InvalidOperationException("Sign in before using the service.");
+            throw new SessionExpiredException();
     }
 
     private static void EnsureContactProofs(WitnessedDirectory own,WitnessedContact peer)
