@@ -270,7 +270,7 @@ public sealed partial class AppShellView
         if (closed || workspaceBusy || selectedConversationId != chatId || localVault is not { } vault) return;
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0) return;
-        var position = chatPane.CaptureHistoryPosition();
+        var position = chatPane.CaptureHistoryPosition(pinShortWindowToTop: older);
         try
         {
             var page = await Task.Run(() => vault.ReadConversationWindow(chatId, cursor, before: older));

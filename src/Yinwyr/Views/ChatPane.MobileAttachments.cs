@@ -25,6 +25,24 @@ internal sealed partial class ChatPane
     private bool mobileReviewReturnToPicker;
     private Guid? mobileReviewSelection;
     private Button? mobileReviewSend;
+    private Button? mobileReviewAudioToggle;
+    private ContentControl? mobileReviewAudioIcon;
+    private TextBlock? mobileReviewAudioStatus;
+    private string? mobileReviewAudioEvent;
+    private string? mobileReviewAudioIdleStatus;
+    private Button? desktopAudioPreviewButton;
+    private string? desktopAudioPreviewEvent;
+
+    internal static string DraftAudioEventId(Guid id) => "draft:" + id.ToString("N");
+
+    internal static bool TryDraftAudioEventId(string? eventId, out Guid id)
+    {
+        id = Guid.Empty;
+        return eventId is not null && eventId.StartsWith("draft:", StringComparison.Ordinal) &&
+            Guid.TryParseExact(eventId.AsSpan(6), "N", out id);
+    }
+
+    internal static bool IsDraftAudioEventId(string? eventId) => TryDraftAudioEventId(eventId, out _);
 
     internal void ShowAttachmentSources()
     {
@@ -79,6 +97,16 @@ internal sealed partial class ChatPane
         ShowMobileAttachmentReviewCore(chatId, current.StagedFiles[0].Id);
     }
 
+#if DEBUG
+    internal void ShowMobileAttachmentReviewForPreview(string chatId)
+    {
+        if (current?.Id != chatId || current.StagedFiles.Count == 0 || mobileAttachmentReview.IsVisible) return;
+        mobileReviewReturnToPicker = false;
+        mobileReviewScope = null;
+        ShowMobileAttachmentReviewCore(chatId, current.StagedFiles[0].Id);
+    }
+#endif
+
     internal void ShowMobileAttachmentReviewFromPicker(string chatId, IReadOnlyList<Guid> orderedDraftIds, Guid activeDraftId)
     {
         if (!OperatingSystem.IsAndroid() || current?.Id != chatId || orderedDraftIds.Count == 0) return;
@@ -105,7 +133,8 @@ internal sealed partial class ChatPane
     {
         if (!AccountAvailability.CanPreviewImages || workspaceBusy) return;
         var missing = files.Where(d => !fileThumbnails.ContainsKey(d.Id) &&
-            (d.Info.Kind == AttachmentKind.Video || AttachmentPresentation.IsPreviewableImage(d.Info))).ToArray();
+            (d.Info.Kind is AttachmentKind.Video or AttachmentKind.Audio ||
+             AttachmentPresentation.IsPreviewableImage(d.Info))).ToArray();
         if (missing.Length > 0) DraftThumbnailsRequested?.Invoke(chatId, missing);
     }
 
@@ -129,6 +158,11 @@ internal sealed partial class ChatPane
         mobileReviewReturnToPicker = false;
         mobileReviewSelection = null;
         mobileReviewSend = null;
+        mobileReviewAudioToggle = null;
+        mobileReviewAudioIcon = null;
+        mobileReviewAudioStatus = null;
+        mobileReviewAudioEvent = null;
+        mobileReviewAudioIdleStatus = null;
         mobileAttachmentReview.IsEnabled = true;
         if (returnToPicker)
         {
@@ -179,6 +213,11 @@ internal sealed partial class ChatPane
         if (!force && mobileReviewFiles.SequenceEqual(files)) return;
         var previous = mobileReviewFiles;
         mobileReviewFiles = files;
+        mobileReviewAudioToggle = null;
+        mobileReviewAudioIcon = null;
+        mobileReviewAudioStatus = null;
+        mobileReviewAudioEvent = null;
+        mobileReviewAudioIdleStatus = null;
         var selected = mobileReviewFiles.FirstOrDefault(d => d.Id == mobileReviewSelection);
         if (selected is null)
         {
@@ -284,28 +323,27 @@ internal sealed partial class ChatPane
             {
                 content.Children.Add(new Border
                 {
-                    Background = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)),
-                    Child = Icons.Stroke(Icons.Trash, 21, Brushes.White)
+                    CornerRadius = new CornerRadius(10),
+                    Background = new SolidColorBrush(Color.FromArgb(142, 0, 0, 0)),
+                    Child = new Border
+                    {
+                        Width = 26, Height = 26, CornerRadius = new CornerRadius(13),
+                        Background = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = Icons.Stroke(Icons.Trash, 15, Brushes.White, 1.8)
+                    }
                 });
             }
             var rounded = new Border
             {
                 CornerRadius = new CornerRadius(10), ClipToBounds = true, Background = Palette.Inset, Child = content
             };
-            var tileContent = new Grid { Children = { rounded } };
-            if (isActive)
-            {
-                tileContent.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(10), BorderBrush = PrimaryBrush,
-                    BorderThickness = new Thickness(2), IsHitTestVisible = false
-                });
-            }
             var tile = new Button
             {
                 Width = 52, Height = 52, Padding = new Thickness(0), ClipToBounds = true,
                 Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(10), Content = tileContent,
+                CornerRadius = new CornerRadius(10), Content = rounded,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Stretch
             };
@@ -350,7 +388,19 @@ internal sealed partial class ChatPane
             Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16)
         };
-        if (draft.Info.Kind is AttachmentKind.Image or AttachmentKind.Video &&
+        if (draft.Info.Kind == AttachmentKind.Audio)
+        {
+            Control cover = fileThumbnails.TryGetValue(draft.Id, out var art)
+                ? new Image { Source = art, Stretch = Stretch.UniformToFill }
+                : Icons.Stroke(Icons.Music, 52, SecondaryBrush, 1.8);
+            stack.Children.Add(new Border
+            {
+                Width = 200, Height = 200, CornerRadius = new CornerRadius(18), ClipToBounds = true,
+                Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                Child = cover
+            });
+        }
+        else if (draft.Info.Kind is AttachmentKind.Image or AttachmentKind.Video &&
             fileThumbnails.TryGetValue(draft.Id, out var frame))
         {
             stack.Children.Add(new Border
@@ -408,6 +458,53 @@ internal sealed partial class ChatPane
                 poster.Child = new Image { Source = frame, Stretch = Stretch.Uniform };
             art = new Grid { Children = { poster, play } };
         }
+        else if (draft.Info.Kind == AttachmentKind.Audio)
+        {
+            string draftEvent = DraftAudioEventId(draft.Id);
+            bool active = audioPlaybackEventId == draftEvent;
+            bool playing = active && audioPlaybackPlaying;
+            var icon = new ContentControl
+            {
+                Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play, 28, Palette.VoicePlayInk, 2),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var toggle = new Button
+            {
+                Width = 64, Height = 64, MinWidth = 64, MinHeight = 64, Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(32), Background = Palette.VoicePlaySurface,
+                BorderBrush = Palette.VoicePlayBorder, BorderThickness = new Thickness(1.5),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center, Content = icon
+            };
+            AutomationProperties.SetName(toggle, playing ? "Pause audio preview" : active ? "Resume audio preview" : "Play audio preview");
+            toggle.Click += (_, _) =>
+            {
+                if (current?.Id == chat.Id && mobileReviewFiles.Any(d => d.Id == draft.Id))
+                    MediaDraftReviewRequested?.Invoke(chat, draft);
+            };
+            mobileReviewAudioToggle = toggle;
+            mobileReviewAudioIcon = icon;
+            mobileReviewAudioEvent = draftEvent;
+            Control cover = fileThumbnails.TryGetValue(draft.Id, out var artwork)
+                ? new Image { Source = artwork, Stretch = Stretch.UniformToFill }
+                : new ContentControl
+                {
+                    Content = Icons.Stroke(Icons.Music, 64, SecondaryBrush, 1.8),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsHitTestVisible = false
+                };
+            var square = new Border
+            {
+                Width = 240, Height = 240, CornerRadius = new CornerRadius(20), ClipToBounds = true,
+                Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(16), Child = new Grid { Children = { cover, toggle } }
+            };
+            art = new Grid { Children = { square } };
+        }
         else if (image && fileThumbnails.TryGetValue(draft.Id, out var thumbnail))
         {
             var preview = new DraftImagePreview(thumbnail, Math.Max(0, position), mobileReviewFiles.Count, reducedMotion,
@@ -455,8 +552,27 @@ internal sealed partial class ChatPane
             };
             actions.Children.Add(insert);
         }
-        var detailsPanel = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 0) };
-        if (!image && draft.Info.Kind != AttachmentKind.Video)
+        var detailsPanel = new StackPanel { Spacing = 6, Margin = new Thickness(16, 8, 16, 0) };
+        if (draft.Info.Kind == AttachmentKind.Audio)
+        {
+            detailsPanel.Children.Add(new TextBlock
+            {
+                Text = draft.Info.Name, Foreground = SecondaryBrush, FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            bool active = audioPlaybackEventId == mobileReviewAudioEvent;
+            string status = active && audioPlaybackDuration > TimeSpan.Zero
+                ? $"{FormatAudioTime(audioPlaybackPosition)} / {FormatAudioTime(audioPlaybackDuration)}"
+                : size + " · Tap play to preview";
+            mobileReviewAudioIdleStatus = size + " · Tap play to preview";
+            mobileReviewAudioStatus = new TextBlock
+            {
+                Text = status, Foreground = SecondaryBrush, FontSize = 12.5,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            detailsPanel.Children.Add(mobileReviewAudioStatus);
+        }
+        else if (!image && draft.Info.Kind != AttachmentKind.Video)
             detailsPanel.Children.Add(new TextBlock
             {
                 Text = $"{draft.Info.Name} · {size}", Foreground = SecondaryBrush, FontSize = 13,
@@ -502,5 +618,35 @@ internal sealed partial class ChatPane
             },
             reducedMotion);
         return host;
+    }
+
+    private void UpdateMobileReviewAudioState(string? eventId, TimeSpan position, TimeSpan duration, bool playing)
+    {
+        if (mobileReviewAudioToggle is { } button && mobileReviewAudioEvent is { } previewEvent)
+        {
+            bool active = eventId == previewEvent;
+            bool playingNow = active && playing;
+            if (mobileReviewAudioIcon is { } icon)
+                icon.Content = Icons.Stroke(playingNow ? Icons.Pause : Icons.Play, 28, Palette.VoicePlayInk, 2);
+            string label = playingNow ? "Pause audio preview" : active ? "Resume audio preview" : "Play audio preview";
+            if (AutomationProperties.GetName(button) != label) AutomationProperties.SetName(button, label);
+            if (mobileReviewAudioStatus is { } status)
+            {
+                string text = active && duration > TimeSpan.Zero
+                    ? $"{FormatAudioTime(position)} / {FormatAudioTime(duration)}"
+                    : active ? "Paused" : mobileReviewAudioIdleStatus ?? "";
+                if (!string.Equals(status.Text, text, StringComparison.Ordinal)) status.Text = text;
+            }
+        }
+        if (desktopAudioPreviewButton is { } desktop && desktopAudioPreviewEvent is { } desktopEvent)
+        {
+            bool active = eventId == desktopEvent;
+            string label = active && playing ? "Pause audio" : active ? "Resume audio" : "Preview audio";
+            if (!Equals(desktop.Content, label))
+            {
+                desktop.Content = label;
+                AutomationProperties.SetName(desktop, label);
+            }
+        }
     }
 }

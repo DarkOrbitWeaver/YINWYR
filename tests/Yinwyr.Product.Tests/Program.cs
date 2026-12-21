@@ -413,9 +413,12 @@ internal static class Program
             .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Voice call");
         var headerVideo = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Video call");
-        Require(headerVoice.Width == 48 && headerVideo.Width == 48 &&
-                headerVoice.CornerRadius == new CornerRadius(14) && headerVideo.CornerRadius == new CornerRadius(14),
-            "Chat uses the same matching rounded-square call buttons as the profile.");
+        Require(headerVoice.Width == 40 && headerVoice.Height == 40 && headerVideo.Width == 40 &&
+                headerVoice.CornerRadius == new CornerRadius(8) && headerVideo.CornerRadius == new CornerRadius(8) &&
+                headerVoice.Background is ISolidColorBrush voiceInk && voiceInk.Color.A == 0 &&
+                headerVideo.Background is ISolidColorBrush videoInk && videoInk.Color.A == 0 &&
+                !headerVoice.Classes.Contains("active") && !headerVideo.Classes.Contains("active"),
+            "Chat header call actions stay quiet transparent icon buttons; only the profile uses filled call tiles.");
         Capture(window, captures, "chat-call-actions.png");
         ConversationEntry? requestedVideoChat = null;
         pane.VideoCallRequested += entry => requestedVideoChat = entry;
@@ -442,6 +445,8 @@ internal static class Program
         await ExerciseStatusBannerAsync(window, captures);
         await ExerciseAudioCardActionAsync(window, captures);
         await ExerciseAlbumBubblesAsync(window, captures);
+        await ExerciseMobileAudioReviewAsync(window, captures);
+        await ExerciseAlbumAudioOrderingAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseMediaLibraryAsync(window, captures);
@@ -1511,6 +1516,7 @@ internal static class Program
             new AudioPlaybackItem("two", "two.mp3", "Night track", 4_400_000),
             new AudioPlaybackItem("three", "three.mp3", "Encore", 3_000_000)
         ], 1);
+        await SettleAsync(window);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 3:00") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1.25×"),
@@ -1581,9 +1587,31 @@ internal static class Program
             "Repeat off clears the active background.");
         var openPlayer = shell.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Open audio player");
+        Require(openPlayer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Night track") &&
+                openPlayer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 3:00"),
+            "The whole track-info button, including its elapsed/total time, opens the full player.");
         openPlayer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         Require(shell.FullMediaPlayerVisible, "Opening the bar shows the full audio player.");
+        var fullCover = shell.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Album artwork");
+        Require(fullCover.Width >= 240 && fullCover.Height == fullCover.Width,
+            $"The desktop full player scales cover art up instead of keeping a tiny fixed square ({fullCover.Width}x{fullCover.Height}, bounds {fullCover.Bounds.Width}x{fullCover.Bounds.Height}).");
+        var fullPlay = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) is "Full player play audio" or "Full player pause audio");
+        Require(fullPlay.Width >= 68 && fullPlay.Height >= 68,
+            "The full player uses a large primary transport target.");
+        var fullSeek = shell.GetVisualDescendants().OfType<Slider>()
+            .Single(s => AutomationProperties.GetName(s) == "Seek audio in full player");
+        Require(fullSeek.IsEnabled, "The full player seek slider becomes interactive once duration is known.");
+        seeked = null;
+        var fullSeekPoint = fullSeek.TranslatePoint(new Point(fullSeek.Bounds.Width * 0.5, fullSeek.Bounds.Height * 0.5), window)!.Value;
+        var fullSeekPointer = new Pointer(105, PointerType.Touch, true);
+        TouchPress(fullSeek, window, fullSeekPointer, fullSeekPoint);
+        fullSeek.Value = 90;
+        TouchRelease(fullSeek, window, fullSeekPointer, fullSeekPoint);
+        Require(seeked is { } fullSeekPosition && Math.Abs(fullSeekPosition.TotalSeconds - 90) < 0.1,
+            $"The full player seek slider commits its dragged value (got {seeked?.TotalSeconds:F1}s).");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 5 · 4.2 MB") &&
             shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3:00"),
             "The full player shows queue position, file size and total duration.");
@@ -1693,7 +1721,13 @@ internal static class Program
         Capture(window, captures, "voice-transport.png");
         shell.UpdateMediaQueue([new AudioPlaybackItem("one", "one.mp3", "Night track", 1_000_000)], 0);
         shell.ShowMediaBar("Night track", TimeSpan.FromMinutes(3));
-        Require(previousTrack.IsVisible, "Returning to music restores the transport controls.");
+        await SettleAsync(window);
+        Require(!previousTrack.IsVisible,
+            "A single-song queue hides unusable previous/next controls instead of showing dead buttons.");
+        shell.UpdateMediaQueue([new AudioPlaybackItem("one", "one.mp3", "Night track", 1_000_000),
+            new AudioPlaybackItem("two", "two.mp3", "Next track", 1_000_000)], 0);
+        await SettleAsync(window);
+        Require(previousTrack.IsVisible, "Returning to a multi-track queue restores navigation controls.");
         shell.Navigate(AppRoute.Friends);
         await SettleAsync(window);
         var rootBar = shell.GetVisualDescendants().OfType<Border>()
@@ -1775,8 +1809,123 @@ internal static class Program
         await SettleAsync(window);
         Require(toggles == 2 && queueStarts == 0,
             "Clicking a paused audio card resumes instead of starting another queue.");
+        UiTheme.Apply(UiTheme.Snow);
+        await SettleAsync(window);
+        Capture(window, captures, "audio-card-snow.png");
+        var openSnowPlayer = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Open audio player");
+        openSnowPlayer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Capture(window, captures, "now-playing-full-snow.png");
+        shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Close full player")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        UiTheme.Apply(UiTheme.Obsidian);
+        await SettleAsync(window);
         shell.SetPreviewMessagingAccess(false);
         shell.HideMediaBar();
+    }
+    private static async Task ExerciseAlbumAudioOrderingAsync(MainWindow window, string? captures)
+    {
+        var albumId = Guid.NewGuid();
+        var messages = new[]
+        {
+            new MessageEntry("album-a", "You", "", "14:28", true, false, MessageDeliveryState.Delivered,
+                Album: new AttachmentAlbumItem(albumId, 0, 2),
+                Attachment: new AttachmentInfo("a.jpg", AttachmentKind.Image, 1000)),
+            new MessageEntry("album-song", "You", "", "14:28", true, false, MessageDeliveryState.Delivered,
+                Attachment: new AttachmentInfo("song.m4a", AttachmentKind.Audio, 1000)),
+            new MessageEntry("album-b", "You", "", "14:28", true, false, MessageDeliveryState.Delivered,
+                Album: new AttachmentAlbumItem(albumId, 1, 2),
+                Attachment: new AttachmentInfo("b.jpg", AttachmentKind.Image, 1000))
+        };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(MakeChat("mira", "Mira", messages), "", null, false);
+        await SettleAsync(window);
+        var audioButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play song.m4a");
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "14:28"),
+            "A song before a collapsed album member still shows its timestamp on the compact second line.");
+        pane.ClearPrivateText();
+    }
+    private static async Task ExerciseMobileAudioReviewAsync(MainWindow window, string? captures)
+    {
+        using var image = new SKBitmap(96, 96);
+        using (var canvas = new SKCanvas(image))
+        {
+            canvas.Clear(new SKColor(0x36, 0x46, 0x54));
+            using var paint = new SKPaint { Color = new SKColor(0xF2, 0xD7, 0x8A), IsAntialias = true };
+            canvas.DrawCircle(48, 48, 24, paint);
+        }
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] artwork = encoded.ToArray();
+        var draft = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("Night walk.m4a", AttachmentKind.Audio, 2400000), false);
+        var chat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = new string('a', 64),
+            AttachmentDrafts = [draft]
+        };
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(chat, "Keep caption", null, true);
+        await SettleAsync(window);
+        Guid? previewDraft = null;
+        pane.MediaDraftReviewRequested += (entry, selected) =>
+        {
+            if (entry.Id == chat.Id) previewDraft = selected.Id;
+        };
+        pane.ShowMobileAttachmentReviewForPreview(chat.Id);
+        await SettleAsync(window);
+        var playPreview = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Play audio preview");
+        Require(playPreview.Width == 64 && playPreview.Height == 64, "Audio review exposes a large play target.");
+        var square = pane.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 240 && b.Height == 240 && b.Child is Grid);
+        Require(square.CornerRadius.TopLeft >= 18 && square.ClipToBounds,
+            "Audio review replaces the stretched horizontal band with a square clipped artwork tile.");
+        var activeTile = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Remove Night walk.m4a" &&
+                b.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        Require(activeTile.GetVisualDescendants().OfType<Border>().All(b =>
+                b.BorderThickness.Left < 2 && b.BorderThickness.Top < 2 && b.BorderThickness.Right < 2 && b.BorderThickness.Bottom < 2),
+            "The active review thumbnail has no pale outer border over its rounded clip.");
+        playPreview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(previewDraft == draft.Id, "The audio review play action asks the host to preview this exact draft.");
+        using (var decoded = AttachmentImageDecoder.DecodeThumbnail(artwork, default, 96))
+        {
+            var bitmap = AttachmentBitmap.Create(decoded);
+            Require(pane.SetFileThumbnail(chat.Id, draft.Id, bitmap), "The staged audio artwork loads into its review tile.");
+        }
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Width == 240 && b.Height == 240)
+                .SelectMany(b => b.GetVisualDescendants().OfType<Image>())
+                .Any(i => i.Source is not null),
+            "Embedded cover art appears inside the audio review tile and filmstrip.");
+        pane.UpdateAudioPlayback(ChatPane.DraftAudioEventId(draft.Id), TimeSpan.FromSeconds(12), TimeSpan.FromMinutes(3), true);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<Button>()
+                .Any(b => AutomationProperties.GetName(b) == "Pause audio preview") &&
+                pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:12 / 3:00"),
+            "The audio review reflects live playback state and duration.");
+        Capture(window, captures, "mobile-audio-review.png");
+        Require(pane.CloseTransientSearch(), "Back closes the mobile audio review.");
+        await SettleAsync(window);
+        Require(!pane.GetVisualDescendants().OfType<Button>()
+                .Any(b => AutomationProperties.GetName(b) is "Play audio preview" or "Pause audio preview") &&
+                pane.CurrentDraft == "Keep caption",
+            "Leaving audio review returns to the chat and preserves the typed draft.");
+        pane.ClearPrivateText();
     }
     private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
     {
@@ -2336,6 +2485,23 @@ internal static class Program
         window.UpdateLayout();
         Require(pullList.RenderTransform is not TranslateTransform { Y: > 1 },
             "Releasing the overscroll pull settles the timeline back.");
+        var latest = new MessageEntry("latest", "Mira", "Latest message", "12:31", false, false,
+            MessageDeliveryState.Delivered);
+        var shortChat = MakeChat("mira", "Mira", [latest]) with { HasOlderMessages = true };
+        pullPane.LoadConversation(shortChat, "", null, false);
+        await SettleAsync(window);
+        var olderPagePosition = pullPane.CaptureHistoryPosition(pinShortWindowToTop: true);
+        Require(!olderPagePosition.FollowLatest && olderPagePosition.MessageId is null && olderPagePosition.Offset.Y == 0,
+            "Prepending older history from a short window asks to stay at the top instead of following the end.");
+        var olderMessages = Enumerable.Range(0, 24)
+            .Select(i => new MessageEntry($"older-{i}", "Mira", $"Older {i}", "12:00", false, false,
+                MessageDeliveryState.Delivered)).ToArray();
+        pullPane.LoadConversation(shortChat with { Messages = [.. olderMessages, latest], HasOlderMessages = false },
+            "", olderPagePosition, false);
+        await SettleAsync(window);
+        Require(pullScroll.Offset.Y <= 1 &&
+                pullPane.GetVisualDescendants().OfType<Border>().Any(b => b.Tag is MessageEntry { Id: "older-0" }),
+            "An older page appended above a short window lands at the new top rather than jumping back to the bottom.");
         pullPane.ClearPrivateText();
     }
 
@@ -2401,10 +2567,15 @@ internal static class Program
         Require(MessageBubble("img").Classes.Contains("inline-media") &&
             ReferenceEquals(MessageBubble("img").Background, Brushes.Transparent) &&
             MessageBubble("vid").Classes.Contains("inline-media") &&
-            ReferenceEquals(MessageBubble("vid").Background, Brushes.Transparent) &&
-            MessageBubble("aud").Classes.Contains("inline-media") &&
-            ReferenceEquals(MessageBubble("aud").Background, Brushes.Transparent),
-            "Media previews do not inherit text-bubble chrome; audio players are bare media rows.");
+            ReferenceEquals(MessageBubble("vid").Background, Brushes.Transparent),
+            "Photo and video previews keep their transparent media chrome.");
+        var audioBubble = MessageBubble("aud");
+        Require(!audioBubble.Classes.Contains("inline-media") &&
+            audioBubble.Background is ISolidColorBrush audioFill &&
+            audioFill.Color == ((ISolidColorBrush)Palette.Outgoing).Color &&
+            audioBubble.BorderBrush is ISolidColorBrush audioStroke &&
+            audioStroke.Color == ((ISolidColorBrush)Palette.OutgoingBorder).Color,
+            "Song cards sit in normal message bubbles instead of blending into the chat background.");
         var videoButton = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Download walk.mov");
         string? videoDownload = null;
@@ -2423,22 +2594,39 @@ internal static class Program
             ReferenceEquals(audioButton.Background, Brushes.Transparent),
             "Audio attachments use one unified bubble with title, duration and size.");
         var audioArtwork = audioButton.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Width == 46 && b.Height == 46 && b.Child is Grid);
-        Require(audioArtwork.GetVisualDescendants().OfType<Viewbox>().Count(v => v.IsEffectivelyVisible) == 1,
-            "Audio card shows one centered control icon without an overlapping music placeholder.");
-        var playOverlay = audioButton.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Width == 46 && b.Height == 46 && b.Child is ContentControl);
-        var idlePlayIcon = ((ContentControl)playOverlay.Child!).Content;
+            .Single(b => b.Width == 40 && b.Height == 40 && b.Child is Grid);
+        Require(audioArtwork.CornerRadius == new CornerRadius(20) &&
+                audioArtwork.GetVisualDescendants().OfType<Viewbox>().Count(v => v.IsEffectivelyVisible) == 1,
+            "Audio card uses one leading circular artwork control carrying the play state.");
+        var playBadge = audioButton.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Width == 24 && b.Height == 24 && b.Child is ContentControl);
+        Require(ReferenceEquals(playBadge.Background, Palette.VoicePlaySurface) &&
+                ReferenceEquals(playBadge.BorderBrush, Palette.VoicePlayBorder),
+            "The song play badge uses fixed contrast tokens instead of a white glyph over artwork.");
+        Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "12:33") &&
+                !audioButton.GetVisualDescendants().OfType<Border>().Any(b => b.Width == 36 && b.Height == 36),
+            "Audio keeps timestamp and checks on its second line with no duplicate trailing play control.");
+        Require(audioBubble.Bounds.Height is >= 46 and <= 68,
+            $"A one-line song bubble stays compact in two rows (height={audioBubble.Bounds.Height:F1}).");
+        var idlePlayIcon = ((ContentControl)playBadge.Child!).Content;
         pane.UpdateAudioPlayback("aud", TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(290), playing: true);
         await SettleAsync(window);
         Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:42 / 4:50") &&
-            !ReferenceEquals(idlePlayIcon, ((ContentControl)playOverlay.Child!).Content),
+            !ReferenceEquals(idlePlayIcon, ((ContentControl)playBadge.Child!).Content),
             "The chat audio card shows live elapsed time and switches to a pause icon while playing.");
         Capture(window, captures, "attachment-audio-playing.png");
         pane.UpdateAudioPlayback(null, TimeSpan.Zero, TimeSpan.Zero, playing: false);
         await SettleAsync(window);
         Require(audioButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "4:50 · 2.3 MB"),
             "Leaving playback restores the chat audio card's idle metadata.");
+        var pressAudio = new Pointer(106, PointerType.Touch, true);
+        var pressPoint = audioButton.TranslatePoint(new Point(24, 24), window)!.Value;
+        TouchPress(audioButton, window, pressAudio, pressPoint);
+        await Task.Delay(150);
+        Require(!pane.GetVisualDescendants().OfType<Border>().Any(b => b.IsVisible &&
+                ReferenceEquals(b.Background, Palette.PressOverlay)),
+            "Song cards keep immediate button feedback without drawing a second hold veil over the bubble.");
+        TouchRelease(audioButton, window, pressAudio, pressPoint);
         string? openedAudio = null;
         pane.AttachmentOpenRequested += (_, message) => openedAudio = message.Id;
         audioButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -3711,8 +3899,8 @@ internal static class Program
             var emptyLabel = chat.GetVisualDescendants().OfType<TextBlock>()
                 .Single(t => t.Text == "No messages yet.");
             var emptyOverlay = emptyLabel.GetVisualAncestors().OfType<Border>().First();
-            Require(emptyOverlay.IsEffectivelyVisible && Grid.GetRow(emptyOverlay) == 1,
-                "The empty conversation state centers in the timeline area, not the indicator row.");
+            Require(emptyOverlay.IsEffectivelyVisible && emptyOverlay.VerticalAlignment == VerticalAlignment.Stretch,
+                "The empty conversation state centers over the timeline viewport without reserved indicator rows.");
             Capture(window, captures, "chat-snow-theme.png");
             await shell.CloseLocalWorkspaceAsync();
             shell = null;

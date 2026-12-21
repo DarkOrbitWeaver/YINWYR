@@ -35,6 +35,9 @@ public sealed partial class AccountLifecycle
     public Task<byte[]> OpenDirectVideoDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
         OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Video, ct);
 
+    public Task<byte[]> OpenDirectAudioDraftAsync(string chatId, Guid id, CancellationToken ct = default) =>
+        OpenDirectMediaDraftAsync(chatId, id, AttachmentKind.Audio, ct);
+
     private Task<byte[]> OpenDirectMediaDraftAsync(string chatId, Guid id, AttachmentKind kind, CancellationToken ct) =>
         RunAsync(token => Task.Run(() =>
         {

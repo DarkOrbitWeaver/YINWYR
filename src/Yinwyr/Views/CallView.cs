@@ -746,6 +746,24 @@ internal static class CallVisuals
         return button;
     }
 
+    internal static Button CreateSimpleButton(string icon, string name, Action onClick, double size = 40)
+    {
+        var button = new Button
+        {
+            Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(8), Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        button.Classes.Add("icon-btn");
+        button.Content = Icons.Stroke(icon, 20, Palette.Secondary);
+        AutomationProperties.SetName(button, name);
+        ToolTip.SetTip(button, name);
+        button.Click += (_, _) => onClick();
+        return button;
+    }
+
     internal static void SetButton(Button button, string icon, string name, bool selected)
     {
         double iconSize = button.Width >= 48 ? 22 : 19;

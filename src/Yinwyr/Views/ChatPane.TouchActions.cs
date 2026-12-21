@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
@@ -50,7 +51,6 @@ internal sealed partial class ChatPane
         }
         var actions = new List<TouchAction>
         {
-            new("Contact details", Icons.User, () => DetailsRequested?.Invoke(), StillCurrent),
             new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
                 () => PinToggled?.Invoke(chat), StillCurrent),
             new(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff,
@@ -75,6 +75,9 @@ internal sealed partial class ChatPane
         var pressOverlay = (bubble as MessageBubble)?.PressOverlay;
         IDisposable? pendingPress = null;
         void OnScroll(object? sender, ScrollGestureEventArgs e) => ClearPress();
+        // Audio cards give immediate button press feedback. Their hold action sheet does
+        // not need a second translucent press veil over the whole bubble.
+        bool showPressOverlay = message.Attachment?.Kind != AttachmentKind.Audio;
         void ClearPress(IPointer? pointer = null)
         {
             if (pressed is null || (pointer is not null && pointer != pressed)) return;
@@ -97,7 +100,7 @@ internal sealed partial class ChatPane
             pendingPress = DispatcherTimer.RunOnce(() =>
             {
                 pendingPress = null;
-                if (pressed is not null && pressOverlay is not null) pressOverlay.IsVisible = true;
+                if (pressed is not null && pressOverlay is not null && showPressOverlay) pressOverlay.IsVisible = true;
             }, TimeSpan.FromMilliseconds(100));
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         bubble.AddHandler(InputElement.PointerMovedEvent, (_, e) =>

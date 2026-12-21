@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -13,6 +14,229 @@ namespace Yinwyr.Views;
 public sealed partial class AppShellView
 {
     private int profileSwipeMotion;
+    private int mediaSwipeMotion;
+
+    private void BindMediaBarOpenGesture()
+    {
+        if (!OperatingSystem.IsAndroid()) return;
+        IPointer? pointer = null;
+        Point start = default;
+        bool captured = false, startedOnButton = false, dragging = false;
+        double lastY = 0, velocity = 0;
+        ulong pressTime = 0, lastTime = 0;
+        TranslateTransform? drag = null;
+        bool IsSeekSource(Visual source)
+        {
+            foreach (var ancestor in source.GetSelfAndVisualAncestors())
+                if (ancestor is Slider or ScrollBar || ReferenceEquals(ancestor, mediaSeekSurface)) return true;
+            return false;
+        }
+        void ResetDrag()
+        {
+            var active = pointer;
+            pointer = null;
+            captured = startedOnButton = dragging = false;
+            if (active?.Captured == mediaBar) active.Capture(null);
+            if (drag is not null && ReferenceEquals(mediaBar.RenderTransform, drag)) mediaBar.RenderTransform = null;
+            drag = null;
+        }
+        mediaBar.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (!mediaBar.IsVisible || pointer is not null || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary)
+                return;
+            if (e.Source is Visual source && IsSeekSource(source)) return;
+            startedOnButton = e.Source is Visual hit && hit.GetSelfAndVisualAncestors().OfType<Button>().Any();
+            pointer = e.Pointer;
+            start = e.GetPosition(mediaBar);
+            pressTime = lastTime = e.Timestamp;
+            lastY = velocity = 0;
+            captured = dragging = false;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaBar.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var delta = e.GetPosition(mediaBar) - start;
+            if (!dragging)
+            {
+                if (delta.Y >= -10) { if (Math.Abs(delta.X) > 10 || delta.Y > 10) ResetDrag(); return; }
+                if (Math.Abs(delta.Y) <= Math.Abs(delta.X)) return;
+                e.Pointer.Capture(mediaBar);
+                if (e.Pointer.Captured != mediaBar) { ResetDrag(); return; }
+                captured = dragging = true;
+            }
+            if (e.Timestamp > lastTime)
+            {
+                double speed = (delta.Y - lastY) * 1000 / (e.Timestamp - lastTime);
+                velocity = lastY == 0 ? speed : velocity * 0.35 + speed * 0.65;
+                lastTime = e.Timestamp;
+                lastY = delta.Y;
+            }
+            if (!MotionReduced)
+            {
+                if (drag is null)
+                {
+                    drag = new TranslateTransform();
+                    mediaBar.RenderTransform = drag;
+                }
+                drag.Y = Math.Clamp(delta.Y * 0.45, -40, 0);
+            }
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaBar.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            bool wasDragging = dragging, wasButton = startedOnButton;
+            var delta = e.GetPosition(mediaBar) - start;
+            var activePointer = pointer;
+            if (captured)
+            {
+                captured = false;
+                if (activePointer?.Captured == mediaBar) activePointer.Capture(null);
+            }
+            pointer = null;
+            dragging = false;
+            if (drag is not null && ReferenceEquals(mediaBar.RenderTransform, drag)) mediaBar.RenderTransform = null;
+            drag = null;
+            if (wasDragging)
+            {
+                if (e.Timestamp > lastTime + 90) velocity = 0;
+                else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 220 && delta.Y * velocity >= 0)
+                    velocity = delta.Y * 1000 / (e.Timestamp - pressTime);
+                e.Handled = true;
+                if (delta.Y <= -24 || velocity <= -500) OpenMediaPlayer();
+                return;
+            }
+            if (!wasButton && Math.Abs(delta.Y) < 8 && Math.Abs(delta.X) < 8)
+            {
+                e.Handled = true;
+                OpenMediaPlayer();
+            }
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaBar.PointerCaptureLost += (_, e) =>
+        {
+            if (e.Pointer == pointer && e.Pointer.Captured != mediaBar) ResetDrag();
+        };
+    }
+
+    private void BindMediaFullScreenGesture()
+    {
+        if (!OperatingSystem.IsAndroid()) return;
+        IPointer? pointer = null;
+        Point start = default;
+        TranslateTransform? drag = null;
+        bool captured = false;
+        double lastY = 0, velocity = 0;
+        ulong pressTime = 0, lastTime = 0;
+        void FinishDrag(TranslateTransform active, bool dismiss)
+        {
+            int generation = ++mediaSwipeMotion;
+            if (MotionReduced || TopLevel.GetTopLevel(this) is not { } top)
+            {
+                if (ReferenceEquals(mediaPlayerCard.RenderTransform, active)) mediaPlayerCard.RenderTransform = null;
+                if (dismiss) CloseMediaPlayer();
+                return;
+            }
+            double from = active.Y;
+            double target = dismiss ? Math.Max(mediaPlayerCard.Bounds.Height + 24, 320) : 0;
+            TimeSpan duration = MotionPrefs.Panel(false);
+            TimeSpan? started = null;
+            void Frame(TimeSpan now)
+            {
+                if (generation != mediaSwipeMotion || !mediaPlayerOverlay.IsVisible ||
+                    !ReferenceEquals(mediaPlayerCard.RenderTransform, active)) return;
+                started ??= now;
+                double t = Math.Clamp((now - started.Value).TotalMilliseconds /
+                    Math.Max(1, duration.TotalMilliseconds), 0, 1);
+                double eased = 1 - Math.Pow(1 - t, 3);
+                active.Y = from + (target - from) * eased;
+                if (t < 1)
+                {
+                    top.RequestAnimationFrame(Frame);
+                    return;
+                }
+                mediaPlayerCard.RenderTransform = null;
+                if (dismiss) CloseMediaPlayer();
+            }
+            top.RequestAnimationFrame(Frame);
+        }
+        bool IsInteractive(Visual source)
+        {
+            foreach (var ancestor in source.GetSelfAndVisualAncestors())
+                if (ancestor is Button or Slider or ScrollBar) return true;
+            return false;
+        }
+        mediaPlayerCard.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (!mediaPlayerOverlay.IsVisible || pointer is not null || fullMediaQueuePanel.IsVisible ||
+                e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary) return;
+            if (e.Source is Visual source && IsInteractive(source)) return;
+            var point = e.GetPosition(mediaPlayerCard);
+            double dragZone = 56 + 14 + Math.Max(fullMediaCover.Bounds.Height, 200) + 110;
+            if (point.Y > dragZone) return;
+            if (fullMediaBodyScroll.IsVisible && fullMediaBodyScroll.Offset.Y > 0.5) return;
+            mediaSwipeMotion++;
+            if (drag is not null && ReferenceEquals(mediaPlayerCard.RenderTransform, drag))
+                mediaPlayerCard.RenderTransform = null;
+            drag = null;
+            pointer = e.Pointer;
+            start = e.GetPosition(this);
+            pressTime = lastTime = e.Timestamp;
+            lastY = velocity = 0;
+            captured = false;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaPlayerCard.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var delta = e.GetPosition(this) - start;
+            if (drag is null)
+            {
+                if (delta.Y < 10 || delta.Y <= Math.Abs(delta.X)) return;
+                e.Pointer.Capture(mediaPlayerCard);
+                if (e.Pointer.Captured != mediaPlayerCard) return;
+                mediaPlayerCard.RenderTransform = drag = new TranslateTransform();
+                captured = true;
+            }
+            if (e.Timestamp > lastTime)
+            {
+                double speed = (delta.Y - lastY) * 1000 / (e.Timestamp - lastTime);
+                velocity = lastY == 0 ? speed : velocity * 0.35 + speed * 0.65;
+                lastTime = e.Timestamp;
+                lastY = delta.Y;
+            }
+            if (!MotionReduced) drag.Y = Math.Max(0, delta.Y);
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaPlayerCard.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            bool dragged = drag is not null;
+            var delta = e.GetPosition(this) - start;
+            var activePointer = pointer;
+            var activeDrag = drag;
+            pointer = null;
+            drag = null;
+            if (captured)
+            {
+                captured = false;
+                activePointer?.Capture(null);
+            }
+            if (!dragged || activeDrag is null) return;
+            e.Handled = true;
+            if (e.Timestamp > lastTime + 90) velocity = 0;
+            else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 220 && delta.Y * velocity >= 0)
+                velocity = delta.Y * 1000 / (e.Timestamp - pressTime);
+            FinishDrag(activeDrag, delta.Y >= 88 || velocity >= 650);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        mediaPlayerCard.PointerCaptureLost += (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var activeDrag = drag;
+            pointer = null;
+            captured = false;
+            drag = null;
+            if (activeDrag is not null) FinishDrag(activeDrag, dismiss: false);
+        };
+    }
 
     private void BindProfileSwipeDismissal()
     {

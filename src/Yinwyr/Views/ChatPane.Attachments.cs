@@ -191,7 +191,7 @@ internal sealed partial class ChatPane
     };
 
     private Control AttachmentMessageBody(MessageEntry message, AttachmentInfo info,
-        IReadOnlyList<MessageEntry>? album, Control? voiceFooter)
+        IReadOnlyList<MessageEntry>? album, Control? inlineFooter)
     {
         string caption = string.IsNullOrWhiteSpace(info.Caption) ? "" : info.Caption!.Trim();
         if (caption.Length == 0 && album is not null)
@@ -214,8 +214,8 @@ internal sealed partial class ChatPane
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, caption);
-        if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open);
-        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, voiceFooter);
+        if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open, inlineFooter);
+        if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, inlineFooter);
         return BuildFileAttachment(message, info, caption, open);
     }
 
@@ -558,35 +558,40 @@ internal sealed partial class ChatPane
         return stack;
     }
 
-    private Control BuildAudioAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
+    private Control BuildAudioAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open,
+        Control? footer)
     {
-        double width = Math.Clamp(maxBubbleWidth - 24, 204, 292);
+        double width = Math.Clamp(maxBubbleWidth - 24, 224, 292);
         var artworkImage = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
         RenderOptions.SetBitmapInterpolationMode(artworkImage, BitmapInterpolationMode.HighQuality);
         var playIcon = new ContentControl
         {
-            Content = Icons.Stroke(Icons.Play, 19, PrimaryBrush, 2),
+            Content = Icons.Stroke(Icons.Play, 13, Palette.VoicePlayInk, 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        var playOverlay = new Border
+        // A fixed-contrast chip carries the play state over any cover art, including
+        // bright Snow-theme thumbnails. The artwork itself is the single media control.
+        var playChip = new Border
         {
-            Width = 46,
-            Height = 46,
-            CornerRadius = new CornerRadius(23),
-            Background = new SolidColorBrush(Color.FromArgb(72, 0, 0, 0)),
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
+            Background = Palette.VoicePlaySurface,
+            BorderBrush = Palette.VoicePlayBorder,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             Child = playIcon
         };
         var artworkFrame = new Border
         {
-            Width = 46,
-            Height = 46,
-            CornerRadius = new CornerRadius(23),
-            Background = Palette.DarkSurface,
-            BorderBrush = Palette.IncomingBorder,
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(20),
+            Background = Palette.VoicePlaySurface,
+            BorderBrush = Palette.VoicePlayBorder,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
-            Child = new Grid { Children = { artworkImage, playOverlay } }
+            Child = new Grid { Children = { artworkImage, playChip } }
         };
 
         var titleText = new TextBlock
@@ -610,14 +615,29 @@ internal sealed partial class ChatPane
         };
         var details = new StackPanel
         {
-            Spacing = 2,
+            Spacing = 1,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { titleText, metadataText }
+            Children = { titleText }
         };
+        var secondary = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        secondary.Children.Add(metadataText);
+        if (footer is not null)
+        {
+            footer.HorizontalAlignment = HorizontalAlignment.Right;
+            footer.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(footer, 1);
+            secondary.Children.Add(footer);
+        }
+        details.Children.Add(secondary);
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            ColumnSpacing = 11,
+            ColumnSpacing = 9,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { artworkFrame, details }
         };
@@ -626,7 +646,7 @@ internal sealed partial class ChatPane
         {
             Content = row,
             Width = width,
-            MinHeight = 50,
+            MinHeight = 40,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             Background = Brushes.Transparent,
@@ -638,12 +658,11 @@ internal sealed partial class ChatPane
         };
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
-        card.Classes.Add("media-card");
         AutomationProperties.SetName(card, $"Play {info.Name}");
         card.Click += (_, _) => ActivateAttachment(message, open);
         var visuals = new AudioCardVisuals(card, info.Name, playIcon, metadataText, sizeText, fallbackMeta);
         RegisterAudioCard(card, message.Id, visuals);
-        var stack = new StackPanel { Spacing = 6 };
+        var stack = new StackPanel { Spacing = 5 };
         stack.Children.Add(card);
         if (caption.Length > 0) stack.Children.Add(AttachmentCaption(caption));
         if (current is { } chat)
@@ -680,6 +699,7 @@ internal sealed partial class ChatPane
         // Voice notes use the same media controller as songs but keep their own
         // inline bubble state and stay out of the music queue.
         UpdateVoicePlayback(eventId, position, duration, playing);
+        UpdateMobileReviewAudioState(eventId, position, duration, playing);
     }
 
     private void ApplyAudioCard(string eventId, AudioCardVisuals visuals)
@@ -688,7 +708,7 @@ internal sealed partial class ChatPane
         bool showingPause = active && audioPlaybackPlaying;
         if (visuals.ShowingPause != showingPause)
         {
-            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 19, PrimaryBrush, 2);
+            visuals.PlayIcon.Content = Icons.Stroke(showingPause ? Icons.Pause : Icons.Play, 13, Palette.VoicePlayInk, 2);
             visuals.ShowingPause = showingPause;
             AutomationProperties.SetName(visuals.Owner, $"{(showingPause ? "Pause" : "Play")} {visuals.Name}");
         }
@@ -1444,6 +1464,8 @@ internal sealed partial class ChatPane
             desktopStageHost.Child = null;
             desktopCaptionHost.IsVisible = false;
             desktopCaptionHost.Child = null;
+            desktopAudioPreviewButton = null;
+            desktopAudioPreviewEvent = null;
             return;
         }
         if (selectedTrayFileId is null || files.All(d => d.Id != selectedTrayFileId))
@@ -1536,6 +1558,8 @@ internal sealed partial class ChatPane
 
     private void RefreshDesktopStage(ConversationEntry chat, IReadOnlyList<AttachmentDraft> files, AttachmentDraft selected)
     {
+        desktopAudioPreviewButton = null;
+        desktopAudioPreviewEvent = null;
         if (!fileTray.IsVisible)
         {
             desktopStageHost.IsVisible = false;
@@ -1572,6 +1596,7 @@ internal sealed partial class ChatPane
             stageActions.Children.Add(insert);
         }
         bool image = AccountAvailability.CanPreviewImages && AttachmentPresentation.IsPreviewableImage(selected.Info);
+        bool audio = selected.Info.Kind == AttachmentKind.Audio;
         if (image || selected.Info.Kind == AttachmentKind.Text && !selected.IsPastedText)
         {
             var previewBtn = new Button { Content = image ? "Open full view" : "Preview text", FontSize = 11.5, Padding = new Thickness(10, 4), MinHeight = 26 };
@@ -1583,6 +1608,23 @@ internal sealed partial class ChatPane
                 else TextDraftPreviewRequested?.Invoke(current, selected);
             };
             stageActions.Children.Add(previewBtn);
+        }
+        if (audio)
+        {
+            var previewAudio = new Button
+            {
+                Content = "Preview audio", FontSize = 11.5, Padding = new Thickness(10, 4), MinHeight = 26
+            };
+            previewAudio.Classes.Add("secondary");
+            AutomationProperties.SetName(previewAudio, "Preview audio");
+            previewAudio.Click += (_, _) =>
+            {
+                if (CanUseAttachments() && current?.Id == chat.Id && current.StagedFiles.Contains(selected))
+                    MediaDraftReviewRequested?.Invoke(current, selected);
+            };
+            desktopAudioPreviewButton = previewAudio;
+            desktopAudioPreviewEvent = DraftAudioEventId(selected.Id);
+            stageActions.Children.Add(previewAudio);
         }
         Grid.SetColumn(stageActions, 1);
         topRow.Children.Add(stageActions);
@@ -1598,6 +1640,10 @@ internal sealed partial class ChatPane
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
+        }
+        else if (audio)
+        {
+            artwork = Icons.Stroke(Icons.Music, 42, SecondaryBrush, 1.8);
         }
         else
         {
@@ -1639,6 +1685,13 @@ internal sealed partial class ChatPane
             Padding = hasThumb ? new Thickness(0) : new Thickness(16),
             Child = artwork
         };
+        if (audio && !hasThumb)
+        {
+            previewFrame.Width = previewHeight;
+            previewFrame.Height = previewHeight;
+            previewFrame.MinWidth = previewHeight;
+            previewFrame.MaxWidth = previewHeight;
+        }
 
         desktopStageHost.Child = new StackPanel
         {
@@ -1648,6 +1701,7 @@ internal sealed partial class ChatPane
             Children = { previewFrame, topRow }
         };
         desktopStageHost.IsVisible = true;
+        UpdateMobileReviewAudioState(audioPlaybackEventId, audioPlaybackPosition, audioPlaybackDuration, audioPlaybackPlaying);
     }
 
     private void RefreshDesktopCaptionField(ConversationEntry? chat, IReadOnlyList<AttachmentDraft> files)

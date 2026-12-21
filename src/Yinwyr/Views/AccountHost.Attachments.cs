@@ -3,6 +3,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Controls;
 using System.Security.Cryptography;
 using Yinwyr.Core;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
@@ -239,6 +240,26 @@ public sealed partial class AccountHost
     {
         foreach (var draft in drafts)
         {
+            if (draft.Info.Kind == AttachmentKind.Audio)
+            {
+                byte[] audio = await lifecycle!.OpenDirectAudioDraftAsync(chatId, draft.Id, ct);
+                try
+                {
+                    byte[]? artwork = AudioArtwork.TryExtract(audio);
+                    if (artwork is null) continue;
+                    try
+                    {
+                        using var thumbnail = await Task.Run(
+                            () => AttachmentImageDecoder.DecodeThumbnail(artwork, ct, 256), ct);
+                        ct.ThrowIfCancellationRequested();
+                        SetDraftThumbnail(chatId, draft.Id, thumbnail);
+                    }
+                    catch (InvalidDataException) { }
+                    finally { CryptographicOperations.ZeroMemory(artwork); }
+                }
+                finally { CryptographicOperations.ZeroMemory(audio); }
+                continue;
+            }
             if (draft.Info.Kind == AttachmentKind.Video && videoPlaybackHost is { } host)
             {
                 byte[] video = await lifecycle!.OpenDirectVideoDraftAsync(chatId, draft.Id, ct);
@@ -528,6 +549,22 @@ public sealed partial class AccountHost
     private void RequestMediaDraftReview(string chatId, AttachmentDraft draft)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments) return;
+        if (draft.Info.Kind == AttachmentKind.Audio)
+        {
+            if (mediaPlaybackHost is null) return;
+            string key = ChatPane.DraftAudioEventId(draft.Id);
+            if (mediaQueue.Count == 1 && mediaQueue[0].EventId == key)
+            {
+                RequestMediaToggle();
+                return;
+            }
+            string title = Path.GetFileNameWithoutExtension(draft.Info.Name) is { Length: > 0 } stem
+                ? stem
+                : draft.Info.Name;
+            _ = StartAudioQueueAsync(chatId,
+                [new AudioPlaybackItem(key, draft.Info.Name, title, draft.Info.Size)], 0);
+            return;
+        }
         if (draft.Info.Kind == AttachmentKind.Video && videoPlaybackHost is { } host)
         {
             BeginWorkspace(async ct =>

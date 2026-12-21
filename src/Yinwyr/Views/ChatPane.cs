@@ -203,9 +203,16 @@ internal sealed partial class ChatPane : UserControl
         return visible;
     }
 
-    internal HistoryPosition CaptureHistoryPosition()
+    internal HistoryPosition CaptureHistoryPosition(bool pinShortWindowToTop = false)
     {
-        bool follow = historyScroll.Extent.Height - historyScroll.Viewport.Height - historyScroll.Offset.Y <= 24;
+        bool hasOverflow = historyScroll.Extent.Height > historyScroll.Viewport.Height + 1;
+        bool atEnd = historyScroll.Extent.Height - historyScroll.Viewport.Height - historyScroll.Offset.Y <= 24;
+        if (pinShortWindowToTop && !hasOverflow)
+            return new HistoryPosition(null, 0, false, new Vector(historyScroll.Offset.X, 0));
+        // A short window is pinned to its end for ordinary refreshes. When an older page
+        // is about to be prepended, anchor its first visible row instead so the short
+        // window never reaches RestoreHistoryPosition as FollowLatest and jumps to the end.
+        bool follow = atEnd && (hasOverflow || !pinShortWindowToTop);
         if (!follow)
         {
             foreach (var container in timelineHost.GetRealizedContainers().OrderBy(timelineHost.IndexFromContainer))
@@ -346,12 +353,12 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
-        callButton = CallVisuals.CreateSquareButton(Icons.Phone, "Voice call", () =>
+        callButton = CallVisuals.CreateSimpleButton(Icons.Phone, "Voice call", () =>
         {
             if (current is not null && callAccess && !workspaceBusy) CallRequested?.Invoke(current);
         });
         callButton.IsVisible = false;
-        callVideoButton = CallVisuals.CreateSquareButton(Icons.Video, "Video call", () =>
+        callVideoButton = CallVisuals.CreateSimpleButton(Icons.Video, "Video call", () =>
         {
             if (current is not null && callAccess && videoCallAccess && !workspaceBusy)
                 VideoCallRequested?.Invoke(current);
@@ -556,15 +563,18 @@ internal sealed partial class ChatPane : UserControl
                 }
             }
         };
-        var historyArea = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        Grid.SetRow(historyScroll, 1);
-        Grid.SetRow(newerHistoryIndicator, 2);
+        // Loading indicators float over the viewport. Giving them layout rows used to
+        // resize the scroll viewport as soon as paging started, shifting the anchor.
+        var historyArea = new Grid();
+        olderHistoryIndicator.VerticalAlignment = VerticalAlignment.Top;
+        olderHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
+        newerHistoryIndicator.VerticalAlignment = VerticalAlignment.Bottom;
+        newerHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
         historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(historyScroll);
         historyArea.Children.Add(newerHistoryIndicator);
-        Grid.SetRow(emptyHistoryState, 1);
+        emptyHistoryState.VerticalAlignment = VerticalAlignment.Stretch;
         historyArea.Children.Add(emptyHistoryState);
-        Grid.SetRow(pendingUploadCard, 1);
         historyArea.Children.Add(BuildPendingUploadCard());
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
@@ -1209,24 +1219,31 @@ internal sealed partial class ChatPane : UserControl
             }
             foreach (var group in albumGroups.Values)
                 group.Sort((left, right) => (left.Album?.Index ?? 0).CompareTo(right.Album?.Index ?? 0));
+            var suppressedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var group in albumGroups.Values)
+                if (group.Count > 1)
+                    for (int i = 1; i < group.Count; i++) suppressedIds.Add(group[i].Id);
 
             string? lastDate = null;
             firstUnreadMessageId ??= messages.FirstOrDefault(message => message.IsUnread)?.Id;
             for (int i = 0; i < messages.Count; i++)
             {
                 var msg = messages[i];
-                var prev = i > 0 ? messages[i - 1] : null;
-                var next = i + 1 < messages.Count ? messages[i + 1] : null;
+                int previousIndex = i - 1;
+                while (previousIndex >= 0 && suppressedIds.Contains(messages[previousIndex].Id)) previousIndex--;
+                var prev = previousIndex >= 0 ? messages[previousIndex] : null;
+                int nextIndex = i + 1;
+                while (nextIndex < messages.Count && suppressedIds.Contains(messages[nextIndex].Id)) nextIndex++;
+                var next = nextIndex < messages.Count ? messages[nextIndex] : null;
                 bool newDate = msg.DateGroup != lastDate;
                 lastDate = msg.DateGroup;
                 bool firstUnread = msg.Id == firstUnreadMessageId;
                 IReadOnlyList<MessageEntry>? albumMessages = null;
-                bool suppressedByAlbum = false;
+                bool suppressedByAlbum = suppressedIds.Contains(msg.Id);
                 if (!msg.IsWithdrawn && msg.Album is { } album &&
                     albumGroups.TryGetValue(album.Id, out var group) && group.Count > 1)
                 {
                     if (group[0].Id == msg.Id) albumMessages = group;
-                    else suppressedByAlbum = true;
                 }
                 bool joins = albumMessages is null && !suppressedByAlbum;
                 bool joinedAbove = joins && prev is not null && prev.IsOwn == msg.IsOwn &&
@@ -1437,7 +1454,7 @@ internal sealed partial class ChatPane : UserControl
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
         bool inlineMedia = CanViewAttachments && !msg.IsWithdrawn && !msg.IsPendingSend &&
-            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio;
+            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video;
         bool transparentChrome = largeEmoji || inlineMedia;
         double outer = 14;
         double inner = 5;
@@ -1511,7 +1528,8 @@ internal sealed partial class ChatPane : UserControl
         }
         else if (CanViewAttachments && msg.Attachment is { } info)
         {
-            bool inlineFooter = info.Kind == AttachmentKind.Voice && string.IsNullOrWhiteSpace(info.Caption);
+            bool inlineFooter = info.Kind == AttachmentKind.Audio ||
+                info.Kind == AttachmentKind.Voice && string.IsNullOrWhiteSpace(info.Caption);
             body = AttachmentMessageBody(msg, info, albumMessages, inlineFooter ? meta : null);
             if (inlineFooter) meta = null;
         }
