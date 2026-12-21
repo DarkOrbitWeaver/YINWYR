@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 
@@ -23,7 +24,8 @@ public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
         IReadOnlyCollection<byte[]>? pinnedSpkiSha256 = null,
         HttpMessageHandler? handler = null)
     {
-        if (witnessBaseUri.Scheme != Uri.UriSchemeHttps && !witnessBaseUri.IsLoopback)
+        if (witnessBaseUri.Scheme != Uri.UriSchemeHttps &&
+            !YinwyrWireClient.AllowInsecureLoopbackForTests(witnessBaseUri))
             throw new ArgumentException("Witness endpoint must use HTTPS.", nameof(witnessBaseUri));
         if (witnessMlDsa44PublicKey.Length != Crypto.SignaturePrimitives.MlDsa44PublicKeySize)
             throw new ArgumentException("Invalid ML-DSA-44 witness public key.", nameof(witnessMlDsa44PublicKey));

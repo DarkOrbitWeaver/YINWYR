@@ -656,9 +656,13 @@ async function sfuFetch(sfu: SfuConfig, path: string, method: string, payload?: 
   } catch {
     throw new ApiError(502, "sfu_unreachable", "Realtime service is unavailable.");
   }
-  const text = await response.text();
-  if (text.length > 131_072)
-    throw new ApiError(502, "sfu_response_too_large", "Realtime service returned an oversized response.");
+  let text: string;
+  try {
+    text = await readBoundedSfuText(response, 131_072);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(502, "sfu_unreachable", "Realtime service is unavailable.");
+  }
   if (!response.ok)
     throw new ApiError(502, "sfu_rejected", "Realtime service rejected the session request.", response.status === 429 ? 30 : undefined);
   if (text.length === 0) return null;
@@ -667,6 +671,35 @@ async function sfuFetch(sfu: SfuConfig, path: string, method: string, payload?: 
   } catch {
     throw new ApiError(502, "sfu_invalid_response", "Realtime service returned an invalid response.");
   }
+}
+
+async function readBoundedSfuText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ApiError(502, "sfu_response_too_large", "Realtime service returned an oversized response.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 function decodeExact(body: Uint8Array, fieldCount: number): Map<number, CborValue> {

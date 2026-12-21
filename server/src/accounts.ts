@@ -3,6 +3,7 @@ import { constantTimeEqual, sha384, toHex } from "./crypto.js";
 import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
 import { completeEnrollment } from "./enrollment.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
+import { closeWakeSockets } from "./auth.js";
 
 // POST /v1/accounts - atomic genesis registration with unique handle check.
 export async function handleAccountGenesis(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
@@ -86,6 +87,14 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       throw new ApiError(409, "control_conflict", "Control head, session, handle or device changed; fetch latest state.");
     throw error;
   }
+  if (p.operation === 3 && p.revokedDeviceId) {
+    await closeWakeSockets(env, accountHex, toHex(p.revokedDeviceId));
+  } else if (p.operation === 8) {
+    const revoked = await db.prepare("SELECT device_id FROM devices WHERE account_id=?").bind(accountHex)
+      .all<{ device_id: string }>();
+    await Promise.allSettled((revoked.results ?? []).map(device =>
+      closeWakeSockets(env, accountHex, device.device_id)));
+  }
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }
 
@@ -133,15 +142,7 @@ export async function handlePackagesUpload(
     throw new ApiError(400, "invalid_packages", "Supply 1..16 KeyPackages.");
   }
 
-  const existing = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT COUNT(*) as cnt FROM key_packages WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?"
-  ).bind(session.deviceId, nowSec).first<{ cnt: number }>();
-
-  if ((existing?.cnt ?? 0) + items.length > LIMITS.maxPackagesPerDevice) {
-    throw new ApiError(409, "package_quota", "Outstanding KeyPackage limit reached for device.");
-  }
-
-  const stmts: D1PreparedStatement[] = [];
+  const unique = new Map<string, { refHex: string; pkgBytes: Uint8Array; expiresAt: number }>();
   for (const entry of items) {
     if (!(entry instanceof Map)) throw new ApiError(400, "invalid_package_item", "Malformed KeyPackage entry.");
     const refBytes = entry.get(1);
@@ -150,15 +151,43 @@ export async function handlePackagesUpload(
     if (!(refBytes instanceof Uint8Array) || refBytes.length < 32 || !(pkgBytes instanceof Uint8Array) || typeof expiresAt !== "number") {
       throw new ApiError(400, "invalid_package_item", "Missing KeyPackage fields.");
     }
-    stmts.push(
-      env.YINWYR_ACCOUNTS.prepare(
-        "INSERT OR IGNORE INTO key_packages(package_ref, device_id, account_id, package_bytes, expires_at) VALUES(?, ?, ?, ?, ?)"
-      ).bind(toHex(refBytes), session.deviceId, session.accountId, pkgBytes, expiresAt)
-    );
+    const refHex = toHex(refBytes);
+    unique.set(refHex, { refHex, pkgBytes, expiresAt });
   }
-
-  await env.YINWYR_ACCOUNTS.batch(stmts);
-  return encodeCbor(new Map<number, number>([[1, stmts.length]]));
+  const rows = [...unique.values()];
+  const valuesSql = rows.map(() => "(?, ?, ?)").join(", ");
+  const bindings: unknown[] = [];
+  for (const row of rows) bindings.push(row.refHex, row.pkgBytes, row.expiresAt);
+  bindings.push(session.deviceId, session.deviceId, nowSec, LIMITS.maxPackagesPerDevice,
+    session.deviceId, session.accountId);
+  // Capacity, ownership and insert are one statement. The count excludes refs already in
+  // this batch so an exact retry stays idempotent while concurrent uploads cannot exceed 16.
+  const inserted = await env.YINWYR_ACCOUNTS.prepare(
+    `WITH input(package_ref, package_bytes, expires_at) AS (VALUES ${valuesSql}),
+     guarded AS (
+       SELECT * FROM input
+       WHERE NOT EXISTS (
+               SELECT 1 FROM key_packages k JOIN input i ON i.package_ref = k.package_ref
+               WHERE k.device_id != ?)
+         AND (SELECT COUNT(*) FROM key_packages
+              WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?
+                AND package_ref NOT IN (SELECT package_ref FROM input)) +
+             (SELECT COUNT(*) FROM input) <= ?
+     )
+     INSERT OR IGNORE INTO key_packages(package_ref, device_id, account_id, package_bytes, expires_at)
+     SELECT package_ref, ?, ?, package_bytes, expires_at FROM guarded`
+  ).bind(...bindings).run();
+  const changes = inserted.meta?.changes ?? 0;
+  if (changes !== rows.length) {
+    const existing = await env.YINWYR_ACCOUNTS.prepare(
+      `SELECT COUNT(*) AS cnt FROM key_packages
+       WHERE device_id = ? AND package_ref IN (${rows.map(() => "?").join(",")})`
+    ).bind(session.deviceId, ...rows.map(row => row.refHex)).first<{ cnt: number }>();
+    if ((existing?.cnt ?? 0) !== rows.length) {
+      throw new ApiError(409, "package_conflict", "KeyPackage reference is unavailable or the device quota is full.");
+    }
+  }
+  return encodeCbor(new Map<number, number>([[1, rows.length]]));
 }
 
 // POST /v1/packages/claim - atomic single-use conditional KeyPackage claim with idempotency.
@@ -178,17 +207,28 @@ export async function handlePackageClaim(
   const targetDevHex = toHex(targetDeviceBytes);
   const reqHex = toHex(requestIdBytes);
 
-  // Idempotent retry check for same claim request.
+  // A retry replays the same package only while it is still valid and its device is active.
   const prior = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT package_ref, package_bytes FROM key_packages WHERE device_id = ? AND claimed_by_request = ?"
-  ).bind(targetDevHex, reqHex).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
+    `SELECT k.package_ref, k.package_bytes
+     FROM key_packages k
+     JOIN devices d ON d.device_id = k.device_id
+     JOIN accounts a ON a.account_id = d.account_id
+     WHERE k.device_id = ? AND k.claimed_by_request = ? AND k.claimed_at IS NOT NULL
+       AND k.expires_at > ? AND d.is_revoked = 0 AND a.is_retired = 0`
+  ).bind(targetDevHex, reqHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
 
   if (prior) {
     return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(prior.package_bytes)]]));
   }
 
   const candidate = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT package_ref, package_bytes FROM key_packages WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ? ORDER BY expires_at ASC LIMIT 1"
+    `SELECT k.package_ref, k.package_bytes
+     FROM key_packages k
+     JOIN devices d ON d.device_id = k.device_id
+     JOIN accounts a ON a.account_id = d.account_id
+     WHERE k.device_id = ? AND k.claimed_at IS NULL AND k.expires_at > ?
+       AND d.is_revoked = 0 AND a.is_retired = 0
+     ORDER BY k.expires_at ASC LIMIT 1`
   ).bind(targetDevHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
 
   if (!candidate) {

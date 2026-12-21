@@ -398,6 +398,35 @@ public sealed partial class EncryptedVault
         return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
     });
 
+    public IReadOnlyList<byte[]> LoadPendingOutboundPeerIds() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT peer_account_id FROM (
+                SELECT peer_account_id FROM pending_text_sends WHERE delivery_state != $failed
+                UNION
+                SELECT peer_account_id FROM pending_attachment_sends WHERE delivery_state != $failed
+                UNION
+                SELECT c.peer_account_id
+                FROM outbox_attempts o
+                JOIN events e ON e.event_id = o.event_id
+                JOIN conversations c ON c.chat_id = e.chat_id
+                WHERE o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain')
+                  AND c.peer_account_id IS NOT NULL
+            )
+            ORDER BY hex(peer_account_id);
+            """;
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        var peers = new List<byte[]>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            byte[] peer = (byte[])reader[0];
+            if (peer.Length == 32) peers.Add(peer);
+        }
+        return peers;
+    });
+
     public bool RetryPendingTextSend(string chatId, string eventId) =>
         RunWriteTransaction((conn, tx) =>
         {

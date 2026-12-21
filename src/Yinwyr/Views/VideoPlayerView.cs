@@ -61,6 +61,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
 
     private readonly IVideoPlaybackSession session;
     private readonly bool embedded;
+    private readonly Func<bool>? canAutoplay;
     private readonly AspectRatioPanel stage = new() { AspectRatio = 16d / 9d };
     private readonly Border stageFrame;
     private readonly Border loadingPanel;
@@ -128,9 +129,10 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     internal bool IsReadyState => !disposed && session.IsReady && (session.Error ?? playbackError) is null;
 
     public VideoPlayerView(string name, IVideoPlaybackHost host, byte[] bytes, CancellationToken ct, bool playOnOpen,
-        bool embedded = false)
+        bool embedded = false, Func<bool>? canAutoplay = null)
     {
         this.embedded = embedded;
+        this.canAutoplay = canAutoplay;
         playWhenReady = playOnOpen;
         session = host.Open(bytes, name, ct);
         Background = embedded ? Brushes.Transparent : Palette.MediaBackdrop;
@@ -453,8 +455,11 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         if (ready && playWhenReady && !closeRequested)
         {
             playWhenReady = false;
-            _ = TogglePlaybackCoreAsync();
-            return;
+            if (canAutoplay?.Invoke() != false)
+            {
+                _ = TogglePlaybackCoreAsync();
+                return;
+            }
         }
         progressTimer.IsEnabled = ready && session.IsPlaying && !closeRequested;
         session.View.IsVisible = error is null;

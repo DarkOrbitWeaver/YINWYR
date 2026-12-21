@@ -280,3 +280,35 @@ it("rejects expired calls and missing device ownership", async () => {
     db.close();
   }
 });
+
+it("bounds streamed SFU responses before buffering them", async () => {
+  const db = new DatabaseSync(":memory:");
+  const now = 1_800_000_000;
+  const wakes = { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) };
+  loadDirectory(db);
+  const alice = seedPerson(db, "alice", now), bob = seedPerson(db, "bob", now);
+  const env = {
+    YINWYR_ACCOUNTS: directory(db), YINWYR_INBOX: wakes, YINWYR_ENABLE_CALLS: "true",
+    YINWYR_SFU_APP_ID: "a".repeat(32), YINWYR_SFU_SECRET: "f".repeat(64),
+    YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false",
+  };
+  let cancelled = false;
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < 16; i++) controller.enqueue(new Uint8Array(16_384));
+      controller.close();
+    },
+    cancel() { cancelled = true; },
+  }), { status: 200 })));
+  stubActive = true;
+  try {
+    const callId = bytes(32);
+    await handleCallRoute(env, alice.session, "open", fields(callId, bytes(32), [bob.account]), now);
+    await handleCallRoute(env, bob.session, "join", fields(callId), now);
+    await expect(handleCallRoute(env, alice.session, "sfu/session", fields(callId, 1), now))
+      .rejects.toMatchObject({ status: 502, code: "sfu_response_too_large" });
+    expect(cancelled).toBe(true);
+  } finally {
+    db.close();
+  }
+});

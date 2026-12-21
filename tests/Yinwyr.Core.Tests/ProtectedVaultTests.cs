@@ -199,4 +199,59 @@ public sealed class ProtectedVaultTests
             if (Directory.Exists(freshRoot)) Directory.Delete(freshRoot, true);
         }
     }
+
+    [Fact]
+    public async Task RejectsConfiguredPinWithoutValidMaterial()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var protector = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            using var vault = await store.CreateAsync();
+            vault.SetPinLock("482915");
+            Assert.False(vault.ResetMalformedPinLock());
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE local_privacy SET pin_hash=NULL WHERE id=1;";
+                cmd.ExecuteNonQuery();
+                return 0;
+            });
+            Assert.Throws<InvalidDataException>(() => vault.ReadPrivacyPreferences());
+            Assert.True(vault.ResetMalformedPinLock());
+            Assert.Equal(new PrivacyPreferences(AppLockMode.Normal, false), vault.ReadPrivacyPreferences());
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task DeviceEnvelopeCannotBypassStoredExternalLock()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var primary = new Protector();
+        using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey };
+        try
+        {
+            var store = new ProtectedVault(root, primary, device);
+            using (var vault = await store.CreateAsync(enableDeviceUnlock: true))
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            string devicePath = Path.Combine(root, "vault.device");
+            byte[] staleDevice = await File.ReadAllBytesAsync(devicePath);
+            using (var opened = await store.OpenDeviceAsync())
+            {
+                await store.EnableExternalLockAsync(opened, primary);
+                opened.SetLockMode(AppLockMode.RequireUnlockKey);
+            }
+            Assert.False(File.Exists(devicePath));
+            await File.WriteAllBytesAsync(devicePath, staleDevice);
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.OpenDeviceAsync());
+            using var recovered = await store.OpenAsync();
+            Assert.Equal(AppLockMode.RequireUnlockKey, recovered.ReadPrivacyPreferences().LockMode);
+            Assert.False(File.Exists(devicePath));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
 }

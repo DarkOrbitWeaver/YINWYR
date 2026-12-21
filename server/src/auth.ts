@@ -69,8 +69,8 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
   const accountHex = toHex(accountId);
   const deviceHex = toHex(deviceId);
   const lock = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT locked_until FROM password_limits WHERE account_id = ?"
-  ).bind(accountHex).first<{ locked_until: number }>();
+    "SELECT failure_count, window_start, locked_until FROM password_limits WHERE account_id = ?"
+  ).bind(accountHex).first<{ failure_count: number; window_start: number; locked_until: number }>();
   if (lock && lock.locked_until > nowSec) {
     throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", lock.locked_until - nowSec);
   }
@@ -104,7 +104,10 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
   }
 
-  await env.YINWYR_ACCOUNTS.prepare("DELETE FROM password_limits WHERE account_id = ?").bind(accountHex).run();
+  // Clear only the failures observed before this successful verification.
+  await env.YINWYR_ACCOUNTS.prepare(
+    "DELETE FROM password_limits WHERE account_id = ? AND failure_count = ? AND window_start = ?"
+  ).bind(accountHex, lock?.failure_count ?? 0, lock?.window_start ?? 0).run();
   return issueSession(env, accountHex, deviceHex, nowSec);
 }
 
@@ -184,6 +187,10 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM password_limits WHERE account_id = ?").bind(accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE account_id = ?").bind(accountHex),
   ]);
+  const resetDevices = await env.YINWYR_ACCOUNTS.prepare("SELECT device_id FROM devices WHERE account_id = ?")
+    .bind(accountHex).all<{ device_id: string }>();
+  await Promise.allSettled((resetDevices.results ?? []).map(device =>
+    closeWakeSockets(env, accountHex, device.device_id)));
   return issueSession(env, accountHex, deviceHex, nowSec);
 }
 
@@ -380,25 +387,27 @@ function decodeBase64Url(input: string): Uint8Array {
 }
 
 async function recordPasswordFailure(env: Env, accountHex: string, nowSec: number): Promise<void> {
-  const existing = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT failure_count, window_start FROM password_limits WHERE account_id = ?"
-  ).bind(accountHex).first<{ failure_count: number; window_start: number }>();
-
-  const windowSec = 15 * 60;
-  let count = 1;
-  let windowStart = nowSec;
-  if (existing && nowSec - existing.window_start < windowSec) {
-    count = existing.failure_count + 1;
-    windowStart = existing.window_start;
-  }
-
-  const lockDelay = count >= 5 ? Math.min(900, 30 * (1 << Math.min(count - 5, 5))) : 0;
-  const lockedUntil = lockDelay > 0 ? nowSec + lockDelay : 0;
-
+  // One SQLite upsert serializes concurrent failures for the same account.
+  // Reading the old count in a separate statement lets concurrent failures overwrite each other.
+  const nextCount =
+    "CASE WHEN ?2 - password_limits.window_start < 900 THEN password_limits.failure_count + 1 ELSE 1 END";
+  const lockDelay = `CASE
+    WHEN (${nextCount}) >= 10 THEN 900
+    WHEN (${nextCount}) >= 9 THEN 480
+    WHEN (${nextCount}) >= 8 THEN 240
+    WHEN (${nextCount}) >= 7 THEN 120
+    WHEN (${nextCount}) >= 6 THEN 60
+    WHEN (${nextCount}) >= 5 THEN 30
+    ELSE 0 END`;
   await env.YINWYR_ACCOUNTS.prepare(
-    `INSERT INTO password_limits(account_id, failure_count, window_start, locked_until) VALUES(?, ?, ?, ?)
-     ON CONFLICT(account_id) DO UPDATE SET failure_count = ?, window_start = ?, locked_until = ?`
-  ).bind(accountHex, count, windowStart, lockedUntil, count, windowStart, lockedUntil).run();
+    `INSERT INTO password_limits(account_id, failure_count, window_start, locked_until)
+     VALUES(?1, 1, ?2, 0)
+     ON CONFLICT(account_id) DO UPDATE SET
+       failure_count = ${nextCount},
+       window_start = CASE WHEN ?2 - password_limits.window_start < 900
+                           THEN password_limits.window_start ELSE ?2 END,
+       locked_until = CASE WHEN (${lockDelay}) > 0 THEN ?2 + (${lockDelay}) ELSE 0 END`
+  ).bind(accountHex, nowSec).run();
 }
 
 export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
@@ -408,7 +417,23 @@ export async function handleAuthLogout(request: Request, env: Env, body: Uint8Ar
   const tokenHash = toHex(await sha256(fromHex(token)));
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")
     .bind(tokenHash, session.accountId, session.deviceId).run();
+  await closeWakeSockets(env, session.accountId, session.deviceId, tokenHash);
   return encodeCbor(new Map([[1, true]]));
+}
+
+export async function closeWakeSockets(env: Env, accountId: string, deviceId: string,
+  tokenHash?: string): Promise<void> {
+  const headers: Record<string, string> = {
+    "X-Yinwyr-Account": accountId,
+    "X-Yinwyr-Device": deviceId,
+  };
+  if (tokenHash) headers["X-Yinwyr-Session-Token"] = tokenHash;
+  try {
+    const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(deviceId));
+    await stub.fetch(new Request("https://yinwyr-inbox/disconnect", { method: "POST", headers }));
+  } catch {
+    // A missed close is bounded by the socket's session-expiry lease.
+  }
 }
 
 // Expired sessions are unusable, but they retain account and device pairs until removed.

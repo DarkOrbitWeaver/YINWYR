@@ -84,7 +84,7 @@ public sealed partial class AccountHost
                     AdminProtector(), ct);
                 ct.ThrowIfCancellationRequested();
                 Store().SetSignedOut(false);
-                await OpenWorkspaceAsync(ct);
+                await OpenWorkspaceAsync(ct, authenticated: true);
             });
         };
         back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
@@ -198,7 +198,7 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
             }
             Store().SetSignedOut(false);
-            await OpenWorkspaceAsync(ct);
+            await OpenWorkspaceAsync(ct, authenticated: true);
         }
         finally
         {

@@ -35,7 +35,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         HttpMessageHandler? handler = null,
         IReadOnlyCollection<byte[]>? pinnedSpkiSha256 = null)
     {
-        if (baseUri.Scheme != Uri.UriSchemeHttps && !IsLoopbackTestUri(baseUri))
+        if (baseUri.Scheme != Uri.UriSchemeHttps && !AllowInsecureLoopbackForTests(baseUri))
             throw new ArgumentException("YINWYR API endpoint must use HTTPS.", nameof(baseUri));
 
         this.baseUri = baseUri;
@@ -46,7 +46,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             var ssl = new SslClientAuthenticationOptions
             {
                 EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
-                CertificateRevocationCheckMode = IsLoopbackTestUri(baseUri)
+                CertificateRevocationCheckMode = AllowInsecureLoopbackForTests(baseUri)
                     ? X509RevocationMode.NoCheck
                     : X509RevocationMode.Online,
                 RemoteCertificateValidationCallback = pins is { Length: > 0 }
@@ -113,9 +113,10 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             return;
         }
 
-        if (relayUri.Scheme != Uri.UriSchemeHttps && !IsLoopbackTestUri(relayUri))
+        if (relayUri.Scheme != Uri.UriSchemeHttps && !AllowInsecureLoopbackForTests(relayUri))
             throw new ArgumentException("OHTTP relay must use HTTPS.", nameof(relayUri));
-        if (string.Equals(relayUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) && !IsLoopbackTestUri(relayUri))
+        if (string.Equals(relayUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) &&
+            !AllowInsecureLoopbackForTests(relayUri))
             throw new ArgumentException("OHTTP relay must be hosted independently from the API gateway.", nameof(relayUri));
 
         ohttpRelayUri = relayUri;
@@ -574,8 +575,17 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         return ms.ToArray();
     }
 
-    private static bool IsLoopbackTestUri(Uri uri) =>
-        uri.IsLoopback && string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+    // Plain HTTP loopback exists only for the Debug local Worker. Shipping builds
+    // must be unable to construct an insecure transport even through a stale profile.
+    internal static bool AllowInsecureLoopbackForTests(Uri uri)
+    {
+#if DEBUG
+        return uri.IsLoopback && string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+#else
+        _ = uri;
+        return false;
+#endif
+    }
 
     public void Dispose()
     {

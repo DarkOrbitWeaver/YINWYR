@@ -31,6 +31,18 @@
     <Error Condition="'$(Configuration)' != 'Debug' or '$(ApplicationId)' != 'com.darkorbitweaver.yinwyr.localworker'"
            Text="YinwyrLocalWorker requires Debug and the isolated local-worker package ID." />
   </Target>
+  <Target Name="ValidateAndroidStagingProperties" BeforeTargets="PrepareForBuild">
+    <Error Condition="('$(YinwyrStagingUrl)' == '') != ('$(YinwyrStagingKey)' == '')"
+           Text="YinwyrStagingUrl and YinwyrStagingKey must be supplied together." />
+    <Error Condition="('$(YinwyrStagingUrl)' != '' or '$(YinwyrStagingKey)' != '') and '$(Configuration)' != 'Debug'"
+           Text="Staging properties are only permitted in Debug builds." />
+    <Error Condition="('$(YinwyrStagingUrl)' != '' or '$(YinwyrStagingKey)' != '') and '$(YinwyrLocalWorker)' != 'true'"
+           Text="Staging properties require the isolated Debug local-worker build." />
+    <Error Condition="'$(YinwyrStagingKey)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrStagingKey)', '^[0-9a-f]{64}$'))"
+           Text="YinwyrStagingKey must be 64 lowercase hex characters." />
+    <Error Condition="'$(YinwyrStagingUrl)' != '' and (!$([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrStagingUrl)', '^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')) or $([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrStagingUrl)', '\.example$')))"
+           Text="YinwyrStagingUrl must be a canonical lowercase HTTPS origin without a path, port, query or loopback." />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" />
     <ProjectReference Include="../Yinwyr/Yinwyr.csproj" />
@@ -41,12 +53,16 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true' and '$(YinwyrStagingUrl)' != '' and '$(YinwyrStagingKey)' != ''">
     <DefineConstants>$(DefineConstants);YINWYR_STAGING_PROFILE</DefineConstants>
   </PropertyGroup>
-  <Target Name="GenerateAndroidStagingConfig" BeforeTargets="CoreCompile"
+  <Target Name="GenerateAndroidStagingConfig" BeforeTargets="CoreCompile" DependsOnTargets="ValidateAndroidStagingProperties"
           Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true' and '$(YinwyrStagingUrl)' != '' and '$(YinwyrStagingKey)' != ''">
     <WriteLinesToFile File="$(IntermediateOutputPath)LocalStagingConfig.g.cs" Overwrite="true"
                       Lines="namespace Yinwyr.Android%3B internal static class LocalStagingConfig { internal const string Endpoint = &quot;$(YinwyrStagingUrl)&quot;%3B internal const string AccessKey = &quot;$(YinwyrStagingKey)&quot;%3B }" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)LocalStagingConfig.g.cs" />
     </ItemGroup>
+  </Target>
+  <Target Name="ClearAndroidStagingConfig" BeforeTargets="CoreCompile"
+          Condition="'$(Configuration)' != 'Debug' or '$(YinwyrLocalWorker)' != 'true' or '$(YinwyrStagingUrl)' == '' or '$(YinwyrStagingKey)' == ''">
+    <Delete Files="$(IntermediateOutputPath)LocalStagingConfig.g.cs" />
   </Target>
 </Project>

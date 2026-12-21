@@ -33,10 +33,11 @@ public sealed partial class EncryptedVault
             throw new InvalidDataException("Unknown local privacy mode.");
 
         var mode = (AppLockMode)rawMode;
-        bool hasPin = !row.IsDBNull(1) && !row.IsDBNull(2) &&
-            row.GetFieldValue<byte[]>(1).Length == PinHashLength &&
-            row.GetFieldValue<byte[]>(2).Length == PinSaltLength &&
-            row.GetInt32(3) >= 100_000;
+        object hash = row.GetValue(1), salt = row.GetValue(2);
+        bool hasPin = hash is byte[] { Length: PinHashLength } &&
+            salt is byte[] { Length: PinSaltLength } && row.GetInt32(3) >= 100_000;
+        if (mode == AppLockMode.Pin && !hasPin)
+            throw new InvalidDataException("PIN lock is configured without valid PIN material.");
         return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin, row.GetInt32(4) != 0, row.GetInt32(5) != 0);
     });
 
@@ -109,6 +110,34 @@ public sealed partial class EncryptedVault
             cmd.ExecuteNonQuery();
         });
     }
+
+    // Authenticated recovery only: clears a PIN mode whose stored material is malformed.
+    public bool ResetMalformedPinLock() => RunWriteTransaction((conn, tx) =>
+    {
+        bool hasPin;
+        int rawMode;
+        using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations FROM local_privacy WHERE id=1;";
+            using var row = read.ExecuteReader();
+            if (!row.Read()) return false;
+            rawMode = row.GetInt32(0);
+            object hash = row.GetValue(1), salt = row.GetValue(2);
+            hasPin = hash is byte[] { Length: PinHashLength } &&
+                salt is byte[] { Length: PinSaltLength } && row.GetInt32(3) >= 100_000;
+        }
+        if (rawMode != (int)AppLockMode.Pin || hasPin) return false;
+        using var update = conn.CreateCommand();
+        update.Transaction = tx;
+        update.CommandText = """
+            UPDATE local_privacy
+            SET lock_mode = $normal, pin_hash = NULL, pin_salt = NULL, pin_iterations = 0
+            WHERE id = 1;
+            """;
+        update.Parameters.AddWithValue("$normal", (int)AppLockMode.Normal);
+        return update.ExecuteNonQuery() == 1;
+    });
 
     public void SetLockMode(AppLockMode mode)
     {

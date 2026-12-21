@@ -411,7 +411,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection,
-                androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),
+                androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct));
 #endif
             var current = host;
@@ -470,7 +470,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
-            androidGallerySave: (name, kind, bytes, ct) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct),
+            androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
@@ -481,16 +481,18 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         if (!System.Uri.TryCreate(LocalStagingConfig.Endpoint, System.UriKind.Absolute, out var uri) ||
             uri.Scheme != System.Uri.UriSchemeHttps || uri.Port != 443 || uri.AbsolutePath != "/" ||
             uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0 || uri.IsLoopback ||
-            System.Uri.CheckHostName(uri.IdnHost) != System.UriHostNameType.Dns)
+            uri.IdnHost.EndsWith(".example", System.StringComparison.OrdinalIgnoreCase) ||
+            System.Uri.CheckHostName(uri.IdnHost) != System.UriHostNameType.Dns ||
+            LocalStagingConfig.Endpoint != uri.GetLeftPart(System.UriPartial.Authority))
             throw new InvalidDataException("Android staging profile needs a valid HTTPS origin.");
         return uri;
     }
 
     private static string AndroidStagingKey()
     {
-        string key = LocalStagingConfig.AccessKey.Trim();
-        if (key.Length != 64 || key.Any(c => !System.Uri.IsHexDigit(c)))
-            throw new InvalidDataException("Android staging profile needs a 64-hex staging access key.");
+        string key = LocalStagingConfig.AccessKey;
+        if (key.Length != 64 || key.Any(c => (c < '0' || c > '9') && (c < 'a' || c > 'f')))
+            throw new InvalidDataException("Android staging profile needs a 64 lowercase hex staging access key.");
         return key;
     }
 

@@ -3,6 +3,16 @@ import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
 import { sha256, sha384, toHex } from "./crypto.js";
 import { ApiError, Env, LIMITS } from "./types.js";
 
+interface SocketLease {
+  expiresAt: number;
+  tokenHash: string;
+  accountId: string;
+  deviceId: string;
+  acceptedAt: number;
+}
+
+const maxWakeSockets = 4;
+
 // Per-device SQLite Durable Object mailbox (yinwyr-inbox).
 // Uses WebSocket Hibernation API and never stores plaintext sender columns.
 export class InboxMailbox extends DurableObject<Env> {
@@ -48,15 +58,41 @@ export class InboxMailbox extends DurableObject<Env> {
 
     try {
       if (url.pathname === "/socket" && request.headers.get("Upgrade") === "websocket") {
+        const lease = readSocketLease(request, nowSec);
+        if (!lease) return new Response(null, { status: 401, headers: { "Cache-Control": "no-store" } });
+        const existing = this.liveSockets(nowSec);
+        while (existing.length >= maxWakeSockets) {
+          const oldest = existing.shift()!;
+          try { oldest.socket.close(1008, "session replaced"); } catch { /* stale socket */ }
+        }
         const pair = new WebSocketPair();
         const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
         this.ctx.acceptWebSocket(server);
+        server.serializeAttachment(lease);
+        await this.armSocketAlarm(lease.expiresAt);
         return new Response(null, { status: 101, webSocket: client });
+      }
+
+      // Worker-internal revocation/logout close for this device's wake sockets.
+      if (url.pathname === "/disconnect" && request.method === "POST") {
+        const accountId = request.headers.get("X-Yinwyr-Account") ?? "";
+        const deviceId = request.headers.get("X-Yinwyr-Device") ?? "";
+        const tokenHash = request.headers.get("X-Yinwyr-Session-Token") ?? "";
+        if (!/^[0-9a-f]{64}$/.test(accountId) || !/^[0-9a-f]{32}$/.test(deviceId) ||
+            (tokenHash !== "" && !/^[0-9a-f]{64}$/.test(tokenHash)))
+          return new Response(null, { status: 400 });
+        for (const ws of this.ctx.getWebSockets()) {
+          const lease = readLeaseAttachment(ws);
+          if (!lease || lease.accountId !== accountId || lease.deviceId !== deviceId) continue;
+          if (tokenHash && lease.tokenHash !== tokenHash) continue;
+          try { ws.close(1008, "session revoked"); } catch { /* stale socket */ }
+        }
+        return new Response(null, { status: 204 });
       }
 
       // Worker-internal wake for call invites. No payload or sender metadata.
       if (url.pathname === "/wake" && request.method === "POST") {
-        for (const ws of this.ctx.getWebSockets()) {
+        for (const { socket: ws } of this.liveSockets(nowSec)) {
           try { ws.send("wake"); } catch { /* stale socket */ }
         }
         return new Response(null, { status: 204 });
@@ -100,6 +136,7 @@ export class InboxMailbox extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     this.ensureSchema();
     const nowSec = Math.floor(Date.now() / 1000);
+    this.liveSockets(nowSec);
     this.ctx.storage.sql.exec("DELETE FROM inbox_items WHERE expires_at <= ?", nowSec);
     this.ctx.storage.sql.exec("DELETE FROM delivery_dedup WHERE expires_at <= ?", nowSec);
     const sumRow = this.ctx.storage.sql
@@ -112,10 +149,47 @@ export class InboxMailbox extends DurableObject<Env> {
       .exec<{ next: number | null }>(
         "SELECT MIN(expires_at) AS next FROM (SELECT expires_at FROM inbox_items UNION ALL SELECT expires_at FROM delivery_dedup)")
       .one();
+    let nextAlarm: number | null = null;
     if (remaining.next !== null) {
       // The 60 second floor keeps many short-lived rows from scheduling an alarm storm.
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 60_000, remaining.next * 1000));
+      nextAlarm = Math.max(Date.now() + 60_000, remaining.next * 1000);
     }
+    const socketExpiry = this.nextSocketExpiry(nowSec);
+    if (socketExpiry !== null) {
+      const socketAlarm = Math.max(Date.now() + 1_000, socketExpiry * 1000);
+      nextAlarm = nextAlarm === null ? socketAlarm : Math.min(nextAlarm, socketAlarm);
+    }
+    if (nextAlarm !== null) await this.ctx.storage.setAlarm(nextAlarm);
+  }
+
+  private liveSockets(nowSec: number): Array<{ socket: WebSocket; lease: SocketLease }> {
+    const list: Array<{ socket: WebSocket; lease: SocketLease }> = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      const lease = readLeaseAttachment(socket);
+      if (!lease || lease.expiresAt <= nowSec) {
+        try { socket.close(1008, "session expired"); } catch { /* stale socket */ }
+        continue;
+      }
+      list.push({ socket, lease });
+    }
+    list.sort((left, right) => left.lease.acceptedAt - right.lease.acceptedAt);
+    return list;
+  }
+
+  private nextSocketExpiry(nowSec: number): number | null {
+    let next: number | null = null;
+    for (const socket of this.ctx.getWebSockets()) {
+      const lease = readLeaseAttachment(socket);
+      if (!lease || lease.expiresAt <= nowSec) continue;
+      if (next === null || lease.expiresAt < next) next = lease.expiresAt;
+    }
+    return next;
+  }
+
+  private async armSocketAlarm(expiresAt: number): Promise<void> {
+    const candidate = Math.max(Date.now() + 1_000, expiresAt * 1000);
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || candidate < existing) await this.ctx.storage.setAlarm(candidate);
   }
 
   override webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {
@@ -219,7 +293,7 @@ export class InboxMailbox extends DurableObject<Env> {
     }
 
     // Wake connected hibernated sockets with an opaque hint (no metadata).
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const { socket: ws } of this.liveSockets(nowSec)) {
       try {
         ws.send("wake");
       } catch {
@@ -297,4 +371,30 @@ export class InboxMailbox extends DurableObject<Env> {
 
     return encodeCbor(new Map<number, number>([[1, removed]]));
   }
+}
+
+function readSocketLease(request: Request, nowSec: number): SocketLease | null {
+  const expiresAt = Number(request.headers.get("X-Yinwyr-Session-Expires"));
+  const tokenHash = request.headers.get("X-Yinwyr-Session-Token") ?? "";
+  const accountId = request.headers.get("X-Yinwyr-Account") ?? "";
+  const deviceId = request.headers.get("X-Yinwyr-Device") ?? "";
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowSec ||
+      !/^[0-9a-f]{64}$/.test(tokenHash) || !/^[0-9a-f]{64}$/.test(accountId) ||
+      !/^[0-9a-f]{32}$/.test(deviceId))
+    return null;
+  return { expiresAt, tokenHash, accountId, deviceId, acceptedAt: nowSec };
+}
+
+function readLeaseAttachment(socket: WebSocket): SocketLease | null {
+  let value: unknown;
+  try { value = socket.deserializeAttachment(); } catch { return null; }
+  if (!value || typeof value !== "object") return null;
+  const lease = value as Partial<SocketLease>;
+  if (typeof lease.expiresAt !== "number" || !Number.isSafeInteger(lease.expiresAt) ||
+      typeof lease.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(lease.tokenHash) ||
+      typeof lease.accountId !== "string" || !/^[0-9a-f]{64}$/.test(lease.accountId) ||
+      typeof lease.deviceId !== "string" || !/^[0-9a-f]{32}$/.test(lease.deviceId) ||
+      typeof lease.acceptedAt !== "number")
+    return null;
+  return lease as SocketLease;
 }

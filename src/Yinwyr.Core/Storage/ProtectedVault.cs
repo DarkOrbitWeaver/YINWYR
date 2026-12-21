@@ -76,6 +76,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         (File.Exists(DeviceDescriptorPath) && CanCreateDeviceUnlock) ||
         (File.Exists(DescriptorPath) && CanUseProtector(protector.ProbeQualification(), openingExisting: true));
     public bool HasDeviceUnlock => Presence == VaultPresence.Present && File.Exists(DeviceDescriptorPath);
+    public bool HasExternalUnlock => Presence == VaultPresence.Present && File.Exists(DescriptorPath);
     public bool CanCreateDeviceUnlock => deviceKeyProtector?.ProbeQualification().CanProtectDeviceLocalKeys == true;
     public bool CanUseDeviceUnlock => HasDeviceUnlock && CanCreateDeviceUnlock;
 
@@ -218,6 +219,12 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             {
                 opened.Dispose();
                 ct.ThrowIfCancellationRequested();
+            }
+            // A device envelope must never bypass an explicitly stored external-key lock.
+            if (opened.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+            {
+                opened.Dispose();
+                throw new InvalidDataException("This vault requires its saved unlock key.");
             }
             return opened;
         }

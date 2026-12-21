@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Avalonia;
+using Avalonia.Controls;
 using Yinwyr.Core;
 using Yinwyr.Calls;
 using Yinwyr.Desktop.Calls;
@@ -79,6 +80,7 @@ internal static class Program
                         new WindowsVoiceNoteAudio(),
                         notifications: notifications,
                         deviceKeyProtector: () => deviceKeyProtector,
+                        isForeground: () => window.IsActive && window.WindowState != WindowState.Minimized,
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                         videoCallsSupported: true,
@@ -94,6 +96,7 @@ internal static class Program
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     _ => null, lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
+                    isForeground: () => window.IsActive && window.WindowState != WindowState.Minimized,
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                     callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                     videoCallsSupported: true,

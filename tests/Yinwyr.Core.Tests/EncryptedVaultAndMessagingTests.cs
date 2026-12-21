@@ -659,6 +659,7 @@ public sealed class EncryptedVaultAndMessagingTests
                 firstId = first.EventId;
                 secondId = second.EventId;
                 Assert.Equal(2, aliceVault.LoadPendingTextSends(chatId: gidHex).Count);
+                Assert.Equal(bobAcct.AccountId, Assert.Single(aliceVault.LoadPendingOutboundPeerIds()));
 
                 var snapshot = aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single();
                 Assert.Equal(2, snapshot.Messages.Count);
@@ -699,6 +700,7 @@ public sealed class EncryptedVaultAndMessagingTests
                     Assert.NotEqual(MessageDeliveryState.Failed, outcome.State);
                 }
                 Assert.Empty(aliceVault.LoadPendingTextSends(chatId: gidHex));
+                Assert.Empty(aliceVault.LoadPendingOutboundPeerIds());
                 var own = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations.Single();
                 Assert.Equal(2, own.Messages.Count);
                 Assert.All(own.Messages, message => Assert.False(message.IsPendingSend));

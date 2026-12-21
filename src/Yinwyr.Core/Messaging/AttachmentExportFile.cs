@@ -45,7 +45,53 @@ public static class AttachmentExportFile
         throw new IOException("No free file name is available.");
     }
 
-    public static async Task<string> WriteAsync(string directory, string? name, byte[] bytes, CancellationToken ct)
+    public static string WindowsDownloadDirectory(string? userProfile, string? documents)
+    {
+        string root = !string.IsNullOrWhiteSpace(userProfile) ? userProfile :
+            !string.IsNullOrWhiteSpace(documents) ? documents : "";
+        if (root.Length == 0) throw new IOException("No downloads folder is available.");
+        return Path.Combine(root, "Downloads", "YINWYR");
+    }
+
+    public static string FormatSavedSummary(IReadOnlyList<string> saved)
+    {
+        if (saved.Count == 0) return "";
+        if (saved.Count == 1) return "Saved to " + saved[0];
+        var folders = new List<(string Folder, int Count)>();
+        foreach (string item in saved)
+        {
+            int separator = item.LastIndexOfAny(['/', '\\']);
+            string folder = separator > 0 ? item[..separator] : ".";
+            int existing = folders.FindIndex(entry => string.Equals(entry.Folder, folder, StringComparison.OrdinalIgnoreCase));
+            if (existing < 0) folders.Add((folder, 1));
+            else folders[existing] = (folder, folders[existing].Count + 1);
+        }
+        if (folders.Count == 1) return $"Saved {saved.Count} files to {folders[0].Folder}";
+        return $"Saved {saved.Count} files: " +
+            string.Join("; ", folders.Select(entry => $"{entry.Count} in {entry.Folder}"));
+    }
+
+    public static int CleanupStalePartials(string directory)
+    {
+        if (!Directory.Exists(directory)) return 0;
+        int removed = 0;
+        foreach (string path in Directory.EnumerateFiles(directory, ".yinwyr-*.partial", SearchOption.TopDirectoryOnly))
+        {
+            try
+            {
+                File.Delete(path);
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An open partial belongs to an in-progress export.
+            }
+        }
+        return removed;
+    }
+
+    public static async Task<string> WriteAsync(string directory, string? name, byte[] bytes, CancellationToken ct,
+        Func<bool>? stillAuthorized = null)
     {
         ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(directory);
@@ -56,9 +102,19 @@ public static class AttachmentExportFile
         {
             await using (file.ConfigureAwait(false))
                 await file.WriteAsync(bytes, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
             string path = UniquePath(directory, name);
+            ct.ThrowIfCancellationRequested();
+            if (stillAuthorized is not null && !stillAuthorized()) throw new OperationCanceledException();
             File.Move(staging, path, overwrite: false);
+            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+            {
+                try { File.Delete(path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException("Couldn't remove an export after cancellation.", ex);
+                }
+                throw new OperationCanceledException();
+            }
             return Path.GetFileName(path);
         }
         finally

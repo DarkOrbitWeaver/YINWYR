@@ -70,4 +70,52 @@ public sealed class AttachmentExportFileTests
     {
         Assert.Equal(folder, AttachmentExportFile.AndroidFolderName(kind));
     }
+
+    [Fact]
+    public async Task WriteRollsBackNewFileWhenAuthorizationIsLostDuringCommit()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-export-");
+        try
+        {
+            int checks = 0;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                AttachmentExportFile.WriteAsync(directory.FullName, "photo.jpg", [2], CancellationToken.None,
+                    () => Interlocked.Increment(ref checks) == 1));
+            Assert.Empty(directory.GetFiles());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CleanupRemovesOnlyOwnedPartialExports()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-export-");
+        try
+        {
+            File.WriteAllBytes(Path.Combine(directory.FullName, ".yinwyr-stale.partial"), [1]);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "keep.txt"), [2]);
+            Assert.Equal(1, AttachmentExportFile.CleanupStalePartials(directory.FullName));
+            Assert.False(File.Exists(Path.Combine(directory.FullName, ".yinwyr-stale.partial")));
+            Assert.True(File.Exists(Path.Combine(directory.FullName, "keep.txt")));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void DownloadDestinationAndSavedSummaryUseResolvedFolders()
+    {
+        string profile = Path.Combine(Path.GetTempPath(), "profile");
+        string documents = Path.Combine(Path.GetTempPath(), "documents");
+        Assert.Equal(Path.Combine(profile, "Downloads", "YINWYR"),
+            AttachmentExportFile.WindowsDownloadDirectory(profile, documents));
+        Assert.Equal(Path.Combine(documents, "Downloads", "YINWYR"),
+            AttachmentExportFile.WindowsDownloadDirectory("", documents));
+        Assert.Equal("Saved to Pictures/YINWYR/a.jpg",
+            AttachmentExportFile.FormatSavedSummary(["Pictures/YINWYR/a.jpg"]));
+        string mixed = AttachmentExportFile.FormatSavedSummary(
+            ["Pictures/YINWYR/a.jpg", "Music/YINWYR/song.m4a", "Pictures/YINWYR/b.jpg"]);
+        Assert.Contains("2 in Pictures/YINWYR", mixed);
+        Assert.Contains("1 in Music/YINWYR", mixed);
+    }
+
 }

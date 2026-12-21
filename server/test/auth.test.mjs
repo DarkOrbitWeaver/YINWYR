@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, requireSession } from "../src/auth.js";
+import { handlePackagesUpload, handlePackageClaim } from "../src/accounts.js";
 import { encodeCbor, decodeCborIntMap } from "../src/cbor.js";
 import { base64UrlEncode, sha256, sha384, toHex } from "../src/crypto.js";
 import { PASSWORD_ITERATIONS, PASSWORD_SALT_BYTES, passwordVerifier } from "../src/password.js";
@@ -14,6 +15,7 @@ function directory(db) {
         bind(...args) {
           return {
             first: () => statement.get(...args),
+            all: () => ({ results: statement.all(...args) }),
             run: () => ({ meta: statement.run(...args) }),
           };
         },
@@ -184,7 +186,10 @@ it("recovery key resets the password only with the active device key", async () 
       toHex(account), salt, PASSWORD_ITERATIONS, await passwordVerifier(salt, PASSWORD_ITERATIONS, oldKey), now
     );
 
-    const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_RECOVERY: "true" };
+    const env = {
+      YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_RECOVERY: "true",
+      YINWYR_INBOX: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) },
+    };
     const request = new Request("https://yinwyr.test");
     const binding = await sha384(encodeCbor(["yinwyr-password-reset-v1", account, device, newSalt, PASSWORD_ITERATIONS, newKey]));
 
@@ -217,6 +222,106 @@ it("recovery key resets the password only with the active device key", async () 
     }
     await expect(handlePasswordSignIn(env, await login(oldKey), now + 1)).rejects.toMatchObject({ status: 401 });
     expect(decodeCborIntMap(await handlePasswordSignIn(env, await login(newKey), now + 2)).get(2)).toBe("linked");
+  } finally {
+    db.close();
+  }
+});
+it("serializes concurrent password failures into one lock window", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    loadDirectory(db);
+    const now = 1700000000;
+    const random = n => crypto.getRandomValues(new Uint8Array(n));
+    const account = random(32), device = random(16), salt = random(PASSWORD_SALT_BYTES), passwordKey = random(32);
+    const service = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const pub = new Uint8Array(await crypto.subtle.exportKey("raw", service.publicKey));
+    const sign = async data => new Uint8Array(await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" }, service.privateKey, data
+    ));
+    const verifier = await passwordVerifier(salt, PASSWORD_ITERATIONS, passwordKey);
+    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+      toHex(account), random(32), random(32), now
+    );
+    db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
+      toHex(device), toHex(account), pub, random(32), random(32), now
+    );
+    db.prepare("INSERT INTO password_credentials VALUES (?, ?, ?, ?, ?)").run(
+      toHex(account), salt, PASSWORD_ITERATIONS, verifier, now
+    );
+    const env = { YINWYR_ACCOUNTS: directory(db) };
+    const request = new Request("https://yinwyr.test");
+    const wrongBodies = [];
+    for (let i = 0; i < 5; i++) {
+      const start = decodeCborIntMap(await handleAuthStart(request, env,
+        encodeCbor(new Map([[1, "login"], [2, account]])), now));
+      const transcript = encodeCbor(["yinwyr-password-login-v1", start.get(2), account, device, start.get(1)]);
+      wrongBodies.push(encodeCbor(new Map([[1, start.get(1)], [2, account], [3, device],
+        [4, random(32)], [5, await sign(transcript)]])));
+    }
+    const results = await Promise.allSettled(wrongBodies.map(body => handlePasswordSignIn(env, body, now)));
+    expect(results.map(result => result.status === "rejected" ? result.reason.status : 200))
+      .toEqual([401, 401, 401, 401, 401]);
+    expect(db.prepare("SELECT failure_count, window_start, locked_until FROM password_limits WHERE account_id = ?")
+      .get(toHex(account))).toEqual({ failure_count: 5, window_start: now, locked_until: now + 30 });
+    await expect(handlePasswordSignIn(env, wrongBodies[0], now)).rejects.toMatchObject({ status: 429 });
+  } finally {
+    db.close();
+  }
+});
+
+it("keeps concurrent KeyPackage uploads within the device cap and expires claim retries", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    loadDirectory(db);
+    const now = 1700000000;
+    const random = n => crypto.getRandomValues(new Uint8Array(n));
+    const seedDevice = async handle => {
+      const account = random(32), device = random(16);
+      db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+        toHex(account), handle, random(32), random(32), now
+      );
+      db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
+        toHex(device), toHex(account), random(65), random(32), random(32), now
+      );
+      return {
+        account, device,
+        session: { accountId: toHex(account), deviceId: toHex(device), scope: "linked", expiresAt: now + 3600 },
+      };
+    };
+    const alice = await seedDevice("alice"), bob = await seedDevice("bob"), charlie = await seedDevice("charlie");
+    const env = { YINWYR_ACCOUNTS: directory(db) };
+    const batch = () => Array.from({ length: 8 }, () => new Map([
+      [1, random(32)], [2, random(64)], [3, now + 600],
+    ]));
+    const upload = items => handlePackagesUpload(env, alice.session,
+      encodeCbor(new Map([[1, items]])), now);
+    const bodies = [batch(), batch(), batch()];
+    const results = await Promise.allSettled(bodies.map(upload));
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(2);
+    expect(results.filter(result => result.status === "rejected" && result.reason.status === 409)).toHaveLength(1);
+    expect(db.prepare("SELECT COUNT(*) AS cnt FROM key_packages WHERE device_id = ?")
+      .get(toHex(alice.device)).cnt).toBe(16);
+    const accepted = bodies[results.findIndex(result => result.status === "fulfilled")];
+    await expect(upload(accepted)).resolves.toBeInstanceOf(Uint8Array);
+
+    const packageRef = random(32), packageBytes = random(64), requestId = random(16);
+    await expect(handlePackagesUpload(env, bob.session, encodeCbor(new Map([[1, [new Map([
+      [1, packageRef], [2, packageBytes], [3, now + 60],
+    ])]]])), now)).resolves.toBeInstanceOf(Uint8Array);
+    const freshRef = random(32);
+    await expect(handlePackagesUpload(env, charlie.session, encodeCbor(new Map([[1, [
+      new Map([[1, packageRef], [2, random(64)], [3, now + 60]]),
+      new Map([[1, freshRef], [2, random(64)], [3, now + 60]]),
+    ]]])), now)).rejects.toMatchObject({ status: 409, code: "package_conflict" });
+    expect(db.prepare("SELECT COUNT(*) AS cnt FROM key_packages WHERE package_ref = ?")
+      .get(toHex(freshRef)).cnt).toBe(0);
+    const claimBody = encodeCbor(new Map([[1, bob.device], [2, requestId]]));
+    const firstClaim = await handlePackageClaim(env, alice.session, claimBody, now);
+    expect(decodeCborIntMap(firstClaim).get(1)).toEqual(packageBytes);
+    const retry = await handlePackageClaim(env, alice.session, claimBody, now + 1);
+    expect(decodeCborIntMap(retry).get(1)).toEqual(packageBytes);
+    await expect(handlePackageClaim(env, alice.session, claimBody, now + 61))
+      .rejects.toMatchObject({ status: 404, code: "no_packages" });
   } finally {
     db.close();
   }

@@ -11,13 +11,15 @@ namespace Yinwyr.Android;
 // permission for the app's own MediaStore inserts.
 internal static class AndroidMediaExport
 {
-    internal static async Task<string?> SaveAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes, CancellationToken ct)
+    internal static async Task<string?> SaveAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
+        CancellationToken ct, Func<bool>? stillAuthorized = null)
     {
-        try { return await WriteCopyAsync(context, fileName, kind, bytes, ct).ConfigureAwait(false); }
+        try { return await WriteCopyAsync(context, fileName, kind, bytes, ct, stillAuthorized).ConfigureAwait(false); }
         catch (Java.Lang.Exception ex) { throw new IOException("Couldn’t save the copy to this device.", ex); }
     }
 
-    private static async Task<string?> WriteCopyAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes, CancellationToken ct)
+    private static async Task<string?> WriteCopyAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
+        CancellationToken ct, Func<bool>? stillAuthorized)
     {
         ct.ThrowIfCancellationRequested();
         if (bytes.Length == 0) return null;
@@ -58,10 +60,29 @@ internal static class AndroidMediaExport
                 await output.FlushAsync(ct).ConfigureAwait(false);
             }
             ct.ThrowIfCancellationRequested();
+            if (stillAuthorized is not null && !stillAuthorized()) throw new OperationCanceledException();
             using var done = new ContentValues();
             done.Put(MediaStore.IMediaColumns.IsPending, 0);
             if (resolver.Update(uri, done, null, null) != 1) throw new IOException("Couldn’t publish the copy.");
-            return relative + "/" + safe;
+            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+                throw new OperationCanceledException();
+            string published = safe;
+            try
+            {
+                using var cursor = resolver.Query(uri, [MediaStore.IMediaColumns.DisplayName], null, null);
+                if (cursor?.MoveToFirst() == true)
+                {
+                    int column = cursor.GetColumnIndex(MediaStore.IMediaColumns.DisplayName);
+                    if (column >= 0 && cursor.GetString(column) is { Length: > 0 } actual) published = actual;
+                }
+            }
+            catch (Java.Lang.Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Could not read the published media name ({ex.GetType().Name}).");
+            }
+            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+                throw new OperationCanceledException();
+            return relative + "/" + published;
         }
         catch
         {

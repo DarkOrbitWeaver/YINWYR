@@ -716,8 +716,10 @@ public sealed partial class AccountHost
                     try
                     {
                         token.ThrowIfCancellationRequested();
+                        bool playOnOpen = isForeground?.Invoke() ?? true;
                         return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
-                            () => new VideoPlayerView(item.Name, host, videoBytes, token, playOnOpen: true, embedded: true));
+                            () => new VideoPlayerView(item.Name, host, videoBytes, token, playOnOpen: playOnOpen,
+                                embedded: true, canAutoplay: () => isForeground?.Invoke() ?? true));
                     }
                     finally { CryptographicOperations.ZeroMemory(videoBytes); }
                 }
@@ -789,7 +791,8 @@ public sealed partial class AccountHost
         attachmentPreviewActive = true;
         try
         {
-            await using var view = new VideoPlayerView(name, host, bytes, ct, playOnOpen);
+            await using var view = new VideoPlayerView(name, host, bytes, ct, playOnOpen,
+                canAutoplay: () => isForeground?.Invoke() ?? true);
             CryptographicOperations.ZeroMemory(bytes);
             await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
         }
@@ -860,6 +863,10 @@ public sealed partial class AccountHost
             return;
         }
 
+        bool ExportStillAllowed() =>
+            !ct.IsCancellationRequested && fence.IsStillValid(generation) && !pinLocked && !stopped && !stopping &&
+            locking is null && ReferenceEquals(activeVault, vault) && ReferenceEquals(account, lifecycle);
+
         bool verified;
         try
         {
@@ -870,29 +877,42 @@ public sealed partial class AccountHost
             ShowDownloadError(ex.Message);
             return;
         }
+        catch (IOException ex)
+        {
+            ShowDownloadError(ex.Message);
+            return;
+        }
         catch (OperationCanceledException)
         {
             // Dismissed, or a lock or background event cancelled the check. Nothing was written.
             return;
         }
 
-        if (!verified || ct.IsCancellationRequested || !fence.IsStillValid(generation) || pinLocked ||
-            stopped || stopping || locking is not null || !ReferenceEquals(activeVault, vault) || !ReferenceEquals(account, lifecycle))
-            return;
+        if (!verified || !ExportStillAllowed()) return;
+
+        if (!OperatingSystem.IsAndroid())
+        {
+            try { AttachmentExportFile.CleanupStalePartials(WindowsDownloadFolder()); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Stale export cleanup skipped ({ex.GetType().Name}).");
+            }
+        }
 
         report?.Invoke(eventIds.Count == 1 ? "Saving download…" : $"Saving {eventIds.Count} downloads…", false);
         var saved = new List<string>();
         string? failure = null;
         for (int i = 0; i < eventIds.Count; i++)
         {
-            ct.ThrowIfCancellationRequested();
+            if (!ExportStillAllowed()) return;
             try
             {
                 byte[] bytes = await account.OpenDirectAttachmentAsync(chatId, eventIds[i], ct);
                 try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    saved.Add(await SaveDownloadedAttachmentAsync(infos[i], bytes, ct));
+                    if (!ExportStillAllowed()) return;
+                    saved.Add(await SaveDownloadedAttachmentAsync(infos[i], bytes, ct, ExportStillAllowed));
+                    if (!ExportStillAllowed()) return;
                 }
                 finally { CryptographicOperations.ZeroMemory(bytes); }
             }
@@ -902,7 +922,7 @@ public sealed partial class AccountHost
                 break;
             }
         }
-        if (ct.IsCancellationRequested || pinLocked || stopped || stopping || shell is null) return;
+        if (!ExportStillAllowed() || shell is null) return;
         ShowShellContent();
         string result;
         bool failed;
@@ -911,14 +931,9 @@ public sealed partial class AccountHost
             result = failure ?? "Couldn’t save this attachment.";
             failed = true;
         }
-        else if (eventIds.Count == 1)
-        {
-            result = "Saved to " + saved[0];
-            failed = false;
-        }
         else if (failure is null && saved.Count == eventIds.Count)
         {
-            result = $"Saved {saved.Count} files to {Path.GetDirectoryName(saved[0])}";
+            result = AttachmentExportFile.FormatSavedSummary(saved);
             failed = false;
         }
         else
@@ -966,7 +981,7 @@ public sealed partial class AccountHost
     // Names where this download will be saved, so the device prompt matches the copy.
     private static string ExportDestination(IReadOnlyList<AttachmentInfo> infos)
     {
-        if (!OperatingSystem.IsAndroid()) return Path.Combine("Downloads", "YINWYR");
+        if (!OperatingSystem.IsAndroid()) return WindowsDownloadFolder();
         var folders = new List<string>();
         foreach (AttachmentInfo info in infos)
         {
@@ -976,19 +991,23 @@ public sealed partial class AccountHost
         return string.Join(", ", folders);
     }
 
-    private async Task<string> SaveDownloadedAttachmentAsync(AttachmentInfo info, byte[] bytes, CancellationToken ct)
+    private async Task<string> SaveDownloadedAttachmentAsync(AttachmentInfo info, byte[] bytes, CancellationToken ct,
+        Func<bool>? stillAuthorized)
     {
         if (OperatingSystem.IsAndroid())
         {
             if (androidGallerySave is null) throw new NotSupportedException("Saving to the gallery isn’t available on this device.");
-            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct), ct);
+            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct, stillAuthorized), ct);
             if (string.IsNullOrWhiteSpace(saved)) throw new IOException("Couldn’t save the file to the gallery.");
             return saved;
         }
-        string root = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(root)) root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        string folder = Path.Combine(root, "Downloads", "YINWYR");
-        string file = await AttachmentExportFile.WriteAsync(folder, info.Name, bytes, ct);
-        return Path.Combine("Downloads", "YINWYR", file);
+        string folder = WindowsDownloadFolder();
+        string file = await AttachmentExportFile.WriteAsync(folder, info.Name, bytes, ct, stillAuthorized);
+        return Path.Combine(folder, file);
     }
+
+    private static string WindowsDownloadFolder() =>
+        AttachmentExportFile.WindowsDownloadDirectory(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
 }

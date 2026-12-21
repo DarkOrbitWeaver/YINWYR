@@ -128,44 +128,74 @@ public sealed partial class AccountLifecycle
 
     // One own-directory refresh per wake pass. Each peer still gets its own
     // directory proof, epoch reconciliation, receive drain and outbox retry.
-    public Task<InboxSyncResult> SyncDirectInboxesAsync(CancellationToken ct=default) =>
-        RunAsync(async token=>
+    public Task<InboxSyncResult> SyncDirectInboxesAsync(CancellationToken ct = default) =>
+        RunAsync(async token =>
         {
             RequireServiceSession();
-            var summaries=vault.BuildWorkspaceSnapshot(false,false,summariesOnly:true).Conversations
-                .Where(c=>c.Kind==ConversationKind.Direct&&c.Trust==FriendTrustState.Verified&&c.PeerAccountId is not null)
+            return await SyncDirectPeersCoreAsync(null, token).ConfigureAwait(false);
+        }, ct);
+
+    // Retry only conversations that still hold pending outbound work. This keeps a
+    // single stuck item from refreshing every unrelated chat in the workspace.
+    public Task<InboxSyncResult> SyncPendingDirectInboxesAsync(CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            RequireServiceSession();
+            return await SyncDirectPeersCoreAsync(vault.LoadPendingOutboundPeerIds(), token).ConfigureAwait(false);
+        }, ct);
+
+    private async Task<InboxSyncResult> SyncDirectPeersCoreAsync(IReadOnlyList<byte[]>? requestedPeers,
+        CancellationToken token)
+    {
+        var summaries = vault.BuildWorkspaceSnapshot(false, false, summariesOnly: true).Conversations
+            .Where(c => c.Kind == ConversationKind.Direct && c.Trust == FriendTrustState.Verified &&
+                c.PeerAccountId is not null)
+            .ToArray();
+        byte[][] peers;
+        if (requestedPeers is null)
+        {
+            peers = summaries.Select(c => Convert.FromHexString(c.PeerAccountId!))
+                .DistinctBy(Convert.ToHexString).ToArray();
+        }
+        else
+        {
+            var verified = summaries.Select(c => c.PeerAccountId!).ToHashSet(StringComparer.Ordinal);
+            peers = requestedPeers
+                .Select(Convert.ToHexString)
+                .Where(verified.Contains)
+                .Distinct(StringComparer.Ordinal)
+                .Select(Convert.FromHexString)
                 .ToArray();
-            var peers=summaries.Select(c=>Convert.FromHexString(c.PeerAccountId!))
-                .DistinctBy(Convert.ToHexString)
-                .ToArray();
-            if (peers.Length==0) return new InboxSyncResult(false,[]);
-            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            bool changed=false;
-            var receivedChats=new List<InboxSyncChat>();
-            foreach(var peer in peers)
+        }
+        if (peers.Length == 0) return new InboxSyncResult(false, []);
+        var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+        bool changed = false;
+        var receivedChats = new List<InboxSyncChat>();
+        foreach (var peer in peers)
+        {
+            token.ThrowIfCancellationRequested();
+            try
             {
-                token.ThrowIfCancellationRequested();
-                try
+                var (received, pending, sealedPending, chatId) =
+                    await ReceiveFromPeerCoreAsync(own, peer, token).ConfigureAwait(false);
+                if (received > 0)
                 {
-                    var (received,pending,sealedPending,chatId)=await ReceiveFromPeerCoreAsync(own,peer,token).ConfigureAwait(false);
-                    if(received>0)
-                    {
-                        changed=true;
-                        var summary=summaries.FirstOrDefault(c=>c.Id==chatId);
-                        string preview=vault.ReadLatestIncomingPreview(chatId)??"";
-                        receivedChats.Add(new InboxSyncChat(chatId,received,summary?.IsMuted==true,preview));
-                    }
-                    if(pending>0||sealedPending) changed=true;
+                    changed = true;
+                    var summary = summaries.FirstOrDefault(c => c.Id == chatId);
+                    string preview = vault.ReadLatestIncomingPreview(chatId) ?? "";
+                    receivedChats.Add(new InboxSyncChat(chatId, received, summary?.IsMuted == true, preview));
                 }
-                catch(Exception ex) when(ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
-                    InvalidOperationException or InvalidDataException or CryptographicException)
-                {
-                    // One unhealthy conversation must not block the other chats in this pass.
-                    System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
-                }
+                if (pending > 0 || sealedPending) changed = true;
             }
-            return new InboxSyncResult(changed,receivedChats);
-        },ct);
+            catch (Exception ex) when (ex is HttpRequestException or IOException or
+                System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
+            {
+                // One unhealthy conversation must not block the other chats in this pass.
+                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
+            }
+        }
+        return new InboxSyncResult(changed, receivedChats);
+    }
 
     private async Task<(int Received,int Pending,bool PendingSealed,string ChatId)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
     {

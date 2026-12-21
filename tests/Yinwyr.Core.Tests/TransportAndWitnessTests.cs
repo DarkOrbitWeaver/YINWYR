@@ -15,6 +15,21 @@ namespace Yinwyr.Core.Tests;
 public sealed class TransportAndWitnessTests
 {
     [Fact]
+    public void TransportLoopbackPolicyMatchesBuildKind()
+    {
+        Uri loopback = new("http://127.0.0.1:8787");
+#if DEBUG
+        using var client = new YinwyrWireClient(loopback);
+        Assert.True(YinwyrWireClient.AllowInsecureLoopbackForTests(loopback));
+#else
+        Assert.False(YinwyrWireClient.AllowInsecureLoopbackForTests(loopback));
+        Assert.Throws<ArgumentException>(() => new YinwyrWireClient(loopback));
+        byte[] witnessKey = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44).PublicKey;
+        Assert.Throws<ArgumentException>(() => new HttpFreshnessWitness(loopback, witnessKey));
+#endif
+    }
+
+    [Fact]
     public async Task MailboxSocketAcceptsOnlyTheTextWakeHint()
     {
         int wakes = 0;

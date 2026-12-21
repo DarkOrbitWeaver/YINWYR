@@ -62,8 +62,16 @@ export default {
       if (url.pathname === "/v1/socket" && request.method === "GET") {
         await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
         const session = await requireSession(request, env, nowSec, true, new Uint8Array(0));
+        if (!session.tokenHash) throw new ApiError(401, "session_expired", "Session invalid or expired.");
+        const headers = new Headers(request.headers);
+        headers.delete("Authorization");
+        headers.delete("X-Yinwyr-Proof");
+        headers.set("X-Yinwyr-Session-Expires", String(session.expiresAt));
+        headers.set("X-Yinwyr-Session-Token", session.tokenHash);
+        headers.set("X-Yinwyr-Account", session.accountId);
+        headers.set("X-Yinwyr-Device", session.deviceId);
         const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
-        return stub.fetch(new Request("https://yinwyr-inbox/socket", request));
+        return stub.fetch(new Request("https://yinwyr-inbox/socket", { method: "GET", headers }));
       }
 
       if (request.method !== "POST") {

@@ -173,7 +173,6 @@ public sealed partial class AccountHost
     {
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
-        pinFailures = 0;
         shell?.ClearHistoryCache();
         ShowPinGate(message, cancelOperation);
     }
@@ -279,7 +278,6 @@ public sealed partial class AccountHost
         if (lockMode == AppLockMode.Pin && shell is not null)
         {
             pinLocked = true;
-            pinFailures = 0;
             shell?.ClearHistoryCache();
             operationCancellation?.Cancel();
             notifications?.ClearAll();

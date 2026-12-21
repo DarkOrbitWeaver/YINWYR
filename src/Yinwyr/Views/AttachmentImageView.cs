@@ -98,6 +98,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Grid videoStageHost = new() { IsVisible = false };
     private VideoPlayerView? activeVideo;
     private Task activeVideoDispose = Task.CompletedTask;
+    private bool playbackSuspended;
     private bool videoDragActive;
     private bool videoDragHorizontal;
     private bool videoDragVertical;
@@ -845,6 +846,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 ShowError("This video couldn't be opened.");
                 return;
             }
+            // A load that finishes after background must not install an autoplaying surface.
+            if (playbackSuspended) video.PauseForBackground();
             activeVideo = video;
             AttachVideoEvents(video);
             videoStageHost.Children.Clear();
@@ -1056,7 +1059,11 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
-    internal void PauseForBackground() => activeVideo?.PauseForBackground();
+    internal void PauseForBackground()
+    {
+        playbackSuspended = true;
+        activeVideo?.PauseForBackground();
+    }
 
     private void UpdateVideoOverlayMargins()
     {

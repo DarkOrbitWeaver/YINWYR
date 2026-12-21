@@ -2017,6 +2017,41 @@ internal static class Program
         gallery.Close();
         await closed.WaitAsync(TimeSpan.FromSeconds(1));
         Require(host.Sessions[1].Disposed, "Closing the shared gallery disposes the active video.");
+
+        var lateGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lateViewer = new AttachmentImageView(
+            [new AttachmentGalleryItem("late", "late.mp4", null, AttachmentKind.Video)], 0,
+            (_, _, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+            cachedFrameLoader: (_, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+            videoLoader: async (_, _, ct) =>
+            {
+                lateStarted.TrySetResult();
+                await lateGate.Task.WaitAsync(ct);
+                return new VideoPlayerView("late.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true);
+            });
+        window.SetView(lateViewer);
+        await SettleAsync(window);
+        await lateStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        lateViewer.PauseForBackground();
+        lateGate.SetResult();
+        for (int i = 0; i < 50 && host.Sessions.Count < 3; i++) await Task.Delay(20);
+        Require(host.Sessions.Count == 3 && !host.Sessions[2].IsPlaying,
+            "A video that finishes loading after background does not start playing.");
+        var lateClosed = lateViewer.WaitForCloseAsync(default);
+        lateViewer.Close();
+        await lateClosed.WaitAsync(TimeSpan.FromSeconds(1));
+        Require(host.Sessions[2].Disposed, "Closing a backgrounded late video disposes its session.");
+        await using (var suppressed = new VideoPlayerView("background.mp4", host, [1, 2, 3], default,
+            playOnOpen: true, embedded: true, canAutoplay: () => false))
+        {
+            await Task.Delay(40);
+            Require(host.Sessions.Count == 4 && !host.Sessions[3].IsPlaying,
+                "The player rechecks foreground authorization before starting autoplay.");
+        }
+        Require(AccountHost.SignOutResultMessage(true, false).Contains("didn't confirm", StringComparison.Ordinal) &&
+            AccountHost.SignOutResultMessage(true, true) == "Signed out.",
+            "Sign-out copy distinguishes confirmed revocation from local-only completion.");
     }
     private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
     {

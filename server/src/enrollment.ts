@@ -4,6 +4,7 @@ import { verifyAccountGenesis, verifyRecoveryReset } from "./genesis.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
 import { createSession } from "./auth.js";
 import { ApiError, Env, LIMITS } from "./types.js";
+import { closeWakeSockets } from "./auth.js";
 
 function invalid(): never {
   throw new ApiError(400, "invalid_enrollment", "Invalid account enrollment proof.");
@@ -233,6 +234,8 @@ async function completeRecovery(
     throw err;
   }
 
+  await Promise.allSettled((history.results ?? []).map(old =>
+    closeWakeSockets(env, account, old.device_id)));
   const session = await createSession(env, account, deviceHex, nowSec);
   return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(await sha384(genesis))], [2, session.token], [3, session.expiresAt]]));
 }

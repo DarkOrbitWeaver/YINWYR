@@ -39,7 +39,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
-    private readonly Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave;
+    private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, Task<string?>>? androidGallerySave;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
     private readonly IVideoPlaybackHost? videoPlaybackHost;
@@ -98,7 +98,7 @@ public sealed partial class AccountHost : UserControl
         IMediaPlaybackHost? mediaPlaybackHost = null,
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
         Func<bool, bool>? applyScreenProtection = null,
-        Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave = null,
+        Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, Task<string?>>? androidGallerySave = null,
         Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
         IMediaLibrary? mediaLibrary = null,
         IVideoPlaybackHost? videoPlaybackHost = null,
@@ -470,9 +470,6 @@ public sealed partial class AccountHost : UserControl
             App.RecordStartup?.Invoke("device-unlock-complete");
 #endif
             ct.ThrowIfCancellationRequested();
-            // Retire the old secure-lock profile: PIN is the only app lock now.
-            if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
-                vault.SetLockMode(AppLockMode.Normal);
             var enrollment = vault.LoadEnrollment();
             if (enrollment is not null && !enrollment.StaySignedIn)
             {
@@ -501,8 +498,6 @@ public sealed partial class AccountHost : UserControl
     private async Task OpenAfterVaultAsync(CancellationToken ct, bool fromDeviceKey)
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
-        if (vault.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
-            vault.SetLockMode(AppLockMode.Normal);
         if (!vault.HasAccount())
         {
             if (vault.HasPendingDeviceLink())
@@ -555,7 +550,7 @@ public sealed partial class AccountHost : UserControl
         await lifecycle.RegisterAsync(handle, name, label, password, AdminProtector(), ConfirmRecoveryAsync, ct);
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
-        await OpenWorkspaceAsync(ct, showPinGate: false);
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
     private async Task SignInAsync(string username, string password, CancellationToken ct)
@@ -574,11 +569,18 @@ public sealed partial class AccountHost : UserControl
             throw new UnauthorizedAccessException("Incorrect username or password.");
         ct.ThrowIfCancellationRequested();
         store.SetSignedOut(false);
-        await OpenWorkspaceAsync(ct, showPinGate: false);
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
-    private async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct) =>
-        store.CanUseDeviceUnlock ? await store.OpenDeviceAsync(ct) : await store.OpenAsync(ct);
+    private async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct)
+    {
+        if (store.CanUseDeviceUnlock)
+        {
+            try { return await store.OpenDeviceAsync(ct); }
+            catch (InvalidDataException) when (store.HasExternalUnlock) { return await store.OpenAsync(ct); }
+        }
+        return await store.OpenAsync(ct);
+    }
 
     private void ShowPasswordReset()
     {
@@ -664,7 +666,7 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         store.SetSignedOut(false);
-        await OpenWorkspaceAsync(ct, showPinGate: false);
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
     private AccountLifecycle? CreateLifecycle(EncryptedVault opened)
@@ -694,12 +696,21 @@ public sealed partial class AccountHost : UserControl
         return new YinwyrWireClient(origin);
 #endif
     }
-    private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false)
+    private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false, bool authenticated = false)
     {
         if (vault is null) throw new InvalidOperationException("No unlocked vault.");
-        var privacy = vault.ReadPrivacyPreferences();
+        PrivacyPreferences privacy;
+        bool malformedPinReset = false;
+        try { privacy = vault.ReadPrivacyPreferences(); }
+        catch (InvalidDataException) when (authenticated)
+        {
+            if (!vault.ResetMalformedPinLock()) throw;
+            malformedPinReset = true;
+            privacy = vault.ReadPrivacyPreferences();
+        }
         applyScreenProtection?.Invoke(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
+        if (authenticated) pinFailures = 0;
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
@@ -708,6 +719,14 @@ public sealed partial class AccountHost : UserControl
 #if DEBUG
         App.RecordStartup?.Invoke("workspace-load-start");
 #endif
+        if (!OperatingSystem.IsAndroid())
+        {
+            try { await Task.Run(() => AttachmentExportFile.CleanupStalePartials(WindowsDownloadFolder()), ct); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Stale export cleanup skipped ({ex.GetType().Name}).");
+            }
+        }
         shell = await AppShellView.OpenLocalWorkspaceAsync(vault, ct);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
@@ -792,6 +811,9 @@ public sealed partial class AccountHost : UserControl
         StartInboxSync();
         UpdateBackgroundDeliveryState();
         ConsumePendingChat();
+        if (malformedPinReset)
+            Dispatcher.UIThread.Post(() => shell?.ShowOperationError(
+                "PIN lock was reset because the saved PIN data was invalid. Set a PIN again in Privacy."));
     }
 
     private void StartInboxSync()
@@ -811,13 +833,19 @@ public sealed partial class AccountHost : UserControl
         inboxSyncTask = null;
         previous?.Cancel();
         StartInboxSync();
-        KickPendingRetry();
+        KickPendingRetry(restart: true);
     }
 
-    private void KickPendingRetry()
+    private void KickPendingRetry(bool restart = false)
     {
         if (stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
-        if (pendingRetryTask is { IsCompleted: false }) return;
+        if (pendingRetryTask is { IsCompleted: false } && !restart) return;
+        if (restart && pendingRetryCancellation is { } previous)
+        {
+            pendingRetryCancellation = null;
+            pendingRetryTask = null;
+            previous.Cancel();
+        }
         var cancellation = new CancellationTokenSource();
         pendingRetryCancellation = cancellation;
         pendingRetryTask = RunPendingRetryAsync(cancellation);
@@ -826,12 +854,12 @@ public sealed partial class AccountHost : UserControl
     private async Task RunPendingRetryAsync(CancellationTokenSource cancellation)
     {
         var ct = cancellation.Token;
-        int delaySeconds = 2;
+        int delayMilliseconds = Random.Shared.Next(1500, 3000);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct).ConfigureAwait(false);
+                await Task.Delay(delayMilliseconds, ct).ConfigureAwait(false);
                 if (stopped || stopping || locking is not null || lifecycle is not { } owner || vault is not { } activeVault)
                     break;
                 bool hadPending = false;
@@ -839,7 +867,7 @@ public sealed partial class AccountHost : UserControl
                 {
                     hadPending = await Task.Run(() => activeVault.HasPendingOutbound(), ct).ConfigureAwait(false);
                     if (!hadPending) break;
-                    InboxSyncResult result = await owner.SyncDirectInboxesAsync(ct).ConfigureAwait(false);
+                    InboxSyncResult result = await owner.SyncPendingDirectInboxesAsync(ct).ConfigureAwait(false);
                     Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                     if (result.Changed)
                         Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
@@ -858,7 +886,7 @@ public sealed partial class AccountHost : UserControl
                     if (hadPending)
                         Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                 }
-                delaySeconds = Math.Min(12, delaySeconds + 2);
+                delayMilliseconds = Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -1115,18 +1143,31 @@ public sealed partial class AccountHost : UserControl
         suppressAutoOpen = true;
         Begin(async ct =>
         {
+            bool remoteConfirmed = false;
             if (lifecycle is not null)
             {
-                try { await lifecycle.SignOutAsync(ct); }
-                catch (HttpRequestException) { }
+                try { remoteConfirmed = await lifecycle.SignOutAsync(ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested &&
+                    ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+                {
+                    remoteConfirmed = false;
+                }
             }
             else vault.SetStaySignedIn(false);
             ct.ThrowIfCancellationRequested();
             bool saved = await DisposeWorkspaceAsync();
             ct.ThrowIfCancellationRequested();
             Store().SetSignedOut(true);
-            ShowEntry(message ?? (saved ? "Signed out." : "Signed out. A pending local change could not be saved."), allowAutoOpen: false);
+            ShowEntry(message ?? SignOutResultMessage(saved, remoteConfirmed), allowAutoOpen: false);
         });
+    }
+
+    internal static string SignOutResultMessage(bool saved, bool remoteConfirmed)
+    {
+        if (!saved) return "Signed out. A pending local change could not be saved.";
+        return remoteConfirmed
+            ? "Signed out."
+            : "Signed out on this device. The service didn't confirm revocation; this session can remain active until it expires.";
     }
 
     private async Task ReturnToEntryAsync(string message)
