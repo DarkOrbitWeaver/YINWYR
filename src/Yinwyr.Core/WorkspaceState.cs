@@ -123,7 +123,8 @@ public sealed record ConversationEntry(
     string? ProfileName = null,
     bool HasOlderMessages = false,
     bool HasNewerMessages = false,
-    ConversationKind Kind = ConversationKind.Direct)
+    ConversationKind Kind = ConversationKind.Direct,
+    long DraftRevision = 0)
 {
     public string ContactId => PeerAccountId ?? Id;
     public bool IsSelfConversation => Kind == ConversationKind.SavedMessages;

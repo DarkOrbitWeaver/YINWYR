@@ -84,7 +84,8 @@ public sealed partial class EncryptedVault
         return RunRead(conn => IsSavedConversationInTx(conn, null, chatId));
     }
 
-    public string AppendSavedText(string chatId, string body, string? replyToId, long nowUnixSeconds)
+    public string AppendSavedText(string chatId, string body, string? replyToId, long nowUnixSeconds,
+        long draftRevision = 0)
     {
         if (string.IsNullOrWhiteSpace(body) || SavedMessageUtf8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             throw new ArgumentException("Enter a message within the text limit.", nameof(body));
@@ -100,21 +101,14 @@ public sealed partial class EncryptedVault
                 "text", body, reply, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
             if (!InsertEventInternal(conn, tx, stored))
                 throw new InvalidOperationException("The saved message could not be committed.");
-            using (var clearDraft = conn.CreateCommand())
-            {
-                clearDraft.Transaction = tx;
-                clearDraft.CommandText = "DELETE FROM drafts WHERE chat_id=$chat AND draft_text=$body;";
-                clearDraft.Parameters.AddWithValue("$chat", chatId);
-                clearDraft.Parameters.AddWithValue("$body", body);
-                clearDraft.ExecuteNonQuery();
-            }
+            ClearMatchingDraftInTx(conn, tx, chatId, body, draftRevision);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
             return eventId;
         });
     }
 
     public string AppendSavedAttachment(string chatId, Guid draftId, string? matchingDraft, long nowUnixSeconds,
-        CancellationToken ct = default)
+        CancellationToken ct = default, long draftRevision = 0)
     {
         ct.ThrowIfCancellationRequested();
         var conversation = LoadConversation(chatId)
@@ -144,7 +138,7 @@ public sealed partial class EncryptedVault
                 "attachment", label, null, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
             if (!InsertEventInternal(conn, tx, stored))
                 throw new InvalidOperationException("The saved attachment could not be committed.");
-            PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId, draftId, staged.Manifest, matchingDraft);
+            PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId, draftId, staged.Manifest, matchingDraft, draftRevision);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
             return eventId;
         });

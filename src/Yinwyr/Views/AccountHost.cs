@@ -1072,7 +1072,7 @@ public sealed partial class AccountHost : UserControl
                     {
                         // A reply action from a previous lock, background state or account must not send.
                         if (IsContentPrivate || !ReferenceEquals(lifecycle, owner) || !CanUseWorkspace()) return;
-                        RequestSendText(peerId, chatId, text, null);
+                        RequestSendText(peerId, chatId, text, null, 0);
                     };
                     notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, preview, sound,
                         () => OpenFromNotification(owner, chatId), reply);

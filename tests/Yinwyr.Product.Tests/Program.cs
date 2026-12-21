@@ -2259,8 +2259,8 @@ internal static class Program
                 cmd.ExecuteNonQuery();
             });
             var saved = savedVault.EnsureSavedConversation() ?? throw new InvalidOperationException();
-            savedVault.SaveDraft(saved.ChatId, "Saved note", 99);
-            savedVault.AppendSavedText(saved.ChatId, "Saved note", null, 1700000100);
+            long savedRevision = savedVault.SaveDraftRevision(saved.ChatId, "Saved note", 99);
+            savedVault.AppendSavedText(saved.ChatId, "Saved note", null, 1700000100, savedRevision);
             savedVault.UpsertContact(new StoredContact(savedPeer, new byte[32], "mira", "Mira",
                 FriendTrustState.Verified, null, null, "fp", null, 1));
             savedVault.EnsureConversation(new StoredConversation("direct-chat", savedPeer,

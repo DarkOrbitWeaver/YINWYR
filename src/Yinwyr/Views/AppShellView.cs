@@ -41,7 +41,9 @@ public sealed partial class AppShellView : UserControl
     private readonly List<FriendEntry> friends = [];
     private readonly List<FriendRequestEntry> requests = [];
     private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> draftRevisions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatPane.HistoryPosition> scrolls = new(StringComparer.Ordinal);
+    private long previewDraftRevision;
 
     private readonly Grid rootOverlayGrid = new();
     private readonly Border mediaViewer = new() { IsVisible = false };
@@ -158,7 +160,7 @@ public sealed partial class AppShellView : UserControl
     public event Action<string>? RevokeDeviceRequested;
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
-    public event Action<string,string,string,string?>? SendTextRequested;
+    public event Action<string,string,string,string?,long>? SendTextRequested;
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
     internal event Action<ConversationEntry, MessageEntry>? SaveMessageToSavedRequested;
@@ -198,7 +200,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, string>? PastedTextRequested;
     internal event Action<string, Guid>? PastedTextInsertRequested;
     internal event Action<string, Guid>? TextDraftPreviewRequested;
-    internal event Action<string, string, IReadOnlyList<AttachmentDraft>, string?>? AttachmentSendRequested;
+    internal event Action<string, string, IReadOnlyList<AttachmentDraft>, string?, long>? AttachmentSendRequested;
     internal event Action<string, AttachmentDraft>? AttachmentRemoveRequested;
     internal event Action<string, AttachmentDraft, string?>? AttachmentCaptionRequested;
     internal event Action? AttachmentTransferCancelRequested;
@@ -360,8 +362,12 @@ public sealed partial class AppShellView : UserControl
         requests.Clear();
         requests.AddRange(next.FriendRequests);
         drafts.Clear();
+        draftRevisions.Clear();
         foreach (var chat in next.Conversations)
+        {
             if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
+            draftRevisions[chat.Id] = chat.DraftRevision;
+        }
         if (selectedConversationId is not null)
         {
             var selected = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
@@ -515,15 +521,30 @@ public sealed partial class AppShellView : UserControl
 
     private async void SaveDraft(string id, string text)
     {
-        if (closed || drafts.GetValueOrDefault(id, "") == text) return;
+        if (closed || drafts.GetValueOrDefault(id, "") == text && draftRevisions.ContainsKey(id)) return;
         drafts[id] = text;
         UpdateDraftPreview(id, text);
         var session = draftSession;
-        if (session is null) return;
-
-        bool saved = session.Queue(id, text) && await session.FlushAsync();
+        if (session is null)
+        {
+            draftRevisions[id] = ++previewDraftRevision;
+            return;
+        }
+        if (!session.Queue(id, text, out long revision))
+        {
+            chatPane.SetDraftPersistence(false);
+            return;
+        }
+        draftRevisions[id] = revision;
+        bool saved = await session.FlushAsync();
         if (!saved && ReferenceEquals(session, draftSession))
             chatPane.SetDraftPersistence(false);
+    }
+
+    internal long CaptureDraftRevision(string chatId, string text)
+    {
+        if (!string.Equals(drafts.GetValueOrDefault(chatId, ""), text, StringComparison.Ordinal)) return 0;
+        return draftRevisions.GetValueOrDefault(chatId);
     }
 
     public AppShellView(WorkspaceSnapshot? initial = null) : this(initial, null) { }
@@ -842,7 +863,13 @@ public sealed partial class AppShellView : UserControl
                 SaveDraft(selectedConversationId, text);
             }
         };
-        chatPane.SendRequested += (c, text, replyId) => { if(c.PeerAccountId is not null) SendTextRequested?.Invoke(c.PeerAccountId,c.Id,text,replyId); };
+        chatPane.SendRequested += (c, text, replyId) =>
+        {
+            if (c.PeerAccountId is null) return;
+            if (!string.Equals(drafts.GetValueOrDefault(c.Id, ""), text, StringComparison.Ordinal))
+                SaveDraft(c.Id, text);
+            SendTextRequested?.Invoke(c.PeerAccountId, c.Id, text, replyId, CaptureDraftRevision(c.Id, text));
+        };
         chatPane.FilesSelected += (c, files, clipboardData) =>
         {
             if (AttachmentFilesSelected is { } request) request(c.Id, files, clipboardData);
@@ -983,8 +1010,12 @@ public sealed partial class AppShellView : UserControl
         compactDetailOpen = false;
         inspectorOpen = false;
         drafts.Clear();
+        draftRevisions.Clear();
         foreach (var chat in conversations)
+        {
             if (chat.Draft.Length > 0) drafts[chat.Id] = chat.Draft;
+            draftRevisions[chat.Id] = chat.DraftRevision;
+        }
         scrolls.Clear();
         CancelHistoryOpen();
         historyCache.Clear();

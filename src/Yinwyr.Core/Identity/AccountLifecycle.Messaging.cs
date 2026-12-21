@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
@@ -37,7 +38,7 @@ public sealed partial class AccountLifecycle
         }, ct);
     }
 
-    public Task<SendOutcome> SendDirectTextAsync(byte[] peerAccountId,string body,string? replyTo=null,CancellationToken ct=default,string? expectedChatId=null)
+    public Task<SendOutcome> SendDirectTextAsync(byte[] peerAccountId,string body,string? replyTo=null,CancellationToken ct=default,string? expectedChatId=null,long draftRevision=0)
     {
         byte[] peerId=peerAccountId.ToArray();
         return RunAsync(async token=>
@@ -47,14 +48,15 @@ public sealed partial class AccountLifecycle
             {
                 var (gid,own,peer)=await PrepareDirectSendAsync(peerId,expectedChatId,token).ConfigureAwait(false);
                 return await new MessagingEngine(vault,wire).EnqueueAndSendTextAsync(Convert.ToHexString(gid),gid,
-                    peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,now,token).ConfigureAwait(false);
+                    peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,now,token,
+                    draftRevision: draftRevision).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
                 (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))
             {
                 // Fresh proofs need a witness round trip, so an offline send stays an encrypted
                 // local intent and is sealed by the next online sync pass. Other failures surface.
-                if (vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now) is { } queued)
+                if (vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision) is { } queued)
                     return queued;
                 throw;
             }
@@ -221,6 +223,13 @@ public sealed partial class AccountLifecycle
         foreach(var intent in vault.LoadPendingTextSends(chatId:gidHex,peerAccountId:peerId,includeFailed:false))
         {
             token.ThrowIfCancellationRequested();
+            if (intent.ReplyToId is not null && !vault.IsReplyTargetAvailable(intent.ChatId, intent.ReplyToId))
+            {
+                vault.UpdatePendingTextSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed,
+                    EncryptedVault.ReplyTargetUnavailableMessage);
+                sealedPending = true;
+                continue;
+            }
             var outcome=await engine.EnqueueAndSendTextAsync(intent.ChatId,gid,peerId,own.Chain,peer.Chain,
                 own.Freshness,peer.Freshness,intent.Body,intent.ReplyToId,now,token,
                 existingEventId:intent.EventId,eventCreatedAtUnixSeconds:intent.CreatedAtUnixSeconds,

@@ -7,10 +7,47 @@ namespace Yinwyr.Core.Storage;
 
 public sealed partial class EncryptedVault
 {
+    internal const string ReplyTargetUnavailableMessage =
+        "The message you're replying to is no longer available. Review your reply.";
+
+    internal static bool ReplyTargetExistsInTx(SqliteConnection conn, SqliteTransaction? tx, string chatId, string replyToId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM events
+            WHERE chat_id=$chat AND event_id=$event AND is_deleted_local=0 AND is_withdrawn=0
+              AND event_type IN ('text','attachment');
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", replyToId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    internal bool IsReplyTargetAvailable(string chatId, string? replyToId) =>
+        string.IsNullOrWhiteSpace(replyToId) ||
+        RunRead(conn => ReplyTargetExistsInTx(conn, null, chatId, replyToId));
+
+    internal static void ClearMatchingDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
+        string bodyText, long draftRevision)
+    {
+        if (draftRevision <= 0) return;
+        using var draft = conn.CreateCommand();
+        draft.Transaction = tx;
+        draft.CommandText = """
+            UPDATE drafts SET draft_text=''
+            WHERE chat_id=$chat AND draft_text=$body AND revision=$revision;
+            """;
+        draft.Parameters.AddWithValue("$chat", chatId);
+        draft.Parameters.AddWithValue("$body", bodyText);
+        draft.Parameters.AddWithValue("$revision", draftRevision);
+        draft.ExecuteNonQuery();
+    }
+
     // Saves a locally typed text message that could not be sealed yet. It becomes a real
     // event with the same ID once fresh directory proofs are available during an online sync.
     internal SendOutcome? QueuePendingTextSend(byte[] peerAccountId, string? chatId, string bodyText, string? replyToId,
-        long nowUnixSeconds)
+        long nowUnixSeconds, long draftRevision = 0)
     {
         if (peerAccountId.Length != 32) return null;
         if (string.IsNullOrEmpty(bodyText) || System.Text.Encoding.UTF8.GetByteCount(bodyText) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
@@ -48,15 +85,8 @@ public sealed partial class EncryptedVault
                 object? trust = contact.ExecuteScalar();
                 if (trust is null or DBNull || (FriendTrustState)Convert.ToInt32(trust) != FriendTrustState.Verified) return null;
             }
-            if (replyToId is not null)
-            {
-                using var reply = conn.CreateCommand();
-                reply.Transaction = tx;
-                reply.CommandText = "SELECT 1 FROM events WHERE event_id=$e AND chat_id=$c AND is_deleted_local=0 AND is_withdrawn=0;";
-                reply.Parameters.AddWithValue("$e", replyToId);
-                reply.Parameters.AddWithValue("$c", resolvedChat);
-                if (reply.ExecuteScalar() is null) replyToId = null;
-            }
+            if (replyToId is not null && !ReplyTargetExistsInTx(conn, tx, resolvedChat, replyToId))
+                return new SendOutcome("", MessageDeliveryState.Failed, ReplyTargetUnavailableMessage);
 
             long nextSeq;
             using (var seq = conn.CreateCommand())
@@ -106,15 +136,9 @@ public sealed partial class EncryptedVault
                 touch.Parameters.AddWithValue("$chat", resolvedChat);
                 touch.ExecuteNonQuery();
             }
-            // A sent message must not reappear as a draft in the composer.
-            using (var draft = conn.CreateCommand())
-            {
-                draft.Transaction = tx;
-                draft.CommandText = "DELETE FROM drafts WHERE chat_id=$chat AND draft_text=$body;";
-                draft.Parameters.AddWithValue("$chat", resolvedChat);
-                draft.Parameters.AddWithValue("$body", bodyText);
-                draft.ExecuteNonQuery();
-            }
+            // Only the exact draft revision that was sent is cleared. A later draft
+            // with identical text has a newer revision and stays in the composer.
+            ClearMatchingDraftInTx(conn, tx, resolvedChat, bodyText, draftRevision);
             return new SendOutcome(eventId, MessageDeliveryState.Queued);
         });
     }

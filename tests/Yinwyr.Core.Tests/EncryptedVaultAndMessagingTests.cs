@@ -247,17 +247,17 @@ public sealed class EncryptedVaultAndMessagingTests
                 av.SaveMlsGroupSession(commit.NextSession, Now());
                 bv.SaveMlsGroupSession(joined, Now());
                 av.EnsureConversation(new StoredConversation("chat-bob", bob.AccountId, group, false, false, false, Now()));
-                av.SaveDraft("chat-bob", draft, Now());
+                long textDraftRevision = av.SaveDraftRevision("chat-bob", draft, Now());
                 Guid id = av.StageTextAttachment(group, draft);
                 var sender = new MessagingEngine(av, relay);
 
                 relay.LoseNextChunkResponse = true;
                 await Assert.ThrowsAsync<HttpRequestException>(() =>
-                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority));
+                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority, draftRevision: textDraftRevision));
                 Assert.Empty(av.GetPendingOutboxAttempts());
                 relay.CorruptNextMediaRead = true;
                 await Assert.ThrowsAsync<CryptographicException>(() =>
-                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority));
+                    sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId, id, draft, Authority, draftRevision: textDraftRevision));
                 Assert.Empty(av.GetPendingOutboxAttempts());
                 Assert.Equal(draft, av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
 
@@ -276,7 +276,7 @@ public sealed class EncryptedVaultAndMessagingTests
                 av.SetContactTrust(bob.AccountId, FriendTrustState.Verified, Now());
 
                 var sent = await sender.SendStagedTextAttachmentAsync("chat-bob", group, bob.AccountId,
-                    id, draft, Authority, queueOnly: true);
+                    id, draft, Authority, queueOnly: true, draftRevision: textDraftRevision);
                 Assert.Equal(MessageDeliveryState.Queued, sent.State);
                 eventId = sent.EventId;
                 Assert.Empty(av.BuildWorkspaceSnapshot(true, false).Conversations.Single().Draft);
@@ -579,7 +579,7 @@ public sealed class EncryptedVaultAndMessagingTests
                 using var cmd = old.CreateCommand();
                 cmd.CommandText = $"PRAGMA cipher = 'sqlcipher'; PRAGMA legacy = 4; PRAGMA key = \"x'{Convert.ToHexString(key)}'\";";
                 cmd.ExecuteNonQuery();
-                cmd.CommandText = "INSERT INTO drafts VALUES ('legacy', 'prior draft', 123);";
+                cmd.CommandText = "INSERT INTO drafts(chat_id, draft_text, updated_at) VALUES ('legacy', 'prior draft', 123);";
                 cmd.ExecuteNonQuery();
             }
             using (var reopened = EncryptedVault.OpenOrCreate(file, key))
@@ -725,6 +725,140 @@ public sealed class EncryptedVaultAndMessagingTests
             directory.Delete(true);
         }
     }
+    [Fact]
+    public async Task DraftRevisionsAndWithdrawnRepliesDoNotChangeSendMeaning()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-draft-identity-");
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32), bobKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string alicePath = Path.Combine(directory.FullName, "alice.vault");
+            string bobPath = Path.Combine(directory.FullName, "bob.vault");
+            var (aliceAcct, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bobAcct, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32), bobCap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(aliceAcct.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bobAcct.OwnDeviceId, bobCap);
+            byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, bobAcct.AccountId);
+            string gidHex = Convert.ToHexString(groupId);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string firstId, secondId, queuedReplyId;
+            using (var aliceVault = EncryptedVault.OpenOrCreate(alicePath, aliceKey))
+            using (var bobVault = EncryptedVault.OpenOrCreate(bobPath, bobKey))
+            {
+                aliceVault.SaveInitialAccount(aliceAcct, [], aliceChain);
+                bobVault.SaveInitialAccount(bobAcct, [], bobChain);
+                aliceVault.UpsertContact(new StoredContact(bobAcct.AccountId, bobChain.RecoveryPublicKey, bobAcct.Handle,
+                    bobAcct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-BOB", null, now));
+                bobVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle,
+                    aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-ALICE", null, now));
+                InstallGrant(aliceVault, aliceAcct, aliceChain, bobAcct, bobChain, bobCap, now);
+                InstallGrant(bobVault, bobAcct, bobChain, aliceAcct, aliceChain, aliceCap, now);
+                PinPeer(aliceVault, bobChain, now, bobGenesis);
+                PinPeer(bobVault, aliceChain, now, aliceGenesis);
+                using var bobKp = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
+                    MlsCredential.Basic(bobAcct.OwnDeviceId), bobAcct.MlsSigningPrivateSeed, bobAcct.MlsSigningPublicKey,
+                    (ulong)(now - 60), (ulong)(now + 3600));
+                using var aliceGroup0 = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupId,
+                    MlsCredential.Basic(aliceAcct.OwnDeviceId), aliceAcct.MlsSigningPrivateSeed, aliceAcct.MlsSigningPublicKey);
+                using var commit = aliceGroup0.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: bobKp.KeyPackage)]);
+                using var bobGroup = MlsGroupSession.JoinFromWelcome(commit.WelcomeBytes!, bobKp);
+                aliceVault.SaveMlsGroupSession(commit.NextSession, now + 1);
+                bobVault.SaveMlsGroupSession(bobGroup, now + 1);
+                aliceVault.EnsureConversation(new StoredConversation(gidHex, bobAcct.AccountId, groupId, false, false, false, now));
+
+                long firstDraft = aliceVault.SaveDraftRevision(gidHex, "Same text", now);
+                long replacementDraft = aliceVault.SaveDraftRevision(gidHex, "Same text", now + 1);
+                Assert.NotEqual(firstDraft, replacementDraft);
+                var first = aliceVault.QueuePendingTextSend(bobAcct.AccountId, gidHex, "Same text", null,
+                    now + 2, firstDraft) ?? throw new InvalidOperationException("First send was not queued.");
+                var afterFirst = aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single();
+                Assert.Equal("Same text", afterFirst.Draft);
+                Assert.Equal(replacementDraft, afterFirst.DraftRevision);
+                var second = aliceVault.QueuePendingTextSend(bobAcct.AccountId, gidHex, "Same text", null,
+                    now + 3, replacementDraft) ?? throw new InvalidOperationException("Second send was not queued.");
+                firstId = first.EventId;
+                secondId = second.EventId;
+                Assert.NotEqual(firstId, secondId);
+                Assert.Equal("", aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+                Assert.Equal(replacementDraft, aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single().DraftRevision);
+
+                aliceVault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,
+                            event_type,body_text,delivery_state,created_at)
+                        VALUES('reply-target',$chat,$peer,$device,1,'text','Original',0,$now);
+                        """;
+                    cmd.Parameters.AddWithValue("$chat", gidHex);
+                    cmd.Parameters.AddWithValue("$peer", bobAcct.AccountId);
+                    cmd.Parameters.AddWithValue("$device", bobAcct.OwnDeviceId);
+                    cmd.Parameters.AddWithValue("$now", now);
+                    cmd.ExecuteNonQuery();
+                });
+                long queuedReplyDraft = aliceVault.SaveDraftRevision(gidHex, "Queued reply", now + 4);
+                var queuedReply = aliceVault.QueuePendingTextSend(bobAcct.AccountId, gidHex, "Queued reply",
+                    "reply-target", now + 5, queuedReplyDraft) ?? throw new InvalidOperationException("Reply was not queued.");
+                queuedReplyId = queuedReply.EventId;
+                Assert.Equal(MessageDeliveryState.Queued, queuedReply.State);
+                Assert.True(aliceVault.RunWriteTransaction((conn, tx) => EncryptedVault.ApplyMessageControlInTx(
+                    conn, tx, gidHex, "reply-target", bobAcct.AccountId, ApplicationEventKind.WithdrawMessage,
+                    "", now + 6, "withdraw-target", now + 6, false)));
+                var failedReply = aliceVault.LoadPendingTextSends(chatId: gidHex)
+                    .Single(send => send.EventId == queuedReplyId);
+                Assert.Equal(MessageDeliveryState.Failed, failedReply.Delivery);
+                Assert.Equal(EncryptedVault.ReplyTargetUnavailableMessage, failedReply.Reason);
+                Assert.Equal(2, aliceVault.LoadPendingTextSends(chatId: gidHex, includeFailed: false).Count);
+
+                long replyDraft = aliceVault.SaveDraftRevision(gidHex, "Reply text", now + 7);
+                var refusedQueue = aliceVault.QueuePendingTextSend(bobAcct.AccountId, gidHex, "Reply text",
+                    "reply-target", now + 8, replyDraft);
+                Assert.NotNull(refusedQueue);
+                Assert.Empty(refusedQueue.EventId);
+                Assert.Equal(MessageDeliveryState.Failed, refusedQueue.State);
+                Assert.Equal(EncryptedVault.ReplyTargetUnavailableMessage, refusedQueue.ErrorMessage);
+                Assert.Equal(3, aliceVault.LoadPendingTextSends(chatId: gidHex).Count);
+                var beforeOnline = aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single();
+                Assert.Equal("Reply text", beforeOnline.Draft);
+                Assert.Equal(replyDraft, beforeOnline.DraftRevision);
+
+                var proofAt = now + 9;
+                var refusedOnline = await new MessagingEngine(aliceVault, relay).EnqueueAndSendTextAsync(
+                    gidHex, groupId, bobAcct.AccountId, aliceChain, bobChain,
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, proofAt),
+                    IdentityAndFreshnessTests.SignedProof(bobChain, proofAt),
+                    "Reply text", "reply-target", proofAt, draftRevision: replyDraft);
+                Assert.Empty(refusedOnline.EventId);
+                Assert.Equal(MessageDeliveryState.Failed, refusedOnline.State);
+                Assert.Equal(EncryptedVault.ReplyTargetUnavailableMessage, refusedOnline.ErrorMessage);
+                Assert.Empty(aliceVault.GetPendingOutboxAttempts());
+                Assert.Equal("Reply text", aliceVault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+            }
+            using (var reopened = EncryptedVault.OpenExisting(alicePath, aliceKey))
+            {
+                var persistedPending = reopened.LoadPendingTextSends(chatId: gidHex);
+                Assert.Equal(new[] { firstId, secondId, queuedReplyId },
+                    persistedPending.Select(send => send.EventId).ToArray());
+                Assert.Equal(MessageDeliveryState.Failed,
+                    persistedPending.Single(send => send.EventId == queuedReplyId).Delivery);
+                Assert.Equal(EncryptedVault.ReplyTargetUnavailableMessage,
+                    persistedPending.Single(send => send.EventId == queuedReplyId).Reason);
+                var persisted = reopened.BuildWorkspaceSnapshot(false, false).Conversations.Single();
+                Assert.Equal("Reply text", persisted.Draft);
+                Assert.Equal(4, persisted.DraftRevision);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            directory.Delete(true);
+        }
+    }
+
     [Fact]
     public async Task PendingAttachmentResumesWithSameEventIdAfterReopenAndDeliversOnce()
     {

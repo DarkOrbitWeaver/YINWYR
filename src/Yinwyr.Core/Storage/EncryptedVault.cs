@@ -651,7 +651,8 @@ public sealed partial class EncryptedVault : IDisposable
             CREATE TABLE IF NOT EXISTS drafts (
                 chat_id TEXT PRIMARY KEY,
                 draft_text TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS staged_attachments (
@@ -793,6 +794,15 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
             EnsureColumn(conn, tx, "delivery_dedup", "sequence", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "outbox_attempts", "is_sibling", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sibling IN(0,1))");
+            EnsureColumn(conn, tx, "drafts", "revision", "INTEGER NOT NULL DEFAULT 0");
+            using (var draftRevisions = conn.CreateCommand())
+            {
+                draftRevisions.Transaction = tx;
+                // Old rows and raw inserts start at revision 0; give each a durable
+                // revision above any existing value before any send can clear it.
+                draftRevisions.CommandText = "UPDATE drafts SET revision = (SELECT COALESCE(MAX(revision), 0) FROM drafts) + rowid WHERE revision = 0;";
+                draftRevisions.ExecuteNonQuery();
+            }
             EnsureColumn(conn, tx, "events", "edited_at", "INTEGER NULL");
             if (EnsureColumn(conn, tx, "events", "edit_order", "INTEGER NULL"))
             {

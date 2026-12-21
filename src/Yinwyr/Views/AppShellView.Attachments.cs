@@ -40,9 +40,10 @@ public sealed partial class AppShellView
         bool separateTextDraft)
     {
         if (chat.PeerAccountId is not { } peer || workspaceBusy || sheetScrim.IsVisible || selectedConversationId != chat.Id) return;
+        long draftRevision = originalText is null ? 0 : CaptureDraftRevision(chat.Id, originalText);
         if (!separateTextDraft)
         {
-            AttachmentSendRequested?.Invoke(peer, chat.Id, files, originalText);
+            AttachmentSendRequested?.Invoke(peer, chat.Id, files, originalText, draftRevision);
             return;
         }
         var cancel = new Button { Content = "Cancel" };
@@ -56,7 +57,7 @@ public sealed partial class AppShellView
                 !live.IsSelfConversation && live.Trust != FriendTrustState.Verified ||
                 !live.StagedFiles.Select(d => d.Id).SequenceEqual(files.Select(d => d.Id))) { CloseSheet(); return; }
             CloseSheet();
-            AttachmentSendRequested?.Invoke(peer, chat.Id, files, null);
+            AttachmentSendRequested?.Invoke(peer, chat.Id, files, null, 0);
         };
         string title = files.Count == 1 ? "Send the file without this message?" : $"Send {files.Count} files without this message?";
         ShowSheet(title, new TextBlock

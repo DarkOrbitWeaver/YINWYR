@@ -262,6 +262,13 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$eid", eventId);
         cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
         if (cmd.ExecuteNonQuery() < 1) throw new InvalidOperationException("Selected message disappeared.");
+        cmd.CommandText = """
+            UPDATE pending_text_sends SET delivery_state=$failed, reason=$reason
+            WHERE chat_id=$cid AND reply_to_id=$eid AND delivery_state<>$failed;
+            """;
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        cmd.Parameters.AddWithValue("$reason", ReplyTargetUnavailableMessage);
+        cmd.ExecuteNonQuery();
         PurgeDeletedEventIfSettledInTx(conn, tx, eventId);
     }
 
@@ -312,7 +319,8 @@ public sealed partial class EncryptedVault
         DirectAuthorityGuard authority,
         MlsSessionToken token,
         bool clearMatchingDraft = true,
-        Action<SqliteConnection, SqliteTransaction>? localMutation = null)
+        Action<SqliteConnection, SqliteTransaction>? localMutation = null,
+        long draftRevision = 0)
     {
         byte[] blob = updatedSession.ExportSnapshot();
         try
@@ -321,6 +329,9 @@ public sealed partial class EncryptedVault
             {
                 VerifyDirectAuthorityInTx(conn, tx, authority);
                 EnsureConversationInternal(conn, tx, conversation);
+                if (chatEvent.ReplyToEventId is not null && chatEvent.EventType is "text" or "attachment" &&
+                    !ReplyTargetExistsInTx(conn, tx, chatEvent.ChatId, chatEvent.ReplyToEventId))
+                    throw new InvalidOperationException(ReplyTargetUnavailableMessage);
                 if (!InsertEventInternal(conn, tx, chatEvent))
                     throw new InvalidOperationException("Outgoing event ID already exists.");
                 using (var pending = conn.CreateCommand())
@@ -337,14 +348,7 @@ public sealed partial class EncryptedVault
                 localMutation?.Invoke(conn, tx);
 
                 if (clearMatchingDraft)
-                {
-                    using var clear = conn.CreateCommand();
-                    clear.Transaction = tx;
-                    clear.CommandText = "DELETE FROM drafts WHERE chat_id = $chat AND draft_text = $text;";
-                    clear.Parameters.AddWithValue("$chat", chatEvent.ChatId);
-                    clear.Parameters.AddWithValue("$text", chatEvent.BodyText);
-                    clear.ExecuteNonQuery();
-                }
+                    ClearMatchingDraftInTx(conn, tx, chatEvent.ChatId, chatEvent.BodyText, draftRevision);
 
                 foreach (var outbox in attempts)
                     InsertAttempt(conn, tx, outbox);
@@ -997,49 +1001,71 @@ public sealed partial class EncryptedVault
     }
 
     public void SaveDraft(string chatId, string draftText, long nowUnixSeconds) =>
-        WriteDraft(chatId, draftText, nowUnixSeconds, null);
+        SaveDraftRevision(chatId, draftText, nowUnixSeconds);
 
-    internal bool WriteDraft(string chatId, string draftText, long nowUnixSeconds, string? expected)
+    public long SaveDraftRevision(string chatId, string draftText, long nowUnixSeconds) =>
+        RunWriteTransaction((conn, tx) => WriteDraftInTx(conn, tx, chatId, draftText, nowUnixSeconds,
+            explicitRevision: null, expectedText: null, expectedRevision: null));
+
+    internal bool WriteDraft(string chatId, string draftText, long nowUnixSeconds, string? expected) =>
+        RunWriteTransaction((conn, tx) => WriteDraftInTx(conn, tx, chatId, draftText, nowUnixSeconds,
+            explicitRevision: null, expectedText: expected, expectedRevision: null) > 0);
+
+    internal bool WriteDraftRevision(string chatId, string draftText, long nowUnixSeconds, long revision) =>
+        RunWriteTransaction((conn, tx) => WriteDraftInTx(conn, tx, chatId, draftText, nowUnixSeconds,
+            explicitRevision: revision, expectedText: null, expectedRevision: null) > 0);
+
+    private static long WriteDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
+        string draftText, long nowUnixSeconds, long? explicitRevision, string? expectedText, long? expectedRevision)
     {
-        return RunWriteTransaction((conn, tx) =>
+        using (var exists = conn.CreateCommand())
         {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            if (expected is null)
+            exists.Transaction = tx;
+            exists.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0;";
+            exists.Parameters.AddWithValue("$chat", chatId);
+            if (exists.ExecuteScalar() is null) return 0;
+        }
+        string currentText = "";
+        long currentRevision = 0;
+        using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = "SELECT draft_text,revision FROM drafts WHERE chat_id=$chat;";
+            read.Parameters.AddWithValue("$chat", chatId);
+            using var rows = read.ExecuteReader();
+            if (rows.Read())
             {
-                cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id=$chat AND is_hidden_local=0;";
-                cmd.Parameters.AddWithValue("$chat", chatId);
-                if (cmd.ExecuteScalar() is null) return false;
-                cmd.Parameters.Clear();
+                currentText = rows.IsDBNull(0) ? "" : rows.GetString(0);
+                currentRevision = rows.GetInt64(1);
             }
-            if (expected is not null)
-            {
-                cmd.CommandText = """
-                    SELECT COALESCE(d.draft_text, '') FROM conversations c
-                    LEFT JOIN drafts d ON d.chat_id = c.chat_id WHERE c.chat_id = $chat AND c.is_hidden_local=0;
-                    """;
-                cmd.Parameters.AddWithValue("$chat", chatId);
-                if (cmd.ExecuteScalar() is not string current || current != expected) return false;
-                cmd.Parameters.Clear();
-            }
-            if (string.IsNullOrEmpty(draftText))
-            {
-                cmd.CommandText = "DELETE FROM drafts WHERE chat_id = $cid;";
-                cmd.Parameters.AddWithValue("$cid", chatId);
-            }
-            else
-            {
-                cmd.CommandText = """
-                    INSERT INTO drafts(chat_id, draft_text, updated_at) VALUES($cid, $txt, $ts)
-                    ON CONFLICT(chat_id) DO UPDATE SET draft_text = excluded.draft_text, updated_at = excluded.updated_at;
-                    """;
-                cmd.Parameters.AddWithValue("$cid", chatId);
-                cmd.Parameters.AddWithValue("$txt", draftText);
-                cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
-            }
-            cmd.ExecuteNonQuery();
-            return true;
-        });
+        }
+        if (expectedText is not null && !string.Equals(currentText, expectedText, StringComparison.Ordinal)) return 0;
+        if (expectedRevision.HasValue && currentRevision != expectedRevision.Value) return 0;
+        long revision;
+        if (explicitRevision.HasValue)
+        {
+            if (explicitRevision.Value <= currentRevision) return 0;
+            revision = explicitRevision.Value;
+        }
+        else
+        {
+            using var next = conn.CreateCommand();
+            next.Transaction = tx;
+            next.CommandText = "SELECT COALESCE(MAX(revision),0)+1 FROM drafts;";
+            revision = Convert.ToInt64(next.ExecuteScalar());
+        }
+        using var write = conn.CreateCommand();
+        write.Transaction = tx;
+        write.CommandText = """
+            INSERT INTO drafts(chat_id,draft_text,updated_at,revision) VALUES($cid,$txt,$ts,$rev)
+            ON CONFLICT(chat_id) DO UPDATE SET draft_text=excluded.draft_text,updated_at=excluded.updated_at,revision=excluded.revision;
+            """;
+        write.Parameters.AddWithValue("$cid", chatId);
+        write.Parameters.AddWithValue("$txt", draftText);
+        write.Parameters.AddWithValue("$ts", nowUnixSeconds);
+        write.Parameters.AddWithValue("$rev", revision);
+        write.ExecuteNonQuery();
+        return revision;
     }
     public WorkspaceSnapshot BuildWorkspaceSnapshot(bool isOnline, bool hasMissingProof, bool summariesOnly = false, string? activeChatId = null)
     {
@@ -1097,7 +1123,7 @@ public sealed partial class EncryptedVault
             using (var convCmd = conn.CreateCommand())
             {
                 convCmd.CommandText = """
-                    SELECT c.*,d.draft_text
+                    SELECT c.*,d.draft_text,COALESCE(d.revision,0) AS draft_revision
                     FROM conversations c LEFT JOIN drafts d ON d.chat_id=c.chat_id
                     WHERE c.is_hidden_local=0
                     ORDER BY c.is_pinned DESC,c.last_activity DESC,c.chat_id;
@@ -1135,7 +1161,8 @@ public sealed partial class EncryptedVault
                         peerKey,
                         cr["draft_text"] as string ?? "", attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
                         window.HasOlder, window.HasNewer,
-                        isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct));
+                        isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct,
+                        Convert.ToInt64(cr["draft_revision"])));
                 }
             }
 

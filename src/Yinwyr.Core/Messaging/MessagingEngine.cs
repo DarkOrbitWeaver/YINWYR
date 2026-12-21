@@ -60,7 +60,8 @@ public sealed class MessagingEngine
         bool queueOnly = false,
         string? existingEventId = null,
         long? eventCreatedAtUnixSeconds = null,
-        long? eventLogicalSequence = null)
+        long? eventLogicalSequence = null,
+        long draftRevision = 0)
     {
         if (string.IsNullOrWhiteSpace(bodyText))
             throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
@@ -70,7 +71,7 @@ public sealed class MessagingEngine
             ApplicationEventKind.TextMessage, bodyText, replyToEventId, nowUnixSeconds, ct, queueOnly,
             existingEventId: existingEventId,
             eventCreatedAtUnixSeconds: eventCreatedAtUnixSeconds,
-            eventLogicalSequence: eventLogicalSequence).ConfigureAwait(false);
+            eventLogicalSequence: eventLogicalSequence, draftRevision: draftRevision).ConfigureAwait(false);
     }
 
     internal Task<SendOutcome> EnqueueForwardedTextAsync(string chatId, byte[] groupId, byte[] peerAccountId,
@@ -154,15 +155,17 @@ public sealed class MessagingEngine
     internal Task<SendOutcome> SendStagedTextAttachmentAsync(string chatId, byte[] groupId,
         byte[] peerAccountId, Guid stagedId, string originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
-        CancellationToken ct = default, bool queueOnly = false) =>
-        SendStagedAttachmentAsync(chatId, groupId, peerAccountId, stagedId, originalDraft, refreshAuthority, ct, queueOnly);
+        CancellationToken ct = default, bool queueOnly = false, long draftRevision = 0) =>
+        SendStagedAttachmentAsync(chatId, groupId, peerAccountId, stagedId, originalDraft, refreshAuthority, ct, queueOnly,
+            progress: null, forwardSource: null, existingEventId: null, eventCreatedAtUnixSeconds: null,
+            eventLogicalSequence: null, draftRevision: draftRevision);
 
     internal async Task<SendOutcome> SendStagedAttachmentAsync(string chatId, byte[] groupId,
         byte[] peerAccountId, Guid stagedId, string? originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
         CancellationToken ct = default, bool queueOnly = false, IProgress<AttachmentProgress>? progress = null,
         ForwardAttachmentSource? forwardSource = null, string? existingEventId = null,
-        long? eventCreatedAtUnixSeconds = null, long? eventLogicalSequence = null)
+        long? eventCreatedAtUnixSeconds = null, long? eventLogicalSequence = null, long draftRevision = 0)
     {
         if (transport is not IEncryptedAttachmentTransport media)
             throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
@@ -218,7 +221,7 @@ public sealed class MessagingEngine
             "", null, now, ct, queueOnly,
             staged.Manifest, stagedId, originalDraft, forwardAttachmentSource: forwardSource,
             existingEventId: existingEventId, eventCreatedAtUnixSeconds: eventCreatedAtUnixSeconds,
-            eventLogicalSequence: eventLogicalSequence).ConfigureAwait(false);
+            eventLogicalSequence: eventLogicalSequence, draftRevision: draftRevision).ConfigureAwait(false);
     }
 
     internal async Task<SendOutcome> ForwardAttachmentAsync(string chatId, byte[] groupId, byte[] peerAccountId,
@@ -304,7 +307,8 @@ public sealed class MessagingEngine
         ForwardAttachmentSource? forwardAttachmentSource = null,
         string? existingEventId = null,
         long? eventCreatedAtUnixSeconds = null,
-        long? eventLogicalSequence = null)
+        long? eventLogicalSequence = null,
+        long draftRevision = 0)
     {
         List<StoredOutboxAttempt> attempts;
         string eventId;
@@ -339,6 +343,10 @@ public sealed class MessagingEngine
                 ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
                 !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current account and contact proofs required.");
+
+            if (kind == ApplicationEventKind.TextMessage && targetEventId is not null &&
+                !vault.IsReplyTargetAvailable(chatId, targetEventId))
+                return new SendOutcome("", MessageDeliveryState.Failed, EncryptedVault.ReplyTargetUnavailableMessage);
 
             vault.PurgeExpiredPreviousReceiveStates(
                 Math.Max(nowUnixSeconds, Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp)),
@@ -465,14 +473,22 @@ public sealed class MessagingEngine
                             if (forwardAttachmentSource is { } source)
                                 EncryptedVault.RequireForwardAttachmentInTx(conn, tx, source.ChatId, source.EventId, source.ManifestDigest);
                             vault.PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId,
-                                stagedId!.Value, attachmentManifest!, matchingDraft);
+                                stagedId!.Value, attachmentManifest!, matchingDraft, draftRevision);
                         });
                 }
                 else
                 {
-                    vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token,
-                        clearMatchingDraft: forwardSource is null, localMutation: forwardSource is null ? null : (conn, tx) =>
-                            EncryptedVault.RequireForwardSourceInTx(conn, tx, forwardSource.ChatId, forwardSource.EventId, bodyText));
+                    try
+                    {
+                        vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token,
+                            clearMatchingDraft: forwardSource is null, localMutation: forwardSource is null ? null : (conn, tx) =>
+                                EncryptedVault.RequireForwardSourceInTx(conn, tx, forwardSource.ChatId, forwardSource.EventId, bodyText),
+                            draftRevision: draftRevision);
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message == EncryptedVault.ReplyTargetUnavailableMessage)
+                    {
+                        return new SendOutcome("", MessageDeliveryState.Failed, ex.Message);
+                    }
                 }
             }
             else

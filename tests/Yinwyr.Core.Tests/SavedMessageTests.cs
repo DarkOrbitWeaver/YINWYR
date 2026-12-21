@@ -28,8 +28,8 @@ public sealed class SavedMessageTests
                 Assert.True(saved.IsPinned);
                 Assert.True(vault.IsSavedConversation(saved.ChatId));
 
-                vault.SaveDraft(saved.ChatId, "Private note", 99);
-                string first = vault.AppendSavedText(saved.ChatId, "Private note", null, 100);
+                long draftRevision = vault.SaveDraftRevision(saved.ChatId, "Private note", 99);
+                string first = vault.AppendSavedText(saved.ChatId, "Private note", null, 100, draftRevision);
                 string second = vault.AppendSavedText(saved.ChatId, "A reply", first, 101);
                 Assert.False(string.IsNullOrEmpty(first));
                 Assert.NotEqual(first, second);

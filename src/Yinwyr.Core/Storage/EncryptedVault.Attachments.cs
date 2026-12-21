@@ -446,7 +446,7 @@ public sealed partial class EncryptedVault
     }
 
     internal void PromoteStagedAttachmentInTx(SqliteConnection conn, SqliteTransaction tx, string eventId,
-        string chatId, byte[] group, Guid id, byte[] manifest, string? matchingDraft)
+        string chatId, byte[] group, Guid id, byte[] manifest, string? matchingDraft, long draftRevision = 0)
     {
         InsertMessageAttachmentInTx(conn, tx, eventId, group, manifest);
         using var cmd = conn.CreateCommand();
@@ -465,11 +465,7 @@ public sealed partial class EncryptedVault
         cmd.CommandText = "DELETE FROM staged_attachments WHERE id=$id AND group_id=$group;";
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("The staged attachment changed.");
         if (matchingDraft is null) return;
-        cmd.CommandText = "DELETE FROM drafts WHERE chat_id=$chat AND draft_text=$draft;";
-        cmd.Parameters.Clear();
-        cmd.Parameters.AddWithValue("$chat", chatId);
-        cmd.Parameters.AddWithValue("$draft", matchingDraft);
-        cmd.ExecuteNonQuery();
+        ClearMatchingDraftInTx(conn, tx, chatId, matchingDraft, draftRevision);
     }
 
     internal bool SetAttachmentDraftCaption(string chatId, byte[] group, Guid id, string? caption)

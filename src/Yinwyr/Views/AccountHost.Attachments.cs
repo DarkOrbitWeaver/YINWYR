@@ -420,19 +420,21 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestAttachmentSend(string peerId, string chatId, IReadOnlyList<AttachmentDraft> drafts, string? originalText)
+    private void RequestAttachmentSend(string peerId, string chatId, IReadOnlyList<AttachmentDraft> drafts,
+        string? originalText, long draftRevision)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments ||
             drafts.Count is < 1 or > AttachmentDraft.MaxFiles || drafts.Count > 1 && drafts.Any(d => !d.IsRegularFile)) return;
         bool saved = vault!.IsSavedConversation(chatId);
         byte[]? peer = null;
         if (!saved && !TryHex(peerId, 32, out peer)) return;
-        BeginWorkspace(ct => SendDraftAttachmentsAsync(peerId, peer, chatId, drafts, originalText, ct));
+        BeginWorkspace(ct => SendDraftAttachmentsAsync(peerId, peer, chatId, drafts, originalText, ct,
+            draftRevision: draftRevision));
     }
 
     private async Task<bool> SendDraftAttachmentsAsync(string peerId, byte[]? peer, string chatId,
         IReadOnlyList<AttachmentDraft> drafts, string? originalText, CancellationToken ct,
-        HashSet<Guid>? acceptedDraftIds = null)
+        HashSet<Guid>? acceptedDraftIds = null, long draftRevision = 0)
     {
         bool saved = vault!.IsSavedConversation(chatId);
         var accepted = acceptedDraftIds ?? [];
@@ -457,7 +459,7 @@ public sealed partial class AccountHost
                 {
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     await Task.Run(() => vault.AppendSavedAttachment(chatId, draft.Id,
-                        draft.IsTextDraft ? originalText : null, now, ct), ct);
+                        draft.IsTextDraft ? originalText : null, now, ct, draftRevision), ct);
                     ct.ThrowIfCancellationRequested();
                     accepted.Add(draft.Id);
                     await shell!.RefreshLocalWorkspaceAsync();
@@ -470,7 +472,7 @@ public sealed partial class AccountHost
                 shell?.ShowAttachmentProgress(chatId, new AttachmentProgress(AttachmentPhase.Uploading, 0, draft.Info.Size),
                     draft.Info.Name, number, drafts.Count);
                 var result = await lifecycle!.SendDirectAttachmentAsync(peer!, chatId, draft.Id,
-                    draft.IsTextDraft ? originalText : null, progress, ct);
+                    draft.IsTextDraft ? originalText : null, progress, ct, draftRevision);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (result.EventId.Length == 0)

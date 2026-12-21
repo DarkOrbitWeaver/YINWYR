@@ -7,7 +7,9 @@ public sealed class DraftSession : IAsyncDisposable
     private readonly EncryptedVault vault;
     private readonly object gate = new();
     private readonly Dictionary<string, string> committed;
-    private readonly Dictionary<string, string> pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> committedRevisions;
+    private readonly Dictionary<string, (string Text, long Revision)> pending = new(StringComparer.Ordinal);
+    private long nextRevision = 1;
     private Task? writer;
     private bool closed;
     private bool failed;
@@ -16,6 +18,9 @@ public sealed class DraftSession : IAsyncDisposable
     {
         this.vault = vault;
         committed = snapshot.Conversations.ToDictionary(c => c.Id, c => c.Draft, StringComparer.Ordinal);
+        committedRevisions = snapshot.Conversations.ToDictionary(c => c.Id, c => c.DraftRevision, StringComparer.Ordinal);
+        foreach (long revision in committedRevisions.Values)
+            nextRevision = Math.Max(nextRevision, revision + 1);
     }
 
     public static (DraftSession Session, WorkspaceSnapshot Snapshot) Open(EncryptedVault vault)
@@ -32,17 +37,40 @@ public sealed class DraftSession : IAsyncDisposable
         {
             if (closed || failed || writer is not null || pending.Count != 0) return false;
             committed.Clear();
-            foreach (var chat in snapshot.Conversations) committed[chat.Id] = chat.Draft;
+            committedRevisions.Clear();
+            foreach (var chat in snapshot.Conversations)
+            {
+                committed[chat.Id] = chat.Draft;
+                committedRevisions[chat.Id] = chat.DraftRevision;
+                nextRevision = Math.Max(nextRevision, chat.DraftRevision + 1);
+            }
             return true;
         }
     }
 
-    public bool Queue(string chatId, string text)
+    public bool Queue(string chatId, string text) => Queue(chatId, text, out _);
+
+    public bool Queue(string chatId, string text, out long revision)
     {
         lock (gate)
         {
+            revision = 0;
             if (closed || failed || !committed.ContainsKey(chatId)) return false;
-            pending[chatId] = text;
+            if (pending.TryGetValue(chatId, out var queued))
+            {
+                if (queued.Text == text)
+                {
+                    revision = queued.Revision;
+                    return true;
+                }
+            }
+            else if (committed[chatId] == text)
+            {
+                revision = committedRevisions[chatId];
+                return true;
+            }
+            revision = nextRevision++;
+            pending[chatId] = (text, revision);
             writer ??= Task.Run(Drain);
             return true;
         }
@@ -66,7 +94,8 @@ public sealed class DraftSession : IAsyncDisposable
     {
         while (true)
         {
-            string id, text, previous;
+            string id, text;
+            long revision;
             lock (gate)
             {
                 if (pending.Count == 0)
@@ -74,15 +103,18 @@ public sealed class DraftSession : IAsyncDisposable
                     writer = null;
                     return;
                 }
-                (id, text) = pending.First();
+                var next = pending.First();
+                id = next.Key;
+                text = next.Value.Text;
+                revision = next.Value.Revision;
                 pending.Remove(id);
-                previous = committed[id];
             }
 
             bool saved;
             try
             {
-                saved = previous == text || vault.WriteDraft(id, text, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), previous);
+                saved = committed[id] == text && committedRevisions[id] == revision ||
+                    vault.WriteDraftRevision(id, text, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), revision);
             }
             catch (Exception ex) when (ex is SqliteException or InvalidOperationException or IOException)
             {
@@ -99,6 +131,7 @@ public sealed class DraftSession : IAsyncDisposable
                     return;
                 }
                 committed[id] = text;
+                committedRevisions[id] = revision;
             }
         }
     }

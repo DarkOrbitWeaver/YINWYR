@@ -154,6 +154,14 @@ public sealed partial class EncryptedVault
         {
             cmd.CommandText = "DELETE FROM event_reactions WHERE event_id=$target;";
             cmd.ExecuteNonQuery();
+            cmd.CommandText = """
+                UPDATE pending_text_sends SET delivery_state=$failed, reason=$reason
+                WHERE chat_id=$chat AND reply_to_id=$target AND delivery_state<>$failed;
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+            cmd.Parameters.AddWithValue("$reason", ReplyTargetUnavailableMessage);
+            cmd.ExecuteNonQuery();
         }
         return applied;
     }

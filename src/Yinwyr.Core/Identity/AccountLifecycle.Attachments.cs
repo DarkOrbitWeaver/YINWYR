@@ -136,7 +136,8 @@ public sealed partial class AccountLifecycle
     }
 
     public Task<SendOutcome> SendDirectAttachmentAsync(byte[] peerAccountId, string chatId, Guid id,
-        string? originalDraft, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default)
+        string? originalDraft, IProgress<AttachmentProgress>? progress = null, CancellationToken ct = default,
+        long draftRevision = 0)
     {
         byte[] peer = peerAccountId.ToArray();
         return RunAsync(async token =>
@@ -163,7 +164,7 @@ public sealed partial class AccountLifecycle
                 return await new MessagingEngine(vault, wire).SendStagedAttachmentAsync(
                     chatId, group, peer, id, originalDraft, Refresh, token, progress: progress,
                     existingEventId: pending?.EventId, eventCreatedAtUnixSeconds: pending?.CreatedAtUnixSeconds,
-                    eventLogicalSequence: pending?.LogicalSequence).ConfigureAwait(false);
+                    eventLogicalSequence: pending?.LogicalSequence, draftRevision: draftRevision).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
                 (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))

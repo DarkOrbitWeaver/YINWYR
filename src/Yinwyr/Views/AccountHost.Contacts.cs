@@ -474,7 +474,7 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void RequestSendText(string peerId,string chatId,string body,string? replyId)
+    private void RequestSendText(string peerId,string chatId,string body,string? replyId,long draftRevision)
     {
         if(!CanUseWorkspace())return;
         if(vault!.IsSavedConversation(chatId))
@@ -483,7 +483,7 @@ public sealed partial class AccountHost
             {
                 ct.ThrowIfCancellationRequested();
                 long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                await Task.Run(()=>vault.AppendSavedText(chatId,body,replyId,now),ct);
+                await Task.Run(()=>vault.AppendSavedText(chatId,body,replyId,now,draftRevision),ct);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 shell.CompleteReply(chatId,replyId);
@@ -493,7 +493,7 @@ public sealed partial class AccountHost
         if(!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
         BeginWorkspace(async ct=>
         {
-            var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId);
+            var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId,draftRevision:draftRevision);
             ct.ThrowIfCancellationRequested();
             if (result.State == MessageDeliveryState.Queued)
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
