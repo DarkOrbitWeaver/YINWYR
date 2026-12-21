@@ -30,9 +30,12 @@ internal static class AttachmentImageDecoder
             throw new InvalidDataException("This image format cannot be previewed.");
         using var stream = new MemoryStream(encoded, writable: false);
         using var codec = SKCodec.Create(stream) ?? throw new InvalidDataException("The image is invalid.");
-        // Skia reports zero frames for a still image.
-        if (codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp) ||
-            codec.FrameCount != 0) throw new InvalidDataException("Only still images can be previewed here.");
+        // Skia reports zero frames for a still image. Animated GIF/WebP decode
+        // their first frame only, as a bounded still preview.
+        bool animated = codec.FrameCount > 0;
+        if (codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp or SKEncodedImageFormat.Gif) ||
+            (animated && codec.EncodedFormat is not (SKEncodedImageFormat.Gif or SKEncodedImageFormat.Webp)))
+            throw new InvalidDataException("This image format cannot be previewed.");
         var source = codec.Info;
         if (source.Width is < 1 or > MaxSourceDimension || source.Height is < 1 or > MaxSourceDimension ||
             (long)source.Width * source.Height > MaxSourcePixels) throw new InvalidDataException("The image is too large to preview.");
@@ -129,7 +132,8 @@ internal static class AttachmentImageDecoder
     private static bool IsSupportedSignature(ReadOnlySpan<byte> bytes) =>
         bytes.StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }) ||
         bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff ||
-        bytes[..4].SequenceEqual("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("WEBP"u8);
+        bytes[..4].SequenceEqual("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("WEBP"u8) ||
+        bytes[..6].SequenceEqual("GIF87a"u8) || bytes[..6].SequenceEqual("GIF89a"u8);
 }
 
 internal sealed class DecodedAttachmentImage(int width, int height, byte[] pixels) : IDisposable

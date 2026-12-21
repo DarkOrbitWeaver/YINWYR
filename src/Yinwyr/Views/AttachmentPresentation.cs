@@ -26,7 +26,7 @@ internal static class AttachmentPresentation
         bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes / (1024d * 1024):0.#} MB";
 
     internal static bool IsPreviewableImage(AttachmentInfo info) => info.Kind == AttachmentKind.Image &&
-        Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp";
+        Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif";
 
     internal static string? MetadataNote(AttachmentInfo info) =>
         info.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio

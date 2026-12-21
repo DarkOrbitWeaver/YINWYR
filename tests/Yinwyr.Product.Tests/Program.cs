@@ -1244,6 +1244,30 @@ internal static class Program
             Require(displayed, "Each preview belongs to its staged file in the active conversation.");
         }
         await SettleAsync(window);
+        Require(AttachmentPresentation.IsPreviewableImage(new AttachmentInfo("anim.gif", AttachmentKind.Image, 2048)),
+            "GIF attachments pass the preview gate used by tiles, gallery and review.");
+        using (var still = AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 }), default, "still.gif"))
+            Require(still.Width == 2 && still.Pixels[1] == 0 && still.Pixels[2] == 255 && still.Pixels[3] == 255,
+                "A still GIF decodes to its bounded still preview.");
+        using (var animated = AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 }, new[] { 2, 2, 2, 2 }), default, "anim.gif"))
+            Require(animated.Pixels[1] == 0 && animated.Pixels[2] == 255,
+                "An animated GIF previews its first frame, not a later one.");
+        using (var thumb = AttachmentImageDecoder.DecodeThumbnail(
+                   GifBytes(2, new[] { 1, 1, 1, 1 }, new[] { 2, 2, 2, 2 }), default, 160, "anim.gif"))
+            Require(thumb.Width <= 160 && thumb.Pixels[2] == 255,
+                "Animated GIF thumbnails decode through the same first-frame path.");
+        using (var scaled = AttachmentImageDecoder.DecodeThumbnail(
+                   GifBytes(64, Enumerable.Repeat(1, 64 * 64).ToArray()), default, 16, "big.gif"))
+            Require(scaled.Width == 16 && scaled.Height == 16 && scaled.Pixels[2] == 255,
+                "A large GIF scales through the bounded decode tiers.");
+        bool truncatedRejected = false;
+        try { AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 })[..20], default, "cut.gif"); }
+        catch (InvalidDataException) { truncatedRejected = true; }
+        Require(truncatedRejected, "A truncated GIF is rejected instead of partially previewed.");
+        bool mismatchedRejected = false;
+        try { AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 }), default, "still.png"); }
+        catch (InvalidDataException) { mismatchedRejected = true; }
+        Require(mismatchedRejected, "GIF bytes under a PNG name are rejected by the container budget.");
         Button RemoveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == $"Remove {name}");
         Require(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.X <
@@ -3265,6 +3289,46 @@ internal static class Program
                 pullPane.GetVisualDescendants().OfType<Border>().Any(b => b.Tag is MessageEntry { Id: "older-0" }),
             "An older page appended above a short window lands at the new top rather than jumping back to the bottom.");
         pullPane.ClearPrivateText();
+    }
+
+    // Minimal square GIF89a builder for decoder fixtures: 4-color global table
+    // (black, red, green, blue), one full-canvas frame per pixel-index array.
+    // LZW data is clear-code-separated literals so every code stays 3 bits.
+    private static byte[] GifBytes(int size, params int[][] frames)
+    {
+        var bytes = new List<byte>();
+        bytes.AddRange("GIF89a"u8.ToArray());
+        bytes.AddRange(new byte[] { (byte)size, 0, (byte)size, 0, 0x91, 0, 0 });
+        bytes.AddRange(new byte[] { 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255 });
+        foreach (int[] frame in frames)
+        {
+            bytes.Add(0x2C);
+            bytes.AddRange(new byte[] { 0, 0, 0, 0, (byte)size, 0, (byte)size, 0, 0 });
+            bytes.Add(2);
+            var codes = new List<int> { 4 };
+            foreach (int pixel in frame) { codes.Add(pixel); codes.Add(4); }
+            codes.Add(5);
+            byte[] packed = new byte[(codes.Count * 3 + 7) / 8];
+            int bit = 0;
+            foreach (int code in codes)
+            {
+                int byteIndex = bit / 8;
+                int shift = bit % 8;
+                packed[byteIndex] |= (byte)(code << shift);
+                if (shift > 5 && byteIndex + 1 < packed.Length)
+                    packed[byteIndex + 1] |= (byte)(code >> (8 - shift));
+                bit += 3;
+            }
+            for (int offset = 0; offset < packed.Length; offset += 255)
+            {
+                int count = Math.Min(255, packed.Length - offset);
+                bytes.Add((byte)count);
+                bytes.AddRange(new ArraySegment<byte>(packed, offset, count));
+            }
+            bytes.Add(0);
+        }
+        bytes.Add(0x3B);
+        return bytes.ToArray();
     }
 
     private static async Task ExerciseAttachmentPreviewsAsync(MainWindow window, string? captures)
