@@ -1283,6 +1283,8 @@ internal sealed partial class ChatPane
         {
             attachmentTitle.Text = attachmentStatus.Text = attachmentExcerpt.Text = "";
             attachmentReview.IsVisible = false;
+            if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
+            UpdateMobileReviewBusy();
             UpdateComposerSurface();
             if (uploadActive) attachmentBar.IsVisible = false;
             return;
@@ -1298,6 +1300,8 @@ internal sealed partial class ChatPane
             draft.Info.Kind == AttachmentKind.Sticker && AccountAvailability.CanUseStickers;
         attachmentReview.Content = draft.Info.Kind == AttachmentKind.Sticker ? "Review sticker" : "Review recording";
         attachmentReview.IsEnabled = CanUseAttachmentsForDisplay;
+        if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
+        UpdateMobileReviewBusy();
         UpdateComposerSurface();
         if (uploadActive) attachmentBar.IsVisible = false;
     }
@@ -1851,6 +1855,7 @@ internal sealed partial class ChatPane
     private void RemoveFileTile(ConversationEntry chat, AttachmentDraft draft, Button remove)
     {
         if (!CanUseAttachments() || current?.Id != chat.Id || !current.StagedFiles.Contains(draft)) return;
+        RemoveMediaLibraryItemForDraft(draft.Id);
         if (!OperatingSystem.IsAndroid() && remove.IsFocused)
         {
             var order = current.StagedFiles.Select(item => item.Id).ToArray();
@@ -1887,6 +1892,7 @@ internal sealed partial class ChatPane
         fileThumbnails.Add(id, bitmap);
         RefreshFileTray(thumbnailChanged: true);
         RefreshMobileAttachmentReview(force: true);
+        if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
         if (previous is not null) AttachmentBitmap.ClearAndDispose(previous);
         return true;
     }
@@ -1898,6 +1904,7 @@ internal sealed partial class ChatPane
         var previous = fileThumbnails.Values.ToArray();
         fileThumbnails.Clear();
         RefreshFileTray(thumbnailChanged: true);
+        if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
         foreach (var bitmap in previous) AttachmentBitmap.ClearAndDispose(bitmap);
     }
 

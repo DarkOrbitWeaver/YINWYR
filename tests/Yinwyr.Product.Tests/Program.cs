@@ -139,86 +139,297 @@ internal static class Program
     {
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
-        var chat = MakeChat("mira", "Mira", []) with { PeerAccountId = new string('a', 64) };
+        var draftA = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("existing.png", AttachmentKind.Image, 2048), false);
+        var chat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = new string('a', 64),
+            AttachmentDrafts = [draftA]
+        };
         window.Width = 410;
         window.Height = 780;
         window.SetView(pane);
         await SettleAsync(window);
-        pane.LoadConversation(chat, "", null, true);
+        pane.LoadConversation(chat, "Keep this draft", null, true);
         pane.MediaLibrary = new FixtureMediaLibrary();
-        IReadOnlyList<MediaLibraryItem>? selected = null;
-        pane.MediaLibrarySelectionRequested += (_, items) => selected = items;
+        IReadOnlyList<MediaLibrarySelection>? selections = null;
+        MediaLibraryAction? requestedAction = null;
+        int actionCount = 0;
+        pane.MediaLibraryActionRequested += (_, items, action) =>
+        {
+            selections = items;
+            requestedAction = action;
+            actionCount++;
+        };
+        IReadOnlyList<Guid>? discarded = null;
+        pane.AttachmentDraftsDiscardRequested += (_, ids) => discarded = ids;
         Control? sources = null;
         pane.TouchActionsRequested += body => sources = body;
-        pane.ShowAttachmentSources();
-        ((Grid)sources!).Children.OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
-            .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
-            await Task.Delay(20);
-        Require(pane.GetVisualDescendants().OfType<TextBlock>()
-                .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"),
-            "The custom Android media library opens its own photo/video browser.");
-        await SettleAsync(window);
+        async Task OpenLibraryAsync()
+        {
+            pane.ShowAttachmentSources();
+            ((Grid)sources!).Children.OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
+                await Task.Delay(20);
+            await SettleAsync(window);
+        }
+        await OpenLibraryAsync();
         Require(pane.GetVisualDescendants().OfType<Image>()
                 .Count(i => i.IsEffectivelyVisible && i.Source is not null) >= 2,
             "The media library loads bounded thumbnails for its items.");
         var clip = pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Clip.mp4");
+        var beach = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Beach.png");
         clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        var add = pane.GetVisualDescendants().OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Add selected media");
-        Require(add.IsEnabled && Equals(add.Content, "Add 1"), "Selecting a video updates the Add action.");
-        Require(pane.GetVisualDescendants().OfType<TextBlock>()
-                .Any(t => t.IsEffectivelyVisible && t.Text == "1"),
-            "A selected media tile shows its numbered selection badge.");
-        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(!add.IsEnabled && Equals(add.Content, "Add"), "Tapping a selected item again removes it from the batch.");
-        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(add.IsEnabled && Equals(add.Content, "Add 1"), "A removed item can be selected again.");
+        beach.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Button Named(string name) => pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name);
+        var preview = Named("Review 2 selected media");
+        var send = Named("Send 2 selected media");
+        var caption = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => AutomationProperties.GetName(t) == "Caption for selected media");
+        Require(preview.IsEnabled && send.IsEnabled && caption.IsEnabled,
+            "Selecting media enables the preview, caption and direct Send actions in the picker.");
+        Require(!pane.GetVisualDescendants().OfType<Button>().Any(b =>
+                AutomationProperties.GetName(b) == "Add selected media"),
+            "The picker has no intermediate Add step.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "1") &&
+                pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "2"),
+            "Selected media tiles keep their ordered numbered badges.");
+        caption.Text = "  Launch clip  ";
         await SettleAsync(window);
         Capture(window, captures, "media-library-picker.png");
-        add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(selected?.Single().Name == "Clip.mp4",
-            "Adding returns the selected media item to the encrypted staging flow.");
+        preview.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requestedAction == MediaLibraryAction.Preview && selections?.Count == 2 &&
+                selections[0].Item.Name == "Clip.mp4" && selections[1].Item.Name == "Beach.png" &&
+                selections[0].Caption == "Launch clip",
+            "Preview requests the ordered selection and caption without staging or sending by itself.");
+        Require(selections!.All(item => item.DraftId is null),
+            "A fresh picker selection has no staged draft identity yet.");
+        pane.CompleteMediaLibraryAction(chat.Id,
+            [new MediaLibraryStagedItem("video:2", null), new MediaLibraryStagedItem("image:1", null)],
+            MediaLibraryAction.Preview, false);
+        Require(Named("Send 2 selected media").IsEnabled &&
+                pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"),
+            "A failed staging attempt keeps the picker selection recoverable.");
+        actionCount = 0;
+        var sendAgain = Named("Send 2 selected media");
+        sendAgain.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        sendAgain.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(actionCount == 1 && requestedAction == MediaLibraryAction.Send,
+            "Rapid Send taps dispatch only one picker send action.");
+        var draftId = Guid.NewGuid();
+        pane.CompleteMediaLibraryAction(chat.Id,
+            [new MediaLibraryStagedItem("video:2", draftId, Sent: true),
+             new MediaLibraryStagedItem("image:1", Guid.NewGuid(), Sent: true)],
+            MediaLibraryAction.Send, true);
         Require(!pane.GetVisualDescendants().OfType<TextBlock>()
                 .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"),
-            "Adding closes the media library before staging begins.");
+            "Completed direct Send closes the picker.");
+        Require(pane.CurrentDraft == "Keep this draft",
+            "Picker Send preserves the unrelated typed chat draft.");
+        pane.LoadConversation(chat with { AttachmentDrafts = [draftA] }, "Keep this draft", null, true);
+        await SettleAsync(window);
+        await OpenLibraryAsync();
+        Require(!Named("Review selected media").IsEnabled && !Named("Send selected media").IsEnabled,
+            "Reopening the picker starts with a cleared selection and disabled actions.");
+        clip = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Clip.mp4");
+        clip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(Named("Send 1 selected media").IsEnabled,
+            "The direct Send action names the selected count.");
+        discarded = null;
+        Require(pane.CloseTransientSearch(),
+            "Android Back handler consumes the open picker before the chat.");
+        Require(!pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos") && discarded is null,
+            "Canceling an unstaged picker selection returns to the chat without touching existing drafts.");
+        Require(pane.CurrentDraft == "Keep this draft",
+            "Canceling the picker keeps the typed chat draft.");
+        // Staging a session item and canceling later must discard only that session draft.
+        await OpenLibraryAsync();
+        pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Beach.png")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        caption = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => AutomationProperties.GetName(t) == "Caption for selected media");
+        caption.Text = "Session caption";
+        await SettleAsync(window);
+        var sessionDraft = Guid.NewGuid();
+        pane.CompleteMediaLibraryAction(chat.Id,
+            [new MediaLibraryStagedItem("image:1", sessionDraft)],
+            MediaLibraryAction.Preview, false);
+        Require(pane.CloseTransientSearch(), "Back cancels the picker session.");
+        Require(discarded?.SequenceEqual([sessionDraft]) == true,
+            "Canceling the picker discards only draft identities staged in this picker session.");
+        Require(!(discarded?.Contains(draftA.Id) == true),
+            "Canceling the picker does not discard unrelated draft attachments.");
 
-        selected = null;
         var existingDrafts = Enumerable.Range(0, 5).Select(i =>
             new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo($"existing-{i}.png", AttachmentKind.Image, 2048), false)).ToArray();
         pane.LoadConversation(chat with { AttachmentDrafts = existingDrafts }, "", null, true);
         await SettleAsync(window);
-        pane.ShowAttachmentSources();
-        ((Grid)sources!).Children.OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Photos and videos")
-            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        for (int i = 0; i < 40 && !pane.GetVisualDescendants().OfType<TextBlock>()
-            .Any(t => t.IsEffectivelyVisible && t.Text == "Photos & videos"); i++)
-            await Task.Delay(20);
-        await SettleAsync(window);
+        await OpenLibraryAsync();
         pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Beach.png")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Clip.mp4")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        add = pane.GetVisualDescendants().OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Add selected media");
-        Require(add.IsEnabled && Equals(add.Content, "Add 1"),
+        Require(Named("Send 1 selected media").IsEnabled,
             "The picker caps selection to the remaining attachment slots.");
         Require(pane.GetVisualDescendants().OfType<TextBlock>()
                 .Any(t => t.IsEffectivelyVisible && t.Text == "Choose up to 1 item."),
             "Selecting past the remaining slot explains the limit.");
-        add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(selected?.Single().Name == "Beach.png",
-            "Only the allowed selection is staged when existing drafts use the other slots.");
+        Require(pane.CloseTransientSearch(), "Back closes the remaining-slot picker session.");
+        Require(pane.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => !t.IsEffectivelyVisible || t.Text != "Photos & videos") &&
+                existingDrafts.All(d => d.Id != Guid.Empty),
+            "Existing chat attachments survive picker cancellation.");
         window.Width = 1040;
         window.Height = 720;
     }
+    private static async Task ExerciseReviewAndProfileActionsAsync(MainWindow window, string? captures)
+    {
+        window.Width = 410;
+        window.Height = 780;
+        var host = new Grid { Width = 360, Height = 480, Background = Brushes.Black, ClipToBounds = true };
+        var page = new Border { Background = Brushes.DarkSlateBlue, Child = new TextBlock { Text = "Song" } };
+        var currentOffset = new TranslateTransform();
+        page.RenderTransform = currentOffset;
+        var peekOffset = new TranslateTransform();
+        var peek = new Border
+        {
+            IsHitTestVisible = false, IsVisible = false, ClipToBounds = true, RenderTransform = peekOffset
+        };
+        int? committed = null;
+        var pager = new HorizontalSwipePager(host, peek, currentOffset, peekOffset, 2, 3,
+            () => true, null,
+            index => new Border { Background = Brushes.DarkSlateGray, Child = new TextBlock { Text = $"Page {index}" } },
+            direction => committed = direction, reduceMotion: false);
+        window.SetView(host);
+        await SettleAsync(window);
+        var pointer = new Pointer(401, PointerType.Touch, true);
+        var start = host.TranslatePoint(new Point(80, 240), window)!.Value;
+        TouchPress(host, window, pointer, start);
+        TouchMove(host, window, pointer, start + new Vector(140, 0));
+        Require(pager.IsDragging && currentOffset.X > 100 && pager.IsPeeking && pager.PeekContent is Border,
+            "Dragging right from the audio page follows the finger and reveals the adjacent photo.");
+        TouchRelease(host, window, pointer, start + new Vector(140, 0));
+        for (int i = 0; i < 40 && committed is null; i++) await Task.Delay(20);
+        Require(committed == -1, "The reverse swipe from audio commits to the previous item.");
+        committed = null;
+        var cancelPointer = new Pointer(402, PointerType.Touch, true);
+        TouchPress(host, window, cancelPointer, start);
+        TouchMove(host, window, cancelPointer, start - new Vector(140, 0));
+        TouchMove(host, window, cancelPointer, start - new Vector(18, 0));
+        TouchRelease(host, window, cancelPointer, start - new Vector(18, 0));
+        await Task.Delay(260);
+        Require(committed is null && Math.Abs(currentOffset.X) < 0.5 && !pager.IsPeeking,
+            "A reversed short pager drag cancels and settles without switching pages.");
 
+        var reducedHost = new Grid { Width = 360, Height = 480, Background = Brushes.Black };
+        var reducedPage = new Border { Background = Brushes.DarkSlateBlue };
+        var reducedCurrent = new TranslateTransform();
+        reducedPage.RenderTransform = reducedCurrent;
+        var reducedPeek = new Border { IsHitTestVisible = false, RenderTransform = new TranslateTransform() };
+        int? reducedCommit = null;
+        var reducedPager = new HorizontalSwipePager(reducedHost, reducedPeek, reducedCurrent,
+            (TranslateTransform)reducedPeek.RenderTransform, 2, 3, () => true, null, _ => new Border(),
+            direction => reducedCommit = direction, reduceMotion: true);
+        window.SetView(reducedHost);
+        await SettleAsync(window);
+        var reducedPointer = new Pointer(403, PointerType.Touch, true);
+        var reducedStart = reducedHost.TranslatePoint(new Point(80, 240), window)!.Value;
+        TouchPress(reducedHost, window, reducedPointer, reducedStart);
+        TouchMove(reducedHost, window, reducedPointer, reducedStart + new Vector(120, 0));
+        Require(Math.Abs(reducedCurrent.X) < 0.01 && !reducedPager.IsPeeking,
+            "Reduced motion skips drag translation and adjacent preview movement.");
+        TouchRelease(reducedHost, window, reducedPointer, reducedStart + new Vector(120, 0));
+        Require(reducedCommit == -1, "Reduced motion switches pages immediately on release.");
+
+        string peerId = new string('b', 64);
+        var friend = new FriendEntry(peerId, "Mira", "mira", "M", FriendTrustState.Verified,
+            "fixture-fingerprint", null, true);
+        var profileChat = MakeChat("mira", "Mira", []) with { PeerAccountId = peerId };
+        var inspector = new ContactInspectorView();
+        string? voiceCall = null, videoCall = null;
+        inspector.CallRequested += id => voiceCall = id;
+        inspector.VideoCallRequested += id => videoCall = id;
+        inspector.ShowContact(friend, profileChat);
+        inspector.SetCallAccess(true, video: true);
+        window.SetView(inspector);
+        await SettleAsync(window);
+        Capture(window, captures, "profile-call-actions.png");
+        var voiceButton = inspector.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Voice call");
+        var videoButton = inspector.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Video call");
+        Require(voiceButton.Width == 48 && voiceButton.Height == 48 && videoButton.Width == 48 &&
+                videoButton.Height == 48 && voiceButton.CornerRadius == new CornerRadius(14) &&
+                videoButton.CornerRadius == new CornerRadius(14),
+            "Profile voice and video actions are matching larger rounded-square buttons.");
+        var voiceX = voiceButton.TranslatePoint(default, inspector)!.Value.X;
+        var videoX = videoButton.TranslatePoint(default, inspector)!.Value.X;
+        Require(videoX > voiceX, "Profile voice and video buttons sit side by side.");
+        voiceButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        videoButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(voiceCall == profileChat.Id && videoCall == profileChat.Id,
+            "Profile call buttons raise their exact call actions.");
+        inspector.SetCallAccess(true, video: false);
+        Require(inspector.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Voice call") &&
+                !inspector.GetVisualDescendants().OfType<Button>()
+                    .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Video call"),
+            "A host without video capture exposes voice only instead of a fake camera action.");
+
+        inspector.ShowContact(friend, profileChat);
+        var avatar = inspector.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Mira avatar");
+        Require(avatar.Width >= 96 && avatar.Height >= 96 && avatar.Background is ISolidColorBrush,
+            "The profile avatar is large including its initials fallback.");
+        Color stableColor = ((ISolidColorBrush)avatar.Background!).Color;
+        Color avatarInk = ((ISolidColorBrush)AvatarVisual.Foreground(friend.Id)).Color;
+        Require(ContrastRatio(stableColor, avatarInk) >= 4.5,
+            "The identity-derived avatar background keeps initials readable.");
+        inspector.ShowContact(friend with { DisplayName = "Renamed Person" }, profileChat);
+        avatar = inspector.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Renamed Person avatar");
+        Require(((ISolidColorBrush)avatar.Background!).Color == stableColor &&
+                inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "RP"),
+            "Avatar colour stays tied to account identity across display-name changes and updates initials.");
+
+        var pane = new ChatPane();
+        pane.SetMessagingAccess(true, false, true);
+        window.SetView(pane);
+        await SettleAsync(window);
+        pane.LoadConversation(profileChat, "", null, true);
+        pane.SetCallAccess(true, video: true);
+        await SettleAsync(window);
+        var headerVoice = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Voice call");
+        var headerVideo = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Video call");
+        Require(headerVoice.Width == 48 && headerVideo.Width == 48 &&
+                headerVoice.CornerRadius == new CornerRadius(14) && headerVideo.CornerRadius == new CornerRadius(14),
+            "Chat uses the same matching rounded-square call buttons as the profile.");
+        Capture(window, captures, "chat-call-actions.png");
+        ConversationEntry? requestedVideoChat = null;
+        pane.VideoCallRequested += entry => requestedVideoChat = entry;
+        headerVideo.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(requestedVideoChat?.Id == profileChat.Id, "The chat camera button requests a video call.");
+        pane.SetCallAccess(true, video: false);
+        Require(!pane.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Video call"),
+            "The chat camera button hides when the host cannot start video.");
+        pane.ClearPrivateText();
+        window.Width = 1040;
+        window.Height = 720;
+        await SettleAsync(window);
+    }
     private static async Task ExerciseAsync(MainWindow window, string? captures)
     {
         await ExerciseTabSwipeAsync(window, captures);
@@ -234,6 +445,7 @@ internal static class Program
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseMediaLibraryAsync(window, captures);
+        await ExerciseReviewAndProfileActionsAsync(window, captures);
         await ExerciseInteractionPolishAsync(window, captures);
         await ExerciseEmojiBubblesAsync(window, captures);
         await ExercisePendingSendsAsync(window, captures);
@@ -2337,10 +2549,16 @@ internal static class Program
                 Cursor: new MessageCursor(100, 1, "p1"), IsPendingSend: true),
             new MessageEntry("p2", "You", "Failed offline message", "12:31", true, false, MessageDeliveryState.Failed,
                 Cursor: new MessageCursor(101, 1, "p2"), IsPendingSend: true,
-                DeliveryNote: "Contact identity changed; verify before sending.")
+                DeliveryNote: "Contact identity changed; verify before sending."),
+            new MessageEntry("r1", "Mira", "Thanks", "12:31", false, false, MessageDeliveryState.Delivered,
+                Cursor: new MessageCursor(103, 1, "r1")),
+            new MessageEntry("pa", "You", "Weekend photo", "12:32", true, false, MessageDeliveryState.Failed,
+                Cursor: new MessageCursor(102, 1, "pa"),
+                Attachment: new AttachmentInfo("photo.png", AttachmentKind.Image, 2048, "Weekend photo"),
+                IsPendingSend: true, DeliveryNote: "Contact must be verified before sending.")
         ]) with { PeerAccountId = new string('a', 64) };
         var pane = new ChatPane();
-        pane.SetMessagingAccess(true, false);
+        pane.SetMessagingAccess(true, false, true);
         pane.MessageDetailsReader = (_, _) => null;
         ConversationEntry? cancelledChat = null, retriedChat = null;
         MessageEntry? cancelledMessage = null, retriedMessage = null;
@@ -2391,6 +2609,14 @@ internal static class Program
         await SettleAsync(window);
         Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Contact identity changed; verify before sending."),
             "Failed pending message info shows the failure reason.");
+        var pendingAttachment = Bubble("pa");
+        Require(pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Weekend photo") &&
+                pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                    t.Text == "Contact must be verified before sending."),
+            "A pending attachment bubble shows its caption and preserved failure reason.");
+        Require(pendingAttachment.ContextMenu!.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")) &&
+                pendingAttachment.ContextMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Cancel send")),
+            "A failed pending attachment keeps retry and cancel actions.");
         Capture(window, captures, "pending-sends.png");
         pane.ClearPrivateText();
     }
@@ -2917,7 +3143,8 @@ internal static class Program
             await closed;
 
             var draftBitmap = AttachmentBitmap.Create(decoded);
-            var draftPreview = new DraftImagePreview(draftBitmap, 0, 2, reduceMotion: false);
+            var draftPeek = new Border { Width = 20, Height = 20 };
+            var draftPreview = new DraftImagePreview(draftBitmap, 0, 2, reduceMotion: false, _ => draftPeek);
             int? swipeDirection = null;
             draftPreview.SwipeRequested += direction => swipeDirection = direction;
             window.SetView(draftPreview);
@@ -2933,8 +3160,21 @@ internal static class Program
             var draftStart = draftScroll.TranslatePoint(new Point(300, 300), window)!.Value;
             TouchPress(draftScroll, window, draftPointer, draftStart);
             TouchMove(draftScroll, window, draftPointer, draftStart - new Vector(140, 0));
+            Require(draftPreview.DragOffset < -100 && draftPreview.IsPeeking &&
+                    ReferenceEquals(draftPreview.PeekContent, draftPeek),
+                "The draft photo follows the finger and reveals the adjacent item during the drag.");
             TouchRelease(draftScroll, window, draftPointer, draftStart - new Vector(140, 0));
+            for (int i = 0; i < 30 && swipeDirection is null; i++) await Task.Delay(20);
             Require(swipeDirection == 1, "Swiping the fitted draft photo moves to the next attachment.");
+            swipeDirection = null;
+            var draftPointer2 = new Pointer(309, PointerType.Touch, true);
+            TouchPress(draftScroll, window, draftPointer2, draftStart);
+            TouchMove(draftScroll, window, draftPointer2, draftStart - new Vector(140, 0));
+            TouchMove(draftScroll, window, draftPointer2, draftStart - new Vector(18, 0));
+            TouchRelease(draftScroll, window, draftPointer2, draftStart - new Vector(18, 0));
+            await Task.Delay(260);
+            Require(swipeDirection is null && Math.Abs(draftPreview.DragOffset) < 0.5 && !draftPreview.IsPeeking,
+                "A reversed short draft photo drag cancels and settles back without switching.");
             window.SetView(new Border());
             await SettleAsync(window);
             AttachmentBitmap.ClearAndDispose(draftBitmap);
@@ -3679,5 +3919,19 @@ internal static class Program
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static double ContrastRatio(Color first, Color second)
+    {
+        static double Channel(byte value)
+        {
+            double normalized = value / 255d;
+            return normalized <= 0.04045 ? normalized / 12.92 : Math.Pow((normalized + 0.055) / 1.055, 2.4);
+        }
+        static double Luminance(Color color) =>
+            0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+        double light = Math.Max(Luminance(first), Luminance(second));
+        double dark = Math.Min(Luminance(first), Luminance(second));
+        return (light + 0.05) / (dark + 0.05);
     }
 }

@@ -161,7 +161,8 @@ public sealed class MessagingEngine
         byte[] peerAccountId, Guid stagedId, string? originalDraft,
         Func<CancellationToken, Task<DirectSendAuthority>> refreshAuthority,
         CancellationToken ct = default, bool queueOnly = false, IProgress<AttachmentProgress>? progress = null,
-        ForwardAttachmentSource? forwardSource = null)
+        ForwardAttachmentSource? forwardSource = null, string? existingEventId = null,
+        long? eventCreatedAtUnixSeconds = null, long? eventLogicalSequence = null)
     {
         if (transport is not IEncryptedAttachmentTransport media)
             throw new InvalidOperationException("Encrypted attachment transfer is unavailable.");
@@ -215,7 +216,9 @@ public sealed class MessagingEngine
             authority.OwnChain, authority.PeerChain, authority.OwnProof, authority.PeerProof,
             originalDraft is null ? ApplicationEventKind.FileAttachment : ApplicationEventKind.TextAttachment,
             "", null, now, ct, queueOnly,
-            staged.Manifest, stagedId, originalDraft, forwardAttachmentSource: forwardSource).ConfigureAwait(false);
+            staged.Manifest, stagedId, originalDraft, forwardAttachmentSource: forwardSource,
+            existingEventId: existingEventId, eventCreatedAtUnixSeconds: eventCreatedAtUnixSeconds,
+            eventLogicalSequence: eventLogicalSequence).ConfigureAwait(false);
     }
 
     internal async Task<SendOutcome> ForwardAttachmentAsync(string chatId, byte[] groupId, byte[] peerAccountId,

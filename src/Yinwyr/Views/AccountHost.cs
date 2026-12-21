@@ -101,7 +101,8 @@ public sealed partial class AccountHost : UserControl
         Func<string, AttachmentKind, byte[], CancellationToken, Task<string?>>? androidGallerySave = null,
         Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
         IMediaLibrary? mediaLibrary = null,
-        IVideoPlaybackHost? videoPlaybackHost = null
+        IVideoPlaybackHost? videoPlaybackHost = null,
+        bool videoCallsSupported = false
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -123,6 +124,7 @@ public sealed partial class AccountHost : UserControl
         this.verifyDevice = verifyDevice;
         this.mediaLibrary = mediaLibrary;
         this.videoPlaybackHost = videoPlaybackHost;
+        this.videoCallsSupported = videoCallsSupported;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
 #if DEBUG
@@ -728,7 +730,8 @@ public sealed partial class AccountHost : UserControl
         shell.AttachmentClipboardImageSelected += RequestClipboardImage;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
         shell.MediaLibrary = mediaLibrary;
-        shell.MediaLibrarySelectionRequested += RequestMediaLibrarySelection;
+        shell.MediaLibraryActionRequested += RequestMediaLibraryAction;
+        shell.AttachmentDraftsDiscardRequested += RequestAttachmentDraftsDiscard;
         shell.AndroidClipboardRequested += RequestAndroidClipboardFiles;
         shell.VoiceNoteRequested += RequestVoiceNote;
         shell.VoiceComposerStopRequested += StopVoiceForNavigation;
@@ -1241,7 +1244,8 @@ public sealed partial class AccountHost : UserControl
                 closingShell.AttachmentFilesSelected -= RequestAttachmentFiles;
                 closingShell.AttachmentClipboardImageSelected -= RequestClipboardImage;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
-                closingShell.MediaLibrarySelectionRequested -= RequestMediaLibrarySelection;
+                closingShell.MediaLibraryActionRequested -= RequestMediaLibraryAction;
+                closingShell.AttachmentDraftsDiscardRequested -= RequestAttachmentDraftsDiscard;
                 closingShell.AndroidClipboardRequested -= RequestAndroidClipboardFiles;
                 closingShell.VoiceNoteRequested -= RequestVoiceNote;
                 closingShell.VoiceComposerStopRequested -= StopVoiceForNavigation;

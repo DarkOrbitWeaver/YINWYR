@@ -223,6 +223,17 @@ public sealed partial class EncryptedVault
             using var reader = pending.ExecuteReader();
             if (reader.Read()) MixRow(reader);
         }
+        using (var pendingAttachments = conn.CreateCommand())
+        {
+            pendingAttachments.CommandText = """
+                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(logical_seq),0),
+                    COALESCE(SUM(length(COALESCE(reason,''))),0), COALESCE(MAX(created_at),0)
+                FROM pending_attachment_sends WHERE chat_id=$chat;
+                """;
+            pendingAttachments.Parameters.AddWithValue("$chat", chatId);
+            using var reader = pendingAttachments.ExecuteReader();
+            if (reader.Read()) MixRow(reader);
+        }
         using (var attachments = conn.CreateCommand())
         {
             attachments.CommandText = """

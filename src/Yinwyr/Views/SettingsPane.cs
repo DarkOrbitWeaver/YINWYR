@@ -283,18 +283,22 @@ internal sealed class SettingsPane : UserControl
         string displayName = string.IsNullOrWhiteSpace(snapshot.AccountDisplayName)
             ? snapshot.AccountHandle
             : snapshot.AccountDisplayName;
-        string initials = Initials(displayName, snapshot.AccountHandle);
+        string initials = AvatarVisual.Initials(displayName, snapshot.AccountHandle);
+        string identity = snapshot.AccountId ?? (string.IsNullOrWhiteSpace(snapshot.AccountHandle)
+            ? displayName
+            : snapshot.AccountHandle);
         var avatar = new Border
         {
-            Width = 54, Height = 54, CornerRadius = new CornerRadius(27),
-            Background = Palette.NestedSurface, BorderBrush = Palette.NestedBorder,
-            BorderThickness = new Thickness(1),
+            Width = 96, Height = 96, CornerRadius = new CornerRadius(48),
+            Background = AvatarVisual.Background(identity),
             Child = new TextBlock
             {
-                Text = initials, FontSize = 20, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush,
+                Text = initials, FontSize = 34, FontWeight = FontWeight.SemiBold,
+                Foreground = AvatarVisual.Foreground(identity),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             }
         };
+        AutomationProperties.SetName(avatar, $"{displayName} avatar");
         var identityStack = new StackPanel
         {
             Spacing = 2,
@@ -326,14 +330,6 @@ internal sealed class SettingsPane : UserControl
         if (actions.Children.Count > 0) body.Children.Add(actions);
     }
 
-    private static string Initials(string displayName, string handle)
-    {
-        string source = !string.IsNullOrWhiteSpace(displayName) ? displayName : handle;
-        var parts = source.Split([' ', '_', '-'], StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length >= 2)
-            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
-        return source.Length > 0 ? char.ToUpperInvariant(source[0]).ToString() : "?";
-    }
     private Button ActionButton(string text, Action action)
     {
         var button = new Button

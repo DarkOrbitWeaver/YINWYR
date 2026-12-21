@@ -22,6 +22,9 @@ internal sealed class DraftImagePreview : UserControl
     private readonly Image image;
     private readonly ScrollViewer scroll;
     private readonly TranslateTransform swipeTransform = new();
+    private readonly Border peekLayer;
+    private readonly TranslateTransform peekOffset = new();
+    private readonly HorizontalSwipePager pager;
     private double width, height, scale = 1;
     private double? pinchStart;
     private int zoomGeneration;
@@ -32,8 +35,12 @@ internal sealed class DraftImagePreview : UserControl
     internal event Action<int>? SwipeRequested;
     internal double ZoomScale => scale;
     internal bool IsFit => fit;
+    internal bool IsPeeking => pager.IsPeeking;
+    internal double DragOffset => pager.DragOffset;
+    internal Control? PeekContent => pager.PeekContent;
 
-    public DraftImagePreview(WriteableBitmap bitmap, int position, int count, bool reduceMotion)
+    public DraftImagePreview(WriteableBitmap bitmap, int position, int count, bool reduceMotion,
+        Func<int, Control?>? peekFactory = null)
     {
         this.bitmap = bitmap;
         this.position = position;
@@ -116,67 +123,19 @@ internal sealed class DraftImagePreview : UserControl
         };
         image.PointerCaptureLost += (_, _) => panPointer = null;
 
-        IPointer? swipePointer = null;
-        Point swipeStart = default;
-        double swipeOrigin = 0;
-        bool horizontal = false;
-        scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        peekLayer = new Border
         {
-            if (e.Pointer.Type != PointerType.Touch || !fit || pinchStart.HasValue) return;
-            swipePointer = e.Pointer;
-            swipeStart = e.GetPosition(this);
-            StopSwipeTransition();
-            swipeOrigin = swipeTransform.X;
-            horizontal = false;
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        scroll.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
-        {
-            if (swipePointer != e.Pointer) return;
-            var delta = e.GetPosition(this) - swipeStart;
-            if (!fit || pinchStart.HasValue)
-            {
-                swipePointer = null;
-                SettleSwipeDrag();
-                return;
-            }
-            if (!horizontal)
-            {
-                if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { swipePointer = null; return; }
-                if (Math.Abs(delta.X) < 8 || Math.Abs(delta.X) <= Math.Abs(delta.Y) * 1.2) return;
-                horizontal = true;
-                lastSwipeAt = Environment.TickCount64;
-            }
-            lastSwipeAt = Environment.TickCount64;
-            int direction = delta.X < 0 ? 1 : -1;
-            bool canPage = position + direction >= 0 && position + direction < count;
-            double limit = Math.Max(1, Bounds.Width);
-            double distance = canPage ? delta.X : delta.X * 0.22;
-            if (!reduceMotion) swipeTransform.X = Math.Clamp(swipeOrigin + distance, -limit, limit);
-            e.Handled = true;
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        scroll.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
-        {
-            if (swipePointer != e.Pointer) return;
-            var delta = e.GetPosition(this) - swipeStart;
-            if (horizontal) lastSwipeAt = Environment.TickCount64;
-            int direction = delta.X < 0 ? 1 : -1;
-            bool canPage = position + direction >= 0 && position + direction < count;
-            bool go = horizontal && canPage && Math.Abs(delta.X) >= 56 &&
-                Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
-            swipePointer = null;
-            if (go)
-            {
-                e.Handled = true;
-                SwipeRequested?.Invoke(direction);
-            }
-            SettleSwipeDrag();
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        scroll.PointerCaptureLost += (_, e) =>
-        {
-            if (swipePointer != e.Pointer) return;
-            swipePointer = null;
-            SettleSwipeDrag();
+            IsHitTestVisible = false, IsVisible = false, ClipToBounds = true,
+            Background = Brushes.Black, RenderTransform = peekOffset
         };
+        pager = new HorizontalSwipePager(this, peekLayer, swipeTransform, peekOffset,
+            position, count,
+            () => fit && !pinchStart.HasValue && !disposed,
+            null,
+            index => peekFactory?.Invoke(index),
+            direction => SwipeRequested?.Invoke(direction),
+            reduceMotion,
+            () => lastSwipeAt = Environment.TickCount64);
 
         AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
@@ -206,9 +165,9 @@ internal sealed class DraftImagePreview : UserControl
         {
             disposed = true;
             zoomGeneration++;
-            StopSwipeTransition();
+            pager.Cancel(settle: false);
         };
-        Content = scroll;
+        Content = new Grid { Children = { peekLayer, scroll } };
     }
 
     internal void ZoomIn() => Zoom(scale * 1.4, null);
@@ -307,32 +266,4 @@ internal sealed class DraftImagePreview : UserControl
             Math.Max(0, (offset.Y + viewportHeight / 2) * ratio - viewportHeight / 2));
     }
 
-    private void StopSwipeTransition()
-    {
-        if (reduceMotion) return;
-        double offset = swipeTransform.X;
-        swipeTransform.Transitions = null;
-        swipeTransform.X = offset;
-    }
-
-    private void SettleSwipeDrag()
-    {
-        if (reduceMotion || disposed) return;
-        StopSwipeTransition();
-        if (Math.Abs(swipeTransform.X) < 0.01)
-        {
-            swipeTransform.X = 0;
-            return;
-        }
-        swipeTransform.Transitions = new Transitions
-        {
-            new DoubleTransition
-            {
-                Property = TranslateTransform.XProperty,
-                Duration = MotionPrefs.GalleryIn(false),
-                Easing = new CubicEaseOut()
-            }
-        };
-        swipeTransform.X = 0;
-    }
 }

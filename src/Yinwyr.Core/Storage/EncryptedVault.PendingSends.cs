@@ -119,6 +119,143 @@ public sealed partial class EncryptedVault
         });
     }
 
+    internal SendOutcome QueuePendingAttachmentSend(byte[] peerAccountId, string chatId, byte[] groupId,
+        Guid attachmentId, long nowUnixSeconds)
+    {
+        if (peerAccountId.Length != 32 || groupId.Length != 32)
+            throw new ArgumentException("Invalid pending attachment target.");
+        byte[] peer = peerAccountId.ToArray();
+        byte[] group = groupId.ToArray();
+        byte[] id = attachmentId.ToByteArray();
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using (var account = conn.CreateCommand())
+            {
+                account.Transaction = tx;
+                account.CommandText = "SELECT is_retired,is_frozen FROM account_meta WHERE id=1;";
+                using var rows = account.ExecuteReader();
+                if (!rows.Read() || rows.GetInt32(0) != 0 || rows.GetInt32(1) != 0)
+                    throw new InvalidOperationException("Account is frozen or retired.");
+            }
+            using (var conv = conn.CreateCommand())
+            {
+                conv.Transaction = tx;
+                conv.CommandText = """
+                    SELECT 1 FROM conversations
+                    WHERE chat_id=$chat AND peer_account_id=$peer AND group_id_hex=hex($group) AND is_hidden_local=0;
+                    """;
+                conv.Parameters.AddWithValue("$chat", chatId);
+                conv.Parameters.AddWithValue("$peer", peer);
+                conv.Parameters.AddWithValue("$group", group);
+                if (conv.ExecuteScalar() is null) throw new InvalidOperationException("The conversation changed.");
+            }
+            using (var contact = conn.CreateCommand())
+            {
+                contact.Transaction = tx;
+                contact.CommandText = "SELECT trust_state FROM contacts WHERE account_id=$peer;";
+                contact.Parameters.AddWithValue("$peer", peer);
+                object? trust = contact.ExecuteScalar();
+                if (trust is null or DBNull) throw new InvalidOperationException("Unknown contact.");
+                FriendTrustState state = (FriendTrustState)Convert.ToInt32(trust);
+                if (state == FriendTrustState.Blocked) throw new InvalidOperationException("Contact is blocked.");
+                if (state == FriendTrustState.IdentityChanged)
+                    throw new InvalidOperationException("Contact identity root changed; re-verification is required.");
+                if (state != FriendTrustState.Verified) throw new InvalidOperationException("Contact must be verified before sending.");
+            }
+            using (var existing = conn.CreateCommand())
+            {
+                existing.Transaction = tx;
+                existing.CommandText = """
+                    SELECT event_id,delivery_state,reason FROM pending_attachment_sends
+                    WHERE attachment_id=$id AND chat_id=$chat AND peer_account_id=$peer;
+                    """;
+                existing.Parameters.AddWithValue("$id", id);
+                existing.Parameters.AddWithValue("$chat", chatId);
+                existing.Parameters.AddWithValue("$peer", peer);
+                using var rows = existing.ExecuteReader();
+                if (rows.Read())
+                {
+                    return new SendOutcome(rows.GetString(0), (MessageDeliveryState)Convert.ToInt32(rows.GetInt32(1)),
+                        rows.IsDBNull(2) ? null : rows.GetString(2));
+                }
+            }
+            using (var draft = conn.CreateCommand())
+            {
+                draft.Transaction = tx;
+                draft.CommandText = """
+                    SELECT a.file_name,a.file_kind,a.is_pasted_text
+                    FROM draft_attachments d JOIN staged_attachments a ON a.id=d.attachment_id
+                    WHERE d.chat_id=$chat AND d.attachment_id=$id AND a.group_id=$group;
+                    """;
+                draft.Parameters.AddWithValue("$chat", chatId);
+                draft.Parameters.AddWithValue("$id", id);
+                draft.Parameters.AddWithValue("$group", group);
+                using var rows = draft.ExecuteReader();
+                if (!rows.Read()) throw new InvalidOperationException("The attachment draft changed.");
+                int kind = rows.IsDBNull(1) ? -1 : rows.GetInt32(1);
+                bool regular = !rows.IsDBNull(0) && !rows.GetBoolean(2) && kind is 0 or 1 or 2 or 3 or 5;
+                rows.Close();
+                if (!regular) throw new InvalidOperationException("Only file attachments can wait for a connection.");
+            }
+            long nextSeq;
+            using (var seq = conn.CreateCommand())
+            {
+                seq.Transaction = tx;
+                seq.CommandText = """
+                    SELECT MAX(seq) FROM (
+                        SELECT logical_seq AS seq FROM events WHERE chat_id=$chat AND created_at=$now
+                        UNION ALL
+                        SELECT logical_seq FROM pending_text_sends WHERE chat_id=$chat AND created_at=$now
+                        UNION ALL
+                        SELECT logical_seq FROM pending_attachment_sends WHERE chat_id=$chat AND created_at=$now
+                    );
+                    """;
+                seq.Parameters.AddWithValue("$chat", chatId);
+                seq.Parameters.AddWithValue("$now", nowUnixSeconds);
+                object? max = seq.ExecuteScalar();
+                nextSeq = max is null or DBNull ? nowUnixSeconds : Math.Max(nowUnixSeconds, Convert.ToInt64(max) + 1);
+            }
+            string eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            using (var insert = conn.CreateCommand())
+            {
+                insert.Transaction = tx;
+                insert.CommandText = """
+                    INSERT INTO pending_attachment_sends(event_id,chat_id,peer_account_id,attachment_id,
+                        created_at,logical_seq,delivery_state,reason)
+                    VALUES($id,$chat,$peer,$attachment,$now,$seq,$state,NULL);
+                    """;
+                insert.Parameters.AddWithValue("$id", eventId);
+                insert.Parameters.AddWithValue("$chat", chatId);
+                insert.Parameters.AddWithValue("$peer", peer);
+                insert.Parameters.AddWithValue("$attachment", id);
+                insert.Parameters.AddWithValue("$now", nowUnixSeconds);
+                insert.Parameters.AddWithValue("$seq", nextSeq);
+                insert.Parameters.AddWithValue("$state", (int)MessageDeliveryState.Queued);
+                insert.ExecuteNonQuery();
+            }
+            using (var draft = conn.CreateCommand())
+            {
+                draft.Transaction = tx;
+                draft.CommandText = "DELETE FROM draft_attachments WHERE chat_id=$chat AND attachment_id=$id;";
+                draft.Parameters.AddWithValue("$chat", chatId);
+                draft.Parameters.AddWithValue("$id", id);
+                draft.ExecuteNonQuery();
+            }
+            using (var touch = conn.CreateCommand())
+            {
+                touch.Transaction = tx;
+                touch.CommandText = """
+                    UPDATE conversations SET last_activity = CASE WHEN last_activity < $now THEN $now ELSE last_activity END
+                    WHERE chat_id = $chat;
+                    """;
+                touch.Parameters.AddWithValue("$now", nowUnixSeconds);
+                touch.Parameters.AddWithValue("$chat", chatId);
+                touch.ExecuteNonQuery();
+            }
+            return new SendOutcome(eventId, MessageDeliveryState.Queued);
+        });
+    }
+
     public IReadOnlyList<StoredPendingTextSend> LoadPendingTextSends(string? chatId = null, byte[]? peerAccountId = null,
         bool includeFailed = true)
     {
@@ -157,12 +294,63 @@ public sealed partial class EncryptedVault
         });
     }
 
+    public IReadOnlyList<StoredPendingAttachmentSend> LoadPendingAttachmentSends(string? chatId = null,
+        byte[]? peerAccountId = null, bool includeFailed = true)
+    {
+        return RunRead(conn =>
+        {
+            var list = new List<StoredPendingAttachmentSend>();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT event_id,chat_id,peer_account_id,attachment_id,created_at,logical_seq,delivery_state,reason
+                FROM pending_attachment_sends
+                WHERE ($chat IS NULL OR chat_id=$chat)
+                  AND ($peer IS NULL OR peer_account_id=$peer)
+                  AND ($includeFailed=1 OR delivery_state != $failed)
+                ORDER BY created_at,logical_seq,event_id LIMIT 200;
+                """;
+            cmd.Parameters.AddWithValue("$chat", (object?)chatId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$peer", (object?)peerAccountId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$includeFailed", includeFailed ? 1 : 0);
+            cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                byte[] attachment = (byte[])reader[3];
+                if (attachment.Length != 16) throw new InvalidDataException("Invalid pending attachment identity.");
+                list.Add(new StoredPendingAttachmentSend(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    (byte[])reader[2],
+                    new Guid(attachment),
+                    reader.GetInt64(4),
+                    reader.GetInt64(5),
+                    (MessageDeliveryState)Convert.ToInt32(reader[6]),
+                    reader.IsDBNull(7) ? null : reader.GetString(7)));
+            }
+            return list;
+        });
+    }
+
     public bool UpdatePendingTextSendState(string chatId, string eventId, MessageDeliveryState state, string? reason) =>
         RunWriteTransaction((conn, tx) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = "UPDATE pending_text_sends SET delivery_state=$state, reason=$reason WHERE chat_id=$chat AND event_id=$event;";
+            cmd.Parameters.AddWithValue("$state", (int)state);
+            cmd.Parameters.AddWithValue("$reason", (object?)reason ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$event", eventId);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+
+    internal bool UpdatePendingAttachmentSendState(string chatId, string eventId, MessageDeliveryState state, string? reason) =>
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE pending_attachment_sends SET delivery_state=$state,reason=$reason WHERE chat_id=$chat AND event_id=$event;";
             cmd.Parameters.AddWithValue("$state", (int)state);
             cmd.Parameters.AddWithValue("$reason", (object?)reason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$chat", chatId);
@@ -178,20 +366,35 @@ public sealed partial class EncryptedVault
             cmd.CommandText = "DELETE FROM pending_text_sends WHERE chat_id=$chat AND event_id=$event;";
             cmd.Parameters.AddWithValue("$chat", chatId);
             cmd.Parameters.AddWithValue("$event", eventId);
-            return cmd.ExecuteNonQuery() == 1;
+            int affected = cmd.ExecuteNonQuery();
+            if (affected == 0)
+            {
+                cmd.CommandText = """
+                    DELETE FROM staged_attachments WHERE id IN
+                        (SELECT attachment_id FROM pending_attachment_sends WHERE chat_id=$chat AND event_id=$event);
+                    """;
+                affected += cmd.ExecuteNonQuery();
+                cmd.CommandText = "DELETE FROM pending_attachment_sends WHERE chat_id=$chat AND event_id=$event;";
+                affected += cmd.ExecuteNonQuery();
+            }
+            return affected > 0;
         });
 
     public bool HasPendingOutbound(string? chatId = null) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT EXISTS(SELECT 1 FROM pending_text_sends WHERE ($chat IS NULL OR chat_id=$chat))
+            SELECT EXISTS(SELECT 1 FROM pending_text_sends
+                          WHERE ($chat IS NULL OR chat_id=$chat) AND delivery_state != $failed)
+                OR EXISTS(SELECT 1 FROM pending_attachment_sends
+                          WHERE ($chat IS NULL OR chat_id=$chat) AND delivery_state != $failed)
                 OR EXISTS(
                     SELECT 1 FROM outbox_attempts o JOIN events e ON e.event_id=o.event_id
                     WHERE ($chat IS NULL OR e.chat_id=$chat)
                       AND o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain'));
             """;
         cmd.Parameters.AddWithValue("$chat", (object?)chatId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
         return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
     });
 
@@ -207,7 +410,16 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
             cmd.Parameters.AddWithValue("$chat", chatId);
             cmd.Parameters.AddWithValue("$event", eventId);
-            return cmd.ExecuteNonQuery() == 1;
+            int affected = cmd.ExecuteNonQuery();
+            if (affected == 0)
+            {
+                cmd.CommandText = """
+                    UPDATE pending_attachment_sends SET delivery_state=$queued, reason=NULL
+                    WHERE chat_id=$chat AND event_id=$event;
+                    """;
+                affected = cmd.ExecuteNonQuery();
+            }
+            return affected == 1;
         });
 
     internal static List<MessageEntry> LoadPendingTextSendEntriesInTx(SqliteConnection conn, string chatId,
@@ -276,6 +488,55 @@ public sealed partial class EncryptedVault
                 Album: null,
                 IsPendingSend: true,
                 DeliveryNote: r.IsDBNull(6) ? null : r.GetString(6)));
+        }
+        using (var attachments = conn.CreateCommand())
+        {
+            attachments.CommandText = """
+                SELECT p.event_id,p.created_at,p.logical_seq,p.delivery_state,p.reason,
+                       a.file_name,a.file_kind,a.byte_count,a.caption,a.album_id,a.album_index,a.album_count
+                FROM pending_attachment_sends p
+                JOIN staged_attachments a ON a.id=p.attachment_id
+                WHERE p.chat_id=$chat
+                ORDER BY p.created_at,p.logical_seq,p.event_id LIMIT 200;
+                """;
+            attachments.Parameters.AddWithValue("$chat", chatId);
+            using var rows = attachments.ExecuteReader();
+            while (rows.Read())
+            {
+                string eventId = rows.GetString(0);
+                long createdAt = rows.GetInt64(1);
+                long logicalSeq = rows.GetInt64(2);
+                if (rows.IsDBNull(5) || rows.IsDBNull(6)) throw new InvalidDataException("Pending attachment is incomplete.");
+                var local = DateTimeOffset.FromUnixTimeSeconds(createdAt).ToLocalTime();
+                var info = new AttachmentInfo(rows.GetString(5), (AttachmentKind)rows.GetInt32(6),
+                    rows.GetInt32(7), rows.IsDBNull(8) ? null : rows.GetString(8));
+                AttachmentManifest.ValidateInfo(info);
+                list.Add(new MessageEntry(
+                    eventId,
+                    ownName,
+                    info.Caption ?? info.Name,
+                    local.ToString("HH:mm", CultureInfo.InvariantCulture),
+                    IsOwn: true,
+                    IsUnread: false,
+                    (MessageDeliveryState)Convert.ToInt32(rows.GetInt32(3)),
+                    DateGroup: local.Date == DateTime.Today ? "Today" : local.ToString("d", CultureInfo.CurrentCulture),
+                    ReplyAuthor: null,
+                    ReplyPreview: null,
+                    IsEdited: false,
+                    IsWithdrawn: false,
+                    Reactions: null,
+                    OwnReaction: null,
+                    Attachment: info,
+                    Revision: null,
+                    EditDraft: null,
+                    EditDraftRevision: null,
+                    CanForward: false,
+                    CanSave: false,
+                    Cursor: new MessageCursor(createdAt, logicalSeq, eventId),
+                    Album: ReadAlbumItem(rows, 9),
+                    IsPendingSend: true,
+                    DeliveryNote: rows.IsDBNull(4) ? null : rows.GetString(4)));
+            }
         }
         return list;
     }

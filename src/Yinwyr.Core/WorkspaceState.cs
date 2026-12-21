@@ -167,7 +167,8 @@ public sealed record WorkspaceSnapshot(
     IReadOnlyList<ConversationEntry> Conversations,
     IReadOnlyList<FriendEntry> Friends,
     IReadOnlyList<FriendRequestEntry> FriendRequests,
-    IReadOnlyList<DeviceEntry> Devices)
+    IReadOnlyList<DeviceEntry> Devices,
+    string? AccountId = null)
 {
     public static WorkspaceSnapshot Empty { get; } = new(
         "",

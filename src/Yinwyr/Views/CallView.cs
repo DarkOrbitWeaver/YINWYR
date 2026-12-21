@@ -731,6 +731,21 @@ internal static class CallVisuals
         return button;
     }
 
+    internal static Button CreateSquareButton(string icon, string name, Action onClick, double size = 48)
+    {
+        var button = new Button
+        {
+            Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(14),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        button.Classes.Add("call-control");
+        SetButton(button, icon, name, selected: false);
+        button.Click += (_, _) => onClick();
+        return button;
+    }
+
     internal static void SetButton(Button button, string icon, string name, bool selected)
     {
         double iconSize = button.Width >= 48 ? 22 : 19;

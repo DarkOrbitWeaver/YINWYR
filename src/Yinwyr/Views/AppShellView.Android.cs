@@ -12,6 +12,105 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    private int profileSwipeMotion;
+
+    private void BindProfileSwipeDismissal()
+    {
+        if (!OperatingSystem.IsAndroid()) return;
+        IPointer? pointer = null;
+        Point start = default;
+        TranslateTransform? drag = null;
+        bool captured = false;
+        void FinishDrag(TranslateTransform activeDrag, bool dismiss)
+        {
+            int generation = ++profileSwipeMotion;
+            if (MotionReduced || TopLevel.GetTopLevel(this) is not { } top)
+            {
+                if (ReferenceEquals(profileCard.RenderTransform, activeDrag)) profileCard.RenderTransform = null;
+                if (dismiss) CloseProfile();
+                return;
+            }
+            double from = activeDrag.X;
+            double target = dismiss ? Math.Max(Bounds.Width, 360) : 0;
+            TimeSpan duration = MotionPrefs.DialogOut(false);
+            TimeSpan? started = null;
+            void Frame(TimeSpan now)
+            {
+                if (generation != profileSwipeMotion || !inspectorOpen ||
+                    !ReferenceEquals(profileCard.RenderTransform, activeDrag)) return;
+                started ??= now;
+                double t = Math.Clamp((now - started.Value).TotalMilliseconds /
+                    Math.Max(1, duration.TotalMilliseconds), 0, 1);
+                double eased = 1 - Math.Pow(1 - t, 3);
+                activeDrag.X = from + (target - from) * eased;
+                if (t < 1)
+                {
+                    top.RequestAnimationFrame(Frame);
+                    return;
+                }
+                profileCard.RenderTransform = null;
+                if (dismiss) CloseProfile();
+            }
+            top.RequestAnimationFrame(Frame);
+        }
+        profileCard.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (!inspectorOpen || pointer is not null || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary)
+                return;
+            var point = e.GetPosition(this);
+            if (point.X > 36) return;
+            if (e.Source is Visual source && source.GetSelfAndVisualAncestors().OfType<Button>().Any()) return;
+            profileSwipeMotion++;
+            if (drag is not null && ReferenceEquals(profileCard.RenderTransform, drag))
+                profileCard.RenderTransform = null;
+            drag = null;
+            pointer = e.Pointer;
+            start = point;
+            captured = false;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        profileCard.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var delta = e.GetPosition(this) - start;
+            if (drag is null)
+            {
+                if (delta.X < 6 || delta.X < Math.Abs(delta.Y)) return;
+                profileCard.RenderTransform = drag = new TranslateTransform();
+                e.Pointer.Capture(profileCard);
+                captured = true;
+            }
+            if (!MotionReduced) drag.X = delta.X;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        profileCard.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            bool dragged = drag is not null;
+            var delta = e.GetPosition(this) - start;
+            var activePointer = pointer;
+            var activeDrag = drag;
+            pointer = null;
+            drag = null;
+            if (captured)
+            {
+                captured = false;
+                activePointer?.Capture(null);
+            }
+            if (!dragged || activeDrag is null) return;
+            e.Handled = true;
+            FinishDrag(activeDrag, delta.X >= 72 && delta.X >= Math.Abs(delta.Y));
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        profileCard.PointerCaptureLost += (_, e) =>
+        {
+            if (pointer != e.Pointer) return;
+            var activeDrag = drag;
+            pointer = null;
+            captured = false;
+            drag = null;
+            if (activeDrag is not null) FinishDrag(activeDrag, dismiss: false);
+        };
+    }
+
     private void BindTouchSheetDismissal(Border handle)
     {
         IPointer? pointer = null;

@@ -32,6 +32,7 @@ internal sealed class ContactInspectorView : UserControl
     private FriendEntry? currentFriend;
     private ConversationEntry? currentChat;
     private bool callAccess;
+    private bool callVideoAccess;
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
@@ -42,19 +43,24 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? BlockRequested;
     public event Action<string>? EditAliasRequested;
     public event Action<string>? CallRequested;
+    public event Action<string>? VideoCallRequested;
     internal event Action<string>? SharedItemsRequested;
 
     public ContactInspectorView()
     {
-        Background = PanelBrush;
+        Background = OperatingSystem.IsAndroid() ? Palette.Canvas : PanelBrush;
 
         backButton = new Button
         {
-            Content = Icons.Stroke(Icons.Close, 16, SecondaryBrush)
+            Width = OperatingSystem.IsAndroid() ? 44 : 40,
+            Height = OperatingSystem.IsAndroid() ? 44 : 40,
+            Content = Icons.Stroke(OperatingSystem.IsAndroid() ? Icons.ChevronLeft : Icons.Close,
+                OperatingSystem.IsAndroid() ? 20 : 16, SecondaryBrush)
         };
         backButton.Classes.Add("icon-btn");
-        AutomationProperties.SetName(backButton, "Close contact details");
-        ToolTip.SetTip(backButton, "Close");
+        string backName = OperatingSystem.IsAndroid() ? "Back" : "Close contact details";
+        AutomationProperties.SetName(backButton, backName);
+        ToolTip.SetTip(backButton, OperatingSystem.IsAndroid() ? "Back" : "Close");
         backButton.Click += (_, _) => CloseRequested?.Invoke();
 
         headerTitle = new TextBlock
@@ -68,12 +74,21 @@ internal sealed class ContactInspectorView : UserControl
 
         var headerGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions(OperatingSystem.IsAndroid() ? "Auto,*" : "*,Auto"),
             Margin = new Thickness(16, 12)
         };
-        headerGrid.Children.Add(headerTitle);
-        Grid.SetColumn(backButton, 1);
-        headerGrid.Children.Add(backButton);
+        if (OperatingSystem.IsAndroid())
+        {
+            headerGrid.Children.Add(backButton);
+            Grid.SetColumn(headerTitle, 1);
+            headerGrid.Children.Add(headerTitle);
+        }
+        else
+        {
+            headerGrid.Children.Add(headerTitle);
+            Grid.SetColumn(backButton, 1);
+            headerGrid.Children.Add(backButton);
+        }
 
         var header = new Border
         {
@@ -94,6 +109,7 @@ internal sealed class ContactInspectorView : UserControl
         var scroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
             Content = body
         };
 
@@ -108,10 +124,11 @@ internal sealed class ContactInspectorView : UserControl
 
     internal void SetLocalWorkspace() => localWorkspace = true;
 
-    internal void SetCallAccess(bool allowed)
+    internal void SetCallAccess(bool allowed, bool video = false)
     {
-        if (callAccess == allowed) return;
+        if (callAccess == allowed && callVideoAccess == video) return;
         callAccess = allowed;
+        callVideoAccess = video;
         if (currentFriend is not null) ShowContact(currentFriend, currentChat, knownContact, openedFromChat);
     }
 
@@ -136,31 +153,33 @@ internal sealed class ContactInspectorView : UserControl
         currentFriend = friend; knownContact = known; openedFromChat = fromChat;
         currentChat = chat;
         headerTitle.Text = "Contact details";
-        backButton.Content = Icons.Stroke(Icons.Close, 16, SecondaryBrush);
-        AutomationProperties.SetName(backButton, "Close contact details");
-        ToolTip.SetTip(backButton, "Close");
+        backButton.Content = Icons.Stroke(OperatingSystem.IsAndroid() ? Icons.ChevronLeft : Icons.Close,
+            OperatingSystem.IsAndroid() ? 20 : 16, SecondaryBrush);
+        string backName = OperatingSystem.IsAndroid() ? "Back" : "Close contact details";
+        AutomationProperties.SetName(backButton, backName);
+        ToolTip.SetTip(backButton, OperatingSystem.IsAndroid() ? "Back" : "Close");
 
         body.Children.Clear();
 
+        const double avatarSize = 108;
         var avatar = new Border
         {
-            Width = 56,
-            Height = 56,
-            CornerRadius = new CornerRadius(28),
-            Background = Palette.NestedSurface,
-            BorderBrush = Palette.NestedBorder,
-            BorderThickness = new Thickness(1),
+            Width = avatarSize,
+            Height = avatarSize,
+            CornerRadius = new CornerRadius(avatarSize / 2),
+            Background = AvatarVisual.Background(friend.Id),
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = new TextBlock
             {
-                Text = friend.Initial,
-                FontSize = 22,
+                Text = AvatarVisual.Initials(friend.DisplayName, friend.Handle),
+                FontSize = 40,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = PrimaryBrush,
+                Foreground = AvatarVisual.Foreground(friend.Id),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
+        AutomationProperties.SetName(avatar, $"{friend.DisplayName} avatar");
 
         var nameText = new TextBlock
         {
@@ -212,7 +231,19 @@ internal sealed class ContactInspectorView : UserControl
             serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
             body.Children.Add(messageBtn);
         if (callAccess && friend.Trust == FriendTrustState.Verified && chat is not null)
-            body.Children.Add(ActionRow("Voice call", Icons.Phone, () => CallRequested?.Invoke(chat.Id)));
+        {
+            var callActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 12,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            callActions.Children.Add(CallVisuals.CreateSquareButton(Icons.Phone, "Voice call",
+                () => CallRequested?.Invoke(chat.Id), 48));
+            if (callVideoAccess)
+                callActions.Children.Add(CallVisuals.CreateSquareButton(Icons.Video, "Video call",
+                    () => VideoCallRequested?.Invoke(chat.Id), 48));
+            body.Children.Add(callActions);
+        }
 
         if (!knownContact)
         {

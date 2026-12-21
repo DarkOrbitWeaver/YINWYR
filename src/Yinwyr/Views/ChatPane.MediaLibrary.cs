@@ -10,10 +10,15 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
+using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Views;
+
+internal enum MediaLibraryAction { Preview, Send }
+internal sealed record MediaLibrarySelection(MediaLibraryItem Item, Guid? DraftId, string? Caption);
+internal sealed record MediaLibraryStagedItem(string ItemId, Guid? DraftId, bool Sent = false);
 
 internal sealed partial class ChatPane
 {
@@ -36,11 +41,11 @@ internal sealed partial class ChatPane
     }
 
     internal IMediaLibrary? MediaLibrary { get; set; }
-    internal event Action<string, IReadOnlyList<MediaLibraryItem>>? MediaLibrarySelectionRequested;
+    internal event Action<string, IReadOnlyList<MediaLibrarySelection>, MediaLibraryAction>? MediaLibraryActionRequested;
 
     private readonly Grid mediaLibraryLayer = new()
     {
-        IsVisible = false, Background = Palette.Canvas,
+        IsVisible = false, Background = Palette.Canvas, ZIndex = 1,
         RowDefinitions = new RowDefinitions("Auto,*,Auto")
     };
     private readonly ObservableCollection<MediaLibraryItem[]> mediaLibraryRows = [];
@@ -52,6 +57,9 @@ internal sealed partial class ChatPane
     private readonly HashSet<string> mediaLibrarySeenIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> mediaLibrarySelection = new(StringComparer.Ordinal);
     private readonly List<string> mediaLibrarySelectionOrder = [];
+    private readonly Dictionary<string, Guid> mediaLibraryItemDrafts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> mediaLibraryItemCaptions = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> mediaLibrarySessionDrafts = [];
     private readonly List<MediaLibraryItem> mediaLibraryItems = [];
     private AttachmentImageView? libraryPhotoPreview;
     private ItemsControl? mediaLibraryRowsView;
@@ -60,8 +68,9 @@ internal sealed partial class ChatPane
     private Border? mediaLibraryStatusFrame;
     private Button? mediaLibraryBackButton;
     private Border? mediaLibraryLimitedBar;
-    private Button? mediaLibraryAddButton;
-    private TextBlock? mediaLibraryCountText;
+    private Button? mediaLibraryPreviewButton;
+    private Button? mediaLibrarySendButton;
+    private TextBox? mediaLibraryCaptionBox;
     private Control? mediaLibraryReturnFocus;
     private CancellationTokenSource? mediaLibraryLoad;
     private string? mediaLibraryChatId;
@@ -69,6 +78,7 @@ internal sealed partial class ChatPane
     private int mediaLibraryCapacity = AttachmentDraft.MaxFiles;
     private double mediaLibraryTileSize = 96;
     private bool mediaLibraryLoading, mediaLibraryAtEnd, mediaLibraryBuilt, mediaLibraryReady;
+    private bool mediaLibraryActionBusy, mediaLibraryUpdatingCaption;
 
     private async Task OpenMediaLibraryAsync(string chatId)
     {
@@ -130,6 +140,11 @@ internal sealed partial class ChatPane
         mediaLibrarySeenIds.Clear();
         mediaLibrarySelection.Clear();
         mediaLibrarySelectionOrder.Clear();
+        mediaLibraryItemDrafts.Clear();
+        mediaLibraryItemCaptions.Clear();
+        mediaLibrarySessionDrafts.Clear();
+        mediaLibraryActionBusy = false;
+        SetMediaLibraryCaptionText("");
         ClearMediaLibraryThumbnails();
         UpdateMediaLibraryLimitedBar(limitedAccess);
         UpdateMediaLibraryFooter();
@@ -139,6 +154,7 @@ internal sealed partial class ChatPane
     private async Task SelectMoreMediaLibraryAsync()
     {
         if (MediaLibrary is not { } library || mediaLibraryLoad is not { } load) return;
+        if (mediaLibraryActionBusy) return;
         int generation = mediaLibraryGeneration;
         bool allowed;
         try { allowed = await library.RequestMoreAccessAsync(load.Token); }
@@ -153,9 +169,13 @@ internal sealed partial class ChatPane
             SetMediaLibraryStatus("Couldn't change photo access. Use Files instead.", true);
             return;
         }
+        string? chatId = mediaLibraryChatId;
+        Guid[] draftIds = DiscardSessionDrafts();
         ResetMediaLibraryContents(library.IsLimitedAccess);
         UpdateMediaLibraryLimitedBar(library.IsLimitedAccess);
         mediaLibraryReady = true;
+        if (chatId is not null && draftIds.Length > 0)
+            AttachmentDraftsDiscardRequested?.Invoke(chatId, draftIds);
         await LoadMediaLibraryPageAsync(mediaLibraryGeneration);
     }
 
@@ -169,7 +189,7 @@ internal sealed partial class ChatPane
         if (mediaLibraryBuilt) return;
         mediaLibraryBuilt = true;
         var back = IconActionButton(Icons.ChevronLeft, "Back", 21);
-        back.Click += (_, _) => CloseMediaLibrary();
+        back.Click += (_, _) => CancelMediaLibrary();
         mediaLibraryBackButton = back;
         var title = new TextBlock
         {
@@ -195,7 +215,10 @@ internal sealed partial class ChatPane
         files.Click += (_, _) =>
         {
             string? chatId = mediaLibraryChatId;
-            CloseMediaLibrary();
+            // The system picker starts its own workspace operation; leave any staged
+            // review drafts recoverable instead of racing a cleanup operation.
+            _ = DiscardSessionDrafts();
+            CloseMediaLibrary(restoreFocus: false);
             if (chatId is not null && current?.Id == chatId) FilePickerRequested?.Invoke(current, false);
         };
         var titleLayer = new Grid { IsHitTestVisible = false, Children = { title } };
@@ -261,29 +284,61 @@ internal sealed partial class ChatPane
         var body = new Grid { Children = { mediaLibraryScroll, handle, mediaLibraryStatusFrame } };
         mediaLibraryLayer.SizeChanged += (_, e) => UpdateMediaLibraryTileSize(e.NewSize.Width);
 
-        mediaLibraryCountText = new TextBlock
+        mediaLibraryPreviewButton = new Button
         {
-            FontSize = 13, Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis
+            Width = 48, Height = 48, MinWidth = 48, MinHeight = 48, Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12), Background = Palette.Inset,
+            BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1), IsEnabled = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Content = Icons.Stroke(Icons.Image, 20, SecondaryBrush)
         };
-        mediaLibraryAddButton = new Button
+        mediaLibraryPreviewButton.Classes.Add("link");
+        mediaLibraryPreviewButton.Classes.Add("media-card");
+        AutomationProperties.SetName(mediaLibraryPreviewButton, "Review selected media");
+        ToolTip.SetTip(mediaLibraryPreviewButton, "Review selected media");
+        mediaLibraryPreviewButton.Click += (_, _) => StartMediaLibraryAction(MediaLibraryAction.Preview);
+        mediaLibraryCaptionBox = new TextBox
         {
-            MinHeight = 48, MinWidth = 112, Padding = new Thickness(18, 8), Content = "Add",
-            IsEnabled = false, HorizontalContentAlignment = HorizontalAlignment.Center
+            PlaceholderText = "Add a caption", MinHeight = 48, FontSize = 14,
+            Padding = new Thickness(10, 8), BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent, IsEnabled = false,
+            VerticalContentAlignment = VerticalAlignment.Center
         };
-        mediaLibraryAddButton.Classes.Add("primary");
-        AutomationProperties.SetName(mediaLibraryAddButton, "Add selected media");
-        mediaLibraryAddButton.Click += (_, _) => ConfirmMediaLibrarySelection();
+        mediaLibraryCaptionBox.Classes.Add("obsidian-inner");
+        AutomationProperties.SetName(mediaLibraryCaptionBox, "Caption for selected media");
+        mediaLibraryCaptionBox.TextChanged += (_, _) =>
+        {
+            if (mediaLibraryUpdatingCaption) return;
+            ApplyMediaLibraryCaptionToSelection();
+        };
+        var captionFrame = new Border
+        {
+            Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Child = mediaLibraryCaptionBox
+        };
+        mediaLibrarySendButton = new Button
+        {
+            MinHeight = 48, MinWidth = 64, Padding = new Thickness(12, 0), IsEnabled = false,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = Icons.Stroke(Icons.Send, 18, MutedBrush)
+        };
+        mediaLibrarySendButton.Classes.Add("primary");
+        AutomationProperties.SetName(mediaLibrarySendButton, "Send selected media");
+        ToolTip.SetTip(mediaLibrarySendButton, "Send selected media");
+        mediaLibrarySendButton.Click += (_, _) => StartMediaLibraryAction(MediaLibraryAction.Send);
         var footer = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12,
-            Children = { mediaLibraryCountText, mediaLibraryAddButton }
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
+            Children = { mediaLibraryPreviewButton, captionFrame, mediaLibrarySendButton }
         };
-        Grid.SetColumn(mediaLibraryAddButton, 1);
+        Grid.SetColumn(captionFrame, 1);
+        Grid.SetColumn(mediaLibrarySendButton, 2);
         var footerFrame = new Border
         {
             Background = PanelBrush, BorderBrush = DividerBrush, BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(16, 8), Child = footer
+            Padding = new Thickness(12, 8), Child = footer
         };
         mediaLibraryLayer.Children.Add(headerHost);
         Grid.SetRow(body, 1);
@@ -485,7 +540,8 @@ internal sealed partial class ChatPane
             };
             button.Click += (_, _) =>
             {
-                if (libraryPhotoPreview is null && button.Tag is MediaLibraryItem item)
+                if (libraryPhotoPreview is null && !workspaceBusy && !mediaLibraryActionBusy &&
+                    button.Tag is MediaLibraryItem item)
                     ToggleMediaLibrarySelection(item);
             };
             grid.Children.Add(button);
@@ -625,6 +681,8 @@ internal sealed partial class ChatPane
                     cell.Image.Source = bitmap;
                 }
                 TrimMediaLibraryThumbnails();
+                if (mediaLibrarySelectionOrder.Count > 0 && mediaLibrarySelectionOrder[0] == item.Id)
+                    UpdateMediaLibraryFooter();
             }
             finally { mediaLibraryThumbGate.Release(); }
         }
@@ -666,6 +724,13 @@ internal sealed partial class ChatPane
         if (mediaLibrarySelection.Remove(item.Id))
         {
             mediaLibrarySelectionOrder.Remove(item.Id);
+            mediaLibraryItemCaptions.Remove(item.Id);
+            if (mediaLibraryItemDrafts.Remove(item.Id, out var draftId))
+            {
+                mediaLibrarySessionDrafts.Remove(draftId);
+                if (mediaLibraryChatId is { } chatId)
+                    AttachmentDraftsDiscardRequested?.Invoke(chatId, [draftId]);
+            }
         }
         else
         {
@@ -678,6 +743,8 @@ internal sealed partial class ChatPane
             }
             mediaLibrarySelection.Add(item.Id);
             mediaLibrarySelectionOrder.Add(item.Id);
+            if (!mediaLibraryItemCaptions.ContainsKey(item.Id))
+                mediaLibraryItemCaptions[item.Id] = mediaLibraryCaptionBox?.Text ?? "";
         }
         if (mediaLibrarySelectionOrder.Count > 0)
             SetMediaLibraryStatus("", false);
@@ -702,34 +769,290 @@ internal sealed partial class ChatPane
     private void UpdateMediaLibraryFooter()
     {
         int count = mediaLibrarySelectionOrder.Count;
-        if (mediaLibraryCountText is not null)
-            mediaLibraryCountText.Text = count == 0
-                ? "Hold a photo to preview"
-                : $"{count} of {mediaLibraryCapacity} selected";
-        if (mediaLibraryAddButton is not null)
+        bool enabled = count > 0 && !mediaLibraryActionBusy && !workspaceBusy;
+        if (mediaLibraryPreviewButton is not null)
         {
-            mediaLibraryAddButton.Content = count == 0 ? "Add" : $"Add {count}";
-            mediaLibraryAddButton.IsEnabled = count > 0;
+            mediaLibraryPreviewButton.IsEnabled = enabled;
+            mediaLibraryPreviewButton.Content = BuildMediaLibraryPreviewContent(count);
+            AutomationProperties.SetName(mediaLibraryPreviewButton,
+                count > 0 ? $"Review {count} selected media" : "Review selected media");
+            ToolTip.SetTip(mediaLibraryPreviewButton, count > 0 ? $"Review {count} selected media" : "Review selected media");
+        }
+        if (mediaLibraryCaptionBox is not null) mediaLibraryCaptionBox.IsEnabled = enabled;
+        if (mediaLibrarySendButton is not null)
+        {
+            mediaLibrarySendButton.IsEnabled = enabled;
+            mediaLibrarySendButton.Content = BuildMediaLibrarySendContent(count, enabled);
+            string name = count > 0 ? $"Send {count} selected media" : "Send selected media";
+            AutomationProperties.SetName(mediaLibrarySendButton, name);
+            ToolTip.SetTip(mediaLibrarySendButton, name);
         }
     }
 
-    private void ConfirmMediaLibrarySelection()
+    private Control BuildMediaLibraryPreviewContent(int count)
     {
-        if (mediaLibraryChatId is not { } chatId || mediaLibrarySelectionOrder.Count == 0) return;
+        if (count == 0 || mediaLibrarySelectionOrder.Count == 0) return Icons.Stroke(Icons.Image, 20, SecondaryBrush);
+        string firstId = mediaLibrarySelectionOrder[0];
+        if (!mediaLibraryThumbs.TryGetValue(firstId, out var bitmap))
+            return Icons.Stroke(Icons.Image, 20, PrimaryBrush);
+        var content = new Grid { ClipToBounds = true, Children = { new Image { Source = bitmap, Stretch = Stretch.UniformToFill } } };
+        if (count > 1)
+        {
+            content.Children.Add(new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = Palette.Overlay,
+                BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(2),
+                Child = new TextBlock
+                {
+                    Text = count.ToString(), FontSize = 10.5, FontWeight = FontWeight.SemiBold,
+                    Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+        }
+        return new Border { CornerRadius = new CornerRadius(10), ClipToBounds = true, Child = content };
+    }
+
+    private static Control BuildMediaLibrarySendContent(int count, bool enabled)
+    {
+        IBrush ink = enabled ? Palette.Canvas : MutedBrush;
+        var icon = Icons.Stroke(Icons.Send, 18, ink);
+        if (count == 0) return icon;
+        return new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4,
+            Children =
+            {
+                icon,
+                new TextBlock { Text = count.ToString(), FontSize = 13, FontWeight = FontWeight.SemiBold,
+                    Foreground = ink, VerticalAlignment = VerticalAlignment.Center }
+            }
+        };
+    }
+
+    private void SetMediaLibraryCaptionText(string text)
+    {
+        if (mediaLibraryCaptionBox is null) return;
+        mediaLibraryUpdatingCaption = true;
+        mediaLibraryCaptionBox.Text = text;
+        mediaLibraryUpdatingCaption = false;
+    }
+
+    private void ApplyMediaLibraryCaptionToSelection()
+    {
+        string text = mediaLibraryCaptionBox?.Text ?? "";
+        foreach (string id in mediaLibrarySelectionOrder)
+        {
+            mediaLibraryItemCaptions[id] = text;
+            if (mediaLibraryItemDrafts.TryGetValue(id, out var draftId)) pendingCaptions[draftId] = text;
+        }
+    }
+
+    private void SyncMediaLibraryCaptionsFromReview(ConversationEntry chat)
+    {
+        if (mediaLibraryChatId != chat.Id) return;
+        foreach (string itemId in mediaLibrarySelectionOrder)
+        {
+            if (!mediaLibraryItemDrafts.TryGetValue(itemId, out var draftId)) continue;
+            var draft = chat.StagedFiles.FirstOrDefault(d => d.Id == draftId);
+            if (draft is null && !pendingCaptions.ContainsKey(draftId)) continue;
+            string caption = pendingCaptions.TryGetValue(draftId, out var pending)
+                ? pending
+                : draft?.Info.Caption ?? "";
+            mediaLibraryItemCaptions[itemId] = caption;
+        }
+        bool any = false, same = true;
+        string? common = null;
+        foreach (string itemId in mediaLibrarySelectionOrder)
+        {
+            any = true;
+            string caption = mediaLibraryItemCaptions.GetValueOrDefault(itemId) ?? "";
+            if (common is null) common = caption;
+            else if (common != caption) same = false;
+        }
+        SetMediaLibraryCaptionText(any && same ? common ?? "" : "");
+    }
+
+    private void RemoveMediaLibraryItemForDraft(Guid draftId)
+    {
+        string? itemId = mediaLibraryItemDrafts.Where(pair => pair.Value == draftId).Select(pair => pair.Key).FirstOrDefault();
+        if (itemId is null) return;
+        mediaLibraryItemDrafts.Remove(itemId);
+        mediaLibraryItemCaptions.Remove(itemId);
+        mediaLibrarySelection.Remove(itemId);
+        mediaLibrarySelectionOrder.Remove(itemId);
+        mediaLibrarySessionDrafts.Remove(draftId);
+        UpdateMediaLibraryFooter();
+        UpdateMobileReviewBusy();
+    }
+
+    private void StartMediaLibraryAction(MediaLibraryAction action)
+    {
+        if (mediaLibraryActionBusy || workspaceBusy || mediaLibraryChatId is not { } chatId ||
+            current?.Id != chatId || mediaLibrarySelectionOrder.Count == 0 || !CanUseAttachmentsForDisplay)
+            return;
         var byId = new Dictionary<string, MediaLibraryItem>(StringComparer.Ordinal);
         foreach (var item in mediaLibraryItems) byId.TryAdd(item.Id, item);
-        var chosen = new List<MediaLibraryItem>(mediaLibrarySelectionOrder.Count);
-        foreach (var id in mediaLibrarySelectionOrder)
-            if (byId.TryGetValue(id, out var item)) chosen.Add(item);
-        if (chosen.Count == 0) return;
-        if (current?.Id != chatId || !CanAddFiles(chosen.Count))
+        string pickerCaption = mediaLibraryCaptionBox?.Text ?? "";
+        var selections = new List<MediaLibrarySelection>(mediaLibrarySelectionOrder.Count);
+        foreach (string id in mediaLibrarySelectionOrder)
         {
-            int capacity = current?.Id == chatId ? Math.Max(0, AttachmentDraft.MaxFiles - current.StagedFiles.Count) : 0;
-            SetMediaLibraryStatus(capacity == 1 ? "Choose up to 1 item." : $"Choose up to {capacity} items.", true);
+            if (!byId.TryGetValue(id, out var item)) continue;
+            string? caption = mediaLibraryItemCaptions.TryGetValue(id, out string? saved) ? saved : pickerCaption;
+            Guid? draftId = mediaLibraryItemDrafts.TryGetValue(id, out var mapped) ? mapped : null;
+            selections.Add(new MediaLibrarySelection(item, draftId, NormalizeCaption(caption)));
+        }
+        if (selections.Count == 0) return;
+        mediaLibraryActionBusy = true;
+        UpdateMediaLibraryFooter();
+        UpdateMobileReviewBusy();
+        MediaLibraryActionRequested?.Invoke(chatId, selections, action);
+    }
+
+    internal void CompleteMediaLibraryAction(string chatId, IReadOnlyList<MediaLibraryStagedItem> staged,
+        MediaLibraryAction action, bool accepted)
+    {
+        if (mediaLibraryChatId != chatId) return;
+        mediaLibraryActionBusy = false;
+        if (action == MediaLibraryAction.Send)
+        {
+            if (!accepted)
+            {
+                foreach (var entry in staged)
+                {
+                    if (entry.DraftId is not { } draftId || !mediaLibrarySelectionOrder.Contains(entry.ItemId)) continue;
+                    mediaLibraryItemDrafts[entry.ItemId] = draftId;
+                    mediaLibrarySessionDrafts.Add(draftId);
+                }
+                UpdateMediaLibraryFooter();
+                UpdateMobileReviewBusy();
+                return;
+            }
+            foreach (var entry in staged)
+            {
+                if (!entry.Sent) continue;
+                mediaLibrarySelection.Remove(entry.ItemId);
+                mediaLibrarySelectionOrder.Remove(entry.ItemId);
+                mediaLibraryItemCaptions.Remove(entry.ItemId);
+                if (mediaLibraryItemDrafts.Remove(entry.ItemId, out var draftId))
+                    mediaLibrarySessionDrafts.Remove(draftId);
+                if (entry.DraftId is { } sentId) mediaLibrarySessionDrafts.Remove(sentId);
+            }
+            foreach (var entry in staged)
+            {
+                if (entry.Sent || entry.DraftId is not { } draftId || !mediaLibrarySelectionOrder.Contains(entry.ItemId)) continue;
+                mediaLibraryItemDrafts[entry.ItemId] = draftId;
+                mediaLibrarySessionDrafts.Add(draftId);
+            }
+            if (mobileAttachmentReview.IsVisible && mobileReviewReturnToPicker)
+            {
+                var remaining = new List<Guid>();
+                foreach (string itemId in mediaLibrarySelectionOrder)
+                    if (mediaLibraryItemDrafts.TryGetValue(itemId, out var id) &&
+                        current?.StagedFiles.Any(draft => draft.Id == id) == true)
+                        remaining.Add(id);
+                mobileReviewScope = remaining;
+                if (remaining.Count == 0)
+                {
+                    mobileReviewReturnToPicker = false;
+                    CloseMobileAttachmentReview();
+                }
+                else
+                {
+                    if (mobileReviewSelection is not { } active || !remaining.Contains(active))
+                        mobileReviewSelection = remaining[0];
+                    RefreshMobileAttachmentReview(force: true);
+                }
+            }
+            if (mediaLibrarySelectionOrder.Count == 0)
+            {
+                ClearMediaLibrarySelectionState();
+                CloseMediaLibrary(restoreFocus: true);
+                if (OperatingSystem.IsAndroid()) composerBox.Focus();
+                return;
+            }
+            UpdateMediaLibraryFooter();
+            UpdateMobileReviewBusy();
             return;
         }
-        CloseMediaLibrary();
-        MediaLibrarySelectionRequested?.Invoke(chatId, chosen);
+        foreach (var entry in staged)
+        {
+            if (entry.DraftId is not { } draftId || !mediaLibrarySelectionOrder.Contains(entry.ItemId)) continue;
+            mediaLibraryItemDrafts[entry.ItemId] = draftId;
+            mediaLibrarySessionDrafts.Add(draftId);
+            string? caption = pendingCaptions.TryGetValue(draftId, out var pending)
+                ? pending
+                : mediaLibraryItemCaptions.GetValueOrDefault(entry.ItemId);
+            mediaLibraryItemCaptions[entry.ItemId] = caption ?? "";
+        }
+        if (accepted && action == MediaLibraryAction.Preview)
+        {
+            var ordered = new List<Guid>();
+            foreach (string itemId in mediaLibrarySelectionOrder)
+                if (mediaLibraryItemDrafts.TryGetValue(itemId, out var id) &&
+                    current?.StagedFiles.Any(draft => draft.Id == id) == true)
+                    ordered.Add(id);
+            if (ordered.Count > 0)
+            {
+                UpdateMediaLibraryFooter();
+                ShowMobileAttachmentReviewFromPicker(chatId, ordered, ordered[0]);
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => RequestMobileReviewThumbnails(chatId, mobileReviewFiles));
+                return;
+            }
+        }
+        UpdateMediaLibraryFooter();
+        UpdateMobileReviewBusy();
+    }
+
+    private void ClearMediaLibrarySelectionState()
+    {
+        mediaLibrarySelection.Clear();
+        mediaLibrarySelectionOrder.Clear();
+        mediaLibraryItemDrafts.Clear();
+        mediaLibraryItemCaptions.Clear();
+        mediaLibrarySessionDrafts.Clear();
+        mediaLibraryActionBusy = false;
+        SetMediaLibraryCaptionText("");
+        UpdateMediaLibraryFooter();
+        UpdateMobileReviewBusy();
+    }
+
+    private Guid[] DiscardSessionDrafts()
+    {
+        Guid[] ids = mediaLibrarySessionDrafts.ToArray();
+        mediaLibrarySessionDrafts.Clear();
+        mediaLibraryItemDrafts.Clear();
+        return ids;
+    }
+
+    private void DiscardMediaLibrarySessionAndClose()
+    {
+        string? chatId = mediaLibraryChatId;
+        Guid[] draftIds = DiscardSessionDrafts();
+        if (mobileAttachmentReview.IsVisible)
+        {
+            mobileReviewReturnToPicker = false;
+            CloseMobileAttachmentReview();
+        }
+        ClearMediaLibrarySelectionState();
+        CloseMediaLibrary(restoreFocus: false);
+        chatSurface.IsEnabled = true;
+        if (OperatingSystem.IsAndroid()) composerBox.Focus(); else attachButton.Focus();
+        if (chatId is not null && draftIds.Length > 0)
+            AttachmentDraftsDiscardRequested?.Invoke(chatId, draftIds);
+    }
+
+    private void CancelMediaLibrary()
+    {
+        if (!mediaLibraryLayer.IsVisible || mediaLibraryActionBusy) return;
+        string? chatId = mediaLibraryChatId;
+        Guid[] draftIds = DiscardSessionDrafts();
+        ClearMediaLibrarySelectionState();
+        CloseMediaLibrary(restoreFocus: true);
+        if (chatId is not null && draftIds.Length > 0)
+            AttachmentDraftsDiscardRequested?.Invoke(chatId, draftIds);
     }
 
     private void SetMediaLibraryStatus(string text, bool visible)
@@ -770,6 +1093,11 @@ internal sealed partial class ChatPane
         mediaLibrarySeenIds.Clear();
         mediaLibrarySelection.Clear();
         mediaLibrarySelectionOrder.Clear();
+        mediaLibraryItemDrafts.Clear();
+        mediaLibraryItemCaptions.Clear();
+        mediaLibrarySessionDrafts.Clear();
+        mediaLibraryActionBusy = false;
+        SetMediaLibraryCaptionText("");
         mediaLibraryChatId = null;
         var previousFocus = mediaLibraryReturnFocus;
         mediaLibraryReturnFocus = null;

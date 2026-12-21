@@ -14,6 +14,8 @@ namespace Yinwyr.Views;
 public sealed partial class AccountHost
 {
     private readonly Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory;
+    private readonly bool videoCallsSupported;
+    private bool callStartsWithCamera;
     private ICallMedia? activeCall;
     private IncomingDirectCall? incomingCall;
     private string? activeCallChatId;
@@ -50,6 +52,7 @@ public sealed partial class AccountHost
     private void WireCallEvents(AppShellView workspace)
     {
         workspace.StartCallRequested += RequestStartCall;
+        workspace.StartVideoCallRequested += RequestStartVideoCall;
         workspace.AcceptCallRequested += RequestAcceptCall;
         workspace.DeclineCallRequested += RequestDeclineCall;
         workspace.ToggleCallMuteRequested += RequestToggleCallMute;
@@ -62,6 +65,7 @@ public sealed partial class AccountHost
     private void UnwireCallEvents(AppShellView workspace)
     {
         workspace.StartCallRequested -= RequestStartCall;
+        workspace.StartVideoCallRequested -= RequestStartVideoCall;
         workspace.AcceptCallRequested -= RequestAcceptCall;
         workspace.DeclineCallRequested -= RequestDeclineCall;
         workspace.ToggleCallMuteRequested -= RequestToggleCallMute;
@@ -74,7 +78,8 @@ public sealed partial class AccountHost
     private void UpdateCallAvailability()
     {
         bool live = lifecycle is { } owner && owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        shell?.SetCallsAvailable(live && callMediaFactory is not null && AccountAvailability.CanUseCalls);
+        shell?.SetCallsAvailable(live && callMediaFactory is not null && AccountAvailability.CanUseCalls,
+            videoCallsSupported && callMediaFactory is not null);
     }
 
     private void RequestPendingCallRefresh()
@@ -216,18 +221,24 @@ public sealed partial class AccountHost
         !stopped && !stopping && locking is null && ReferenceEquals(lifecycle, owner) && shell is not null &&
         Content == shell && !pinLocked;
 
-    private void RequestStartCall(string chatId)
+    private void RequestStartCall(string chatId) => RequestStartCall(chatId, video: false);
+
+    private void RequestStartVideoCall(string chatId) => RequestStartCall(chatId, video: true);
+
+    private void RequestStartCall(string chatId, bool video)
     {
         if (!CanBeginCallSetup() || incomingCall is not null || lifecycle is not { } owner || shell is null) return;
+        if (video && !videoCallsSupported) return;
         Touch();
         var cancellation = new CancellationTokenSource();
         callSetupCancellation = cancellation;
         callBusy = true;
         shell.ShowOutgoingCall(chatId, shell.ConversationDisplayName(chatId), CallConnectionState.Connecting);
-        _ = StartCallCoreAsync(owner, chatId, cancellation);
+        _ = StartCallCoreAsync(owner, chatId, video, cancellation);
     }
 
-    private async Task StartCallCoreAsync(AccountLifecycle owner, string chatId, CancellationTokenSource cancellation)
+    private async Task StartCallCoreAsync(AccountLifecycle owner, string chatId, bool video,
+        CancellationTokenSource cancellation)
     {
         try
         {
@@ -239,7 +250,7 @@ public sealed partial class AccountHost
                     _ = owner.LeaveCallAsync(call.CallId);
                     return;
                 }
-                BeginCallMedia(owner, call);
+                BeginCallMedia(owner, call, video);
             });
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -306,7 +317,7 @@ public sealed partial class AccountHost
         }
     }
 
-    private void BeginCallMedia(AccountLifecycle owner, DirectCallSession call)
+    private void BeginCallMedia(AccountLifecycle owner, DirectCallSession call, bool startVideo = false)
     {
         if (callMediaFactory is null || !CanUseCallUi(owner)) return;
         ICallMedia media;
@@ -322,8 +333,18 @@ public sealed partial class AccountHost
             _ = owner.LeaveCallAsync(call.CallId);
             return;
         }
+        if (startVideo && !media.CanUseVideo)
+        {
+            _ = media.DisposeAsync();
+            notifications?.ClearCall();
+            shell?.HideCallUi();
+            shell?.ShowOperationError("Video calls are unavailable on this device.");
+            _ = owner.LeaveCallAsync(call.CallId);
+            return;
+        }
         _ = StopMediaPlaybackAsync();
         activeCall = media;
+        callStartsWithCamera = startVideo;
         activeCallChatId = call.ChatId;
         activeCallStateHandler = next => Dispatcher.UIThread.Post(() => OnCallStateChanged(media, next));
         activeCallFailedHandler = message => Dispatcher.UIThread.Post(() => OnCallFailed(media, message));
@@ -354,6 +375,15 @@ public sealed partial class AccountHost
         try
         {
             await media.StartAsync(CancellationToken.None).ConfigureAwait(false);
+            if (ReferenceEquals(activeCall, media) && callStartsWithCamera)
+            {
+                callStartsWithCamera = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReferenceEquals(activeCall, media) && media.CanUseVideo)
+                        _ = ToggleVideoSourceAsync(media, CallVideoSourceKind.Camera);
+                });
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or HttpRequestException or
@@ -507,6 +537,7 @@ public sealed partial class AccountHost
         pendingCallNotificationAction = null;
         notifications?.ClearCall();
         incomingCall = null;
+        callStartsWithCamera = false;
         callBusy = false;
         callSetupCancellation?.Cancel();
         ICallMedia? media = activeCall;

@@ -168,7 +168,8 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, IReadOnlyList<IStorageFile>, IDisposable?>? AttachmentFilesSelected;
     internal event Action<string, Avalonia.Media.Imaging.Bitmap>? AttachmentClipboardImageSelected;
     internal event Action<string, bool>? AttachmentPickerRequested;
-    internal event Action<string, IReadOnlyList<MediaLibraryItem>>? MediaLibrarySelectionRequested;
+    internal event Action<string, IReadOnlyList<MediaLibrarySelection>, MediaLibraryAction>? MediaLibraryActionRequested;
+    internal event Action<string, IReadOnlyList<Guid>>? AttachmentDraftsDiscardRequested;
     internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, IReadOnlyList<string>>? AttachmentDownloadRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
@@ -767,8 +768,11 @@ public sealed partial class AppShellView : UserControl
 
         profileCard = new Border
         {
-            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14), ClipToBounds = true,
+            Background = OperatingSystem.IsAndroid() ? CanvasBrush : RaisedBrush,
+            BorderBrush = OperatingSystem.IsAndroid() ? Brushes.Transparent : StrokeBrush,
+            BorderThickness = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(1),
+            CornerRadius = OperatingSystem.IsAndroid() ? new CornerRadius(0) : new CornerRadius(14),
+            ClipToBounds = true,
             MaxWidth = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 560,
             MaxHeight = OperatingSystem.IsAndroid() ? double.PositiveInfinity : 640,
             Margin = OperatingSystem.IsAndroid() ? new Thickness(0) : new Thickness(16, 32),
@@ -782,6 +786,7 @@ public sealed partial class AppShellView : UserControl
             IsVisible = false, Background = Palette.Scrim, Child = profileCard
         };
         profileScrim.PointerPressed += (_, _) => CloseProfile();
+        BindProfileSwipeDismissal();
 
         sharedCard = new Border
         {
@@ -827,7 +832,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.TouchActionsClosed += CloseSheet;
         chatPane.DetailsRequested += () => OpenContactDetails();
         chatPane.CallRequested += chat => { if (serviceAuthenticated) StartCallRequested?.Invoke(chat.Id); };
+        chatPane.VideoCallRequested += chat => { if (serviceAuthenticated) StartVideoCallRequested?.Invoke(chat.Id); };
         inspectorPane.CallRequested += chatId => { if (serviceAuthenticated) StartCallRequested?.Invoke(chatId); };
+        inspectorPane.VideoCallRequested += chatId => { if (serviceAuthenticated) StartVideoCallRequested?.Invoke(chatId); };
         chatPane.DraftChanged += text =>
         {
             if (selectedConversationId is not null)
@@ -851,7 +858,8 @@ public sealed partial class AppShellView : UserControl
             else bitmap.Dispose();
         };
         chatPane.FilePickerRequested += (c, mediaOnly) => AttachmentPickerRequested?.Invoke(c.Id, mediaOnly);
-        chatPane.MediaLibrarySelectionRequested += (chatId, items) => MediaLibrarySelectionRequested?.Invoke(chatId, items);
+        chatPane.MediaLibraryActionRequested += (chatId, selections, action) => MediaLibraryActionRequested?.Invoke(chatId, selections, action);
+        chatPane.AttachmentDraftsDiscardRequested += (chatId, ids) => AttachmentDraftsDiscardRequested?.Invoke(chatId, ids);
         chatPane.AndroidClipboardRequested += c => AndroidClipboardRequested?.Invoke(c.Id);
         chatPane.VoiceNoteRequested += (c, gesture) =>
         {
@@ -1357,6 +1365,11 @@ public sealed partial class AppShellView : UserControl
     {
         if (!inspectorOpen) return;
         inspectorOpen = false;
+        if (OperatingSystem.IsAndroid())
+        {
+            profileSwipeMotion++;
+            profileCard.RenderTransform = null;
+        }
         ProjectLayout();
         if (route != AppRoute.Friends) selectedFriendId = null;
         var opener = profileOpener;
@@ -2152,7 +2165,7 @@ public sealed partial class AppShellView : UserControl
             Width = OperatingSystem.IsAndroid() ? 46 : 40,
             Height = OperatingSystem.IsAndroid() ? 46 : 40,
             CornerRadius = new CornerRadius(OperatingSystem.IsAndroid() ? 23 : 20),
-            Background = active ? Palette.SelectedAvatar : Palette.Avatar,
+            Background = c.IsSelfConversation ? Palette.Avatar : AvatarVisual.Background(c.ContactId),
             BorderBrush = active ? Palette.SelectedBorder : Palette.AvatarBorder,
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
@@ -2163,7 +2176,7 @@ public sealed partial class AppShellView : UserControl
                     Text = c.Initial,
                     FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
                     FontWeight = FontWeight.SemiBold,
-                    Foreground = PrimaryBrush,
+                    Foreground = AvatarVisual.Foreground(c.ContactId),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
@@ -2325,7 +2338,7 @@ public sealed partial class AppShellView : UserControl
             Width = 38,
             Height = 38,
             CornerRadius = new CornerRadius(19),
-            Background = active ? Palette.SelectedAvatar : Palette.Avatar,
+            Background = AvatarVisual.Background(f.Id),
             BorderBrush = active ? Palette.SelectedBorder : Palette.AvatarBorder,
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
@@ -2334,7 +2347,7 @@ public sealed partial class AppShellView : UserControl
                 Text = f.Initial,
                 FontSize = 14.5,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = PrimaryBrush,
+                Foreground = AvatarVisual.Foreground(f.Id),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }

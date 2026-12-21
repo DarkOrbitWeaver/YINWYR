@@ -540,9 +540,12 @@ public sealed partial class AccountHost
             bool reset = await lifecycle!.RetryPendingTextSendAsync(chatId, eventId, ct);
             if (reset)
             {
+                bool offline = false;
                 try { await lifecycle.ReceiveDirectMessagesAsync(peer, ct); }
                 catch (Exception ex) when ((ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException) ||
-                    (ex is OperationCanceledException && !ct.IsCancellationRequested)) { }
+                    (ex is OperationCanceledException && !ct.IsCancellationRequested)) { offline = true; }
+                if (offline)
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
             }
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();

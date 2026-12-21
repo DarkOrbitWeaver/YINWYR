@@ -23,6 +23,16 @@ public sealed partial class AppShellView
             chatPane.ShowMobileAttachmentReview(chatId);
     }
 
+    internal void CompleteMediaLibraryAction(string chatId, IReadOnlyList<MediaLibraryStagedItem> staged,
+        MediaLibraryAction action, bool accepted) =>
+        chatPane.CompleteMediaLibraryAction(chatId, staged, action, accepted);
+
+    internal ConversationEntry? ConversationFor(string chatId) =>
+        conversations.FirstOrDefault(conversation => conversation.Id == chatId);
+
+    internal AttachmentDraft? StagedDraftFor(string chatId, Guid id) =>
+        ConversationFor(chatId)?.StagedFiles.FirstOrDefault(draft => draft.Id == id);
+
     internal bool InsertPastedText(string chatId, Guid id, string text) =>
         selectedConversationId == chatId && route == AppRoute.Messages && chatPane.InsertPastedText(chatId, id, text);
 

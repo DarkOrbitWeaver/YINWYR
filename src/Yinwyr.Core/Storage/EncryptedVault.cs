@@ -589,6 +589,19 @@ public sealed partial class EncryptedVault : IDisposable
             );
             CREATE INDEX IF NOT EXISTS idx_pending_text_chat ON pending_text_sends(chat_id, created_at, logical_seq, event_id);
 
+            CREATE TABLE IF NOT EXISTS pending_attachment_sends (
+                event_id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                peer_account_id BLOB NOT NULL,
+                attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL,
+                logical_seq INTEGER NOT NULL,
+                delivery_state INTEGER NOT NULL,
+                reason TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_attachment_chat
+                ON pending_attachment_sends(chat_id, created_at, logical_seq, event_id);
+
             CREATE TABLE IF NOT EXISTS delivery_dedup (
                 delivery_id_hex TEXT PRIMARY KEY,
                 group_id_hex TEXT NOT NULL,

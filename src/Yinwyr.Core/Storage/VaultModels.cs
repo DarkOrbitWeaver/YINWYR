@@ -85,6 +85,16 @@ public sealed record StoredPendingTextSend(
     MessageDeliveryState Delivery,
     string? Reason);
 
+public sealed record StoredPendingAttachmentSend(
+    string EventId,
+    string ChatId,
+    byte[] PeerAccountId,
+    Guid AttachmentId,
+    long CreatedAtUnixSeconds,
+    long LogicalSequence,
+    MessageDeliveryState Delivery,
+    string? Reason);
+
 public sealed record StoredSyncState(
     byte[] AccountId,
     bool Enabled,

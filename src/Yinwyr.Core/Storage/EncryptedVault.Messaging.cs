@@ -326,7 +326,10 @@ public sealed partial class EncryptedVault
                 using (var pending = conn.CreateCommand())
                 {
                     pending.Transaction = tx;
-                    pending.CommandText = "DELETE FROM pending_text_sends WHERE event_id = $eid;";
+                    pending.CommandText = """
+                        DELETE FROM pending_text_sends WHERE event_id = $eid;
+                        DELETE FROM pending_attachment_sends WHERE event_id = $eid;
+                        """;
                     pending.Parameters.AddWithValue("$eid", chatEvent.EventId);
                     pending.ExecuteNonQuery();
                 }
@@ -1169,7 +1172,8 @@ public sealed partial class EncryptedVault
                 conversations,
                 friends,
                 [],
-                devices);
+                devices,
+                ownAccountId is null ? null : Convert.ToHexString(ownAccountId));
         });
     }
 

@@ -139,8 +139,12 @@ public sealed partial class AccountLifecycle
         return RunAsync(async token =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
+            var pending = vault.LoadPendingAttachmentSends(chatId: chatId, peerAccountId: peer, includeFailed: false)
+                .FirstOrDefault(intent => intent.AttachmentId == id);
             var draft = vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id);
-            if (draft is null || draft.IsTextDraft != (originalDraft is not null))
+            if (pending is null && (draft is null || draft.IsTextDraft != (originalDraft is not null)))
+                throw new InvalidOperationException("The attachment draft changed.");
+            if (pending is not null && originalDraft is not null)
                 throw new InvalidOperationException("The attachment draft changed.");
 
             async Task<DirectSendAuthority> Refresh(CancellationToken inner)
@@ -151,8 +155,23 @@ public sealed partial class AccountLifecycle
                 return new DirectSendAuthority(own.Chain, contact.Chain, own.Freshness, contact.Freshness);
             }
 
-            return await new MessagingEngine(vault, wire).SendStagedAttachmentAsync(
-                chatId, group, peer, id, originalDraft, Refresh, token, progress: progress).ConfigureAwait(false);
+            try
+            {
+                return await new MessagingEngine(vault, wire).SendStagedAttachmentAsync(
+                    chatId, group, peer, id, originalDraft, Refresh, token, progress: progress,
+                    existingEventId: pending?.EventId, eventCreatedAtUnixSeconds: pending?.CreatedAtUnixSeconds,
+                    eventLogicalSequence: pending?.LogicalSequence).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException))
+            {
+                // Keep the staged ciphertext and a stable event ID; reconnect uploads and seals it once.
+                if (pending is not null && !vault.HasAttachmentDraft(chatId, group, id))
+                    return new SendOutcome(pending.EventId, pending.Delivery, pending.Reason);
+                if (draft is null || !draft.IsRegularFile || !vault.HasAttachmentDraft(chatId, group, id)) throw;
+                return vault.QueuePendingAttachmentSend(peer, chatId, group, id,
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
         }, ct);
     }
 

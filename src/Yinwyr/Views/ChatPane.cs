@@ -100,6 +100,7 @@ internal sealed partial class ChatPane : UserControl
     private bool reducedMotion;
     private readonly Border voiceComposer;
     private readonly Button callButton;
+    private readonly Button callVideoButton;
     private readonly Border olderHistoryIndicator;
     private readonly Border newerHistoryIndicator;
     private readonly Grid timelineColumn;
@@ -130,6 +131,7 @@ internal sealed partial class ChatPane : UserControl
     private bool updatingComposer;
     private bool messagingAccess;
     private bool callAccess;
+    private bool videoCallAccess;
     private bool previewMessagingAccess;
     private bool workspaceBusy;
     private MenuFlyout? headerMenu;
@@ -145,6 +147,7 @@ internal sealed partial class ChatPane : UserControl
     public event Action? BackRequested;
     public event Action? DetailsRequested;
     internal event Action<ConversationEntry>? CallRequested;
+    internal event Action<ConversationEntry>? VideoCallRequested;
     public event Action<string>? DraftChanged;
     public event Action<ConversationEntry, string, string?>? SendRequested;
     public event Action? RefreshRequested;
@@ -343,11 +346,21 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
-        callButton = IconActionButton(Icons.Phone, "Voice call", 18);
-        callButton.IsVisible = false;
-        callButton.Click += (_, _) =>
+        callButton = CallVisuals.CreateSquareButton(Icons.Phone, "Voice call", () =>
         {
             if (current is not null && callAccess && !workspaceBusy) CallRequested?.Invoke(current);
+        });
+        callButton.IsVisible = false;
+        callVideoButton = CallVisuals.CreateSquareButton(Icons.Video, "Video call", () =>
+        {
+            if (current is not null && callAccess && videoCallAccess && !workspaceBusy)
+                VideoCallRequested?.Invoke(current);
+        });
+        callVideoButton.IsVisible = false;
+        var callActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Children = { callButton, callVideoButton }
         };
 
         searchToggleButton = IconActionButton(Icons.Search, "Search in chat (Ctrl+F)", 18);
@@ -360,13 +373,13 @@ internal sealed partial class ChatPane : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
             ColumnSpacing = OperatingSystem.IsAndroid() ? 2 : 6,
-            Margin = OperatingSystem.IsAndroid() ? new Thickness(6, 4) : new Thickness(14, 10)
+            Margin = OperatingSystem.IsAndroid() ? new Thickness(6, 5) : new Thickness(14, 6)
         };
         headerGrid.Children.Add(backButton);
         Grid.SetColumn(headerIdentityButton, 1);
         headerGrid.Children.Add(headerIdentityButton);
-        Grid.SetColumn(callButton, 2);
-        headerGrid.Children.Add(callButton);
+        Grid.SetColumn(callActions, 2);
+        headerGrid.Children.Add(callActions);
         Grid.SetColumn(searchToggleButton, 3);
         headerGrid.Children.Add(searchToggleButton);
         Grid.SetColumn(moreButton, 4);
@@ -856,6 +869,16 @@ internal sealed partial class ChatPane : UserControl
         bool savedConversation = entry.IsSelfConversation;
         string avatarInitial = savedConversation ? "" : entry.Initial;
         if (!string.Equals(avatarText.Text, avatarInitial, StringComparison.Ordinal)) avatarText.Text = avatarInitial;
+        if (savedConversation)
+        {
+            headerAvatar.Background = Palette.Hover;
+            avatarText.Foreground = PrimaryBrush;
+        }
+        else
+        {
+            headerAvatar.Background = AvatarVisual.Background(entry.ContactId);
+            avatarText.Foreground = AvatarVisual.Foreground(entry.ContactId);
+        }
         Control headerContent = savedConversation ? headerBookmarkIcon : avatarText;
         if (!ReferenceEquals(headerAvatar.Child, headerContent)) headerAvatar.Child = headerContent;
         if (savedHeaderLayout != savedConversation)
@@ -982,7 +1005,6 @@ internal sealed partial class ChatPane : UserControl
     public bool CloseTransientSearch()
     {
         if (CloseLibraryPhotoPreview()) return true;
-        if (mediaLibraryLayer.IsVisible) { CloseMediaLibrary(); return true; }
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this)?.InputPane?.State == InputPaneState.Open &&
             (composerBox.IsFocused || chatSearchBox.IsFocused))
         {
@@ -998,6 +1020,7 @@ internal sealed partial class ChatPane : UserControl
             return true;
         }
         if (CloseMobileAttachmentReview()) return true;
+        if (mediaLibraryLayer.IsVisible) { CancelMediaLibrary(); return true; }
         if (selectedMessages.Count > 0) { ClearMessageSelection(); return true; }
         if (reactionPicker is { IsOpen: true } reactions)
         {
@@ -1529,6 +1552,15 @@ internal sealed partial class ChatPane : UserControl
                 };
                 contentStack.Children.Add(review);
             }
+        }
+        if (msg.IsPendingSend && !string.IsNullOrWhiteSpace(msg.DeliveryNote))
+        {
+            contentStack.Children.Add(new TextBlock
+            {
+                Text = msg.DeliveryNote, FontSize = 11.5,
+                Foreground = msg.Delivery == MessageDeliveryState.Failed ? Palette.ErrorText : SecondaryBrush,
+                TextWrapping = TextWrapping.Wrap, MaxWidth = maxBubbleWidth
+            });
         }
 
         var pressOverlay = new Border
@@ -2638,10 +2670,11 @@ internal sealed partial class ChatPane : UserControl
         UpdateSendButtonState();
     }
 
-    internal void SetCallAccess(bool allowed)
+    internal void SetCallAccess(bool allowed, bool video = false)
     {
-        if (callAccess == allowed) return;
+        if (callAccess == allowed && videoCallAccess == video) return;
         callAccess = allowed;
+        videoCallAccess = video;
         UpdateCallButton();
     }
 
@@ -2651,6 +2684,9 @@ internal sealed partial class ChatPane : UserControl
             current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null };
         if (callButton.IsVisible != visible) callButton.IsVisible = visible;
         if (callButton.IsEnabled != visible) callButton.IsEnabled = visible;
+        bool videoVisible = visible && videoCallAccess;
+        if (callVideoButton.IsVisible != videoVisible) callVideoButton.IsVisible = videoVisible;
+        if (callVideoButton.IsEnabled != videoVisible) callVideoButton.IsEnabled = videoVisible;
     }
 
     internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
@@ -2674,7 +2710,12 @@ internal sealed partial class ChatPane : UserControl
         // Busy changes only affect upload progress and the staged review, not the
         // call icon or the composer controls. Refreshing those on every send is what
         // made them blink while the operation ran.
-        if (accessChanged || busyChanged) UpdateAttachmentBar();
+        if (accessChanged || busyChanged)
+        {
+            UpdateAttachmentBar();
+            if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
+            UpdateMobileReviewBusy();
+        }
         // Busy means a background operation is running, not that the composer lost focus.
         // Changing IsReadOnly or closing the picker dismisses the Android IME on every send.
         if (accessChanged) UpdateCallButton();
@@ -2959,6 +3000,7 @@ internal sealed partial class ChatPane : UserControl
     internal void ClearPrivateText()
     {
         CloseMediaLibrary(restoreFocus: false);
+        CloseMobileAttachmentReview();
         headerAvatar.Child = avatarText;
         savedHeaderLayout = null;
         headerIdentityButton.IsHitTestVisible = true;

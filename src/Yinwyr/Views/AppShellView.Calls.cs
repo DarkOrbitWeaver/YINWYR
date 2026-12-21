@@ -15,6 +15,7 @@ public sealed partial class AppShellView
     private string? callChatId;
 
     internal event Action<string>? StartCallRequested;
+    internal event Action<string>? StartVideoCallRequested;
     internal event Action<string>? AcceptCallRequested;
     internal event Action<string>? DeclineCallRequested;
     internal event Action? ToggleCallMuteRequested;
@@ -51,11 +52,11 @@ public sealed partial class AppShellView
         callStrip.IsVisible = false;
     }
 
-    internal void SetCallsAvailable(bool available)
+    internal void SetCallsAvailable(bool available, bool videoAvailable = false)
     {
         bool allowed = available && AccountAvailability.CanUseCalls;
-        chatPane.SetCallAccess(allowed);
-        inspectorPane.SetCallAccess(allowed);
+        chatPane.SetCallAccess(allowed, videoAvailable);
+        inspectorPane.SetCallAccess(allowed, videoAvailable);
         if (!allowed) HideCallUi();
     }
 

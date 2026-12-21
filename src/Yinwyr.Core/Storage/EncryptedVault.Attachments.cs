@@ -244,6 +244,19 @@ public sealed partial class EncryptedVault
     internal IReadOnlyList<AttachmentDraft> ReadAttachmentDrafts(string chatId, byte[] group) => RunRead(conn =>
         ReadAttachmentDraftRows(conn, chatId, group: group).Select(row => row.Draft).ToArray());
 
+    internal bool HasAttachmentDraft(string chatId, byte[] group, Guid id) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT 1 FROM draft_attachments d JOIN staged_attachments a ON a.id=d.attachment_id
+            WHERE d.chat_id=$chat AND d.attachment_id=$id AND a.group_id=$group;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$id", id.ToByteArray());
+        cmd.Parameters.AddWithValue("$group", group);
+        return cmd.ExecuteScalar() is not null;
+    });
+
     private static List<(string ChatId, AttachmentDraft Draft)> ReadAttachmentDraftRows(
         SqliteConnection conn, string? chatId = null, SqliteTransaction? tx = null, byte[]? group = null)
     {
@@ -556,7 +569,7 @@ public sealed partial class EncryptedVault
     private byte[]? OpenCachedMediaAttachment(string chatId, string eventId, byte[] group, AttachmentKind kind, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var stored = ReadMessageAttachment(chatId, eventId, group);
+        using var stored = ReadAttachmentForDisplay(chatId, eventId, group, forForward: false);
         var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
         if (descriptor.Info.Kind != kind)
             throw new InvalidDataException("The attachment kind changed.");
@@ -568,7 +581,7 @@ public sealed partial class EncryptedVault
     public byte[]? OpenCachedAudioAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        using var stored = ReadMessageAttachment(chatId, eventId, group);
+        using var stored = ReadAttachmentForDisplay(chatId, eventId, group, forForward: false);
         var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
         if (descriptor.Info.Kind != AttachmentKind.Audio)
             throw new InvalidDataException("The attachment is not audio.");
@@ -580,12 +593,34 @@ public sealed partial class EncryptedVault
     public byte[]? OpenCachedVoiceAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        using var stored = ReadMessageAttachment(chatId, eventId, group);
+        using var stored = ReadAttachmentForDisplay(chatId, eventId, group, forForward: false);
         var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
         if (descriptor.Info.Kind != AttachmentKind.Voice)
             throw new InvalidDataException("The attachment is not a voice note.");
         if (stored.Ciphertext.Count == 0) return null;
         return AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
+    }
+
+    private StagedAttachment ReadAttachmentForDisplay(string chatId, string eventId, byte[] group, bool forForward)
+    {
+        if (!forForward)
+        {
+            Guid? pending = RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT p.attachment_id FROM pending_attachment_sends p
+                    JOIN conversations c ON c.chat_id=p.chat_id AND c.group_id_hex=hex($group)
+                    WHERE p.chat_id=$chat AND p.event_id=$event AND c.is_hidden_local=0;
+                    """;
+                cmd.Parameters.AddWithValue("$chat", chatId);
+                cmd.Parameters.AddWithValue("$event", eventId);
+                cmd.Parameters.AddWithValue("$group", group);
+                return cmd.ExecuteScalar() is byte[] bytes && bytes.Length == 16 ? new Guid(bytes) : (Guid?)null;
+            });
+            if (pending is { } attachmentId) return ReadStagedAttachmentForTransfer(group, attachmentId);
+        }
+        return ReadMessageAttachment(chatId, eventId, group, forForward);
     }
 
     internal static void RequireForwardAttachmentInTx(SqliteConnection conn, SqliteTransaction tx,

@@ -724,6 +724,108 @@ public sealed class EncryptedVaultAndMessagingTests
         }
     }
     [Fact]
+    public async Task PendingAttachmentResumesWithSameEventIdAfterReopenAndDeliversOnce()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-pending-media-");
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32), bobKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string alicePath = Path.Combine(directory.FullName, "alice.vault");
+            string bobPath = Path.Combine(directory.FullName, "bob.vault");
+            var (aliceAcct, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bobAcct, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            var relay = new HostileInProcessRelay();
+            byte[] aliceCap = RandomNumberGenerator.GetBytes(32), bobCap = RandomNumberGenerator.GetBytes(32);
+            relay.RegisterMailbox(aliceAcct.OwnDeviceId, aliceCap);
+            relay.RegisterMailbox(bobAcct.OwnDeviceId, bobCap);
+            byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(aliceAcct.AccountId, bobAcct.AccountId);
+            string gidHex = Convert.ToHexString(groupId);
+            long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long now = Now();
+            Task<DirectSendAuthority> Authority(CancellationToken _) => Task.FromResult(new DirectSendAuthority(
+                aliceChain, bobChain, IdentityAndFreshnessTests.SignedProof(aliceChain, Now()),
+                IdentityAndFreshnessTests.SignedProof(bobChain, Now())));
+            string eventId;
+            Guid attachmentId;
+            byte[] payload = RandomNumberGenerator.GetBytes(4096);
+            try
+            {
+                using (var aliceVault = EncryptedVault.OpenOrCreate(alicePath, aliceKey))
+                using (var bobVault = EncryptedVault.OpenOrCreate(bobPath, bobKey))
+                {
+                    aliceVault.SaveInitialAccount(aliceAcct, [], aliceChain);
+                    bobVault.SaveInitialAccount(bobAcct, [], bobChain);
+                    aliceVault.UpsertContact(new StoredContact(bobAcct.AccountId, bobChain.RecoveryPublicKey, bobAcct.Handle,
+                        bobAcct.DisplayName, FriendTrustState.Verified, bobCap, null, "FP-BOB", null, now));
+                    bobVault.UpsertContact(new StoredContact(aliceAcct.AccountId, aliceChain.RecoveryPublicKey, aliceAcct.Handle,
+                        aliceAcct.DisplayName, FriendTrustState.Verified, aliceCap, null, "FP-ALICE", null, now));
+                    InstallGrant(aliceVault, aliceAcct, aliceChain, bobAcct, bobChain, bobCap, now);
+                    InstallGrant(bobVault, bobAcct, bobChain, aliceAcct, aliceChain, aliceCap, now);
+                    PinPeer(aliceVault, bobChain, now, bobGenesis);
+                    PinPeer(bobVault, aliceChain, now, aliceGenesis);
+                    using var bobKp = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
+                        MlsCredential.Basic(bobAcct.OwnDeviceId), bobAcct.MlsSigningPrivateSeed, bobAcct.MlsSigningPublicKey,
+                        (ulong)(now - 60), (ulong)(now + 3600));
+                    using var aliceGroup0 = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupId,
+                        MlsCredential.Basic(aliceAcct.OwnDeviceId), aliceAcct.MlsSigningPrivateSeed, aliceAcct.MlsSigningPublicKey);
+                    using var commit = aliceGroup0.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: bobKp.KeyPackage)]);
+                    using var bobGroup = MlsGroupSession.JoinFromWelcome(commit.WelcomeBytes!, bobKp);
+                    aliceVault.SaveMlsGroupSession(commit.NextSession, now + 1);
+                    bobVault.SaveMlsGroupSession(bobGroup, now + 1);
+                    aliceVault.EnsureConversation(new StoredConversation(gidHex, bobAcct.AccountId, groupId, false, false, false, now));
+                    attachmentId = await aliceVault.StageFileAttachmentAsync(groupId, "song.m4a",
+                        new MemoryStream(payload), default, gidHex, "First caption");
+                    var queued = aliceVault.QueuePendingAttachmentSend(bobAcct.AccountId, gidHex, groupId, attachmentId, now);
+                    eventId = queued.EventId;
+                }
+
+                using (var aliceVault = EncryptedVault.OpenOrCreate(alicePath, aliceKey))
+                {
+                    var intent = Assert.Single(aliceVault.LoadPendingAttachmentSends(chatId: gidHex));
+                    Assert.Equal(eventId, intent.EventId);
+                    var engine = new MessagingEngine(aliceVault, relay);
+                    var outcome = await engine.SendStagedAttachmentAsync(gidHex, groupId, bobAcct.AccountId,
+                        intent.AttachmentId, null, Authority, default,
+                        existingEventId: intent.EventId, eventCreatedAtUnixSeconds: intent.CreatedAtUnixSeconds,
+                        eventLogicalSequence: intent.LogicalSequence);
+                    Assert.Equal(eventId, outcome.EventId);
+                    Assert.NotEqual(MessageDeliveryState.Failed, outcome.State);
+                    Assert.Empty(aliceVault.LoadPendingAttachmentSends(chatId: gidHex));
+                    var own = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations.Single();
+                    var message = Assert.Single(own.Messages);
+                    Assert.False(message.IsPendingSend);
+                    Assert.Equal(eventId, message.Id);
+                    Assert.Equal("song.m4a", message.Attachment?.Name);
+                    Assert.Equal("First caption", message.Attachment?.Caption);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => engine.SendStagedAttachmentAsync(
+                        gidHex, groupId, bobAcct.AccountId, intent.AttachmentId, null,
+                        Authority, default));
+                }
+                using (var bobVault = EncryptedVault.OpenOrCreate(bobPath, bobKey))
+                {
+                    var proofs = await Authority(default);
+                    long receiveAt = Now();
+                    var bobEngine = new MessagingEngine(bobVault, relay);
+                    int received = await bobEngine.ReceivePendingAsync(gidHex, groupId, bobChain, aliceChain,
+                        proofs.PeerProof, proofs.OwnProof, 0, receiveAt);
+                    Assert.Equal(1, received);
+                    var messages = bobVault.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages;
+                    var message = Assert.Single(messages);
+                    Assert.Equal(eventId, message.Id);
+                    Assert.Equal("song.m4a", message.Attachment?.Name);
+                    Assert.Equal("First caption", message.Attachment?.Caption);
+                }
+            }
+            finally { CryptographicOperations.ZeroMemory(payload); }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            directory.Delete(true);
+        }
+    }
+    [Fact]
     public async Task EndToEnd_TwoDeviceMessaging_OfflineCrashRetry_And_DuplicateRejection()
     {
         string dir = Path.Combine(Path.GetTempPath(), "yinwyr-e2e-" + Guid.NewGuid().ToString("N"));

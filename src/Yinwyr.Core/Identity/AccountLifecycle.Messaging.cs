@@ -196,6 +196,61 @@ public sealed partial class AccountLifecycle
                 sealedPending=true;
             }
         }
+        foreach (var intent in vault.LoadPendingAttachmentSends(chatId: gidHex, peerAccountId: peerId, includeFailed: false))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                async Task<DirectSendAuthority> Refresh(CancellationToken inner)
+                {
+                    var currentOwn = await RefreshDirectoryCoreAsync(inner).ConfigureAwait(false);
+                    var currentPeer = await RefreshPeerDirectoryAsync(peerId, inner).ConfigureAwait(false);
+                    EnsureContactProofs(currentOwn, currentPeer);
+                    byte[] canonical = PairingCeremony.DeriveCanonicalDirectGroupId(currentOwn.Chain.AccountId,
+                        peerId, currentOwn.Chain.RecoveryGeneration, currentPeer.Chain.RecoveryGeneration);
+                    if (!canonical.AsSpan().SequenceEqual(gid))
+                        throw new InvalidOperationException("The conversation changed.");
+                    return new DirectSendAuthority(currentOwn.Chain, currentPeer.Chain,
+                        currentOwn.Freshness, currentPeer.Freshness);
+                }
+                var outcome = await engine.SendStagedAttachmentAsync(intent.ChatId, gid, peerId,
+                    intent.AttachmentId, null, Refresh,
+                    token, existingEventId: intent.EventId, eventCreatedAtUnixSeconds: intent.CreatedAtUnixSeconds,
+                    eventLogicalSequence: intent.LogicalSequence).ConfigureAwait(false);
+                if (outcome.EventId.Length > 0)
+                {
+                    sealedPending = true;
+                }
+                else if (outcome.State == MessageDeliveryState.Failed)
+                {
+                    vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed,
+                        outcome.ErrorMessage ?? "Couldn't send.");
+                    sealedPending = true;
+                }
+                else if (outcome.State == MessageDeliveryState.WaitingProof)
+                {
+                    var contact = vault.FindContact(peerId);
+                    if (contact?.Trust != FriendTrustState.Verified)
+                    {
+                        string reason = contact?.Trust switch
+                        {
+                            FriendTrustState.Blocked => "Contact is blocked.",
+                            FriendTrustState.IdentityChanged => "Contact identity root changed; re-verification is required.",
+                            _ => "Contact must be verified before sending."
+                        };
+                        vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId,
+                            MessageDeliveryState.Failed, reason);
+                        sealedPending = true;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or CryptographicException)
+            {
+                vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed,
+                    ex.Message.Length > 0 ? ex.Message : "Couldn't send.");
+                sealedPending = true;
+            }
+        }
         int pendingOutbox=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
             now,token).ConfigureAwait(false);
         return (count,pendingOutbox,sealedPending,gidHex);

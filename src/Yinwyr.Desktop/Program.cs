@@ -81,6 +81,7 @@ internal static class Program
                         deviceKeyProtector: () => deviceKeyProtector,
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
+                        videoCallsSupported: true,
                         applyScreenProtection: ApplyScreenProtection,
                         verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
@@ -95,6 +96,7 @@ internal static class Program
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                     callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
+                    videoCallsSupported: true,
                     applyScreenProtection: ApplyScreenProtection,
                     verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct));
                 window.SetView(host);

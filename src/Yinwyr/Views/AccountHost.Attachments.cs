@@ -48,37 +48,139 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestMediaLibrarySelection(string chatId, IReadOnlyList<MediaLibraryItem> items)
+    private void RequestMediaLibraryAction(string chatId, IReadOnlyList<MediaLibrarySelection> items, MediaLibraryAction action)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || items.Count is < 1 or > AttachmentDraft.MaxFiles)
             return;
         BeginWorkspace(async ct =>
         {
-            shell!.GetDocumentTargetName(chatId, items.Count);
-            if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+            var results = new List<MediaLibraryStagedItem>(items.Count);
+            var accepted = new HashSet<Guid>();
+            bool completed = false;
+            void Finish(bool accepted)
             {
-                shell.ShowOperationError("Android couldn’t open the selected items.");
-                return;
+                if (completed) return;
+                completed = true;
+                shell?.CompleteMediaLibraryAction(chatId, results, action, accepted);
             }
-            var files = new List<IStorageFile>(items.Count);
             try
             {
-                foreach (var item in items)
+                var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+                if (shell!.ConversationFor(chatId) is null)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (!Uri.TryCreate(item.ContentUri, UriKind.Absolute, out var uri) ||
-                        await storage.TryGetFileFromPathAsync(uri) is not { } file)
-                    {
-                        shell.ShowOperationError("Android couldn’t open one of the selected items. Choose it from Files instead.");
-                        return;
-                    }
-                    files.Add(file);
+                    shell.ShowOperationError("The conversation changed.");
+                    return;
                 }
-                await StageSelectedFilesAsync(chatId, files, ct);
+                var staged = await StageMediaLibraryItemsAsync(chatId, items, storage, ct);
+                results = staged.Results;
+                if (staged.Failure is not null || results.Count != items.Count || results.Any(item => item.DraftId is null))
+                {
+                    shell.ShowOperationError(staged.Failure ?? "Couldn't add all selected items. Your selection is still here.");
+                    return;
+                }
+                var draftIds = results.Select(item => item.DraftId!.Value).ToArray();
+                if (draftIds.Length > 1)
+                    await lifecycle!.BindDirectDraftAlbumAsync(chatId, draftIds, ct);
+                await shell.RefreshLocalWorkspaceAsync();
+                if (action == MediaLibraryAction.Preview)
+                {
+                    Finish(true);
+                    return;
+                }
+                var chat = shell.ConversationFor(chatId);
+                string peerId = chat?.PeerAccountId ?? "";
+                bool saved = vault!.IsSavedConversation(chatId);
+                byte[]? peer = null;
+                if (!saved && !TryHex(peerId, 32, out peer))
+                {
+                    shell.ShowOperationError("This conversation is unavailable.");
+                    return;
+                }
+                var drafts = new List<AttachmentDraft>(draftIds.Length);
+                foreach (Guid id in draftIds)
+                    if (shell.StagedDraftFor(chatId, id) is { } draft) drafts.Add(draft);
+                if (drafts.Count != draftIds.Length)
+                {
+                    shell.ShowOperationError("The attachment selection changed.");
+                    return;
+                }
+                await SendDraftAttachmentsAsync(peerId, peer, chatId, drafts, null, ct, accepted);
+                await shell.RefreshLocalWorkspaceAsync();
+                results = results.Select(item => item.DraftId is { } id
+                    ? new MediaLibraryStagedItem(item.ItemId, id, accepted.Contains(id))
+                    : item).ToList();
+                Finish(accepted.Count > 0);
             }
-            finally { DisposeDocumentFiles(files); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or
+                InvalidOperationException or UnauthorizedAccessException or CryptographicException or
+                HttpRequestException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                shell?.ShowOperationError(AttachmentFailureMessage(ex,
+                    "Couldn't add the selected files. Check their size and available draft space."));
+            }
+            finally
+            {
+                if (accepted.Count > 0)
+                    results = results.Select(item => item.DraftId is { } id
+                        ? new MediaLibraryStagedItem(item.ItemId, id, accepted.Contains(id))
+                        : item).ToList();
+                Finish(accepted.Count > 0);
+            }
         });
     }
+
+    private async Task<(List<MediaLibraryStagedItem> Results, string? Failure)> StageMediaLibraryItemsAsync(
+        string chatId, IReadOnlyList<MediaLibrarySelection> items, IStorageProvider? storage, CancellationToken ct)
+    {
+        var results = new List<MediaLibraryStagedItem>(items.Count);
+        foreach (var item in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            Guid? draftId = item.DraftId;
+            if (draftId is { } existing)
+            {
+                try { await lifecycle!.SetDirectAttachmentCaptionAsync(chatId, existing, item.Caption, ct); }
+                catch (InvalidOperationException) { draftId = null; }
+            }
+            if (draftId is null)
+            {
+                if (storage is null || !Uri.TryCreate(item.Item.ContentUri, UriKind.Absolute, out var uri) ||
+                    await storage.TryGetFileFromPathAsync(uri) is not { } file)
+                {
+                    results.Add(new MediaLibraryStagedItem(item.Item.Id, null));
+                    return (results, "Android couldn’t open one of the selected items. Choose it from Files instead.");
+                }
+                try
+                {
+                    RequireScopedSource(file);
+                    await using var source = await file.OpenReadAsync();
+                    var draft = await lifecycle!.StageDirectFileAsync(chatId, file.Name, source, ct, item.Caption);
+                    draftId = draft.Id;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or
+                    InvalidOperationException or UnauthorizedAccessException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    results.Add(new MediaLibraryStagedItem(item.Item.Id, null));
+                    return (results, AttachmentFailureMessage(ex, "Couldn't add one of the selected items."));
+                }
+                finally { file.Dispose(); }
+            }
+            results.Add(new MediaLibraryStagedItem(item.Item.Id, draftId));
+        }
+        return (results, null);
+    }
+
+    private static string AttachmentFailureMessage(Exception ex, string fallback) => ex switch
+    {
+        InvalidDataException or ArgumentException or InvalidOperationException when !string.IsNullOrWhiteSpace(ex.Message) => ex.Message,
+        CryptographicException => "Couldn't verify this contact or account. Check the contact's verification before trying again.",
+        HttpRequestException or System.Net.WebSockets.WebSocketException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
+        IOException when ex.Message.Length > 0 => ex.Message,
+        UnauthorizedAccessException => "Android couldn’t open the selected item. Choose it from Files instead.",
+        _ => fallback
+    };
 
     private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files, IDisposable? clipboardData)
     {
@@ -304,14 +406,23 @@ public sealed partial class AccountHost
         bool saved = vault!.IsSavedConversation(chatId);
         byte[]? peer = null;
         if (!saved && !TryHex(peerId, 32, out peer)) return;
-        BeginWorkspace(async ct =>
+        BeginWorkspace(ct => SendDraftAttachmentsAsync(peerId, peer, chatId, drafts, originalText, ct));
+    }
+
+    private async Task<bool> SendDraftAttachmentsAsync(string peerId, byte[]? peer, string chatId,
+        IReadOnlyList<AttachmentDraft> drafts, string? originalText, CancellationToken ct,
+        HashSet<Guid>? acceptedDraftIds = null)
+    {
+        bool saved = vault!.IsSavedConversation(chatId);
+        var accepted = acceptedDraftIds ?? [];
+        if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
+        for (int i = 0; i < drafts.Count; i++)
         {
-            if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
-            for (int i = 0; i < drafts.Count; i++)
+            int number = i + 1;
+            var draft = drafts[i];
+            ct.ThrowIfCancellationRequested();
+            try
             {
-                int number = i + 1;
-                var draft = drafts[i];
-                ct.ThrowIfCancellationRequested();
                 if (draft.IsRegularFile && draft.Info.Kind is AttachmentKind.File or AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio)
                 {
                     try { await lifecycle!.SetDirectAttachmentCaptionAsync(chatId, draft.Id, draft.Info.Caption, ct); }
@@ -327,6 +438,7 @@ public sealed partial class AccountHost
                     await Task.Run(() => vault.AppendSavedAttachment(chatId, draft.Id,
                         draft.IsTextDraft ? originalText : null, now, ct), ct);
                     ct.ThrowIfCancellationRequested();
+                    accepted.Add(draft.Id);
                     await shell!.RefreshLocalWorkspaceAsync();
                     continue;
                 }
@@ -340,13 +452,36 @@ public sealed partial class AccountHost
                     draft.IsTextDraft ? originalText : null, progress, ct);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
-                if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                if (result.EventId.Length == 0)
                 {
                     shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the file. Unsent drafts remain local.");
                     break;
                 }
+                accepted.Add(draft.Id);
+                if (result.State == MessageDeliveryState.Queued)
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+                else if (result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
+                if (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                {
+                    shell.ShowOperationError(result.State == MessageDeliveryState.Uncertain
+                        ? "Delivery is unconfirmed. The file stays queued and retries with the same encrypted bytes."
+                        : result.ErrorMessage ?? "The relay rejected this file. It stays in the chat marked as not delivered.");
+                    break;
+                }
             }
-        });
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or
+                InvalidOperationException or UnauthorizedAccessException or CryptographicException or
+                HttpRequestException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                ct.ThrowIfCancellationRequested();
+                shell!.ShowOperationError(AttachmentFailureMessage(ex,
+                    "Couldn’t confirm the file. Unsent drafts remain local."));
+                break;
+            }
+        }
+        return accepted.Count == drafts.Count;
     }
 
     private void RequestAttachmentCaption(string chatId, AttachmentDraft draft, string? caption)
@@ -369,6 +504,21 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             await lifecycle!.DiscardDirectAttachmentDraftAsync(chatId, draft.Id, ct);
+            await shell!.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestAttachmentDraftsDiscard(string chatId, IReadOnlyList<Guid> ids)
+    {
+        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || ids.Count == 0) return;
+        Guid[] draftIds = ids.Distinct().ToArray();
+        BeginWorkspace(async ct =>
+        {
+            foreach (Guid id in draftIds)
+            {
+                ct.ThrowIfCancellationRequested();
+                await lifecycle!.DiscardDirectAttachmentDraftAsync(chatId, id, ct);
+            }
             await shell!.RefreshLocalWorkspaceAsync();
         });
     }

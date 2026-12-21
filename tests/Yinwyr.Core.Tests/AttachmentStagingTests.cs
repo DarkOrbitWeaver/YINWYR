@@ -458,6 +458,96 @@ public sealed class AttachmentStagingTests
         }
     }
 
+    [Fact]
+    public async Task PendingAttachmentQueueSurvivesReopenShowsStateAndCleansUpCanceledDrafts()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-pending-attachment-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] group = RandomNumberGenerator.GetBytes(32);
+        byte[] image = RandomNumberGenerator.GetBytes(4096);
+        string chatId = Convert.ToHexString(group);
+        try
+        {
+            Guid attachmentId;
+            string eventId;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Execute(vault, """
+                    INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                        service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                        wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                        is_retired,is_frozen)
+                    VALUES(1,zeroblob(32),'self','Self',zeroblob(16),1,zeroblob(32),zeroblob(65),zeroblob(64),
+                        zeroblob(64),zeroblob(64),zeroblob(64),NULL,zeroblob(32),0,0,0,0,0,0);
+                    """);
+                vault.EnsureConversation(new StoredConversation(chatId, peer, group, false, false, false, 1));
+                vault.UpsertContact(new StoredContact(peer, RandomNumberGenerator.GetBytes(32), "peer", "Peer",
+                    FriendTrustState.Verified, null, null, "FP-PEER", null, 1));
+                attachmentId = await vault.StageFileAttachmentAsync(group, "photo.png", new MemoryStream(image),
+                    default, chatId, "Weekend");
+                var queued = vault.QueuePendingAttachmentSend(peer, chatId, group, attachmentId, 100);
+                eventId = queued.EventId;
+                Assert.Equal(MessageDeliveryState.Queued, queued.State);
+                Assert.Equal(32, eventId.Length);
+                Assert.Empty(vault.ReadAttachmentDrafts(chatId, group));
+                Assert.True(vault.HasPendingOutbound(chatId));
+                var pending = Assert.Single(vault.LoadPendingAttachmentSends(chatId: chatId));
+                Assert.Equal(attachmentId, pending.AttachmentId);
+                Assert.Equal(eventId, pending.EventId);
+                var entry = Assert.Single(vault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Messages);
+                Assert.True(entry.IsPendingSend);
+                Assert.Equal(MessageDeliveryState.Queued, entry.Delivery);
+                Assert.Equal("photo.png", entry.Attachment?.Name);
+                Assert.Equal("Weekend", entry.Attachment?.Caption);
+                byte[]? cached = vault.OpenCachedImageAttachment(chatId, eventId, group);
+                try { Assert.Equal(image, cached); }
+                finally { if (cached is not null) CryptographicOperations.ZeroMemory(cached); }
+                var repeated = vault.QueuePendingAttachmentSend(peer, chatId, group, attachmentId, 101);
+                Assert.Equal(eventId, repeated.EventId);
+                Assert.Equal(MessageDeliveryState.Queued, repeated.State);
+                Assert.Single(vault.LoadPendingAttachmentSends(chatId: chatId));
+            }
+            using (var reopened = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Single(reopened.LoadPendingAttachmentSends(chatId: chatId));
+                Assert.True(reopened.UpdatePendingAttachmentSendState(chatId, eventId,
+                    MessageDeliveryState.Failed, "Contact must be verified before sending."));
+                var failed = Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations.Single().Messages);
+                Assert.Equal(MessageDeliveryState.Failed, failed.Delivery);
+                Assert.Equal("Contact must be verified before sending.", failed.DeliveryNote);
+                Assert.Empty(reopened.LoadPendingAttachmentSends(chatId: chatId, includeFailed: false));
+                Assert.False(reopened.HasPendingOutbound(chatId));
+                Assert.True(reopened.RetryPendingTextSend(chatId, eventId));
+                Assert.Single(reopened.LoadPendingAttachmentSends(chatId: chatId, includeFailed: false));
+                Assert.True(reopened.HasPendingOutbound(chatId));
+                Assert.True(reopened.CancelPendingTextSend(chatId, eventId));
+                Assert.Empty(reopened.LoadPendingAttachmentSends(chatId: chatId));
+                Assert.Throws<InvalidOperationException>(() =>
+                    reopened.ReadStagedAttachmentForTransfer(group, attachmentId));
+
+                Execute(reopened, "UPDATE contacts SET trust_state=2;");
+                Guid blockedId = await reopened.StageFileAttachmentAsync(group, "blocked.png",
+                    new MemoryStream(image), default, chatId);
+                var changed = Assert.Throws<InvalidOperationException>(() =>
+                    reopened.QueuePendingAttachmentSend(peer, chatId, group, blockedId, 102));
+                Assert.Contains("re-verification", changed.Message);
+                Execute(reopened, "UPDATE contacts SET trust_state=0;");
+                Guid pasted = reopened.StagePastedTextAttachment(group, chatId, "Pasted offline", default);
+                var invalid = Assert.Throws<InvalidOperationException>(() =>
+                    reopened.QueuePendingAttachmentSend(peer, chatId, group, pasted, 103));
+                Assert.Contains("file attachments", invalid.Message);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(image);
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static void Execute(EncryptedVault vault, string sql) => vault.RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
