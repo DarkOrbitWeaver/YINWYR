@@ -91,7 +91,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private int adjacentClearGeneration;
     private long lastSwipeAt;
     private readonly Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader;
-    private readonly Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader;
+    private readonly Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader;
     private readonly Grid videoStageHost = new() { IsVisible = false };
     private VideoPlayerView? activeVideo;
     private Task activeVideoDispose = Task.CompletedTask;
@@ -114,14 +114,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>> load,
         Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader = null, bool reduceMotion = false,
         Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader = null,
-        Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader = null)
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader = null)
         : this(galleryItems, startIndex, load, null, thumbnailLoader, reduceMotion, cachedFrameLoader, videoLoader) { }
 
     private AttachmentImageView(IReadOnlyList<AttachmentGalleryItem> galleryItems, int startIndex,
         Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<DecodedAttachmentImage?>>? load,
         DecodedAttachmentImage? initial, Func<int, CancellationToken, Task<WriteableBitmap?>>? thumbnailLoader,
         bool reduceMotion, Func<int, CancellationToken, Task<DecodedAttachmentImage?>>? cachedFrameLoader,
-        Func<int, CancellationToken, Task<VideoPlayerView?>>? videoLoader)
+        Func<int, IProgress<AttachmentProgress>, CancellationToken, Task<VideoPlayerView?>>? videoLoader)
     {
         if (galleryItems.Count == 0) throw new ArgumentException("Expected at least one media item.", nameof(galleryItems));
         items = galleryItems;
@@ -472,8 +472,20 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
         AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
-            if (e.Key == Key.Escape) { Close(); e.Handled = true; }
-            else if (e.Key == Key.Left && items.Count > 1) { NavigateTo(lastRequestedIndex - 1); e.Handled = true; }
+            if (e.Key == Key.Escape) { Close(); e.Handled = true; return; }
+            if (items[index].Kind == AttachmentKind.Video && activeVideo is { } video)
+            {
+                if (e.Key == Key.Space) { _ = video.TogglePlaybackAsync(); e.Handled = true; }
+                else if (e.Key == Key.Left) { _ = video.SeekRelativeAsync(-5); e.Handled = true; }
+                else if (e.Key == Key.Right) { _ = video.SeekRelativeAsync(5); e.Handled = true; }
+                else if (e.Key is Key.Home or Key.End)
+                {
+                    _ = video.SeekRelativeAsync(e.Key == Key.Home ? -1_000_000 : 1_000_000);
+                    e.Handled = true;
+                }
+                return;
+            }
+            if (e.Key == Key.Left && items.Count > 1) { NavigateTo(lastRequestedIndex - 1); e.Handled = true; }
             else if (e.Key == Key.Right && items.Count > 1) { NavigateTo(lastRequestedIndex + 1); e.Handled = true; }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         scroll.AddHandler(InputElement.TappedEvent, (_, e) =>
@@ -670,7 +682,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             videoStageHost.IsVisible = true;
             loadingText.Text = "Loading video…";
             loadingPanel.IsHitTestVisible = false;
-            loadingBar.IsIndeterminate = true;
+            loadingBar.IsIndeterminate = !reduceMotion;
             loadingBar.Minimum = 0;
             loadingBar.Maximum = 1;
             loadingBar.Value = 0;
@@ -713,7 +725,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (wantsVideo)
             {
-                await LoadVideoPageAsync(loadIndex, cancellation, token);
+                await LoadVideoPageAsync(loadIndex, cancellation, token, new Progress<AttachmentProgress>(update =>
+                {
+                    if (!token.IsCancellationRequested && !disposed && ReferenceEquals(loadCancellation, cancellation)) UpdateLoadingProgress(update);
+                }));
                 return;
             }
             if (prefetched is not null)
@@ -779,7 +794,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
-    private async Task LoadVideoPageAsync(int loadIndex, CancellationTokenSource cancellation, CancellationToken token)
+    private async Task LoadVideoPageAsync(int loadIndex, CancellationTokenSource cancellation, CancellationToken token, IProgress<AttachmentProgress> progress)
     {
         if (videoLoader is null)
         {
@@ -789,7 +804,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         VideoPlayerView? video = null;
         try
         {
-            video = await videoLoader(loadIndex, token);
+            video = await videoLoader(loadIndex, progress, token);
             if (token.IsCancellationRequested || disposed || !ReferenceEquals(loadCancellation, cancellation))
             {
                 if (video is not null) await video.DisposeAsync();

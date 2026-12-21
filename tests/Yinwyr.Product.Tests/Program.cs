@@ -1959,7 +1959,7 @@ internal static class Program
                 return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
             },
             cachedFrameLoader: (index, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
-            videoLoader: (index, ct) => Task.FromResult<VideoPlayerView?>(
+            videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
                 new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true)));
         window.Width = 1120;
         window.Height = 740;

@@ -7,6 +7,7 @@ namespace Yinwyr.Views;
 internal static class Palette
 {
     public static readonly SolidColorBrush Canvas = Brush("#080808");
+    public static readonly SolidColorBrush MediaBackdrop = Brush("#080808");
     public static readonly SolidColorBrush Chrome = Brush("#0B0B0B");
     public static readonly SolidColorBrush DeepSurface = Brush("#0E0E0E");
     public static readonly SolidColorBrush Panel = Brush("#111111");

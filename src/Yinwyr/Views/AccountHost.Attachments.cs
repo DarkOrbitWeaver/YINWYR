@@ -703,7 +703,7 @@ public sealed partial class AccountHost
                     }, token);
                 }
 
-                async Task<VideoPlayerView?> LoadVideoPageAsync(int itemIndex, CancellationToken token)
+                async Task<VideoPlayerView?> LoadVideoPageAsync(int itemIndex, IProgress<AttachmentProgress> progress, CancellationToken token)
                 {
                     if (videoPlaybackHost is not { } host) return null;
                     var item = gallery[itemIndex];

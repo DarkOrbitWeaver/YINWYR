@@ -133,7 +133,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         this.embedded = embedded;
         playWhenReady = playOnOpen;
         session = host.Open(bytes, name, ct);
-        Background = embedded ? Brushes.Transparent : Palette.Canvas;
+        Background = embedded ? Brushes.Transparent : Palette.MediaBackdrop;
         Focusable = true;
         ClipToBounds = true;
         AutomationProperties.SetName(this, "Video player");
@@ -141,7 +141,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         stage.Children.Add(session.View);
         stageFrame = new Border
         {
-            Background = embedded ? Brushes.Transparent : Palette.Canvas, ClipToBounds = true,
+            Background = embedded ? Brushes.Transparent : Palette.MediaBackdrop, ClipToBounds = true,
             Margin = embedded ? new Thickness(0, 64, 0, 84) : new Thickness(0, 58, 0, 68), Child = stage
         };
 
@@ -497,6 +497,8 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         UpdateSeekVisual(displayedRatio);
         elapsedText.Text = FormatTime(TimeSpan.FromSeconds(elapsed));
         durationText.Text = FormatTime(session.Duration);
+        string help = $"{elapsedText.Text} of {durationText.Text}";
+        if (AutomationProperties.GetHelpText(seekTrack) != help) AutomationProperties.SetHelpText(seekTrack, help);
     }
 
     private void UpdateSeekVisual(double ratio)
