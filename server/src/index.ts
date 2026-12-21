@@ -15,7 +15,7 @@ import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute } from "./calls.js";
 import { checkAndIncrementDailyBudget, TrafficPriority } from "./quota.js";
-import { ApiError, Env, LIMITS } from "./types.js";
+import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
 export { HistoryArchive } from "./history.js";
@@ -95,7 +95,10 @@ export default {
       }
       const body = await readBoundedBody(request, LIMITS.maxBodyBytes);
       const priority = classifyPriority(url.pathname);
-      await checkAndIncrementDailyBudget(env, priority, nowSec);
+      // Reserved revocation/control capacity is charged only after the session
+      // that authorizes it has been verified.
+      if (priority !== "critical_revocation")
+        await checkAndIncrementDailyBudget(env, priority, nowSec);
 
       let responseBytes: Uint8Array;
 
@@ -125,7 +128,7 @@ export default {
           responseBytes = await handleAccountGenesis(env, body, nowSec);
           break;
         case "/v1/control": {
-          const session = await requireSession(request, env, nowSec, true, body);
+          const session = await requireCriticalSession(request, env, nowSec, body);
           responseBytes = await handleControlAdvance(env, session, body, nowSec);
           break;
         }
@@ -179,6 +182,7 @@ export default {
               headers: {
                 "Content-Type": "application/cbor",
                 "X-Write-Cap-Hash": devRow.capability_hash,
+                "X-Yinwyr-Priority": url.pathname === "/v1/inbox/sibling-put" ? "control" : "ordinary",
               },
               body,
             })
@@ -209,7 +213,9 @@ export default {
             .bind(dest,session.deviceId,session.accountId,session.tokenHash??null,nowSec).first();
           if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
-          return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{method:"POST",body}));
+          return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
+            method:"POST", headers:{"X-Yinwyr-Priority":"control"}, body
+          }));
         }
         case "/v1/owner/pull":
         case "/v1/owner/ack": {
@@ -238,7 +244,9 @@ export default {
           if (env.YINWYR_ENABLE_HISTORY !== "true") {
             throw new ApiError(503, "history_disabled", "Cloud history sync is disabled pending qualification.");
           }
-          const session = await requireSession(request, env, nowSec, true, body);
+          const session = url.pathname === "/v1/history/retire"
+            ? await requireCriticalSession(request, env, nowSec, body)
+            : await requireSession(request, env, nowSec, true, body);
           return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
         }
         default:
@@ -273,6 +281,21 @@ export default {
     }
   },
 };
+
+// Failed authentication on critical routes must still consume the ordinary
+// budget; only an authenticated session can spend the critical reserve.
+async function requireCriticalSession(request: Request, env: Env, nowSec: number,
+  body: Uint8Array): Promise<SessionContext> {
+  let session: SessionContext;
+  try {
+    session = await requireSession(request, env, nowSec, true, body);
+  } catch (error) {
+    await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
+    throw error;
+  }
+  await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);
+  return session;
+}
 
 function classifyPriority(pathname: string): TrafficPriority {
   if (pathname === "/v1/control" || pathname === "/v1/history/retire") return "critical_revocation";

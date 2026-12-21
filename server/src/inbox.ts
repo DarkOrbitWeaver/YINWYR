@@ -105,7 +105,9 @@ export class InboxMailbox extends DurableObject<Env> {
       const body = new Uint8Array(await request.arrayBuffer());
 
       if (url.pathname === "/put" || url.pathname==="/owner-put") {
-        const out = await this.handlePut(body, nowSec, request.headers.get("X-Write-Cap-Hash") ?? "",url.pathname==="/owner-put");
+        const authorizedControl = request.headers.get("X-Yinwyr-Priority") === "control";
+        const out = await this.handlePut(body, nowSec, request.headers.get("X-Write-Cap-Hash") ?? "",
+          url.pathname === "/owner-put", authorizedControl);
         return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
       }
 
@@ -196,14 +198,17 @@ export class InboxMailbox extends DurableObject<Env> {
     // Sockets are receive-only wake hints; client state changes use HTTPS POST.
   }
 
-  private async handlePut(body: Uint8Array, nowSec: number, expectedCapHash: string,owner=false): Promise<Uint8Array> {
+  private async handlePut(body: Uint8Array, nowSec: number, expectedCapHash: string, owner = false,
+    authorizedControl = false): Promise<Uint8Array> {
     const fields = decodeCborIntMap(body);
     const writeCap = fields.get(2);
     const deliveryIdBytes = fields.get(owner?2:3);
     const ciphertext = fields.get(owner?3:4);
     const digest = fields.get(owner?4:5);
     const expiresAt = fields.get(owner?5:6);
-    const isControl = owner || fields.get(7) === true;
+    // The envelope field is submitted by the sender and is not an authority
+    // label. Only an authenticated Worker route may request reserved capacity.
+    const isControl = owner || authorizedControl;
 
     if (
       (!owner && (!(writeCap instanceof Uint8Array) || writeCap.length !== 32)) ||
@@ -254,11 +259,14 @@ export class InboxMailbox extends DurableObject<Env> {
       .exec<{ cnt: number }>("SELECT COUNT(*) as cnt FROM inbox_items")
       .one();
 
-    const reserveThreshold = Math.floor(LIMITS.maxMailboxItems * (1 - LIMITS.controlReserveRatio));
-    if ((!isControl && countRow.cnt >= reserveThreshold) || countRow.cnt >= LIMITS.maxMailboxItems) {
+    const ordinaryItemLimit = Math.floor(LIMITS.maxMailboxItems * (1 - LIMITS.controlReserveRatio));
+    const ordinaryByteLimit = Math.floor(LIMITS.maxMailboxBytes * (1 - LIMITS.controlReserveRatio));
+    const itemLimit = isControl ? LIMITS.maxMailboxItems : ordinaryItemLimit;
+    const byteLimit = isControl ? LIMITS.maxMailboxBytes : ordinaryByteLimit;
+    if (countRow.cnt >= itemLimit) {
       throw new ApiError(503, "mailbox_full", "Recipient mailbox queue full.", 60);
     }
-    if (meta.bytes_stored + ciphertext.length > LIMITS.maxMailboxBytes) {
+    if (meta.bytes_stored + ciphertext.length > byteLimit) {
       throw new ApiError(503, "mailbox_bytes_full", "Recipient mailbox byte limit reached.", 60);
     }
 

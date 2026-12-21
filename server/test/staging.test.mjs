@@ -22,7 +22,30 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     stdin: {
       contents: `
         export { default, InboxMailbox, HistoryArchive } from "./src/staging.ts";
+        import { InboxMailbox } from "./src/inbox.ts";
         import { AttachmentStore } from "./src/attachments.ts";
+        export class TestInboxMailbox extends InboxMailbox {
+          async fetch(request) {
+            const pathname = new URL(request.url).pathname;
+            if (pathname === "/seed-ordinary-bytes" || pathname === "/seed-ordinary-count") {
+              const sql = this.ctx.storage.sql;
+              const meta = sql.exec("SELECT next_sequence, bytes_stored FROM mailbox_meta WHERE id=1").one();
+              let seq = meta.next_sequence, bytes = meta.bytes_stored;
+              const now = Math.floor(Date.now() / 1000);
+              const size = pathname === "/seed-ordinary-bytes" ? 32768 : 1;
+              const count = pathname === "/seed-ordinary-bytes" ? 230 : 920;
+              for (let i = 0; i < count; i++) {
+                const id = (0x100000 + i).toString(16).padStart(32, "0");
+                sql.exec("INSERT INTO inbox_items(sequence, delivery_id, digest, ciphertext, is_control, expires_at) VALUES(?,?,?,?,?,?)",
+                  seq++, id, new Uint8Array(48), new Uint8Array(size), 0, now + 3600);
+                bytes += size;
+              }
+              sql.exec("UPDATE mailbox_meta SET next_sequence=?, bytes_stored=? WHERE id=1", seq, bytes);
+              return new Response("seeded");
+            }
+            return super.fetch(request);
+          }
+        }
         export class TestAttachmentStore extends AttachmentStore {
           async fetch(request) {
             const pathname = new URL(request.url).pathname;
@@ -64,10 +87,10 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     host: "127.0.0.1", port: 0, workers: [{
       name: "yw-stage", modules: true, script: bundle.outputFiles[0].text,
       compatibilityDate: "2026-12-01",
-      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
+      bindings: { YINWYR_STAGING_ACCESS_KEY: key, YINWYR_MAX_DAILY_REQUESTS: "1000", YINWYR_ENABLE_HISTORY: "false", YINWYR_ENABLE_CONTROL: "true", YINWYR_ENABLE_GROUP_ORDERING: "true", YINWYR_ENABLE_OWNER_RELAY: "true", YINWYR_ENABLE_ATTACHMENTS: "true" },
       d1Databases: { YINWYR_ACCOUNTS: "yw-stage-db" },
       durableObjects: {
-        YINWYR_INBOX: { className: "InboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
+        YINWYR_INBOX: { className: "TestInboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
         YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-hist" },
         YINWYR_MEDIA: { className: "TestAttachmentStore", useSQLite: true, unsafeUniqueKey: "yw-media" }
       }
@@ -321,12 +344,120 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await quotaReserve(fullStore, accountB, deviceA)).status).toBe(507);
     expect((await authorized(b, bt, "inbox/pull", pull)).status).toBe(403);
     expect((await put(cap, bytes(16), ciphertext, digest)).status).toBe(404);
+    const inboxNamespace = await worker.getDurableObjectNamespace("YINWYR_INBOX", "yw-stage");
+    const inboxHeaders = (cap, priority) => ({
+      "Content-Type": "application/cbor", "X-Write-Cap-Hash": hex(hash("sha256", cap)),
+      ...(priority ? { "X-Yinwyr-Priority": priority } : {})
+    });
+    const inboxPutBody = (cap, destination, ciphertext, labelled = false) => {
+      const digest = hash("sha384", ciphertext);
+      return labelled
+        ? fields(destination, cap, bytes(16), ciphertext, digest, now + 600, true)
+        : fields(destination, cap, bytes(16), ciphertext, digest, now + 600);
+    };
+    const directInboxPut = (store, cap, ciphertext, priority = null, labelled = false) => store.fetch("https://test/put", {
+      method: "POST", headers: inboxHeaders(cap, priority), body: inboxPutBody(cap, bytes(16), ciphertext, labelled)
+    });
+    const ordinaryCap = bytes(32);
+    const seededId = i => new Uint8Array(Buffer.from((0x100000 + i).toString(16).padStart(32, "0"), "hex"));
+    const ackInbox = (store, ids) => store.fetch("https://test/ack", {
+      method: "POST", headers: { "Content-Type": "application/cbor" },
+      body: encodeCbor(new Map([[2, ids]]))
+    });
+    const countInbox = inboxNamespace.get(inboxNamespace.idFromName("inbox-count-reserve"));
+    expect((await directInboxPut(countInbox, ordinaryCap, bytes(16))).status).toBe(200);
+    expect((await countInbox.fetch("https://test/seed-ordinary-count")).status).toBe(200);
+    const countFull = await directInboxPut(countInbox, ordinaryCap, bytes(16));
+    expect(countFull.status).toBe(503);
+    expect((await countFull.json()).error).toBe("mailbox_full");
+    const untrustedCount = await directInboxPut(countInbox, ordinaryCap, bytes(16), null, true);
+    expect(untrustedCount.status).toBe(503);
+    expect((await directInboxPut(countInbox, ordinaryCap, bytes(16), "control")).status).toBe(200);
+    // Slow acknowledgements free ordinary slots without touching the control item.
+    expect((await ackInbox(countInbox, [seededId(0), seededId(1)])).status).toBe(200);
+    expect((await directInboxPut(countInbox, ordinaryCap, bytes(16))).status).toBe(200);
+    expect((await directInboxPut(countInbox, ordinaryCap, bytes(16))).status).toBe(503);
+    for (let i = 0; i < 103; i++)
+      expect((await directInboxPut(countInbox, ordinaryCap, bytes(16), "control")).status).toBe(200);
+    const concurrentFull = await Promise.all([
+      directInboxPut(countInbox, ordinaryCap, bytes(16), "control"),
+      directInboxPut(countInbox, ordinaryCap, bytes(16), "control")
+    ]);
+    expect(concurrentFull.map(response => response.status)).toEqual([503, 503]);
+    for (const response of concurrentFull) expect((await response.json()).error).toBe("mailbox_full");
+
+    const byteInbox = inboxNamespace.get(inboxNamespace.idFromName("inbox-byte-reserve"));
+    expect((await directInboxPut(byteInbox, ordinaryCap, bytes(16))).status).toBe(200);
+    expect((await byteInbox.fetch("https://test/seed-ordinary-bytes")).status).toBe(200);
+    const byteFull = await directInboxPut(byteInbox, ordinaryCap, bytes(16384), null, true);
+    expect(byteFull.status).toBe(503);
+    expect((await byteFull.json()).error).toBe("mailbox_bytes_full");
+    let controlBytes = 0;
+    for (; controlBytes < 30; controlBytes++) {
+      const response = await directInboxPut(byteInbox, ordinaryCap, bytes(32768), "control");
+      if (response.status === 503) {
+        expect((await response.json()).error).toBe("mailbox_bytes_full");
+        break;
+      }
+      expect(response.status).toBe(200);
+    }
+    expect(controlBytes).toBe(25);
+
+    const charlie = await seed("fixture_charlie");
+    const charlieToken = await login(charlie);
+    const charlieCap = bytes(32), charlieCapHash = hash("sha256", charlieCap);
+    expect((await authorized(charlie, charlieToken, "inbox/capability",
+      fields(bytes(16), 1, charlieCapHash, true))).status).toBe(200);
+    const spoofedHeaders = { "X-Yinwyr-Priority": "control" };
+    expect((await post("inbox/put", inboxPutBody(charlieCap, charlie.device, bytes(16), true), spoofedHeaders)).status).toBe(200);
+    const charlieInbox = inboxNamespace.get(inboxNamespace.idFromName(hex(charlie.device)));
+    expect((await charlieInbox.fetch("https://test/seed-ordinary-bytes")).status).toBe(200);
+    const spoofedPut = await post("inbox/put",
+      inboxPutBody(charlieCap, charlie.device, bytes(16384), true), spoofedHeaders);
+    expect(spoofedPut.status).toBe(503);
+    expect((await spoofedPut.json()).error).toBe("mailbox_bytes_full");
+
+    const charlieSibling = bytes(16), charlieSiblingService = await pair();
+    await db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, 0, ?)").bind(hex(charlieSibling),
+      hex(charlie.account), await pub(charlieSiblingService), bytes(32), bytes(32), hex(hash("sha256", bytes(32))), now).run();
+    const charlieSiblingPerson = { ...charlie, device: charlieSibling, service: charlieSiblingService };
+    const charlieSiblingToken = await login(charlieSiblingPerson);
+    const charlieSiblingCap = bytes(32), charlieSiblingCapHash = hash("sha256", charlieSiblingCap);
+    expect((await authorized(charlieSiblingPerson, charlieSiblingToken, "inbox/capability",
+      fields(bytes(16), 1, charlieSiblingCapHash, true, charlie.device))).status).toBe(200);
+    const charlieSiblingInbox = inboxNamespace.get(inboxNamespace.idFromName(hex(charlieSibling)));
+    expect((await directInboxPut(charlieSiblingInbox, charlieSiblingCap, bytes(16))).status).toBe(200);
+    expect((await charlieSiblingInbox.fetch("https://test/seed-ordinary-bytes")).status).toBe(200);
+    const siblingPayload = bytes(16384);
+    expect((await authorized(charlie, charlieToken, "inbox/sibling-put",
+      fields(charlieSibling, charlieSiblingCap, bytes(16), siblingPayload,
+        hash("sha384", siblingPayload), now + 600))).status).toBe(200);
+
     const day=new Date().toISOString().slice(0,10);
     await db.prepare("UPDATE daily_quotas SET request_count=948 WHERE day_utc=?").bind(day).run();
     const race=await Promise.all(Array.from({length:12},()=>post("inbox/put",fields(b.device,cap,bytes(16),ciphertext,digest,now+600))));
     expect(race.filter(r=>r.status===404)).toHaveLength(2);
     expect(race.filter(r=>r.status===503)).toHaveLength(10);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
+    const controlBody = fields(bytes(32), bytes(48), bytes(32));
+    await db.prepare("UPDATE daily_quotas SET request_count=949 WHERE day_utc=?").bind(day).run();
+    expect((await post("control", controlBody)).status).toBe(401);
+    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
+    expect((await post("control", controlBody)).status).toBe(503);
+    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
+    expect((await post("inbox/put", fields(b.device, cap, bytes(16), ciphertext, digest, now + 600))).status).toBe(503);
+    expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(403);
+    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(951);
+    await db.prepare("UPDATE daily_quotas SET request_count=999 WHERE day_utc=?").bind(day).run();
+    const controlRace = await Promise.all([
+      authorized(charlie, charlieToken, "control", controlBody),
+      authorized(charlie, charlieToken, "control", controlBody)
+    ]);
+    expect(controlRace.map(response => response.status).sort()).toEqual([403, 503]);
+    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
+    expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(503);
+    expect((await post("control", controlBody)).status).toBe(503);
+    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
   } finally {
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });
