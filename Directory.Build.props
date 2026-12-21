@@ -4,7 +4,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
-    <PathMap>$(MSBuildThisFileDirectory)=/yinwyr/</PathMap>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <!-- DeterministicSourcePaths embeds untracked sources on CI builds; without
+         .git that is every file, so archive builds would not match clone builds.
+         Keep Release PDBs free of embedded source contents either way. -->
+    <EmbedUntrackedSources Condition="'$(Configuration)' == 'Release'">false</EmbedUntrackedSources>
+<!-- Without DeterministicSourcePaths the SDK prepends git SourceRoot
+         mappings to PathMap on CI builds, so clone and archive builds embed
+         different compiler options. Our explicit PathMap above governs. -->
+<DeterministicSourcePaths>false</DeterministicSourcePaths>
+    <!-- No symbol publication exists; SourceLink would embed the checkout's
+         git remote URL in every PDB, breaking clone-vs-archive equality. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EmbedAllSources Condition="'$(Configuration)' == 'Release'">false</EmbedAllSources>
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>

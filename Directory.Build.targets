@@ -1,0 +1,63 @@
+<Project>
+  <!--
+    Avalonia 12.2.1 CompileAvaloniaXamlTask builds PDB document names from
+    MSBuildProjectDirectory and ignores PathMap. Release assemblies therefore
+    embedded absolute build-machine paths for .axaml documents, which broke
+    byte-reproducibility of Yinwyr.dll across clean roots (verified in the
+    H15 two-clean-root check) and leaked the builder's directory layout.
+
+    This target copy (from AvaloniaBuildTasks.targets 12.2.1) only changes
+    the ProjectDirectory passed to the task in Release to the PathMap
+    equivalent of the project directory. XAML contents are read from the
+    embedded Avalonia resource stream, never from FilePath on disk, so the
+    virtual path is safe. Debug keeps real paths for source-info debugging.
+    Revisit when the Avalonia package version moves.
+  -->
+  <Target
+    Name="CompileAvaloniaXaml"
+    DependsOnTargets="$(CompileAvaloniaXamlDependsOn)"
+    Condition="'@(AvaloniaResource)@(AvaloniaXaml)' != '' AND $(DesignTimeBuild) != true AND $(EnableAvaloniaXamlCompilation) != false">
+
+    <PropertyGroup>
+      <AvaloniaXamlIlVerifyIl Condition="'$(AvaloniaXamlIlVerifyIl)' == ''">false</AvaloniaXamlIlVerifyIl>
+      <AvaloniaXamlIlDebuggerLaunch Condition="'$(AvaloniaXamlIlDebuggerLaunch)' == ''">false</AvaloniaXamlIlDebuggerLaunch>
+      <AvaloniaXamlVerboseExceptions Condition="'$(AvaloniaXamlVerboseExceptions)' == ''">false</AvaloniaXamlVerboseExceptions>
+      <AvaloniaXamlCreateSourceInfo Condition="'$(AvaloniaXamlCreateSourceInfo)' == '' AND '$(Configuration)' == 'Debug'">true</AvaloniaXamlCreateSourceInfo>
+      <AvaloniaXamlCreateSourceInfo Condition="'$(AvaloniaXamlCreateSourceInfo)' == '' AND '$(Configuration)' != 'Debug'">false</AvaloniaXamlCreateSourceInfo>
+      <AvaloniaXamlIlCompactHelperNames Condition="'$(AvaloniaXamlIlCompactHelperNames)' == '' AND '$(Configuration)' == 'Release'">true</AvaloniaXamlIlCompactHelperNames>
+      <AvaloniaXamlIlCompactHelperNames Condition="'$(AvaloniaXamlIlCompactHelperNames)' == ''">false</AvaloniaXamlIlCompactHelperNames>
+      <AvaloniaTaskProjectDirectory Condition="'$(Configuration)' == 'Release'">/_/$([System.IO.Path]::GetRelativePath('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)'))</AvaloniaTaskProjectDirectory>
+      <AvaloniaTaskProjectDirectory Condition="'$(Configuration)' != 'Release'">$(MSBuildProjectDirectory)</AvaloniaTaskProjectDirectory>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <IntermediateAssembly Update="*" AvaloniaCompileOutput="%(FullPath)"/>
+      <_DebugSymbolsIntermediatePath Update="*" AvaloniaCompileOutput="%(FullPath)"/>
+      <IntermediateRefAssembly Update="*" AvaloniaCompileOutput="%(FullPath)"/>
+    </ItemGroup>
+
+    <WriteLinesToFile
+      File="$(IntermediateOutputPath)/Avalonia/references"
+      Lines="@(ReferencePathWithRefAssemblies)"
+      Overwrite="true" />
+
+    <CompileAvaloniaXamlTask
+      AssemblyFile="@(IntermediateAssembly)"
+      References="@(ReferencePathWithRefAssemblies)"
+      RefAssemblyFile="@(IntermediateRefAssembly)"
+      ProjectDirectory="$(AvaloniaTaskProjectDirectory)"
+      VerifyIl="$(AvaloniaXamlIlVerifyIl)"
+      ReportImportance="$(AvaloniaXamlReportImportance)"
+      AssemblyOriginatorKeyFile="$(AssemblyOriginatorKeyFile)"
+      SignAssembly="$(SignAssembly)"
+      DelaySign="$(DelaySign)"
+      PublicSign="$(PublicSign)"
+      SkipXamlCompilation="$(_AvaloniaSkipXamlCompilation)"
+      DebuggerLaunch="$(AvaloniaXamlIlDebuggerLaunch)"
+      CreateSourceInfo="$(AvaloniaXamlCreateSourceInfo)"
+      CompactHelperNames="$(AvaloniaXamlIlCompactHelperNames)"
+      DefaultCompileBindings="$(AvaloniaUseCompiledBindingsByDefault)"
+      VerboseExceptions="$(AvaloniaXamlVerboseExceptions)"
+      AnalyzerConfigFiles="@(EditorConfigFiles)"/>
+  </Target>
+</Project>
