@@ -233,7 +233,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetServiceAccess(available, authenticated);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
-        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments);
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments,
+            available && !authenticated && AccountAvailability.CanSendMessages);
     }
 
     internal void SetConnectionState(bool connected)

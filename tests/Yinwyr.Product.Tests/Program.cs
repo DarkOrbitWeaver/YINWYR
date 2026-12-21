@@ -1268,6 +1268,16 @@ internal static class Program
         try { AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 }), default, "still.png"); }
         catch (InvalidDataException) { mismatchedRejected = true; }
         Require(mismatchedRejected, "GIF bytes under a PNG name are rejected by the container budget.");
+        pane.SetMessagingAccess(false, false, true, sessionExpired: true);
+        await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved."),
+            "An expired session shows a sign-in hint instead of silently disabling Send.");
+        pane.SetMessagingAccess(true, false, true);
+        await SettleAsync(window);
+        Require(!pane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved."),
+            "Restoring messaging access hides the sign-in hint.");
         Button RemoveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == $"Remove {name}");
         Require(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.X <

@@ -132,6 +132,7 @@ internal sealed partial class ChatPane : UserControl
     private int activeMatchIndex = -1;
     private bool updatingComposer;
     private bool messagingAccess;
+    private bool messagingSessionExpired;
     private bool callAccess;
     private bool videoCallAccess;
     private bool previewMessagingAccess;
@@ -2734,9 +2735,11 @@ internal sealed partial class ChatPane : UserControl
         if (callVideoButton.IsEnabled != videoVisible) callVideoButton.IsEnabled = videoVisible;
     }
 
-    internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false)
+    internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false, bool sessionExpired = false)
     {
-        if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed) return;
+        if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed &&
+            messagingSessionExpired == sessionExpired) return;
+        messagingSessionExpired = sessionExpired;
         bool attachmentViewChanged = attachmentAccess != attachmentsAllowed;
         bool accessChanged = messagingAccess != allowed || attachmentViewChanged;
         bool busyChanged = workspaceBusy != busy;
@@ -3119,8 +3122,21 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateComposerHint()
     {
-        composerHintText.IsVisible = persistentDrafts == false;
-        composerHintText.Text = persistentDrafts == false ? "Couldn’t save the draft. Keep this window open." : "";
+        if (persistentDrafts == false)
+        {
+            composerHintText.IsVisible = true;
+            composerHintText.Text = "Couldn’t save the draft. Keep this window open.";
+        }
+        else if (messagingSessionExpired && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null })
+        {
+            composerHintText.IsVisible = true;
+            composerHintText.Text = "Sign in to send — your draft is saved.";
+        }
+        else
+        {
+            composerHintText.IsVisible = false;
+            composerHintText.Text = "";
+        }
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
