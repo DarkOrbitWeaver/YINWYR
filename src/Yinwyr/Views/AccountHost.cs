@@ -833,6 +833,7 @@ public sealed partial class AccountHost : UserControl
         idleTimer.Start();
         StartSessionRenewal();
         StartInboxSync();
+        KickPendingRetry();
         UpdateBackgroundDeliveryState();
         ApplyPrivacySurfaces();
         ConsumePendingChat();
@@ -863,7 +864,7 @@ public sealed partial class AccountHost : UserControl
 
     private void KickPendingRetry(bool restart = false)
     {
-        if (stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
+        if (!AccountAvailability.CanSendMessages || stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
         if (pendingRetryTask is { IsCompleted: false } && !restart) return;
         if (restart && pendingRetryCancellation is { } previous)
         {
@@ -935,8 +936,14 @@ public sealed partial class AccountHost : UserControl
                     pendingRetryDelayMs = delayMilliseconds;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or
-                    System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
+                    System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException or
+                    Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException or OperationCanceledException or
+                    TimeoutException or UnauthorizedAccessException)
                 {
+                    // Transient vault and inner-timeout failures must not kill
+                    // the loop: they back off like a network outage instead.
+                    // Cancellation of this loop itself is handled above.
+                    if (ct.IsCancellationRequested) break;
                     if (hadPending)
                         Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                     delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(null, null,

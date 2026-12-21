@@ -516,6 +516,10 @@ public sealed partial class AccountHost
         {
             var result=await lifecycle!.SendDirectReactionAsync(id,chatId,messageId,glyph,ct);
             ct.ThrowIfCancellationRequested();
+            if (result.State == MessageDeliveryState.Queued)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+            else if (result.EventId.Length != 0 && result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
             await shell!.RefreshLocalWorkspaceAsync();
             if(result.EventId.Length==0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 shell.ShowOperationError(result.ErrorMessage??"Couldn’t confirm the reaction.");
