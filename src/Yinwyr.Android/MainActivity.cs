@@ -499,7 +499,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection,
                 sensitiveClipboard: sensitiveClipboard,
-                androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
+                androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct));
 #endif
             var current = host;
@@ -524,6 +524,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
         RegisterNetworkMonitoring();
         RegisterPlatformPrivacyMonitoring();
+        _ = Task.Run(() => AndroidMediaExport.ReconcilePendingOnce(this));
         DeliverPendingCallAction();
     }
 
@@ -560,7 +561,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
             sensitiveClipboard: sensitiveClipboard,
-            androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
+            androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }

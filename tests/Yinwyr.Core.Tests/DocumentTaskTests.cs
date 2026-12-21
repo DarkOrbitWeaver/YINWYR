@@ -43,6 +43,8 @@ public sealed class DocumentTaskTests
                 vault.EndDocumentTask(first.Id);
                 Assert.Null(vault.ReadDocumentTask(first.Id, DocumentTaskKind.Attachment));
                 Assert.Equal(export, vault.ReadDocumentTask(exportId, DocumentTaskKind.Export));
+                Assert.True(vault.IsAttachmentExportable(chat, "event-1"));
+                Assert.False(vault.IsAttachmentExportable(chat, "missing-event"));
             }
             using (var reopened = EncryptedVault.OpenExisting(path, key))
             {
@@ -55,6 +57,7 @@ public sealed class DocumentTaskTests
                     cmd.ExecuteNonQuery();
                 });
                 Assert.Throws<InvalidOperationException>(() => reopened.ReadDocumentTask(exportId, DocumentTaskKind.Export));
+                Assert.False(reopened.IsAttachmentExportable(chat, "event-1"));
                 var sticker = reopened.BeginDocumentTask(DocumentTaskKind.Sticker);
                 reopened.RunWriteTransaction((conn, tx) =>
                 {

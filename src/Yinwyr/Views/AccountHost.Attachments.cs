@@ -851,6 +851,8 @@ public sealed partial class AccountHost
     {
         if (lifecycle is not { } account || vault is not { } activeVault) return;
         long generation = fence.CurrentGeneration;
+        var exportGate = new AttachmentExportGate();
+        using var exportCancellation = ct.Register(exportGate.Cancel);
         var infos = new List<AttachmentInfo>(eventIds.Count);
         try
         {
@@ -866,6 +868,13 @@ public sealed partial class AccountHost
         bool ExportStillAllowed() =>
             !ct.IsCancellationRequested && fence.IsStillValid(generation) && !pinLocked && !stopped && !stopping &&
             locking is null && ReferenceEquals(activeVault, vault) && ReferenceEquals(account, lifecycle);
+
+        bool ExportItemStillAllowed(int index)
+        {
+            if (!ExportStillAllowed()) return false;
+            try { return activeVault.IsAttachmentExportable(chatId, eventIds[index]); }
+            catch (ObjectDisposedException) { return false; }
+        }
 
         bool verified;
         try
@@ -904,17 +913,33 @@ public sealed partial class AccountHost
         string? failure = null;
         for (int i = 0; i < eventIds.Count; i++)
         {
-            if (!ExportStillAllowed()) return;
+            if (!ExportItemStillAllowed(i))
+            {
+                if (ct.IsCancellationRequested) return;
+                failure = "This attachment is no longer available.";
+                break;
+            }
             try
             {
                 byte[] bytes = await account.OpenDirectAttachmentAsync(chatId, eventIds[i], ct);
                 try
                 {
-                    if (!ExportStillAllowed()) return;
-                    saved.Add(await SaveDownloadedAttachmentAsync(infos[i], bytes, ct, ExportStillAllowed));
+                    if (!ExportItemStillAllowed(i))
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        failure = "This attachment is no longer available.";
+                        break;
+                    }
+                    saved.Add(await SaveDownloadedAttachmentAsync(infos[i], bytes, ct,
+                        () => ExportItemStillAllowed(i), exportGate));
                     if (!ExportStillAllowed()) return;
                 }
                 finally { CryptographicOperations.ZeroMemory(bytes); }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                failure = "This attachment is no longer available.";
+                break;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
             {
@@ -992,17 +1017,17 @@ public sealed partial class AccountHost
     }
 
     private async Task<string> SaveDownloadedAttachmentAsync(AttachmentInfo info, byte[] bytes, CancellationToken ct,
-        Func<bool>? stillAuthorized)
+        Func<bool>? stillAuthorized, AttachmentExportGate? commitGate = null)
     {
         if (OperatingSystem.IsAndroid())
         {
             if (androidGallerySave is null) throw new NotSupportedException("Saving to the gallery isn’t available on this device.");
-            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct, stillAuthorized), ct);
+            string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct, stillAuthorized, commitGate), ct);
             if (string.IsNullOrWhiteSpace(saved)) throw new IOException("Couldn’t save the file to the gallery.");
             return saved;
         }
         string folder = WindowsDownloadFolder();
-        string file = await AttachmentExportFile.WriteAsync(folder, info.Name, bytes, ct, stillAuthorized);
+        string file = await AttachmentExportFile.WriteAsync(folder, info.Name, bytes, ct, stillAuthorized, commitGate);
         return Path.Combine(folder, file);
     }
 

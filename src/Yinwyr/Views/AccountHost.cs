@@ -48,7 +48,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
-    private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, Task<string?>>? androidGallerySave;
+    private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, AttachmentExportGate?, Task<string?>>? androidGallerySave;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
     private readonly IVideoPlaybackHost? videoPlaybackHost;
@@ -108,7 +108,7 @@ public sealed partial class AccountHost : UserControl
         IMediaPlaybackHost? mediaPlaybackHost = null,
         Func<AccountLifecycle, DirectCallSession, ICallMedia>? callMediaFactory = null,
         Func<bool, bool>? applyScreenProtection = null,
-        Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, Task<string?>>? androidGallerySave = null,
+        Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, AttachmentExportGate?, Task<string?>>? androidGallerySave = null,
         Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
         IMediaLibrary? mediaLibrary = null,
         IVideoPlaybackHost? videoPlaybackHost = null,

@@ -1,6 +1,7 @@
 using Android.Content;
 using Android.Provider;
 using Android.Webkit;
+using System.Security.Cryptography;
 using Yinwyr.Core.Messaging;
 using AndroidUri = Android.Net.Uri;
 
@@ -11,41 +12,92 @@ namespace Yinwyr.Android;
 // permission for the app's own MediaStore inserts.
 internal static class AndroidMediaExport
 {
+    private const string PreferencesName = "yinwyr_media_export";
+    private const string NamespaceKey = "pending_namespace";
+    private static readonly object ReconcileGate = new();
+    private static bool reconciled;
+
     internal static async Task<string?> SaveAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
-        CancellationToken ct, Func<bool>? stillAuthorized = null)
+        CancellationToken ct, Func<bool>? stillAuthorized = null, AttachmentExportGate? commitGate = null)
     {
-        try { return await WriteCopyAsync(context, fileName, kind, bytes, ct, stillAuthorized).ConfigureAwait(false); }
+        try { return await WriteCopyAsync(context, fileName, kind, bytes, ct, stillAuthorized, commitGate).ConfigureAwait(false); }
         catch (Java.Lang.Exception ex) { throw new IOException("Couldn’t save the copy to this device.", ex); }
     }
 
+    internal static void ReconcilePendingOnce(Context context)
+    {
+        lock (ReconcileGate)
+        {
+            if (reconciled) return;
+            reconciled = true;
+        }
+        try { ReconcilePending(context); }
+        catch (Exception ex) when (ex is Java.Lang.Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Pending media export cleanup skipped ({ex.GetType().Name}).");
+        }
+    }
+
+    private static void ReconcilePending(Context context)
+    {
+        var resolver = context.ContentResolver ?? throw new InvalidOperationException("The gallery is unavailable.");
+        string pattern = AttachmentExportFile.PendingMediaPattern(PendingNamespace(context));
+        string selection = $"{MediaStore.IMediaColumns.IsPending}=1 AND {MediaStore.IMediaColumns.DisplayName} LIKE ?";
+        foreach (AndroidUri collection in Collections())
+        {
+            using var cursor = resolver.Query(collection, [IBaseColumns.Id], selection, [pattern], null);
+            if (cursor is null) continue;
+            while (cursor.MoveToNext())
+            {
+                long id = cursor.GetLong(0);
+                resolver.Delete(ContentUris.WithAppendedId(collection, id), null, null);
+            }
+        }
+    }
+
+    private static IEnumerable<AndroidUri> Collections()
+    {
+        yield return MediaStore.Images.Media.ExternalContentUri!;
+        yield return MediaStore.Video.Media.ExternalContentUri!;
+        yield return MediaStore.Audio.Media.ExternalContentUri!;
+        yield return MediaStore.Downloads.ExternalContentUri!;
+    }
+
+    private static AndroidUri CollectionFor(AttachmentKind kind) => kind switch
+    {
+        AttachmentKind.Image or AttachmentKind.Sticker => MediaStore.Images.Media.ExternalContentUri!,
+        AttachmentKind.Video => MediaStore.Video.Media.ExternalContentUri!,
+        AttachmentKind.Audio or AttachmentKind.Voice => MediaStore.Audio.Media.ExternalContentUri!,
+        _ => MediaStore.Downloads.ExternalContentUri!
+    };
+
+    private static string PendingNamespace(Context context)
+    {
+        var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private)
+            ?? throw new InvalidOperationException("Export preferences are unavailable.");
+        string? current = preferences.GetString(NamespaceKey, null);
+        if (current is { Length: 32 } && current.All(IsLowerHex)) return current;
+        string created = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var editor = preferences.Edit() ?? throw new InvalidOperationException("Export preferences are unavailable.");
+        editor.PutString(NamespaceKey, created);
+        editor.Apply();
+        return created;
+    }
+
+    private static bool IsLowerHex(char c) => c is (>= '0' and <= '9') or (>= 'a' and <= 'f');
+
     private static async Task<string?> WriteCopyAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
-        CancellationToken ct, Func<bool>? stillAuthorized)
+        CancellationToken ct, Func<bool>? stillAuthorized, AttachmentExportGate? commitGate)
     {
         ct.ThrowIfCancellationRequested();
         if (bytes.Length == 0) return null;
         string safe = AttachmentExportFile.SafeFileName(fileName);
         var resolver = context.ContentResolver ?? throw new InvalidOperationException("The gallery is unavailable.");
-        AndroidUri collection;
-        switch (kind)
-        {
-            case AttachmentKind.Image:
-            case AttachmentKind.Sticker:
-                collection = MediaStore.Images.Media.ExternalContentUri!;
-                break;
-            case AttachmentKind.Video:
-                collection = MediaStore.Video.Media.ExternalContentUri!;
-                break;
-            case AttachmentKind.Audio:
-            case AttachmentKind.Voice:
-                collection = MediaStore.Audio.Media.ExternalContentUri!;
-                break;
-            default:
-                collection = MediaStore.Downloads.ExternalContentUri!;
-                break;
-        }
+        AndroidUri collection = CollectionFor(kind);
         string relative = AttachmentExportFile.AndroidFolderName(kind) + "/YINWYR";
+        string pendingName = AttachmentExportFile.PendingMediaName(PendingNamespace(context), Guid.NewGuid());
         using var values = new ContentValues();
-        values.Put(MediaStore.IMediaColumns.DisplayName, safe);
+        values.Put(MediaStore.IMediaColumns.DisplayName, pendingName);
         string extension = Path.GetExtension(safe).TrimStart('.').ToLowerInvariant();
         string? mime = MimeTypeMap.Singleton?.GetMimeTypeFromExtension(extension);
         values.Put(MediaStore.IMediaColumns.MimeType, mime ?? FallbackMime(kind));
@@ -62,10 +114,23 @@ internal static class AndroidMediaExport
             ct.ThrowIfCancellationRequested();
             if (stillAuthorized is not null && !stillAuthorized()) throw new OperationCanceledException();
             using var done = new ContentValues();
+            done.Put(MediaStore.IMediaColumns.DisplayName, safe);
             done.Put(MediaStore.IMediaColumns.IsPending, 0);
-            if (resolver.Update(uri, done, null, null) != 1) throw new IOException("Couldn’t publish the copy.");
-            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+            void Publish()
+            {
+                if (resolver.Update(uri, done, null, null) != 1) throw new IOException("Couldn’t publish the copy.");
+            }
+            if (commitGate is null)
+            {
+                Publish();
+                if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+                    throw new OperationCanceledException();
+            }
+            else if (!commitGate.TryCommit(() => !ct.IsCancellationRequested &&
+                         (stillAuthorized?.Invoke() ?? true), Publish))
+            {
                 throw new OperationCanceledException();
+            }
             string published = safe;
             try
             {
@@ -80,8 +145,6 @@ internal static class AndroidMediaExport
             {
                 System.Diagnostics.Trace.TraceWarning($"Could not read the published media name ({ex.GetType().Name}).");
             }
-            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
-                throw new OperationCanceledException();
             return relative + "/" + published;
         }
         catch

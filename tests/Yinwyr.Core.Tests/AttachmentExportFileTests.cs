@@ -87,6 +87,66 @@ public sealed class AttachmentExportFileTests
     }
 
     [Fact]
+    public async Task CommitGateSerializesCancellationAndCommit()
+    {
+        var gate = new AttachmentExportGate();
+        gate.Cancel();
+        int commits = 0;
+        Assert.False(gate.TryCommit(() => true, () => commits++));
+        Assert.Equal(0, commits);
+
+        var active = new AttachmentExportGate();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var commit = Task.Run(() => active.TryCommit(() => true, () =>
+        {
+            entered.Set();
+            release.Wait();
+            commits++;
+        }));
+        Assert.True(entered.Wait(1000));
+        var cancel = Task.Run(active.Cancel);
+        _ = await Task.WhenAny(cancel, Task.Delay(50));
+        Assert.False(cancel.IsCompleted);
+        release.Set();
+        Assert.True(await commit);
+        await cancel.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.False(active.TryCommit(() => true, () => commits++));
+        Assert.Equal(1, commits);
+
+        var directory = Directory.CreateTempSubdirectory("yinwyr-export-");
+        try
+        {
+            var cancelled = new AttachmentExportGate();
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                AttachmentExportFile.WriteAsync(directory.FullName, "photo.jpg", [1], CancellationToken.None,
+                    () => true, cancelled));
+            Assert.Empty(directory.GetFiles());
+
+            var committed = new AttachmentExportGate();
+            string name = await AttachmentExportFile.WriteAsync(directory.FullName, "kept.jpg", [3],
+                CancellationToken.None, () => true, committed);
+            committed.Cancel();
+            Assert.Equal("kept.jpg", name);
+            Assert.Equal(new byte[] { 3 }, await File.ReadAllBytesAsync(Path.Combine(directory.FullName, name)));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PendingMediaNamesUseTheOwnedNamespace()
+    {
+        string ns = new('a', 32);
+        Guid id = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        string name = AttachmentExportFile.PendingMediaName(ns, id);
+        Assert.StartsWith(".yinwyr-" + ns + "-", name);
+        Assert.EndsWith(".partial", name);
+        Assert.Equal(".yinwyr-" + ns + "-%.partial", AttachmentExportFile.PendingMediaPattern(ns));
+        Assert.Throws<ArgumentException>(() => AttachmentExportFile.PendingMediaName("NOT-HEX", id));
+    }
+
+    [Fact]
     public void CleanupRemovesOnlyOwnedPartialExports()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-export-");

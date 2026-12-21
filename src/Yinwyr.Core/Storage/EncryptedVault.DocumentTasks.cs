@@ -57,6 +57,25 @@ public sealed partial class EncryptedVault
         return task;
     });
 
+    public bool IsAttachmentExportable(string chatId, string eventId)
+    {
+        ValidateDocumentTask(DocumentTaskKind.Export, chatId, eventId);
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT 1 FROM message_attachments a JOIN events e ON e.event_id=a.event_id
+                JOIN conversations c ON c.chat_id=e.chat_id
+                WHERE e.chat_id=$chat AND e.event_id=$event AND c.is_hidden_local=0
+                AND e.event_type='attachment' AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND e.expires_at IS NULL
+                LIMIT 1;
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$event", eventId);
+            return cmd.ExecuteScalar() is not null;
+        });
+    }
+
     public void EndDocumentTask(Guid id) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();

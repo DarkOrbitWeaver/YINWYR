@@ -1,5 +1,30 @@
 namespace Yinwyr.Core.Messaging;
 
+// Serializes the final publication decision against cancellation/lock. A commit
+// that enters first wins; cancellation that enters first prevents publication.
+public sealed class AttachmentExportGate
+{
+    private readonly object gate = new();
+    private bool cancelled;
+
+    public void Cancel()
+    {
+        lock (gate) cancelled = true;
+    }
+
+    public bool TryCommit(Func<bool> stillAllowed, Action commit)
+    {
+        ArgumentNullException.ThrowIfNull(stillAllowed);
+        ArgumentNullException.ThrowIfNull(commit);
+        lock (gate)
+        {
+            if (cancelled || !stillAllowed()) return false;
+            commit();
+            return true;
+        }
+    }
+}
+
 // Exported attachments are written outside the encrypted vault, so names from
 // the wire are treated as untrusted input and reduced to one safe file name.
 public static class AttachmentExportFile
@@ -91,7 +116,7 @@ public static class AttachmentExportFile
     }
 
     public static async Task<string> WriteAsync(string directory, string? name, byte[] bytes, CancellationToken ct,
-        Func<bool>? stillAuthorized = null)
+        Func<bool>? stillAuthorized = null, AttachmentExportGate? commitGate = null)
     {
         ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(directory);
@@ -105,14 +130,23 @@ public static class AttachmentExportFile
             string path = UniquePath(directory, name);
             ct.ThrowIfCancellationRequested();
             if (stillAuthorized is not null && !stillAuthorized()) throw new OperationCanceledException();
-            File.Move(staging, path, overwrite: false);
-            if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
+            void Publish() => File.Move(staging, path, overwrite: false);
+            if (commitGate is null)
             {
-                try { File.Delete(path); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                Publish();
+                if (ct.IsCancellationRequested || (stillAuthorized is not null && !stillAuthorized()))
                 {
-                    throw new IOException("Couldn't remove an export after cancellation.", ex);
+                    try { File.Delete(path); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        throw new IOException("Couldn't remove an export after cancellation.", ex);
+                    }
+                    throw new OperationCanceledException();
                 }
+            }
+            else if (!commitGate.TryCommit(() => !ct.IsCancellationRequested &&
+                         (stillAuthorized?.Invoke() ?? true), Publish))
+            {
                 throw new OperationCanceledException();
             }
             return Path.GetFileName(path);
@@ -121,6 +155,26 @@ public static class AttachmentExportFile
         {
             File.Delete(staging);
         }
+    }
+
+    // Pending MediaStore inserts use a random per-install namespace so startup
+    // reconciliation can remove only rows this app created, never unrelated files.
+    public static string PendingMediaName(string namespaceToken, Guid operationId)
+    {
+        ValidateNamespaceToken(namespaceToken);
+        return $".yinwyr-{namespaceToken}-{operationId:N}.partial";
+    }
+
+    public static string PendingMediaPattern(string namespaceToken)
+    {
+        ValidateNamespaceToken(namespaceToken);
+        return $".yinwyr-{namespaceToken}-%.partial";
+    }
+
+    private static void ValidateNamespaceToken(string namespaceToken)
+    {
+        if (namespaceToken.Length != 32 || namespaceToken.Any(c => (c < '0' || c > '9') && (c < 'a' || c > 'f')))
+            throw new ArgumentException("Invalid pending-export namespace.", nameof(namespaceToken));
     }
 
     // Android MediaStore folder for each kind. Keep in step with the collection AndroidMediaExport
