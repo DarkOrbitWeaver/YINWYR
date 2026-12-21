@@ -18,12 +18,12 @@ internal sealed class CallVideoReceiver : IAsyncDisposable
     private readonly SfuSessionInfo sfu;
     private readonly byte[] remoteDeviceId;
     private readonly RTCConfiguration rtcConfiguration;
+    private readonly CallMediaKey inboundKey;
     private readonly Action<CallVideoFrame> frameReady;
     private readonly Action<string> failed;
     private readonly Func<CancellationToken, Task<SfuSessionInfo>> rotateSession;
     private readonly VP8Codec decoder = new();
     private RTCPeerConnection? receiver;
-    private CallMediaKey? inboundKey;
     private int failures;
     private int stopped;
     private int disposed;
@@ -32,13 +32,14 @@ internal sealed class CallVideoReceiver : IAsyncDisposable
     internal string RemotePublishSessionId { get; }
 
     internal CallVideoReceiver(AccountLifecycle lifecycle, DirectCallSession call, SfuSessionInfo sfu,
-        CallTrackKind kind, byte[] remoteDeviceId, string remotePublishSessionId,
+        CallMediaKey inboundKey, CallTrackKind kind, byte[] remoteDeviceId, string remotePublishSessionId,
         RTCConfiguration rtcConfiguration, Action<CallVideoFrame> frameReady, Action<string> failed,
         Func<CancellationToken, Task<SfuSessionInfo>> rotateSession)
     {
         this.lifecycle = lifecycle;
         this.call = call;
         this.sfu = sfu;
+        this.inboundKey = inboundKey;
         this.remoteDeviceId = remoteDeviceId.ToArray();
         this.rtcConfiguration = rtcConfiguration;
         this.frameReady = frameReady;
@@ -51,7 +52,6 @@ internal sealed class CallVideoReceiver : IAsyncDisposable
     internal async Task StartAsync(CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        inboundKey = await lifecycle.CreateInboundCallMediaKeyAsync(call, remoteDeviceId, Kind, ct).ConfigureAwait(false);
         // Give the remote publisher a moment to put RTP on the wire; the SFU
         // returns an empty-track offer if a remote track has no packets yet.
         await Task.Delay(900, ct).ConfigureAwait(false);
@@ -95,11 +95,10 @@ internal sealed class CallVideoReceiver : IAsyncDisposable
 
     private void OnVideoFrame(IPEndPoint remoteEndPoint, uint timestamp, byte[] encoded, VideoFormat format)
     {
-        CallMediaKey? key = inboundKey;
-        if (key is null || Volatile.Read(ref stopped) != 0) return;
+        if (Volatile.Read(ref stopped) != 0) return;
         try
         {
-            byte[] plain = key.Unprotect(encoded);
+            byte[] plain = inboundKey.Unprotect(encoded);
             foreach (VideoSample sample in decoder.DecodeVideo(plain, VideoPixelFormatsEnum.Bgr, VideoCodecsEnum.VP8))
             {
                 if (sample.Width is 0 or > 4096 || sample.Height is 0 or > 4096) continue;
@@ -130,7 +129,6 @@ internal sealed class CallVideoReceiver : IAsyncDisposable
             peer.OnVideoFrameReceived -= OnVideoFrame;
             peer.close();
         }
-        Interlocked.Exchange(ref inboundKey, null)?.Dispose();
         decoder.Dispose();
         await Task.CompletedTask.ConfigureAwait(false);
     }

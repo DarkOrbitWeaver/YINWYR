@@ -220,6 +220,16 @@ public sealed partial class EncryptedVault : IDisposable
                 theme TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'snow'))
             );
 
+            CREATE TABLE IF NOT EXISTS call_media_key_contexts (
+                call_id BLOB NOT NULL,
+                group_id BLOB NOT NULL,
+                epoch INTEGER NOT NULL,
+                track INTEGER NOT NULL,
+                sender_device_id BLOB NOT NULL,
+                claimed_at INTEGER NOT NULL,
+                PRIMARY KEY(call_id, group_id, epoch, track, sender_device_id)
+            );
+
             CREATE TABLE IF NOT EXISTS local_notifications (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL,

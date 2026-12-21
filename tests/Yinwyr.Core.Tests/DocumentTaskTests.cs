@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yinwyr.Core.Calls;
 using Yinwyr.Core.Storage;
 using Xunit;
 
@@ -67,6 +68,43 @@ public sealed class DocumentTaskTests
                     cmd.ExecuteNonQuery();
                 });
                 Assert.Null(reopened.ReadDocumentTask(sticker.Id, DocumentTaskKind.Sticker));
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CallMediaKeyContextCannotReopenAfterVaultRestart()
+    {
+        string directory = Directory.CreateTempSubdirectory("yinwyr-call-key-").FullName;
+        string path = Path.Combine(directory, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] call = RandomNumberGenerator.GetBytes(32);
+        byte[] group = RandomNumberGenerator.GetBytes(32);
+        byte[] device = RandomNumberGenerator.GetBytes(16);
+        const long now = 1_700_000_000;
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.ClaimCallMediaKeyContext(call, group, 1, CallTrackKind.Audio, device, now);
+                Assert.Throws<CryptographicException>(() =>
+                    vault.ClaimCallMediaKeyContext(call, group, 1, CallTrackKind.Audio, device, now + 1));
+                vault.ClaimCallMediaKeyContext(call, group, 1, CallTrackKind.Video, device, now);
+                vault.ClaimCallMediaKeyContext(call, group, 2, CallTrackKind.Audio, device, now);
+                vault.ClaimCallMediaKeyContext(call, group, 1, CallTrackKind.Audio,
+                    RandomNumberGenerator.GetBytes(16), now);
+                vault.ClaimCallMediaKeyContext(RandomNumberGenerator.GetBytes(32), group, 1, CallTrackKind.Audio,
+                    device, now);
+            }
+            using (var reopened = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Throws<CryptographicException>(() =>
+                    reopened.ClaimCallMediaKeyContext(call, group, 1, CallTrackKind.Audio, device, now + 60));
             }
         }
         finally

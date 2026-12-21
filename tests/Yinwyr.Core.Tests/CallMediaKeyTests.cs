@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Calls;
 using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Mls;
 using Xunit;
 
@@ -31,6 +32,32 @@ public sealed class CallMediaKeyTests
 
         byte[] reply = bobSender.Protect("reply"u8);
         Assert.Equal("reply"u8.ToArray(), aliceReceiver.Unprotect(reply));
+    }
+
+    [Fact]
+    public void One_Owner_Continues_SFrame_Counter_And_Reset_Is_Rejected()
+    {
+        using var fixture = CreateTwoMemberGroup();
+        using var sender = CallMediaKey.CreateOutbound(fixture.Alice, CallId, fixture.AliceDeviceId, CallTrackKind.Video);
+        using var receiver = CallMediaKey.CreateInbound(fixture.Bob, CallId, fixture.Alice.OwnLeafIndex,
+            fixture.AliceDeviceId, CallTrackKind.Video);
+        byte[] first = sender.Protect("frame-0"u8);
+        byte[] second = sender.Protect("frame-1"u8);
+        SFrameCipher.DecodeHeader(first, out _, out ulong firstCounter, out _);
+        SFrameCipher.DecodeHeader(second, out _, out ulong secondCounter, out _);
+        Assert.Equal(0UL, firstCounter);
+        Assert.Equal(1UL, secondCounter);
+        Assert.Equal("frame-0"u8.ToArray(), receiver.Unprotect(first));
+        Assert.Equal("frame-1"u8.ToArray(), receiver.Unprotect(second));
+
+        // Replacing a publisher without the single key owner resets to counter 0.
+        // The retained receiver fails closed instead of accepting a repeated nonce.
+        using var replacement = CallMediaKey.CreateOutbound(fixture.Alice, CallId, fixture.AliceDeviceId,
+            CallTrackKind.Video);
+        byte[] reset = replacement.Protect("replacement-0"u8);
+        SFrameCipher.DecodeHeader(reset, out _, out ulong resetCounter, out _);
+        Assert.Equal(0UL, resetCounter);
+        Assert.Throws<CryptographicException>(() => receiver.Unprotect(reset));
     }
 
     [Fact]
@@ -87,6 +114,49 @@ public sealed class CallMediaKeyTests
         byte[] newCiphertext = newSender.Protect("epoch-one"u8);
         Assert.Equal("epoch-one"u8.ToArray(), newReceiver.Unprotect(newCiphertext));
         Assert.Throws<CryptographicException>(() => newReceiver.Unprotect(oldCiphertext));
+    }
+
+    [Fact]
+    public async Task CallMediaKeyOwner_ReusesKeysAcrossPublisherAndReceiverReplacement()
+    {
+        using var fixture = CreateTwoMemberGroup();
+        var owner = new CallMediaKeyOwner();
+        int created = 0;
+        Task<CallMediaKey> CreateOutbound(CallTrackKind track, CancellationToken ct)
+        {
+            created++;
+            return Task.FromResult(CallMediaKey.CreateOutbound(fixture.Alice, CallId, fixture.AliceDeviceId, track));
+        }
+        Task<CallMediaKey> CreateInbound(byte[] device, CallTrackKind track, CancellationToken ct)
+        {
+            created++;
+            return Task.FromResult(CallMediaKey.CreateInbound(fixture.Bob, CallId, fixture.Alice.OwnLeafIndex,
+                device, track));
+        }
+
+        CallMediaKey video1 = await owner.GetOutboundAsync(CallTrackKind.Video,
+            ct => CreateOutbound(CallTrackKind.Video, ct), CancellationToken.None);
+        CallMediaKey video2 = await owner.GetOutboundAsync(CallTrackKind.Video,
+            ct => CreateOutbound(CallTrackKind.Video, ct), CancellationToken.None);
+        CallMediaKey audio = await owner.GetOutboundAsync(CallTrackKind.Audio,
+            ct => CreateOutbound(CallTrackKind.Audio, ct), CancellationToken.None);
+        Assert.Same(video1, video2);
+        Assert.NotSame(video1, audio);
+        Assert.Equal(2, created);
+
+        CallMediaKey in1 = await owner.GetInboundAsync(fixture.AliceDeviceId, CallTrackKind.Video,
+            ct => CreateInbound(fixture.AliceDeviceId, CallTrackKind.Video, ct), CancellationToken.None);
+        CallMediaKey in2 = await owner.GetInboundAsync(fixture.AliceDeviceId, CallTrackKind.Video,
+            ct => CreateInbound(fixture.AliceDeviceId, CallTrackKind.Video, ct), CancellationToken.None);
+        CallMediaKey inOther = await owner.GetInboundAsync(fixture.AliceDeviceId, CallTrackKind.Audio,
+            ct => CreateInbound(fixture.AliceDeviceId, CallTrackKind.Audio, ct), CancellationToken.None);
+        Assert.Same(in1, in2);
+        Assert.NotSame(in1, inOther);
+        Assert.Equal(4, created);
+
+        await owner.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => owner.GetOutboundAsync(CallTrackKind.Video,
+            ct => CreateOutbound(CallTrackKind.Video, ct), CancellationToken.None));
     }
 
     private sealed class TwoMemberGroup : IDisposable

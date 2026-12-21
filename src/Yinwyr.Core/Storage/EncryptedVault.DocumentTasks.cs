@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Messaging;
 
@@ -73,6 +74,41 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$chat", chatId);
             cmd.Parameters.AddWithValue("$event", eventId);
             return cmd.ExecuteScalar() is not null;
+        });
+    }
+
+    // A new process must never recreate an SFrame sender for the same call context:
+    // its memory-only counter would restart at zero under the identical key.
+    public void ClaimCallMediaKeyContext(byte[] callId, byte[] groupId, ulong epoch, Yinwyr.Core.Calls.CallTrackKind track,
+        byte[] senderDeviceId, long nowUnixSeconds)
+    {
+        if (callId.Length != 32 || groupId.Length != 32 || senderDeviceId.Length != 16)
+            throw new ArgumentException("Invalid call media context.");
+        if (epoch > long.MaxValue) throw new ArgumentOutOfRangeException(nameof(epoch));
+        RunWriteTransaction((conn, tx) =>
+        {
+            // Server calls live 4 hours and pending invitations 2 minutes; a 7-day
+            // claim cannot reopen a still-usable call context.
+            using var purge = conn.CreateCommand();
+            purge.Transaction = tx;
+            purge.CommandText = "DELETE FROM call_media_key_contexts WHERE claimed_at < $cutoff;";
+            purge.Parameters.AddWithValue("$cutoff", nowUnixSeconds - 7L * 24 * 3600);
+            purge.ExecuteNonQuery();
+            using var insert = conn.CreateCommand();
+            insert.Transaction = tx;
+            insert.CommandText = """
+                INSERT OR IGNORE INTO call_media_key_contexts
+                    (call_id, group_id, epoch, track, sender_device_id, claimed_at)
+                VALUES($call, $group, $epoch, $track, $device, $now);
+                """;
+            insert.Parameters.AddWithValue("$call", callId);
+            insert.Parameters.AddWithValue("$group", groupId);
+            insert.Parameters.AddWithValue("$epoch", (long)epoch);
+            insert.Parameters.AddWithValue("$track", (int)track);
+            insert.Parameters.AddWithValue("$device", senderDeviceId);
+            insert.Parameters.AddWithValue("$now", nowUnixSeconds);
+            if (insert.ExecuteNonQuery() != 1)
+                throw new CryptographicException("Call media continuity was lost; rebuild the call.");
         });
     }
 

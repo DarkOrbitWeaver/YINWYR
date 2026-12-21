@@ -22,6 +22,7 @@ public sealed class CallMediaSession : ICallMedia
     private readonly SemaphoreSlim subscribeGate = new(1, 1);
     private readonly SemaphoreSlim sfuSessionGate = new(1, 1);
     private readonly SemaphoreSlim videoGate = new(1, 1);
+    private readonly CallMediaKeyOwner mediaKeys = new();
     private readonly Dictionary<CallTrackKind, SfuSessionInfo> sfuSessions = [];
     private readonly RTCConfiguration rtcConfiguration = new()
     {
@@ -39,6 +40,7 @@ public sealed class CallMediaSession : ICallMedia
     private RTCPeerConnection? receiver;
     private CallMediaKey? outboundKey;
     private CallMediaKey? inboundKey;
+    private string? subscribedRemoteAudioPublishSessionId;
     private CallVideoPublisher? localVideo;
     private CallVideoReceiver? remoteVideo;
     private CallTrackInfo? remoteVideoTarget;
@@ -171,7 +173,9 @@ public sealed class CallMediaSession : ICallMedia
             ICallVideoSource? capture = createVideoSource(source.Value);
             if (capture is null) throw new NotSupportedException("Video capture is unavailable.");
             SfuSessionInfo session = await GetSfuSessionAsync(requestedKind.Value, ct).ConfigureAwait(false);
-            var video = new CallVideoPublisher(lifecycle, call, session, requestedKind.Value, capture,
+            CallMediaKey mediaKey = await mediaKeys.GetOutboundAsync(requestedKind.Value,
+                token => lifecycle.CreateOutboundCallMediaKeyAsync(call, requestedKind.Value, token), ct).ConfigureAwait(false);
+            var video = new CallVideoPublisher(lifecycle, call, session, mediaKey, requestedKind.Value, capture,
                 rtcConfiguration, OnVideoFrame, OnLocalVideoFailed);
             try
             {
@@ -206,6 +210,13 @@ public sealed class CallMediaSession : ICallMedia
         {
             sfuSessionGate.Release();
         }
+    }
+
+    private async Task ForgetSfuSessionAsync(CallTrackKind kind)
+    {
+        await sfuSessionGate.WaitAsync().ConfigureAwait(false);
+        try { sfuSessions.Remove(kind); }
+        finally { sfuSessionGate.Release(); }
     }
 
     private async Task<SfuSessionInfo> RotateReceiveSessionAsync(CallTrackKind kind, CancellationToken ct)
@@ -250,7 +261,8 @@ public sealed class CallMediaSession : ICallMedia
             throw new IOException("The call media answer was rejected.");
 
         await CallRtc.WaitForConnectionAsync(peer, "publisher", ct).ConfigureAwait(false);
-        outboundKey = await lifecycle.CreateOutboundCallMediaKeyAsync(call, CallTrackKind.Audio, ct).ConfigureAwait(false);
+        outboundKey = await mediaKeys.GetOutboundAsync(CallTrackKind.Audio,
+            token => lifecycle.CreateOutboundCallMediaKeyAsync(call, CallTrackKind.Audio, token), ct).ConfigureAwait(false);
         var device = createAudio();
         device.SetMuted(IsMuted);
         audio = device;
@@ -302,11 +314,14 @@ public sealed class CallMediaSession : ICallMedia
 
                     CallParticipant? remote = snapshot.Participants.FirstOrDefault(participant =>
                         participant.AccountId.AsSpan().SequenceEqual(call.PeerAccountId));
-                    bool remoteAudioReady = remote?.Tracks.Any(track => track.Kind == CallTrackKind.Audio) == true;
-                    if (receiver is null && remote is not null && remoteAudioReady)
+                    CallTrackInfo? remoteAudio = remote?.Tracks.FirstOrDefault(track => track.Kind == CallTrackKind.Audio);
+                    if (receiver is not null && remoteAudio is not null &&
+                        !string.Equals(subscribedRemoteAudioPublishSessionId, remoteAudio.PublishSessionId, StringComparison.Ordinal))
+                        await ResetAudioReceiverAsync().ConfigureAwait(false);
+                    if (receiver is null && remote is not null && remoteAudio is not null)
                     {
                         SetState(CallConnectionState.Connecting);
-                        await EnsureSubscribedAsync(remote, ct).ConfigureAwait(false);
+                        await EnsureSubscribedAsync(remote, remoteAudio, ct).ConfigureAwait(false);
                     }
                     else if (receiver is not null && remote is null)
                     {
@@ -336,16 +351,16 @@ public sealed class CallMediaSession : ICallMedia
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private async Task EnsureSubscribedAsync(CallParticipant remote, CancellationToken ct)
+    private async Task EnsureSubscribedAsync(CallParticipant remote, CallTrackInfo audioTrack, CancellationToken ct)
     {
         await subscribeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (receiver is not null) return;
-            CallTrackInfo audioTrack = remote.Tracks.First(track => track.Kind == CallTrackKind.Audio);
             SfuSessionInfo audioSession = await GetSfuSessionAsync(CallTrackKind.Audio, ct).ConfigureAwait(false);
-            CallMediaKey key = await lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId,
-                CallTrackKind.Audio, ct).ConfigureAwait(false);
+            CallMediaKey key = await mediaKeys.GetInboundAsync(remote.DeviceId, CallTrackKind.Audio,
+                token => lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId, CallTrackKind.Audio, token), ct)
+                .ConfigureAwait(false);
             inboundKey = key;
             RTCPeerConnection? peer = null;
             try
@@ -394,6 +409,7 @@ public sealed class CallMediaSession : ICallMedia
                     await lifecycle.RenegotiateCallAsync(call, audioSession, answer.sdp.ToString(), ct).ConfigureAwait(false);
                 }
                 await CallRtc.WaitForConnectionAsync(peer, "receiver", ct).ConfigureAwait(false);
+                subscribedRemoteAudioPublishSessionId = audioTrack.PublishSessionId;
                 if (publisher?.connectionState == RTCPeerConnectionState.connected)
                     SetState(CallConnectionState.Connected);
             }
@@ -406,8 +422,6 @@ public sealed class CallMediaSession : ICallMedia
                     peer.close();
                     if (ReferenceEquals(receiver, peer)) receiver = null;
                 }
-                if (ReferenceEquals(inboundKey, key))
-                    Interlocked.Exchange(ref inboundKey, null)?.Dispose();
                 throw;
             }
         }
@@ -416,6 +430,19 @@ public sealed class CallMediaSession : ICallMedia
             subscribeGate.Release();
         }
     }
+    private Task ResetAudioReceiverAsync()
+    {
+        RTCPeerConnection? peer = Interlocked.Exchange(ref receiver, null);
+        if (peer is not null)
+        {
+            peer.OnAudioFrameReceived -= OnRemoteAudioFrame;
+            peer.onconnectionstatechange -= OnReceiverConnectionChanged;
+            peer.close();
+        }
+        subscribedRemoteAudioPublishSessionId = null;
+        return Task.CompletedTask;
+    }
+
     private void OnRemoteAudioFrame(EncodedAudioFrame frame)
     {
         CallMediaKey? key = inboundKey;
@@ -465,7 +492,10 @@ public sealed class CallMediaSession : ICallMedia
         try
         {
             SfuSessionInfo session = await GetSfuSessionAsync(target.Kind, ct).ConfigureAwait(false);
-            next = new CallVideoReceiver(lifecycle, call, session, target.Kind, remote!.DeviceId,
+            CallMediaKey mediaKey = await mediaKeys.GetInboundAsync(remote!.DeviceId, target.Kind,
+                token => lifecycle.CreateInboundCallMediaKeyAsync(call, remote.DeviceId, target.Kind, token), ct)
+                .ConfigureAwait(false);
+            next = new CallVideoReceiver(lifecycle, call, session, mediaKey, target.Kind, remote.DeviceId,
                 target.PublishSessionId, rtcConfiguration, OnVideoFrame, OnRemoteVideoFailed,
                 token => RotateReceiveSessionAsync(target.Kind, token));
             await next.StartAsync(ct).ConfigureAwait(false);
@@ -529,6 +559,7 @@ public sealed class CallMediaSession : ICallMedia
     {
         CallVideoPublisher? current = Interlocked.Exchange(ref localVideo, null);
         if (current is null) return;
+        CallTrackKind kind = current.Kind;
         activeLocalVideoKind = null;
         try
         {
@@ -537,6 +568,7 @@ public sealed class CallMediaSession : ICallMedia
         }
         finally
         {
+            if (unpublish) await ForgetSfuSessionAsync(kind).ConfigureAwait(false);
             VideoStateChanged?.Invoke();
         }
     }
@@ -674,8 +706,7 @@ public sealed class CallMediaSession : ICallMedia
             receivePeer.onconnectionstatechange -= OnReceiverConnectionChanged;
             receivePeer.close();
         }
-        Interlocked.Exchange(ref outboundKey, null)?.Dispose();
-        Interlocked.Exchange(ref inboundKey, null)?.Dispose();
+        await mediaKeys.DisposeAsync().ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()

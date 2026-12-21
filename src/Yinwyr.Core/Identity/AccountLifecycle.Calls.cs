@@ -131,7 +131,19 @@ public sealed partial class AccountLifecycle
                 ?? throw new InvalidOperationException("Account unavailable.");
             try
             {
-                return Task.FromResult(CallMediaKey.CreateOutbound(group, call.CallId, account.OwnDeviceId, track));
+                CallMediaKey key = CallMediaKey.CreateOutbound(group, call.CallId, account.OwnDeviceId, track);
+                try
+                {
+                    vault.ClaimCallMediaKeyContext(call.CallId, group.GroupContext.GroupId,
+                        group.GroupContext.Epoch, track, account.OwnDeviceId,
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                    return Task.FromResult(key);
+                }
+                catch
+                {
+                    key.Dispose();
+                    throw;
+                }
             }
             finally { ClearAccountSecrets(account); }
         }, ct);
@@ -144,7 +156,18 @@ public sealed partial class AccountLifecycle
             using MlsGroupSession group = LoadCallGroup(call);
             if (!group.TryFindLeafForDevice(senderDeviceId, out uint leaf) || leaf == group.OwnLeafIndex)
                 throw new CryptographicException("Call sender is not an active member of this conversation.");
-            return Task.FromResult(CallMediaKey.CreateInbound(group, call.CallId, leaf, senderDeviceId, track));
+            CallMediaKey key = CallMediaKey.CreateInbound(group, call.CallId, leaf, senderDeviceId, track);
+            try
+            {
+                vault.ClaimCallMediaKeyContext(call.CallId, group.GroupContext.GroupId, group.GroupContext.Epoch,
+                    track, senderDeviceId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                return Task.FromResult(key);
+            }
+            catch
+            {
+                key.Dispose();
+                throw;
+            }
         }, ct);
 
     public Task<SfuSessionInfo> OpenSfuSessionAsync(DirectCallSession call, CallTrackKind track,

@@ -16,13 +16,13 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
     private readonly AccountLifecycle lifecycle;
     private readonly DirectCallSession call;
     private readonly SfuSessionInfo sfu;
+    private readonly CallMediaKey outboundKey;
     private readonly ICallVideoSource source;
     private readonly RTCConfiguration rtcConfiguration;
     private readonly Action<CallVideoFrame> preview;
     private readonly Action<string> failed;
     private readonly VP8Codec encoder = new() { BaseQIndex = 28, KeyframeIntervalFrames = 30 };
     private RTCPeerConnection? publisher;
-    private CallMediaKey? outboundKey;
     private int started;
     private int stopped;
     private int disposed;
@@ -30,12 +30,13 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
     internal CallTrackKind Kind { get; }
 
     internal CallVideoPublisher(AccountLifecycle lifecycle, DirectCallSession call, SfuSessionInfo sfu,
-        CallTrackKind kind, ICallVideoSource source, RTCConfiguration rtcConfiguration,
+        CallMediaKey outboundKey, CallTrackKind kind, ICallVideoSource source, RTCConfiguration rtcConfiguration,
         Action<CallVideoFrame> preview, Action<string> failed)
     {
         this.lifecycle = lifecycle;
         this.call = call;
         this.sfu = sfu;
+        this.outboundKey = outboundKey;
         this.source = source;
         this.rtcConfiguration = rtcConfiguration;
         this.preview = preview;
@@ -67,7 +68,6 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
             if (set != SetDescriptionResultEnum.OK)
                 throw new IOException("The video answer was rejected.");
             await CallRtc.WaitForConnectionAsync(peer, "video publisher", ct).ConfigureAwait(false);
-            outboundKey = await lifecycle.CreateOutboundCallMediaKeyAsync(call, Kind, ct).ConfigureAwait(false);
             source.FrameReady += OnFrame;
             source.Failed += OnSourceFailed;
             await source.StartAsync(ct).ConfigureAwait(false);
@@ -82,15 +82,14 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
     private void OnFrame(byte[] i420)
     {
         RTCPeerConnection? peer = publisher;
-        CallMediaKey? key = outboundKey;
-        if (peer is null || key is null || Volatile.Read(ref stopped) != 0 ||
+        if (peer is null || Volatile.Read(ref stopped) != 0 ||
             peer.connectionState != RTCPeerConnectionState.connected) return;
         if (i420.Length < source.Width * source.Height * 3 / 2) return;
         try
         {
             byte[] encoded = encoder.EncodeVideo(source.Width, source.Height, i420,
                 VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
-            byte[] protectedFrame = key.Protect(encoded);
+            byte[] protectedFrame = outboundKey.Protect(encoded);
             uint duration = (uint)Math.Max(1, 90000 / Math.Max(1, source.FramesPerSecond));
             peer.SendVideo(duration, protectedFrame);
             byte[] bgra = new byte[source.Width * source.Height * 4];
@@ -137,7 +136,6 @@ internal sealed class CallVideoPublisher : IAsyncDisposable
         finally { source.Dispose(); }
         RTCPeerConnection? peer = Interlocked.Exchange(ref publisher, null);
         if (peer is not null) peer.close();
-        Interlocked.Exchange(ref outboundKey, null)?.Dispose();
         encoder.Dispose();
         if (unpublish)
         {

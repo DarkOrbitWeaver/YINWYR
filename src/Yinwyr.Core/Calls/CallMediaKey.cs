@@ -149,3 +149,66 @@ public sealed class CallMediaKey : IDisposable
         receiver = null;
     }
 }
+
+// One call media session owns one SFrame key per track and sender device for its
+// full lifetime. Reusing the key across publisher/receiver replacement keeps the
+// counter and replay window continuous; a new session must never recreate it.
+public sealed class CallMediaKeyOwner : IAsyncDisposable
+{
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly Dictionary<CallTrackKind, CallMediaKey> outbound = [];
+    private readonly Dictionary<(string Device, CallTrackKind Kind), CallMediaKey> inbound = [];
+    private bool disposed;
+
+    public async Task<CallMediaKey> GetOutboundAsync(CallTrackKind kind,
+        Func<CancellationToken, Task<CallMediaKey>> create, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (outbound.TryGetValue(kind, out CallMediaKey? existing)) return existing;
+            CallMediaKey created = await create(ct).ConfigureAwait(false);
+            outbound[kind] = created;
+            return created;
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<CallMediaKey> GetInboundAsync(byte[] senderDeviceId, CallTrackKind kind,
+        Func<CancellationToken, Task<CallMediaKey>> create, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(senderDeviceId);
+        ArgumentNullException.ThrowIfNull(create);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        string device = Convert.ToHexString(senderDeviceId);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var slot = (device, kind);
+            if (inbound.TryGetValue(slot, out CallMediaKey? existing)) return existing;
+            CallMediaKey created = await create(ct).ConfigureAwait(false);
+            inbound[slot] = created;
+            return created;
+        }
+        finally { gate.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (disposed) return;
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            disposed = true;
+            foreach (CallMediaKey key in outbound.Values) key.Dispose();
+            foreach (CallMediaKey key in inbound.Values) key.Dispose();
+            outbound.Clear();
+            inbound.Clear();
+        }
+        finally { gate.Release(); }
+    }
+}
