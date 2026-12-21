@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Yinwyr.Core.Tests" />
+    <InternalsVisibleTo Include="Yinwyr.Product.Tests" />
   </ItemGroup>
   <ItemGroup Condition="'$(YinwyrServiceOrigin)' != ''">
     <AssemblyMetadata Include="YinwyrServiceOrigin" Value="$(YinwyrServiceOrigin)" />

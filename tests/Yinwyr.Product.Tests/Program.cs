@@ -908,6 +908,7 @@ internal static class Program
         await ExercisePrivacyAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
+        await ExerciseHostLockExportAsync(window, captures);
         await ExerciseThemeAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
@@ -5054,6 +5055,215 @@ internal static class Program
             "Verified conversations expose the call action.");
     }
 
+    // H9: a seeded enrolled workspace with a cached attachment. Locking the host before a
+    // download must publish nothing; unlocked exports publish the real bytes, a repeat
+    // export takes the next numbered name instead of overwriting, a stale partial is
+    // cleaned when the workspace opens, and the attachment stays exportable across
+    // stop/reopen. A lock landing mid-commit is not covered here; that interleave needs
+    // a separate delay seam in the read path.
+    private static async Task ExerciseHostLockExportAsync(MainWindow window, string? captures)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-h9-host-" + Guid.NewGuid().ToString("N"));
+        string fileName = $"yinwyr-h9-{Guid.NewGuid():N}.png";
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] group = RandomNumberGenerator.GetBytes(32);
+        string chatId = Convert.ToHexString(group).ToLowerInvariant();
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        AccountHost? host = null;
+        string downloadFolder = AttachmentExportFile.WindowsDownloadDirectory(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        string savedPath = Path.Combine(downloadFolder, fileName);
+        string siblingPath = Path.Combine(downloadFolder, Path.GetFileNameWithoutExtension(fileName) + " (1).png");
+        string stalePartialPath = Path.Combine(downloadFolder, ".yinwyr-h9stale.partial");
+        byte[] pngBytes = [];
+        using (var source = new SKBitmap(16, 16))
+        {
+            using var canvas = new SKCanvas(source);
+            canvas.Clear(SKColors.DarkSlateGray);
+            using var paint = new SKPaint { Color = SKColors.LightGray, IsAntialias = true };
+            canvas.DrawCircle(8, 8, 5, paint);
+            using var image = SKImage.FromBitmap(source);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 90) ?? throw new Exception("Fixture encoding failed.");
+            pngBytes = data.ToArray();
+        }
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            using (var seeded = await store.CreateAsync())
+            {
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    cmd.CommandText = """
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'me','Me',$device,1,$zero,$zero,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
+                        """;
+                    cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$salt", RandomNumberGenerator.GetBytes(AccountPassword.SaltLength));
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+                seeded.EnsureConversation(new StoredConversation(chatId, peer, group, false, false, false, 1));
+                Guid stagedId = await seeded.StageFileAttachmentAsync(group, fileName, new MemoryStream(pngBytes), default, chatId);
+                using var staged = seeded.ReadStagedAttachmentForTransfer(group, stagedId);
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                            body_text,delivery_state,created_at,is_unread)
+                        VALUES('h9-export-event',$chat,$peer,$device,1,'attachment',$name,5,1,0);
+                        """;
+                    cmd.Parameters.AddWithValue("$chat", chatId);
+                    cmd.Parameters.AddWithValue("$peer", peer);
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.Parameters.AddWithValue("$name", fileName);
+                    cmd.ExecuteNonQuery();
+                    seeded.PromoteStagedAttachmentInTx(conn, tx, "h9-export-event", chatId, group, stagedId, staged.Manifest, null);
+                });
+            }
+
+            AccountHost NewHost() => new(new LoginView(), root, new Uri("https://yinwyr.test"), _ => null, true, deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+            async Task OpenWorkspaceAsync(AccountHost candidate)
+            {
+                window.SetView(candidate);
+                await SettleAsync(window);
+                candidate.DebugStartOpen();
+                for (int i = 0; i < 100 && candidate.DebugShell is null; i++)
+                {
+                    await Task.Delay(50);
+                    await SettleAsync(window);
+                }
+                Require(candidate.DebugShell is not null && candidate.DebugVault is not null,
+                    "The seeded host opens its enrolled workspace.");
+            }
+            async Task<AttachmentImageView> OpenViewerAsync(AccountHost candidate)
+            {
+                Button? tile = null;
+                for (int i = 0; i < 100 && tile is null; i++)
+                {
+                    candidate.DebugShell!.SelectConversation(chatId);
+                    await SettleAsync(window);
+                    tile = candidate.DebugShell.GetVisualDescendants().OfType<Button>()
+                        .FirstOrDefault(b => AutomationProperties.GetName(b) == $"Open {fileName}");
+                    if (tile is null) await Task.Delay(50);
+                }
+                Require(tile is not null, "The seeded chat renders the attachment tile.");
+                tile!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                for (int i = 0; i < 100 && !candidate.DebugShell.GetVisualDescendants().OfType<AttachmentImageView>().Any(v => v.IsEffectivelyVisible); i++)
+                {
+                    await Task.Delay(50);
+                    await SettleAsync(window);
+                }
+                return candidate.DebugShell.GetVisualDescendants().OfType<AttachmentImageView>().Single(v => v.IsEffectivelyVisible);
+            }
+            MenuItem DownloadMenuItem(AttachmentImageView viewer) => ((MenuFlyout)viewer.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "More options").Flyout!).Items.OfType<MenuItem>()
+                .Single(i => (string?)i.Header == "Download");
+            void ClickMenu(MenuItem item) => item.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            string ViewerStatus(AttachmentImageView v) => string.Join(" | ", v.GetVisualDescendants().OfType<TextBlock>()
+                .Select(t => t.Text ?? "")
+                .Where(t => t.Contains("Saved", StringComparison.Ordinal) || t.Contains("Couldn", StringComparison.Ordinal) ||
+                    t.Contains("no longer", StringComparison.Ordinal) || t.Contains("Preparing", StringComparison.Ordinal) ||
+                    t.Contains("Saving", StringComparison.Ordinal) || t.Contains("canceled", StringComparison.Ordinal)));
+
+            Directory.CreateDirectory(downloadFolder);
+            host = NewHost();
+            await OpenWorkspaceAsync(host);
+            var viewer = await OpenViewerAsync(host);
+            var downloadItem = DownloadMenuItem(viewer);
+            await host.LockAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await SettleAsync(window);
+            Require(host.DebugShell is null && host.DebugVault is null, "Locking the host closes the workspace.");
+            ClickMenu(downloadItem);
+            await Task.Delay(300);
+            await SettleAsync(window);
+            Require(!File.Exists(savedPath) && Directory.GetFiles(downloadFolder, ".yinwyr-*.partial").Length == 0,
+                "A download attempted after lock publishes nothing and leaves no partial.");
+            await host.StopAsync();
+            host = null;
+
+            File.WriteAllBytes(stalePartialPath, [1, 2, 3]);
+            host = NewHost();
+            await OpenWorkspaceAsync(host);
+            Require(!File.Exists(stalePartialPath), "Opening the workspace cleans up a stale export partial.");
+            viewer = await OpenViewerAsync(host);
+            downloadItem = DownloadMenuItem(viewer);
+            byte[]? cachedBefore = host.DebugVault!.OpenCachedImageAttachment(chatId, "h9-export-event", group);
+            bool cachedReadable = cachedBefore is not null && cachedBefore.AsSpan().SequenceEqual(pngBytes);
+            if (cachedBefore is not null) CryptographicOperations.ZeroMemory(cachedBefore);
+            Require(cachedReadable, "Seeded attachment is readable from the vault cache. Viewer status: " + ViewerStatus(viewer));
+            ClickMenu(downloadItem);
+            for (int i = 0; i < 100 && !File.Exists(savedPath); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(File.Exists(savedPath) && File.ReadAllBytes(savedPath).AsSpan().SequenceEqual(pngBytes),
+                "Unlocked export publishes the cached attachment bytes. Viewer status: " + ViewerStatus(viewer));
+            ClickMenu(downloadItem);
+            for (int i = 0; i < 100 && !File.Exists(siblingPath); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(File.Exists(siblingPath) && File.ReadAllBytes(siblingPath).AsSpan().SequenceEqual(pngBytes) &&
+                    File.ReadAllBytes(savedPath).AsSpan().SequenceEqual(pngBytes),
+                "A second export takes the next numbered name and leaves the first file intact.");
+            host.HandleAppBackground();
+            await SettleAsync(window);
+            Require(File.Exists(savedPath) && File.Exists(siblingPath) &&
+                    Directory.GetFiles(downloadFolder, ".yinwyr-*.partial").Length == 0,
+                "Backgrounding after export leaves the published files and no partials.");
+            await host.LockAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await SettleAsync(window);
+            await host.StopAsync();
+            host = null;
+
+            host = NewHost();
+            await OpenWorkspaceAsync(host);
+            byte[]? reopened = host.DebugVault!.OpenCachedImageAttachment(chatId, "h9-export-event", group);
+            bool reopenedMatches = reopened is not null && reopened.AsSpan().SequenceEqual(pngBytes);
+            if (reopened is not null) CryptographicOperations.ZeroMemory(reopened);
+            Require(reopenedMatches, "The attachment stays cached and exportable after stop and reopen.");
+            await host.StopAsync();
+            host = null;
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (host is not null) await host.StopAsync();
+            if (File.Exists(savedPath)) File.Delete(savedPath);
+            if (File.Exists(siblingPath)) File.Delete(siblingPath);
+            if (File.Exists(stalePartialPath)) File.Delete(stalePartialPath);
+            CryptographicOperations.ZeroMemory(peer);
+            CryptographicOperations.ZeroMemory(group);
+            CryptographicOperations.ZeroMemory(pngBytes);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
     private static async Task ExerciseThemeAsync(MainWindow window, string? captures)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-theme-");
@@ -5209,6 +5419,50 @@ internal static class Program
         new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
             false, false, false, FriendTrustState.Verified, null, messages);
 
+    private sealed class OfflineHttpHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromException<System.Net.Http.HttpResponseMessage>(
+                new System.Net.Http.HttpRequestException("Offline host fixture."));
+    }
+    private sealed class TestDeviceProtector : IVaultKeyProtector, IDisposable
+    {
+        private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+
+        public PlatformQualificationReport ProbeQualification() =>
+            new(KeyProtectionKind.DeviceLocalKey, false, false, "Product test fixture device key",
+                IsDeviceLocalProtectionQualified: true);
+
+        public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] envelope = new byte[60];
+            RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
+            using var aes = new AesGcm(key, 16);
+            aes.Encrypt(envelope.AsSpan(0, 12), secretKey, envelope.AsSpan(12, 32), envelope.AsSpan(44, 16), purposeContext);
+            return Task.FromResult(envelope);
+        }
+
+        public Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte[] secret = new byte[32];
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(wrappedBlob.AsSpan(0, 12), wrappedBlob.AsSpan(12, 32), wrappedBlob.AsSpan(44, 16), secret, purposeContext);
+                return Task.FromResult(secret);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(secret);
+                throw;
+            }
+        }
+
+        public void Dispose() => CryptographicOperations.ZeroMemory(key);
+    }
     private sealed class TestVaultProtector : IVaultKeyProtector, IDisposable
     {
         private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
