@@ -899,7 +899,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             videoStageHost.IsVisible = true;
             scroll.IsVisible = false;
             UpdateHeader();
-            SetControlsVisible(true);
             UpdateVideoOverlayMargins();
             LoadThumbnailIfMissing(index);
             PrefetchNeighbors();
@@ -924,7 +923,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void UpdateLoadingProgress(AttachmentProgress progress)
     {
         if (progress.Phase != AttachmentPhase.Downloading || progress.TotalBytes <= 0) return;
-        loadingPanel.IsVisible = true;
+        if (!imageReady) loadingPanel.IsVisible = true;
         loadingPanel.IsHitTestVisible = false;
         int completed = Math.Clamp(progress.CompletedBytes, 0, progress.TotalBytes);
         loadingBar.IsIndeterminate = false;
@@ -942,6 +941,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         loadingPanel.IsVisible = true;
         loadingPanel.IsHitTestVisible = true;
         retryButton.IsVisible = true;
+        counterText.Text = $"{index + 1} of {items.Count}";
+        HighlightThumbnail(index);
         imageReady = image.Source is not null && image.IsVisible;
         scroll.Opacity = imageReady ? 0.45 : 1;
         ApplyControlsVisibility();

@@ -436,6 +436,11 @@ public sealed partial class AccountHost
         IReadOnlyList<AttachmentDraft> drafts, string? originalText, CancellationToken ct,
         HashSet<Guid>? acceptedDraftIds = null, long draftRevision = 0)
     {
+        if (drafts.Any(CaptionTooLong))
+        {
+            shell!.ShowOperationError("That caption is too long. Shorten it and try again.");
+            return false;
+        }
         bool saved = vault!.IsSavedConversation(chatId);
         var accepted = acceptedDraftIds ?? [];
         if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
@@ -506,6 +511,11 @@ public sealed partial class AccountHost
         }
         return accepted.Count == drafts.Count;
     }
+
+    private static bool CaptionTooLong(AttachmentDraft draft) =>
+        draft.IsRegularFile && draft.Info.Kind is AttachmentKind.File or AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio &&
+        draft.Info.Caption?.Trim() is { Length: > 0 } caption &&
+        System.Text.Encoding.UTF8.GetByteCount(caption) > AttachmentDraft.MaxCaptionBytes;
 
     private void RequestAttachmentCaption(string chatId, AttachmentDraft draft, string? caption)
     {

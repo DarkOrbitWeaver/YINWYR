@@ -1565,6 +1565,10 @@ internal sealed partial class ChatPane
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
+    private static bool CaptionTooLong(string? caption) =>
+        NormalizeCaption(caption) is { } normalized &&
+        Encoding.UTF8.GetByteCount(normalized) > AttachmentDraft.MaxCaptionBytes;
+
     private IReadOnlyList<AttachmentDraft> WithPendingCaptions(IReadOnlyList<AttachmentDraft> files)
     {
         if (pendingCaptions.Count == 0) return files;
@@ -1788,7 +1792,7 @@ internal sealed partial class ChatPane
         {
             if (committed) return true;
             string? caption = NormalizeCaption(box.Text);
-            if (caption is not null && Encoding.UTF8.GetByteCount(caption) > AttachmentDraft.MaxCaptionBytes)
+            if (CaptionTooLong(caption))
             {
                 AttachmentError?.Invoke("That caption is too long.");
                 return false;

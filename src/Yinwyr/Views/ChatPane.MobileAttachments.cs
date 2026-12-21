@@ -26,6 +26,8 @@ internal sealed partial class ChatPane
     private bool mobileReviewReturnToPicker;
     private Guid? mobileReviewSelection;
     private Button? mobileReviewSend;
+    private Button? mobileReviewAddButton;
+    private Button? mobileReviewDiscardButton;
     private Button? mobileReviewAudioToggle;
     private ContentControl? mobileReviewAudioIcon;
     private TextBlock? mobileReviewAudioStatus;
@@ -178,6 +180,8 @@ internal sealed partial class ChatPane
         mobileReviewReturnToPicker = false;
         mobileReviewSelection = null;
         mobileReviewSend = null;
+        mobileReviewAddButton = null;
+        mobileReviewDiscardButton = null;
         mobileReviewAudioToggle = null;
         mobileReviewAudioIcon = null;
         mobileReviewAudioStatus = null;
@@ -200,7 +204,11 @@ internal sealed partial class ChatPane
 
     internal void UpdateMobileReviewBusy()
     {
-        if (mobileReviewSend is not { } send || current is not { } chat || !mobileAttachmentReview.IsVisible) return;
+        if (!mobileAttachmentReview.IsVisible) return;
+        bool available = !workspaceBusy && !mediaLibraryActionBusy;
+        if (mobileReviewAddButton is { } add) add.IsEnabled = available;
+        if (mobileReviewDiscardButton is { } discard) discard.IsEnabled = available;
+        if (mobileReviewSend is not { } send || current is not { } chat) return;
         bool enabled = sendButton.IsEnabled && !workspaceBusy && !mediaLibraryActionBusy && mobileReviewFiles.Count > 0;
         string label = $"Send {mobileReviewFiles.Count} to {chat.DisplayName}";
         if (send.IsEnabled == enabled && AutomationProperties.GetName(send) == label) return;
@@ -229,7 +237,6 @@ internal sealed partial class ChatPane
             CloseMobileAttachmentReview();
             return;
         }
-        mobileAttachmentReview.IsEnabled = !workspaceBusy && !mediaLibraryActionBusy;
         bool sameFiles = mobileReviewFiles.SequenceEqual(files);
         if ((force || !sameFiles) && IsMobileReviewInteracting())
         {
@@ -242,6 +249,8 @@ internal sealed partial class ChatPane
         mobileReviewRefreshPending = false;
         var previous = mobileReviewFiles;
         mobileReviewFiles = files;
+        mobileReviewAddButton = null;
+        mobileReviewDiscardButton = null;
         mobileReviewAudioToggle = null;
         mobileReviewAudioIcon = null;
         mobileReviewAudioStatus = null;
@@ -278,6 +287,8 @@ internal sealed partial class ChatPane
             CommitFocusedCaption();
             DiscardMobileAttachmentReview();
         };
+        mobileReviewAddButton = add;
+        mobileReviewDiscardButton = discard;
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 6,
             Margin = new Thickness(8, 4), Children = { close, title, add, discard } };
         Grid.SetColumn(title, 1);
@@ -301,16 +312,14 @@ internal sealed partial class ChatPane
                 StartMediaLibraryAction(MediaLibraryAction.Send);
                 return;
             }
-            foreach (var file in WithPendingCaptions(mobileReviewFiles))
+            if (WithPendingCaptions(mobileReviewFiles).FirstOrDefault(file => CaptionTooLong(file.Info.Caption)) is { } overlong)
             {
-                if (file.Info.Caption is not { } caption ||
-                    System.Text.Encoding.UTF8.GetByteCount(caption) <= AttachmentDraft.MaxCaptionBytes) continue;
-                SelectMobileReviewFile(file.Id);
+                SelectMobileReviewFile(overlong.Id);
                 AttachmentError?.Invoke("That caption is too long.");
                 return;
             }
             // The send transaction writes captions. Starting a separate save first would block the send.
-            RequestSend(reviewed: true);
+            RequestSend();
             CloseMobileAttachmentReview();
         };
         UpdateMobileReviewSend(sendButton.IsEnabled, $"Send {mobileReviewFiles.Count} to {chat.DisplayName}");
@@ -323,6 +332,7 @@ internal sealed partial class ChatPane
         Grid.SetRow(footer, 2);
         mobileAttachmentReview.Child = layout;
         DisposeDeferredThumbnails();
+        UpdateMobileReviewBusy();
         if (force && chatSurface.IsEnabled) close.Focus();
     }
 

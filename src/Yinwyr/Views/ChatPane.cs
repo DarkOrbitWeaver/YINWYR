@@ -695,7 +695,7 @@ internal sealed partial class ChatPane : UserControl
         mobileDraftReviewButton.Classes.Add("secondary");
         mobileDraftReviewButton.Click += (_, _) =>
         {
-            if (HasMobileFiles && !workspaceBusy && current is { } chat)
+            if (HasMobileFiles && current is { } chat)
                 ShowMobileAttachmentReview(chat.Id);
         };
 
@@ -2994,7 +2994,7 @@ internal sealed partial class ChatPane : UserControl
         mediaPicker?.ShowNotice(null);
     }
 
-    private void RequestSend(bool reviewed = false)
+    private void RequestSend()
     {
         if (workspaceBusy || !sendButton.IsEnabled || current is null) return;
         string text = composerBox.Text ?? "";
@@ -3007,6 +3007,12 @@ internal sealed partial class ChatPane : UserControl
         if (current.StagedFiles.Count > 0)
         {
             if (!CanUseAttachments() || replies.ContainsKey(current.Id)) return;
+            var files = WithPendingCaptions(current.StagedFiles);
+            if (files.Any(file => CaptionTooLong(file.Info.Caption)))
+            {
+                AttachmentError?.Invoke("That caption is too long.");
+                return;
+            }
             bool textFile = SpecialAttachment?.IsTextDraft == true;
             if (textFile && !string.Equals(reviewedText, text, StringComparison.Ordinal))
             {
@@ -3014,7 +3020,7 @@ internal sealed partial class ChatPane : UserControl
                     RequestTextReview(current, text);
                 return;
             }
-            AttachmentSendRequested?.Invoke(current, WithPendingCaptions(current.StagedFiles), textFile ? text : null,
+            AttachmentSendRequested?.Invoke(current, files, textFile ? text : null,
                 !textFile && !string.IsNullOrWhiteSpace(text));
             return;
         }
@@ -3178,7 +3184,6 @@ internal sealed partial class ChatPane : UserControl
         private bool IsMessagingEnabled() => previewMessagingAccess || messagingAccess;
 
 }
-
 
 
 

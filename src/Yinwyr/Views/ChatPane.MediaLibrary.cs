@@ -865,8 +865,9 @@ internal sealed partial class ChatPane
         mediaLibraryGeneralCaption = text;
         mediaLibraryMixedCaptions = false;
         mediaLibraryItemCaptions.Clear();
+        string normalized = NormalizeCaption(text) ?? "";
         foreach (string id in mediaLibrarySelectionOrder)
-            if (mediaLibraryItemDrafts.TryGetValue(id, out var draftId)) pendingCaptions[draftId] = text;
+            if (mediaLibraryItemDrafts.TryGetValue(id, out var draftId)) pendingCaptions[draftId] = normalized;
         UpdateMediaLibraryCaptionHint();
     }
 
@@ -928,7 +929,7 @@ internal sealed partial class ChatPane
             if (!mediaLibraryItemDrafts.TryGetValue(itemId, out Guid draftId)) continue;
             if (pendingCaptions.TryGetValue(draftId, out string? pending))
             {
-                mediaLibraryItemCaptions[itemId] = pending;
+                mediaLibraryItemCaptions[itemId] = NormalizeCaption(pending) ?? "";
                 continue;
             }
             var draft = chat.StagedFiles.FirstOrDefault(d => d.Id == draftId);
@@ -969,6 +970,11 @@ internal sealed partial class ChatPane
             selections.Add(new MediaLibrarySelection(item, draftId, NormalizeCaption(caption)));
         }
         if (selections.Count == 0) return;
+        if (selections.Any(selection => CaptionTooLong(selection.Caption)))
+        {
+            AttachmentError?.Invoke("That caption is too long.");
+            return;
+        }
         mediaLibraryActionBusy = true;
         UpdateMediaLibraryFooter();
         UpdateMobileReviewBusy();
@@ -1049,7 +1055,7 @@ internal sealed partial class ChatPane
             mediaLibrarySessionDrafts.Add(draftId);
             string? caption;
             if (pendingCaptions.TryGetValue(draftId, out string? pending))
-                caption = pending;
+                caption = NormalizeCaption(pending) ?? "";
             else if (mediaLibraryItemCaptions.TryGetValue(entry.ItemId, out string? existing))
                 caption = existing;
             else

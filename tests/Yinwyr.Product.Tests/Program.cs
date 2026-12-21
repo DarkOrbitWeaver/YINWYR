@@ -322,6 +322,8 @@ internal static class Program
         };
         IReadOnlyList<Guid>? discarded = null;
         pane.AttachmentDraftsDiscardRequested += (_, ids) => discarded = ids;
+        string? attachmentError = null;
+        pane.AttachmentError += message => attachmentError = message;
         Control? sources = null;
         pane.TouchActionsRequested += body => sources = body;
         Button Named(string name) => pane.GetVisualDescendants().OfType<Button>()
@@ -391,6 +393,18 @@ internal static class Program
         await OpenReviewAsync([clipDraft.Id, beachDraft.Id]);
         Require(ReviewCaption("Clip.mp4").Text == "Shared caption",
             "Review starts with the shared picker caption on the first staged item.");
+        pane.SetMessagingAccess(true, true, true);
+        await SettleAsync(window);
+        var reviewHost = ReviewButton("Back").GetVisualAncestors().OfType<Border>().First(a => a.ZIndex == 2);
+        Require(reviewHost.IsEnabled &&
+                !pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+                    AutomationProperties.GetName(b) == "Send 2 to Mira" && b.IsEnabled),
+            "A busy workspace leaves the local review stage enabled for browsing while Send stays disabled.");
+        pane.SetMessagingAccess(true, false, true);
+        await SettleAsync(window);
+        Require(reviewHost.IsEnabled && pane.GetVisualDescendants().OfType<Button>().Any(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send 2 to Mira" && b.IsEnabled),
+            "Review browsing and Send recover when the workspace is no longer busy.");
         await ClickAsync(ReviewButton("Beach.png"));
         Require(ReviewCaption("Beach.png").Text == "Shared caption",
             "Review keeps the shared picker caption on the second staged item.");
@@ -414,7 +428,7 @@ internal static class Program
         await SettleAsync(window);
         await ClickAsync(ReviewButton("Back"));
         box = CaptionBox();
-        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
             "Returning from review with per-item captions clears the shared field and explains how to replace them.");
         Capture(window, captures, "picker-caption-mixed.png");
 
@@ -426,7 +440,7 @@ internal static class Program
             MediaLibraryAction.Preview, false);
         await SettleAsync(window);
         box = CaptionBox();
-        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
             "A declined preview keeps the mixed caption state and the shared field empty.");
 
         discarded = null;
@@ -466,7 +480,7 @@ internal static class Program
         await SettleAsync(window);
         await ClickAsync(ReviewButton("Back"));
         box = CaptionBox();
-        Require(box.Text.Length == 0 && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
             "Review edits can make captions differ again after an earlier shared caption.");
         box.Text = "Final";
         await SettleAsync(window);
@@ -501,6 +515,44 @@ internal static class Program
             [new MediaLibraryStagedItem("image:1", beachDraft.Id), new MediaLibraryStagedItem("video:2", clipDraftAgain.Id)],
             MediaLibraryAction.Send, false);
         await SettleAsync(window);
+        box = CaptionBox();
+        box.Text = "  Padded  ";
+        await SettleAsync(window);
+        Require(box.Text == "  Padded  " && box.PlaceholderText == "Caption for all selected",
+            "A padded shared caption stays editable while the selection is active.");
+        var padded = await RequestPreviewAsync(2);
+        Require(padded[0].Caption == "Padded" && padded[1].Caption == "Padded",
+            "Preview trims the padded shared caption before staging.");
+        pane.CompleteMediaLibraryAction(baseChat.Id,
+            [new MediaLibraryStagedItem("image:1", beachDraft.Id), new MediaLibraryStagedItem("video:2", clipDraftAgain.Id)],
+            MediaLibraryAction.Preview, true);
+        await SettleAsync(window);
+        await OpenReviewAsync([beachDraft.Id, clipDraftAgain.Id]);
+        Require(ReviewCaption("Beach.png").Text == "Padded",
+            "Review shows the normalized footer caption on the first item.");
+        await ClickAsync(ReviewButton("Clip.mp4"));
+        Require(ReviewCaption("Clip.mp4").Text == "Padded",
+            "Review shows the normalized footer caption on the second item.");
+        await ClickAsync(ReviewButton("Back"));
+        box = CaptionBox();
+        Require(box.Text == "Padded" && box.PlaceholderText == "Caption for all selected",
+            "Returning from review shows the normalized common caption instead of raw padding.");
+        box.Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
+        await SettleAsync(window);
+        selections = null;
+        requestedAction = null;
+        attachmentError = null;
+        await ClickAsync(Named("Review 2 selected media"));
+        Require(requestedAction is null && attachmentError == "That caption is too long." &&
+                Named("Review 2 selected media").IsEnabled,
+            "An overlong picker caption is rejected before requesting review or staging anything.");
+        selections = null;
+        requestedAction = null;
+        attachmentError = null;
+        await ClickAsync(Named("Send 2 selected media"));
+        Require(requestedAction is null && attachmentError == "That caption is too long." &&
+                Named("Send 2 selected media").IsEnabled,
+            "An overlong picker caption is rejected before requesting Send.");
         Require(pane.CloseTransientSearch(), "Back closes the picker after the caption checks.");
         pane.ClearPrivateText();
         window.Width = 1040;
@@ -684,6 +736,12 @@ internal static class Program
                 case "attachment-previews":
                     await ExerciseAttachmentPreviewsAsync(window, captures);
                     return;
+                case "viewer-state":
+                    await ExerciseViewerStateAsync(window, captures);
+                    return;
+                case "mobile-audio-review":
+                    await ExerciseMobileAudioReviewAsync(window, captures);
+                    return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
@@ -699,6 +757,7 @@ internal static class Program
         await ExerciseAudioCardActionAsync(window, captures);
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseMixedMediaViewerAsync(window, captures);
+        await ExerciseViewerStateAsync(window, captures);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
@@ -2175,12 +2234,27 @@ internal static class Program
                 pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "0:12 / 3:00"),
             "The audio review reflects live playback state and duration.");
         Capture(window, captures, "mobile-audio-review.png");
+        var reviewCaption = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Caption for Night walk.m4a" &&
+                t.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        reviewCaption.Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
+        await SettleAsync(window);
         Require(pane.CloseTransientSearch(), "Back closes the mobile audio review.");
         await SettleAsync(window);
         Require(!pane.GetVisualDescendants().OfType<Button>()
                 .Any(b => AutomationProperties.GetName(b) is "Play audio preview" or "Pause audio preview") &&
                 pane.CurrentDraft == "Keep caption",
             "Leaving audio review returns to the chat and preserves the typed draft.");
+        bool sendRequested = false;
+        string? sendError = null;
+        pane.AttachmentSendRequested += (_, _, _, _) => sendRequested = true;
+        pane.AttachmentError += message => sendError = message;
+        var sendDraft = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send attachment");
+        sendDraft.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(!sendRequested && sendError == "That caption is too long.",
+            "Direct chat Send rejects an overlong pending caption before requesting any attachment transaction.");
         pane.ClearPrivateText();
     }
     private static async Task ExerciseMobileMixedReviewPagingAsync(MainWindow window, string? captures)
@@ -2438,6 +2512,134 @@ internal static class Program
         Require(AccountHost.SignOutResultMessage(true, false).Contains("didn't confirm", StringComparison.Ordinal) &&
             AccountHost.SignOutResultMessage(true, true) == "Signed out.",
             "Sign-out copy distinguishes confirmed revocation from local-only completion.");
+    }
+    private static async Task ExerciseViewerStateAsync(MainWindow window, string? captures)
+    {
+        using var bitmap = new SKBitmap(320, 240);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            canvas.Clear(new SKColor(0x2B, 0x3D, 0x52));
+            using var paint = new SKPaint { Color = new SKColor(0xE0, 0xC9, 0x8A), IsAntialias = true };
+            canvas.DrawCircle(160, 120, 70, paint);
+        }
+        using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+        var secondPhoto = new TaskCompletionSource<DecodedAttachmentImage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        IProgress<AttachmentProgress>? secondProgress = null;
+        int thirdFails = 1;
+        using var gallery = new AttachmentImageView(
+            [new AttachmentGalleryItem("a", "First photo", "First caption"),
+             new AttachmentGalleryItem("b", "Second photo", "Second caption"),
+             new AttachmentGalleryItem("c", "Third photo", "Third caption")], 0,
+            (index, progress, ct) =>
+            {
+                if (index == 0) return Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct));
+                if (index == 1)
+                {
+                    secondProgress = progress;
+                    return secondPhoto.Task.WaitAsync(ct);
+                }
+                if (Volatile.Read(ref thirdFails) != 0)
+                    return Task.FromException<DecodedAttachmentImage?>(new InvalidDataException("Damaged photo."));
+                return Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct));
+            },
+            (index, ct) =>
+            {
+                using var thumbnail = AttachmentImageDecoder.DecodeThumbnail(png, ct, 64);
+                return Task.FromResult<WriteableBitmap?>(AttachmentBitmap.Create(thumbnail));
+            });
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(gallery);
+        await SettleAsync(window);
+        for (int i = 0; i < 50 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First photo"); i++)
+            await Task.Delay(20);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 3"),
+            "The viewer loads the first photo before navigating.");
+        gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next item")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 80 && secondProgress is null; i++) await Task.Delay(20);
+        Require(secondProgress is not null, "The next photo starts loading behind the visible first frame.");
+        secondProgress!.Report(new AttachmentProgress(AttachmentPhase.Downloading, 100, 1000));
+        await Task.Delay(60);
+        await SettleAsync(window);
+        Require(!gallery.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && (t.Text ?? "").StartsWith("Downloading", StringComparison.Ordinal)),
+            "Download progress for the next photo does not flash the loading overlay over the previous frame.");
+        secondPhoto.SetResult(AttachmentImageDecoder.Decode(png, default));
+        for (int i = 0; i < 50 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo"); i++)
+            await Task.Delay(20);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 3") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second caption"),
+            "The next photo loads once the download completes.");
+        TouchMove(gallery, window, new Pointer(901, PointerType.Mouse, true), new Point(640, 300));
+        await SettleAsync(window);
+        gallery.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Right });
+        for (int i = 0; i < 50 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                 t.IsEffectivelyVisible && t.Text == "This photo couldn't be opened. It may be damaged or in an unsupported format."); i++)
+            await Task.Delay(20);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "This photo couldn't be opened. It may be damaged or in an unsupported format."),
+            "A failed photo load shows an honest error.");
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "2 of 3") &&
+                !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "3 of 3") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Second caption") &&
+                !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Third caption"),
+            "A failed page reconciles the counter and caption back to the photo still on screen.");
+        Color activeColor = ((ISolidColorBrush)Palette.Primary).Color;
+        Border ThumbFrame(string name) => (Border)gallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == name).Content!;
+        await Task.Delay(240);
+        Require(ThumbFrame("View Second photo").BorderBrush is ISolidColorBrush secondBrush && secondBrush.Color == activeColor &&
+                ThumbFrame("View Third photo").BorderBrush is ISolidColorBrush thirdBrush && thirdBrush.Color.A < 32,
+            "A failed page restores the filmstrip highlight to the photo still on screen.");
+        Volatile.Write(ref thirdFails, 0);
+        gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Retry item")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 50 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Third photo"); i++)
+            await Task.Delay(20);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "3 of 3") &&
+                gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Third caption"),
+            "Retrying loads the failed target and reconciles the viewer chrome.");
+        gallery.Close();
+
+        var host = new FixtureVideoHost();
+        using var videoGallery = new AttachmentImageView(
+            [new AttachmentGalleryItem("photo", "First photo", null),
+             new AttachmentGalleryItem("clip", "clip.mp4", null, AttachmentKind.Video),
+             new AttachmentGalleryItem("after", "After video", null)], 0,
+            (index, progress, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
+            cachedFrameLoader: (index, ct) => index == 1
+                ? Task.FromResult<DecodedAttachmentImage?>(null)
+                : Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
+            videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
+                index == 1 ? new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true) : null));
+        videoGallery.EnableDownloads();
+        window.SetView(videoGallery);
+        await SettleAsync(window);
+        for (int i = 0; i < 50 && !videoGallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First photo"); i++)
+            await Task.Delay(20);
+        var videoMore = videoGallery.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "More options");
+        for (int i = 0; i < 80 && videoMore.IsEffectivelyVisible; i++) await Task.Delay(50);
+        Require(!videoMore.IsEffectivelyVisible, "The viewer controls hide before navigating to a video.");
+        int sessionsBefore = host.Sessions.Count;
+        var videoScroll = videoGallery.GetVisualDescendants().OfType<ScrollViewer>().First();
+        var swipeStart = videoScroll.TranslatePoint(new Point(700, 370), window)!.Value;
+        var swipe = new Pointer(909, PointerType.Touch, true);
+        TouchPress(videoScroll, window, swipe, swipeStart);
+        TouchMove(videoScroll, window, swipe, swipeStart - new Vector(180, 0));
+        TouchRelease(videoScroll, window, swipe, swipeStart - new Vector(180, 0));
+        for (int i = 0; i < 80 && (host.Sessions.Count == sessionsBefore ||
+            !videoGallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "clip.mp4")); i++)
+            await Task.Delay(20);
+        Require(host.Sessions.Count == sessionsBefore + 1 && host.Sessions[^1].IsPlaying,
+            "Swiping from a photo to a video loads and plays that video.");
+        Require(!videoMore.IsEffectivelyVisible, "Navigating to a video keeps hidden viewer controls hidden.");
+        var videoClosed = videoGallery.WaitForCloseAsync(default);
+        videoGallery.Close();
+        await videoClosed.WaitAsync(TimeSpan.FromSeconds(1));
+        Require(host.Sessions[^1].Disposed, "Closing the viewed video disposes its playback session.");
     }
     private static async Task ExerciseAlbumBubblesAsync(MainWindow window, string? captures)
     {
