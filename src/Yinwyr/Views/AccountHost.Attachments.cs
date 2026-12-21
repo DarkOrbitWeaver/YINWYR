@@ -756,17 +756,23 @@ public sealed partial class AccountHost
                         ? ReadCachedPoster(itemIndex, token)
                         : ReadCachedFrame(itemIndex, token),
                     LoadVideoPageAsync);
-                int? downloadIndex = null;
-                bool downloadAll = false;
+                bool viewerDownloading = false;
+                async Task DownloadFromViewerAsync(IReadOnlyList<string> eventIds)
+                {
+                    if (viewerDownloading) return;
+                    viewerDownloading = true;
+                    try
+                    {
+                        view.ShowDownloadStatus(eventIds.Count == 1 ? "Preparing download…" : $"Preparing {eventIds.Count} downloads…");
+                        await DownloadAttachmentsAsync(chatId, eventIds, ct,
+                            (message, failed) => view.ShowDownloadStatus(message, failed), showShellResult: false);
+                    }
+                    finally { viewerDownloading = false; }
+                }
                 view.EnableDownloads();
-                view.DownloadRequested += itemIndex => { downloadIndex = itemIndex; view.Close(); };
-                view.DownloadAllRequested += () => { downloadAll = true; view.Close(); };
+                view.DownloadRequested += itemIndex => { _ = DownloadFromViewerAsync([gallery[itemIndex].EventId]); };
+                view.DownloadAllRequested += () => { _ = DownloadFromViewerAsync(gallery.Select(item => item.EventId).ToArray()); };
                 await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
-                ct.ThrowIfCancellationRequested();
-                if (downloadAll)
-                    await DownloadAttachmentsAsync(chatId, gallery.Select(item => item.EventId).ToArray(), ct);
-                else if (downloadIndex is { } itemIndex)
-                    await DownloadAttachmentsAsync(chatId, [gallery[itemIndex].EventId], ct);
             }
             finally
             {
@@ -818,22 +824,27 @@ public sealed partial class AccountHost
         BeginWorkspace(ct => DownloadAttachmentsAsync(chatId, ids, ct));
     }
 
-    private async Task DownloadAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct)
+    private async Task DownloadAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct,
+        Action<string, bool>? report = null, bool showShellResult = true)
     {
         if (eventIds.Count == 0 || pinLocked) return;
         exportingAttachments = true;
         try
         {
-            await ExportAttachmentsAsync(chatId, eventIds, ct);
+            await ExportAttachmentsAsync(chatId, eventIds, ct, report, showShellResult);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            report?.Invoke("Download canceled.", false);
+        }
         finally
         {
             exportingAttachments = false;
         }
     }
 
-    private async Task ExportAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct)
+    private async Task ExportAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct,
+        Action<string, bool>? report = null, bool showShellResult = true)
     {
         if (lifecycle is not { } account || vault is not { } activeVault) return;
         long generation = fence.CurrentGeneration;
@@ -869,6 +880,7 @@ public sealed partial class AccountHost
             stopped || stopping || locking is not null || !ReferenceEquals(activeVault, vault) || !ReferenceEquals(account, lifecycle))
             return;
 
+        report?.Invoke(eventIds.Count == 1 ? "Saving download…" : $"Saving {eventIds.Count} downloads…", false);
         var saved = new List<string>();
         string? failure = null;
         for (int i = 0; i < eventIds.Count; i++)
@@ -892,14 +904,30 @@ public sealed partial class AccountHost
         }
         if (ct.IsCancellationRequested || pinLocked || stopped || stopping || shell is null) return;
         ShowShellContent();
+        string result;
+        bool failed;
         if (saved.Count == 0)
-            shell.ShowOperationError(failure ?? "Couldn’t save this attachment.");
+        {
+            result = failure ?? "Couldn’t save this attachment.";
+            failed = true;
+        }
         else if (eventIds.Count == 1)
-            shell.ShowOperationError("Saved to " + saved[0]);
+        {
+            result = "Saved to " + saved[0];
+            failed = false;
+        }
         else if (failure is null && saved.Count == eventIds.Count)
-            shell.ShowOperationError($"Saved {saved.Count} files to {Path.GetDirectoryName(saved[0])}");
+        {
+            result = $"Saved {saved.Count} files to {Path.GetDirectoryName(saved[0])}";
+            failed = false;
+        }
         else
-            shell.ShowOperationError($"Saved {saved.Count} of {eventIds.Count} files. {failure}");
+        {
+            result = $"Saved {saved.Count} of {eventIds.Count} files. {failure}";
+            failed = true;
+        }
+        if (report is not null) report(result, failed);
+        else if (showShellResult) shell.ShowOperationError(result);
     }
 
     private void ShowDownloadError(string message)

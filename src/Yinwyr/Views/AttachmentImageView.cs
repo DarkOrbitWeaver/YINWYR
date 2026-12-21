@@ -69,6 +69,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Grid topBar;
     private readonly TranslateTransform swipeTransform = new();
     private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(1100) };
+    private readonly DispatcherTimer downloadStatusTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly Border downloadStatusBar;
+    private readonly TextBlock downloadStatusText = new() { FontSize = 12.5, Foreground = ViewerInk, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxLines = 2 };
     private bool controlsVisible = true;
     private int zoomGeneration;
     private bool imageReady;
@@ -383,6 +386,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             Background = OverlaySurface, CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 8),
             Child = captionText
         };
+        downloadStatusBar = new Border
+        {
+            IsVisible = false, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top, MaxWidth = 360, Margin = new Thickness(16, 68, 16, 0),
+            Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 7), Child = downloadStatusText
+        };
+        downloadStatusTimer.Tick += (_, _) => { downloadStatusTimer.Stop(); downloadStatusBar.IsVisible = false; };
         loadingPanel = new Border
         {
             IsVisible = false, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
@@ -461,6 +472,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         layout.Children.Add(scroll);
         layout.Children.Add(videoStageHost);
         if (items.Count > 1 && cachedFrameLoader is not null) layout.Children.Add(adjacent);
+        layout.Children.Add(downloadStatusBar);
         layout.Children.Add(captionBar);
         layout.Children.Add(loadingPanel);
         layout.Children.Add(topBar);
@@ -517,6 +529,23 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
+    internal void ShowDownloadStatus(string message, bool failed = false)
+    {
+        if (disposed) return;
+        downloadStatusText.Text = message;
+        downloadStatusText.Foreground = failed ? Palette.ErrorText : ViewerInk;
+        downloadStatusBar.BorderBrush = failed ? Palette.ErrorText : OverlayBorder;
+        downloadStatusBar.IsVisible = true;
+        downloadStatusTimer.Stop();
+        downloadStatusTimer.Interval = TimeSpan.FromSeconds(failed ? 6 : 4);
+        downloadStatusTimer.Start();
+    }
+
+    private void StopDownloadStatus()
+    {
+        downloadStatusTimer.Stop();
+        downloadStatusBar.IsVisible = false;
+    }
     private static Button RoundButton(string icon, string name, Action action, double size = 40)
     {
         var button = new Button
@@ -576,6 +605,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         if (!close.TrySetResult()) return;
         IsVisible = false;
         controlsTimer.Stop();
+        StopDownloadStatus();
         CancelLoad();
         prefetchCancellation?.Cancel();
         thumbnailCancellation?.Cancel();
@@ -1391,6 +1421,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         disposed = true;
         adjacentClearGeneration++;
         controlsTimer.Stop();
+        StopDownloadStatus();
         _ = StopActiveVideoAsync();
         thumbnailCancellation?.Cancel();
         thumbnailCancellation?.Dispose();
