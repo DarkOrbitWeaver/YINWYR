@@ -986,12 +986,16 @@ public sealed partial class AccountHost : UserControl
                     if (owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                     {
                         bool renewed;
+                        long? renewalRetryAfter = null;
                         try { renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false); }
+                        catch (ServiceBusyException ex) { renewalRetryAfter = ex.RetryAfterSeconds; renewed = false; }
                         catch (HttpRequestException) { renewed = false; }
                         if (!renewed)
                         {
                             Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
-                            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                            int renewalDelay = MessagingEngine.ComputePendingRetryDelayMs(
+                                renewalRetryAfter, null, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 5000);
+                            await Task.Delay(TimeSpan.FromMilliseconds(renewalDelay), ct).ConfigureAwait(false);
                             continue;
                         }
                         Dispatcher.UIThread.Post(UpdateServiceAccess);

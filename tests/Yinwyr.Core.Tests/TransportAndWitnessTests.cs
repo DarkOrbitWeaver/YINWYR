@@ -56,6 +56,7 @@ public sealed class TransportAndWitnessTests
         : HttpMessageHandler
     {
         public bool TamperNextResponse { get; set; }
+        public string? RetryAfterHeader { get; set; }
         public Uri? LastRequestUri { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -68,7 +69,7 @@ public sealed class TransportAndWitnessTests
                 var (bhttpReq, sealResp) = OhttpCodec.DecapsulateRequest(config, gwPriv, body);
                 var (method, _, _, path, innerBody) = OhttpCodec.DecodeBinaryHttpRequest(bhttpReq);
                 var (status, respBody) = innerHandler($"{method} {path}", innerBody);
-                byte[] bhttpResp = OhttpCodec.EncodeBinaryHttpResponse((int)status, "application/cbor", respBody);
+                byte[] bhttpResp = OhttpCodec.EncodeBinaryHttpResponse((int)status, "application/cbor", respBody, RetryAfterHeader);
                 byte[] encResp = sealResp(bhttpResp);
                 if (TamperNextResponse)
                 {
@@ -87,6 +88,38 @@ public sealed class TransportAndWitnessTests
                 Content = new ByteArrayContent(directBody) { Headers = { ContentType = new MediaTypeHeaderValue("application/cbor") } }
             };
         }
+    }
+
+    [Fact]
+    public void BinaryHttpResponseRetryAfterRoundTrips()
+    {
+        byte[] delta = OhttpCodec.EncodeBinaryHttpResponse(503, "application/cbor", [1, 2], "120");
+        _ = OhttpCodec.DecodeBinaryHttpResponse(delta, out long? retryAfter);
+        Assert.Equal(120, retryAfter);
+
+        string when = DateTimeOffset.UtcNow.AddSeconds(90).ToString("R");
+        byte[] date = OhttpCodec.EncodeBinaryHttpResponse(429, "application/cbor", [], when);
+        _ = OhttpCodec.DecodeBinaryHttpResponse(date, out long? dateRetry);
+        Assert.InRange(dateRetry!.Value, 80, 91);
+    }
+
+    [Fact]
+    public async Task OhttpRelayPropagatesInnerRetryAfter()
+    {
+        var suite = new HpkeSuite(HpkeKemId.DhkemX25519HkdfSha256, HpkeKdfId.HkdfSha256, HpkeAeadId.ChaCha20Poly1305);
+        var (gwPriv, gwPub) = suite.GenerateKeyPair();
+        var keyConfig = new OhttpKeyConfig(9, HpkeKemId.DhkemX25519HkdfSha256, HpkeKdfId.HkdfSha256,
+            HpkeAeadId.ChaCha20Poly1305, gwPub);
+        var handler = new MockOhttpHandler(keyConfig, gwPriv, (route, _) =>
+        {
+            Assert.Equal("POST /v1/lookup", route);
+            return (HttpStatusCode.ServiceUnavailable, []);
+        }) { RetryAfterHeader = "77" };
+        using var client = new YinwyrWireClient(new Uri("https://api.yinwyr.example"), handler);
+        client.ConfigureOhttpRelay(new Uri("https://relay.independent-operator.example/ohttp"), keyConfig);
+        var ex = await Assert.ThrowsAsync<ServiceBusyException>(
+            () => client.LookupControlLogAsync(RandomNumberGenerator.GetBytes(32), null));
+        Assert.Equal(77, ex.RetryAfterSeconds);
     }
 
     [Theory]

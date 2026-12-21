@@ -311,6 +311,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         if (resp.StatusCode == HttpStatusCode.Conflict)
             return (false, null);
 
+        ThrowIfServiceBusy(resp);
         resp.EnsureSuccessStatusCode();
         byte[] body = await ReadBoundedBytesAsync(resp.Content, MaxControlBytes, ct).ConfigureAwait(false);
         var r = new CborCanonicalReader(body);
@@ -348,6 +349,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.Conflict)
             return (false, null);
+        ThrowIfServiceBusy(resp);
         resp.EnsureSuccessStatusCode();
         byte[] response = await ReadBoundedBytesAsync(resp.Content, 64, ct).ConfigureAwait(false);
         var reader = new CborCanonicalReader(response);
@@ -379,6 +381,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         using var req = BuildCborPost("/v1/history/head", w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+        ThrowIfServiceBusy(resp);
         resp.EnsureSuccessStatusCode();
         var commit = ArchiveManifestCommit.Decode(await ReadBoundedBytesAsync(resp.Content, 8192, ct).ConfigureAwait(false));
         if (!commit.AccountId.AsSpan().SequenceEqual(accountId))
@@ -542,8 +545,8 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
 
                 byte[] encResp = await ReadBoundedBytesAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
                 byte[] bhttpResp = ctx.DecapsulateResponse(encResp);
-                var (innerStatus, innerBody) = OhttpCodec.DecodeBinaryHttpResponse(bhttpResp);
-                return ((HttpStatusCode)innerStatus, innerBody, null);
+                var (innerStatus, innerBody) = OhttpCodec.DecodeBinaryHttpResponse(bhttpResp, out long? innerRetry);
+                return ((HttpStatusCode)innerStatus, innerBody, innerRetry);
             }
         }
 

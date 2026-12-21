@@ -30,9 +30,11 @@ public sealed partial class YinwyrWireClient
         byte[] body=w.ToArray();
         try
         {
-            var (status,reply,_)=await SendAnonymousCborPostAsync(
+            var (status,reply,retryAfter)=await SendAnonymousCborPostAsync(
                 candidate is null?"/v1/groups/read":"/v1/groups/advance",body,ct).ConfigureAwait(false);
             if(candidate is null && status==HttpStatusCode.NotFound)return null;
+            if(status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+                throw new ServiceBusyException("Group ordering unavailable.",status,retryAfter);
             if(status!=HttpStatusCode.OK)throw new HttpRequestException("Group ordering unavailable.",null,status);
             var r=new CborCanonicalReader(reply);
             if(r.ReadMapHeader(5)!=5||r.ReadInt32()!=1||!r.ReadBytes(32).SequenceEqual(slot.Id)||

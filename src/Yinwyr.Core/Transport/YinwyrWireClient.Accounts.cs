@@ -248,6 +248,7 @@ public sealed partial class YinwyrWireClient
             using var req = BuildCborPost("/v1/auth/logout", [0xa0], includeSession: true);
             using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized) return false;
+            ThrowIfServiceBusy(response);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentType?.MediaType != "application/cbor") throw InvalidAccountResponse();
             byte[] body = await ReadBoundedBytesAsync(response.Content, 32, ct).ConfigureAwait(false);
@@ -269,6 +270,7 @@ public sealed partial class YinwyrWireClient
         ObjectDisposedException.ThrowIf(disposed, this);
         using var req = BuildCborPost(path, body, includeSession: false);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        ThrowIfServiceBusy(response);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw InvalidAccountResponse();

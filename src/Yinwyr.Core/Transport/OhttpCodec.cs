@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 
@@ -260,7 +261,8 @@ public static class OhttpCodec
     }
 
     // RFC 9292 Known-Length Binary HTTP Response (framing indicator 1)
-    public static byte[] EncodeBinaryHttpResponse(int statusCode, string contentType, ReadOnlySpan<byte> content)
+    public static byte[] EncodeBinaryHttpResponse(int statusCode, string contentType, ReadOnlySpan<byte> content,
+        string? retryAfter = null)
     {
         using var ms = new MemoryStream(128 + content.Length);
         WriteVarInt(ms, 1); // Known-length Response
@@ -268,6 +270,11 @@ public static class OhttpCodec
         using var hdr = new MemoryStream(64);
         WriteVectorText(hdr, "content-type");
         WriteVectorText(hdr, contentType);
+        if (!string.IsNullOrWhiteSpace(retryAfter))
+        {
+            WriteVectorText(hdr, "retry-after");
+            WriteVectorText(hdr, retryAfter);
+        }
         byte[] hdrBytes = hdr.ToArray();
         WriteVarInt(ms, hdrBytes.Length);
         ms.Write(hdrBytes);
@@ -276,15 +283,31 @@ public static class OhttpCodec
         return ms.ToArray();
     }
 
-    public static (int StatusCode, byte[] Body) DecodeBinaryHttpResponse(ReadOnlySpan<byte> bytes)
+    public static (int StatusCode, byte[] Body) DecodeBinaryHttpResponse(ReadOnlySpan<byte> bytes) =>
+        DecodeBinaryHttpResponse(bytes, out _);
+
+    public static (int StatusCode, byte[] Body) DecodeBinaryHttpResponse(ReadOnlySpan<byte> bytes, out long? retryAfterSeconds)
     {
+        retryAfterSeconds = null;
         int offset = 0;
         int framing = ReadVarInt(bytes, ref offset);
         if (framing != 1) throw new InvalidDataException("Expected known-length bhttp response.");
         int status = ReadVarInt(bytes, ref offset);
         int hdrLen = ReadVarInt(bytes, ref offset);
         if (hdrLen < 0 || offset + hdrLen > bytes.Length) throw new InvalidDataException("Invalid bhttp response headers.");
-        offset += hdrLen;
+        int headerEnd = offset + hdrLen;
+        int headerOffset = offset;
+        while (headerOffset < headerEnd)
+        {
+            string name = ReadVectorText(bytes, ref headerOffset, 64);
+            if (headerOffset > headerEnd) throw new InvalidDataException("Invalid bhttp response headers.");
+            string value = ReadVectorText(bytes, ref headerOffset, 1024);
+            if (headerOffset > headerEnd) throw new InvalidDataException("Invalid bhttp response headers.");
+            if (string.Equals(name, "retry-after", StringComparison.OrdinalIgnoreCase))
+                retryAfterSeconds = ParseRetryAfterSeconds(value);
+        }
+        if (headerOffset != headerEnd) throw new InvalidDataException("Invalid bhttp response headers.");
+        offset = headerEnd;
         int bodyLen = ReadVarInt(bytes, ref offset);
         if (bodyLen < 0 || offset + bodyLen > bytes.Length) throw new InvalidDataException("Invalid bhttp response body.");
         byte[] body = bytes.Slice(offset, bodyLen).ToArray();
@@ -298,6 +321,16 @@ public static class OhttpCodec
                 throw new InvalidDataException("Non-zero bhttp padding.");
         }
         return (status, body);
+    }
+
+    private static long? ParseRetryAfterSeconds(string value)
+    {
+        if (!RetryConditionHeaderValue.TryParse(value, out var parsed) || parsed is null) return null;
+        if (parsed.Delta is TimeSpan delta)
+            return Math.Max(0, (long)Math.Ceiling(delta.TotalSeconds));
+        if (parsed.Date is DateTimeOffset date)
+            return Math.Max(0, (long)Math.Ceiling((date - DateTimeOffset.UtcNow).TotalSeconds));
+        return null;
     }
 
     private static void WriteVectorText(Stream s, string value)
