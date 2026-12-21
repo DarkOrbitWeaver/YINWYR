@@ -47,6 +47,8 @@ internal sealed partial class ChatPane
             throw new InvalidOperationException("The message reaction picker did not open.");
     }
 
+    internal void DebugSetMobileFilesPreview(bool enabled) => debugForceMobileFiles = enabled;
+
     internal void DebugSelectStagedFile(Guid draftId)
     {
         if (current is not { } chat || chat.StagedFiles.FirstOrDefault(draft => draft.Id == draftId) is not { } file)

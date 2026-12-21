@@ -71,6 +71,7 @@ internal sealed partial class ChatPane
     private Button? mediaLibraryPreviewButton;
     private Button? mediaLibrarySendButton;
     private TextBox? mediaLibraryCaptionBox;
+    private TextBlock? mediaLibraryCaptionLimitNote;
     private Control? mediaLibraryReturnFocus;
     private CancellationTokenSource? mediaLibraryLoad;
     private string? mediaLibraryChatId;
@@ -291,6 +292,7 @@ internal sealed partial class ChatPane
         mediaLibraryPreviewButton = new Button
         {
             Width = 48, Height = 48, MinWidth = 48, MinHeight = 48, Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(12), Background = Palette.Inset,
             BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1), IsEnabled = false,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -315,16 +317,21 @@ internal sealed partial class ChatPane
         {
             string text = mediaLibraryCaptionBox.Text ?? "";
             string expected = mediaLibraryMixedCaptions ? "" : mediaLibraryGeneralCaption;
-            if (string.Equals(text, expected, StringComparison.Ordinal)) return;
-            ApplyMediaLibraryCaptionToSelection();
+            if (!string.Equals(text, expected, StringComparison.Ordinal))
+                ApplyMediaLibraryCaptionToSelection();
+            UpdateMediaLibraryCaptionLimitNote();
         };
         var captionFrame = new Border
         {
             Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12), Child = mediaLibraryCaptionBox
         };
+        mediaLibraryCaptionLimitNote = CreateCaptionLimitNote();
+        mediaLibraryCaptionLimitNote.Margin = new Thickness(4, 2, 0, 0);
+        var captionColumn = new StackPanel { Children = { captionFrame, mediaLibraryCaptionLimitNote } };
         mediaLibrarySendButton = new Button
         {
+            Height = 48, VerticalAlignment = VerticalAlignment.Center,
             MinHeight = 48, MinWidth = 64, Padding = new Thickness(12, 0), IsEnabled = false,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -337,9 +344,9 @@ internal sealed partial class ChatPane
         var footer = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
-            Children = { mediaLibraryPreviewButton, captionFrame, mediaLibrarySendButton }
+            Children = { mediaLibraryPreviewButton, captionColumn, mediaLibrarySendButton }
         };
-        Grid.SetColumn(captionFrame, 1);
+        Grid.SetColumn(captionColumn, 1);
         Grid.SetColumn(mediaLibrarySendButton, 2);
         var footerFrame = new Border
         {
@@ -798,6 +805,25 @@ internal sealed partial class ChatPane
         }
     }
 
+    // Mixed per-item captions have no text in the shared field, so the note
+    // reports the largest excess among them. Review shows which item it is.
+    private void UpdateMediaLibraryCaptionLimitNote()
+    {
+        if (mediaLibraryCaptionLimitNote is not { } note) return;
+        if (!mediaLibraryMixedCaptions)
+        {
+            UpdateCaptionLimitNote(note, mediaLibraryCaptionBox?.Text);
+            return;
+        }
+        int over = 0;
+        foreach (string id in mediaLibrarySelectionOrder)
+            if (mediaLibraryItemCaptions.TryGetValue(id, out string? caption))
+                over = Math.Max(over, CaptionOverageBytes(caption));
+        note.IsVisible = over > 0;
+        note.Text = over > 0 ? FormatCaptionOverage(over) : "";
+        AutomationProperties.SetName(note, over > 0 ? note.Text : null);
+    }
+
     private void UpdateMediaLibraryCaptionHint()
     {
         if (mediaLibraryCaptionBox is null) return;
@@ -878,6 +904,7 @@ internal sealed partial class ChatPane
             mediaLibraryGeneralCaption = "";
             mediaLibraryMixedCaptions = false;
             if ((mediaLibraryCaptionBox?.Text ?? "").Length > 0) SetMediaLibraryCaptionText("");
+            UpdateMediaLibraryCaptionLimitNote();
             UpdateMediaLibraryCaptionHint();
             return;
         }
@@ -917,6 +944,7 @@ internal sealed partial class ChatPane
             mediaLibraryMixedCaptions = true;
             if ((mediaLibraryCaptionBox?.Text ?? "").Length > 0) SetMediaLibraryCaptionText("");
         }
+        UpdateMediaLibraryCaptionLimitNote();
         UpdateMediaLibraryCaptionHint();
     }
 

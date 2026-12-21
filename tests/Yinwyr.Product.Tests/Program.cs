@@ -335,6 +335,9 @@ internal static class Program
                 b.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
         TextBox CaptionBox() => pane.GetVisualDescendants().OfType<TextBox>()
             .Single(t => AutomationProperties.GetName(t) == "Caption for selected media");
+        bool PickerLimitNoteVisible(string text) => CaptionBox().GetVisualAncestors().OfType<StackPanel>()
+            .First().GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == text);
         TextBox ReviewCaption(string name) => pane.GetVisualDescendants().OfType<TextBox>()
             .Single(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == $"Caption for {name}" &&
                 t.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
@@ -473,7 +476,7 @@ internal static class Program
             MediaLibraryAction.Preview, true);
         await SettleAsync(window);
         await OpenReviewAsync([beachDraft.Id, clipDraftAgain.Id]);
-        ReviewCaption("Beach.png").Text = "Alpha";
+        ReviewCaption("Beach.png").Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
         await SettleAsync(window);
         await ClickAsync(ReviewButton("Clip.mp4"));
         ReviewCaption("Clip.mp4").Text = "Omega";
@@ -482,10 +485,14 @@ internal static class Program
         box = CaptionBox();
         Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
             "Review edits can make captions differ again after an earlier shared caption.");
+        Require(PickerLimitNoteVisible("1 byte over limit"),
+            "An overlong per-item caption shows inline in the picker while captions are mixed.");
         box.Text = "Final";
         await SettleAsync(window);
         Require(box.Text == "Final" && box.PlaceholderText == "Caption for all selected",
             "Typing in the shared field replaces mixed per-item captions.");
+        Require(!PickerLimitNoteVisible("1 byte over limit"),
+            "Replacing mixed captions with an in-limit shared caption hides the picker note.");
         var final = await RequestPreviewAsync(2);
         Require(final[0].Item.Name == "Beach.png" && final[1].Item.Name == "Clip.mp4" &&
                 final[0].Caption == "Final" && final[1].Caption == "Final",
@@ -537,6 +544,18 @@ internal static class Program
         box = CaptionBox();
         Require(box.Text == "Padded" && box.PlaceholderText == "Caption for all selected",
             "Returning from review shows the normalized common caption instead of raw padding.");
+        box.Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
+        await SettleAsync(window);
+        Require(PickerLimitNoteVisible("1 byte over limit"),
+            "An overlong picker caption shows the excess inline while typing.");
+        Require(Math.Abs(Named("Review 2 selected media").Bounds.Height - 48) < 0.5 &&
+                Math.Abs(Named("Send 2 selected media").Bounds.Height - 48) < 0.5,
+            "The picker footer buttons keep their height while the excess note is visible.");
+        Capture(window, captures, "picker-caption-overlimit.png");
+        box.Text = "Final";
+        await SettleAsync(window);
+        Require(!PickerLimitNoteVisible("1 byte over limit"),
+            "Shortening the picker caption within the limit hides the inline excess note.");
         box.Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
         await SettleAsync(window);
         selections = null;
@@ -2239,6 +2258,11 @@ internal static class Program
                 t.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
         reviewCaption.Text = new string('x', AttachmentDraft.MaxCaptionBytes + 1);
         await SettleAsync(window);
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "1 byte over limit" &&
+                t.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2)),
+            "An overlong review caption shows the excess inline before Send.");
+        Capture(window, captures, "mobile-audio-review-overlimit.png");
         Require(pane.CloseTransientSearch(), "Back closes the mobile audio review.");
         await SettleAsync(window);
         Require(!pane.GetVisualDescendants().OfType<Button>()
@@ -2279,6 +2303,7 @@ internal static class Program
         };
         AccountAvailability.SetDebugOverride(true);
         var pane = new ChatPane();
+        pane.DebugSetMobileFilesPreview(true);
         pane.SetMessagingAccess(true, false, true);
         window.Width = 410;
         window.Height = 780;
@@ -2291,6 +2316,18 @@ internal static class Program
         Require(pane.SetFileThumbnail(chat.Id, photoOne.Id, firstThumb) &&
                 pane.SetFileThumbnail(chat.Id, photoTwo.Id, secondThumb),
             "Mixed review fixtures stage ordered photo thumbnails.");
+        Require(pane.GetVisualDescendants().OfType<Button>().Any(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Review 3 attachments") &&
+                pane.GetVisualDescendants().OfType<Button>().Any(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send 3 attachments"),
+            "Staged drafts keep a separate Review chip and name the composer action Send, not Review.");
+        var composerSend = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send 3 attachments");
+        var sendGlyph = composerSend.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault();
+        Require(sendGlyph is not null &&
+                string.Equals(sendGlyph.Data?.ToString(),
+                    StreamGeometry.Parse(Icons.Send).ToString(), StringComparison.Ordinal),
+            "The composer action beside the Review chip keeps the paper-plane Send glyph.");
         pane.ShowMobileAttachmentReviewForPreview(chat.Id);
         await SettleAsync(window);
         bool ActiveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
@@ -2363,6 +2400,17 @@ internal static class Program
         Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
             "A canceled mixed-review swipe settles back to the same photo after deferred thumbnails refresh.");
         Capture(window, captures, "mobile-review-mixed-cancel.png");
+        var backButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Back" &&
+                b.GetVisualAncestors().OfType<Border>().Any(a => a.ZIndex == 2));
+        backButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        var reviewChip = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Review 3 attachments");
+        reviewChip.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(ActiveTile("Photo one.png"),
+            "Back from review returns to the chat and the Review chip reopens the selection at the first item.");
         pane.ClearPrivateText();
         AccountAvailability.SetDebugOverride(false);
         window.Width = 1040;

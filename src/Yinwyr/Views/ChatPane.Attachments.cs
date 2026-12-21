@@ -1565,9 +1565,35 @@ internal sealed partial class ChatPane
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
-    private static bool CaptionTooLong(string? caption) =>
-        NormalizeCaption(caption) is { } normalized &&
-        Encoding.UTF8.GetByteCount(normalized) > AttachmentDraft.MaxCaptionBytes;
+    private static int CaptionOverageBytes(string? caption)
+    {
+        string? normalized = NormalizeCaption(caption);
+        return normalized is null ? 0 :
+            Math.Max(0, Encoding.UTF8.GetByteCount(normalized) - AttachmentDraft.MaxCaptionBytes);
+    }
+
+    private static bool CaptionTooLong(string? caption) => CaptionOverageBytes(caption) > 0;
+
+    private static string FormatCaptionOverage(int over) =>
+        over == 1 ? "1 byte over limit" : $"{over:N0} bytes over limit";
+
+    // Caption fields show the excess as soon as it passes the limit, the same
+    // state the send-time recheck rejects. The typed text itself stays untouched.
+    private static TextBlock CreateCaptionLimitNote() => new()
+    {
+        FontSize = 11.5,
+        Foreground = ComposerLimitBrush,
+        Margin = new Thickness(12, 0, 8, 4),
+        IsVisible = false
+    };
+
+    private static void UpdateCaptionLimitNote(TextBlock note, string? text)
+    {
+        int over = CaptionOverageBytes(text);
+        note.IsVisible = over > 0;
+        note.Text = over > 0 ? FormatCaptionOverage(over) : "";
+        AutomationProperties.SetName(note, over > 0 ? note.Text : null);
+    }
 
     private IReadOnlyList<AttachmentDraft> WithPendingCaptions(IReadOnlyList<AttachmentDraft> files)
     {
@@ -1770,6 +1796,8 @@ internal sealed partial class ChatPane
         };
         box.Classes.Add("obsidian-inner");
         AutomationProperties.SetName(box, $"Caption for {draft.Info.Name}");
+        var limitNote = CreateCaptionLimitNote();
+        UpdateCaptionLimitNote(limitNote, initial);
         var clear = IconActionButton(Icons.Close, "Clear caption", 13);
         clear.Width = clear.Height = 28;
         clear.MinWidth = clear.MinHeight = 28;
@@ -1786,6 +1814,7 @@ internal sealed partial class ChatPane
             committed = false;
             pendingCaptions[draft.Id] = box.Text ?? "";
             clear.IsVisible = !string.IsNullOrEmpty(box.Text);
+            UpdateCaptionLimitNote(limitNote, box.Text);
         };
         box.GotFocus += (_, _) => focusedCaptionBox = box;
         bool Commit()
@@ -1850,6 +1879,7 @@ internal sealed partial class ChatPane
             Children = { box, captionActions }
         };
         Grid.SetColumn(captionActions, 1);
+        var column = new StackPanel { Children = { row, limitNote } };
         return new Border
         {
             Background = InsetBrush,
@@ -1859,7 +1889,7 @@ internal sealed partial class ChatPane
             MaxWidth = touch ? double.PositiveInfinity : 520,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 2, 0, 2),
-            Child = row
+            Child = column
         };
     }
 

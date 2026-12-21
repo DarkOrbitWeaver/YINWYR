@@ -19,8 +19,16 @@ internal sealed partial class ChatPane
     internal event Action<string, IReadOnlyList<AttachmentDraft>>? DraftThumbnailsRequested;
     internal event Action<string, IReadOnlyList<Guid>>? AttachmentDraftsDiscardRequested;
     private readonly Border mobileAttachmentReview = new() { IsVisible = false, Focusable = true, Background = Palette.Canvas, ZIndex = 2 };
-    private bool HasMobileFiles => OperatingSystem.IsAndroid() && current is { StagedFiles.Count: > 0 } &&
+    private bool HasMobileFiles => IsMobileFilesPlatform() && current is { StagedFiles.Count: > 0 } &&
         SpecialAttachment is null;
+
+#if DEBUG
+    private bool debugForceMobileFiles;
+
+    private bool IsMobileFilesPlatform() => OperatingSystem.IsAndroid() || debugForceMobileFiles;
+#else
+    private bool IsMobileFilesPlatform() => OperatingSystem.IsAndroid();
+#endif
     private IReadOnlyList<AttachmentDraft> mobileReviewFiles = [];
     private IReadOnlyList<Guid>? mobileReviewScope;
     private bool mobileReviewReturnToPicker;
@@ -97,7 +105,7 @@ internal sealed partial class ChatPane
 
     internal void ShowMobileAttachmentReview(string chatId)
     {
-        if (!OperatingSystem.IsAndroid() || current?.Id != chatId || current.StagedFiles.Count == 0) return;
+        if (!IsMobileFilesPlatform() || current?.Id != chatId || current.StagedFiles.Count == 0) return;
         if (mobileAttachmentReview.IsVisible) return;
         mobileReviewReturnToPicker = false;
         mobileReviewScope = null;
@@ -116,7 +124,7 @@ internal sealed partial class ChatPane
 
     internal void ShowMobileAttachmentReviewFromPicker(string chatId, IReadOnlyList<Guid> orderedDraftIds, Guid activeDraftId)
     {
-        if (!OperatingSystem.IsAndroid()) return;
+        if (!IsMobileFilesPlatform()) return;
         ShowMobileAttachmentReviewFromPickerCore(chatId, orderedDraftIds, activeDraftId);
     }
 
