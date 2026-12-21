@@ -1,27 +1,33 @@
-﻿import { ApiError, Env } from "./types.js";
+import { sha256, toHex } from "./crypto.js";
+import { ApiError, Env } from "./types.js";
 
 export type TrafficPriority = "critical_revocation" | "ordinary" | "registration" | "bulk_sync";
 
-// Volatile per-isolate start-auth buckets (no durable raw IP logs).
-const ipBuckets = new Map<string, { count: number; windowStart: number }>();
-
-export function enforceNetworkStartRateLimit(clientIpBucketKey: string, nowSec: number): void {
-  const windowSec = 60;
-  const existing = ipBuckets.get(clientIpBucketKey);
-  if (!existing || nowSec - existing.windowStart >= windowSec) {
-    ipBuckets.set(clientIpBucketKey, { count: 1, windowStart: nowSec });
-    if (ipBuckets.size > 4096) {
-      for (const [k, v] of ipBuckets.entries()) {
-        if (nowSec - v.windowStart >= windowSec) ipBuckets.delete(k);
-      }
-    }
-    return;
-  }
-
-  if (existing.count >= 30) {
+// Network auth starts are limited per client bucket in D1, keyed by a hash of
+// the bucket so a raw client address is not stored. The hash is pseudonymous
+// and correlatable, not anonymous. One conditional upsert
+// either admits and counts the start or changes nothing, so concurrent
+// isolates cannot each spend the same allowance. This keeps the previous
+// limit of 30 starts in a fixed 60-second window, now shared across isolates.
+// Stale buckets are removed by the bounded retention sweep in retention.ts.
+export async function enforceNetworkStartRateLimit(
+  env: Env,
+  clientIpBucketKey: string,
+  nowSec: number
+): Promise<void> {
+  const bucketHash = toHex(await sha256(
+    new TextEncoder().encode(`yinwyr-network-start-v1:${clientIpBucketKey}`)
+  ));
+  const result = await env.YINWYR_ACCOUNTS.prepare(
+    `INSERT INTO network_start_limits(bucket_hash, window_start, attempt_count) VALUES(?1, ?2, 1)
+     ON CONFLICT(bucket_hash) DO UPDATE SET
+       window_start = CASE WHEN ?2 - network_start_limits.window_start >= 60 THEN ?2 ELSE network_start_limits.window_start END,
+       attempt_count = CASE WHEN ?2 - network_start_limits.window_start >= 60 THEN 1 ELSE network_start_limits.attempt_count + 1 END
+     WHERE ?2 - network_start_limits.window_start >= 60 OR network_start_limits.attempt_count < 30`
+  ).bind(bucketHash, nowSec).run();
+  if ((result.meta?.changes ?? 0) !== 1) {
     throw new ApiError(429, "rate_limited", "Too many authentication starts; try again shortly.", 60);
   }
-  existing.count++;
 }
 
 export async function checkAndIncrementDailyBudget(

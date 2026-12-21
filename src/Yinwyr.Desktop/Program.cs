@@ -60,11 +60,15 @@ internal static class Program
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
             window.Deactivated += (_, _) => host?.PauseVoiceOnInterruption();
+            window.Activated += (_, _) => host?.RefreshPlatformState();
             window.Opened += async (_, _) =>
             {
                 if (!OperatingSystem.IsWindows()) return;
-                bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window, () => { if (host is not null) host.HandleSystemLock(); });
+                bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window,
+                    () => { if (host is not null) host.HandleSystemLock(); },
+                    () => { if (host is not null) host.HandleSystemUnlock(); });
                 var deviceKeyProtector = new WindowsDeviceKeyProtector();
+                var sensitiveClipboard = new WindowsSensitiveClipboard(() => window.TryGetPlatformHandle()?.Handle ?? nint.Zero);
                 bool ApplyScreenProtection(bool enabled) => WindowsWindowSecurity.SetCaptureExclusion(window, enabled);
 #if DEBUG
                 if (dev.Enabled)
@@ -84,6 +88,7 @@ internal static class Program
                         mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                         callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                         videoCallsSupported: true,
+                        sensitiveClipboard: sensitiveClipboard,
                         applyScreenProtection: ApplyScreenProtection,
                         verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
@@ -100,6 +105,7 @@ internal static class Program
                     mediaPlaybackHost: new WindowsMediaPlaybackHost(),
                     callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new WindowsCallAudio(), WindowsVideoSourceFactory.Create),
                     videoCallsSupported: true,
+                    sensitiveClipboard: sensitiveClipboard,
                     applyScreenProtection: ApplyScreenProtection,
                     verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct));
                 window.SetView(host);

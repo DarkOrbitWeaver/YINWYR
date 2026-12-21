@@ -102,6 +102,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private bool videoDragActive;
     private bool videoDragHorizontal;
     private bool videoDragVertical;
+    private long videoDragLastAt;
+    private double videoDragLastX, videoDragVelocity;
     private CancellationTokenSource? prefetchCancellation;
 
     internal event Action<int>? DownloadRequested;
@@ -211,6 +213,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         IPointer? swipePointer = null;
         Point swipeStart = default;
         double swipeOrigin = 0;
+        ulong swipePressTime = 0, swipeLastTime = 0;
+        double swipeLastX = 0, swipeVelocity = 0;
         bool vertical = false, horizontal = false;
         scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
@@ -225,6 +229,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             adjacentClearGeneration++;
             swipePointer = e.Pointer;
             swipeStart = e.GetPosition(this);
+            swipePressTime = swipeLastTime = e.Timestamp;
+            swipeLastX = swipeVelocity = 0;
             StopSwipeTransition();
             swipeOrigin = swipeTransform.X;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -257,6 +263,13 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             else if (horizontal)
             {
                 lastSwipeAt = Environment.TickCount64;
+                if (e.Timestamp > swipeLastTime)
+                {
+                    double speed = (delta.X - swipeLastX) * 1000 / (e.Timestamp - swipeLastTime);
+                    swipeVelocity = swipeLastX == 0 ? speed : swipeVelocity * 0.35 + speed * 0.65;
+                    swipeLastTime = e.Timestamp;
+                    swipeLastX = delta.X;
+                }
                 if (!reduceMotion)
                 {
                     bool atEdge = delta.X > 0 && lastRequestedIndex == 0 ||
@@ -276,7 +289,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
             if (horizontal || vertical) lastSwipeAt = Environment.TickCount64;
-            bool go = horizontal && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
+            if (e.Timestamp > swipeLastTime + 90) swipeVelocity = 0;
+            else if (e.Timestamp > swipePressTime && e.Timestamp - swipePressTime <= 180 && delta.X * swipeVelocity >= 0)
+                swipeVelocity = delta.X * 1000 / (e.Timestamp - swipePressTime);
+            bool go = horizontal && HorizontalSwipePager.ShouldCommitSwipe(delta.X, delta.Y, swipeVelocity, Bounds.Width);
             swipePointer = null;
             if (vertical)
             {
@@ -1065,6 +1081,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         activeVideo?.PauseForBackground();
     }
 
+    internal void ResumeForForeground() => playbackSuspended = false;
+
     private void UpdateVideoOverlayMargins()
     {
         if (activeVideo is not { } video) return;
@@ -1105,6 +1123,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             videoDragActive = true;
             videoDragHorizontal = videoDragVertical = false;
+            videoDragLastAt = 0;
+            videoDragLastX = videoDragVelocity = 0;
             adjacentClearGeneration++;
             StopSwipeTransition();
         }
@@ -1124,7 +1144,16 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             if (!reduceMotion) swipeTransform.Y = Math.Max(0, delta.Y);
             return;
         }
-        if (!videoDragHorizontal || reduceMotion) return;
+        if (!videoDragHorizontal) return;
+        long dragNow = Environment.TickCount64;
+        if (videoDragLastAt > 0 && dragNow > videoDragLastAt)
+        {
+            double speed = (delta.X - videoDragLastX) * 1000 / (dragNow - videoDragLastAt);
+            videoDragVelocity = videoDragLastX == 0 ? speed : videoDragVelocity * 0.35 + speed * 0.65;
+        }
+        videoDragLastAt = dragNow;
+        videoDragLastX = delta.X;
+        if (reduceMotion) return;
         bool atEdge = delta.X > 0 && lastRequestedIndex == 0 ||
             delta.X < 0 && lastRequestedIndex == items.Count - 1;
         double distance = atEdge ? delta.X * 0.2 : delta.X;
@@ -1141,6 +1170,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         bool horizontal = videoDragHorizontal, vertical = videoDragVertical;
         videoDragActive = videoDragHorizontal = videoDragVertical = false;
         lastSwipeAt = Environment.TickCount64;
+        if (Environment.TickCount64 - videoDragLastAt > 90) videoDragVelocity = 0;
         if (vertical)
         {
             if (Math.Abs(delta.Y) >= Math.Clamp(Bounds.Height * 0.18, 72, 160))
@@ -1149,7 +1179,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 return;
             }
         }
-        else if (horizontal && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5)
+        else if (horizontal && HorizontalSwipePager.ShouldCommitSwipe(delta.X, delta.Y, videoDragVelocity, Bounds.Width))
         {
             NavigateTo(lastRequestedIndex + (delta.X < 0 ? 1 : -1), fromSwipe: true);
             SettleSwipeDrag();

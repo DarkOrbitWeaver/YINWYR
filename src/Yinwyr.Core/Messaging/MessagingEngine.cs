@@ -1508,4 +1508,19 @@ public sealed class MessagingEngine
         int maxSec = Math.Min(300, 1 << exp);
         return RandomNumberGenerator.GetInt32(1, maxSec + 1);
     }
+
+    // How long a pending-retry loop should wait before its next pass. A server
+    // Retry-After wins, capped at 300 seconds. Otherwise wait until the
+    // earliest pending item is due, in chunks of at most 60 seconds so the
+    // loop rechecks locally without touching the network. Work that is
+    // already due uses the caller's grown fallback delay.
+    public static int ComputePendingRetryDelayMs(long? retryAfterSeconds, long? earliestDueUnixSeconds,
+        long nowUnixSeconds, int grownDelayMs)
+    {
+        if (retryAfterSeconds is long retryAfter)
+            return (int)Math.Clamp(retryAfter, 2, 300) * 1000;
+        if (earliestDueUnixSeconds is long due && due > nowUnixSeconds)
+            return (int)Math.Clamp(due - nowUnixSeconds, 2, 60) * 1000;
+        return Math.Clamp(grownDelayMs, 1500, 12000);
+    }
 }

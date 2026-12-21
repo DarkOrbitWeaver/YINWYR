@@ -28,7 +28,7 @@ public sealed partial class YinwyrWireClient
         bool busy=response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
         if(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Created)
             return new RelayPutResult(true,false,false,null);
-        long? delay=response.Headers.RetryAfter?.Delta is { } value?(long)value.TotalSeconds:null;
+        long? delay=ReadRetryAfterSeconds(response.Headers);
         return new RelayPutResult(false,response.StatusCode==HttpStatusCode.Conflict,busy,delay);
     }
 }

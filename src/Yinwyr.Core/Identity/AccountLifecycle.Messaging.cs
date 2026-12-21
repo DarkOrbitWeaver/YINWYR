@@ -170,6 +170,7 @@ public sealed partial class AccountLifecycle
         if (peers.Length == 0) return new InboxSyncResult(false, []);
         var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
         bool changed = false;
+        long? busyRetryAfterSeconds = null;
         var receivedChats = new List<InboxSyncChat>();
         foreach (var peer in peers)
         {
@@ -187,6 +188,14 @@ public sealed partial class AccountLifecycle
                 }
                 if (pending > 0 || sealedPending) changed = true;
             }
+            catch (ServiceBusyException ex)
+            {
+                // A busy service will answer the same way for the next peer.
+                // Finish this pass, then carry the wait back to the caller.
+                if (ex.RetryAfterSeconds is long retryAfter)
+                    busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
+                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
+            }
             catch (Exception ex) when (ex is HttpRequestException or IOException or
                 System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
             {
@@ -194,7 +203,7 @@ public sealed partial class AccountLifecycle
                 System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
             }
         }
-        return new InboxSyncResult(changed, receivedChats);
+        return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
     }
 
     private async Task<(int Received,int Pending,bool PendingSealed,string ChatId)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)

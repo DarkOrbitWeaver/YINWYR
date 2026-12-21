@@ -260,7 +260,7 @@ public sealed partial class AppShellView
 
         // A thin 2 DIP line at rest that thickens into a grab target on hover. Dragging
         // previews the target time and only seeks on release so playback never stutters.
-        mediaSeekSurface.Height = 18;
+        mediaSeekSurface.Height = 32;
         mediaSeekSurface.Background = Brushes.Transparent;
         mediaSeekSurface.VerticalAlignment = VerticalAlignment.Center;
         mediaSeekSurface.Focusable = true;

@@ -42,6 +42,7 @@ internal sealed class CallView : UserControl
         Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
     };
+    private readonly Border avatar;
     private readonly Border identityCard;
     private readonly Border videoHost;
     private readonly Border visualStatusPill;
@@ -167,7 +168,7 @@ internal sealed class CallView : UserControl
             Child = dockContent
         };
 
-        var avatar = new Border
+        avatar = new Border
         {
             Width = 128, Height = 128, CornerRadius = new CornerRadius(64),
             Background = Palette.SelectedAvatar, BorderBrush = Palette.AvatarBorder,
@@ -223,10 +224,17 @@ internal sealed class CallView : UserControl
         SizeChanged += (_, e) => SetCompact(e.NewSize.Width < 480);
     }
 
-    internal void ShowIncoming(string displayName)
+    private void SetAvatarIdentity(string? identity)
+    {
+        avatar.Background = AvatarVisual.Background(identity);
+        avatarInitial.Foreground = AvatarVisual.Foreground(identity);
+    }
+
+    internal void ShowIncoming(string displayName, string? identity = null)
     {
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
+        SetAvatarIdentity(identity);
         statusText.Text = "Incoming voice call";
         messageStatus = "Incoming voice call";
         durationText = "";
@@ -238,10 +246,11 @@ internal sealed class CallView : UserControl
         UpdateVisualStatus();
     }
 
-    internal void ShowActive(string displayName, CallConnectionState state)
+    internal void ShowActive(string displayName, CallConnectionState state, string? identity = null)
     {
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
+        SetAvatarIdentity(identity);
         durationText = "";
         avatarInitial.Text = Initial(titleText.Text);
         activeDock.IsVisible = true;
@@ -468,6 +477,7 @@ internal sealed class CallStripView : UserControl
     private readonly Button declineButton;
     private readonly StackPanel activeActions = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
     private readonly StackPanel incomingActions = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
+    private readonly Border avatar;
     private string displayName = "Call";
     private string baseStatus = "";
     private string durationText = "";
@@ -521,7 +531,7 @@ internal sealed class CallStripView : UserControl
         actions.Children.Add(activeActions);
         actions.Children.Add(incomingActions);
 
-        var avatar = new Border
+        avatar = new Border
         {
             Width = topBanner ? 40 : 34, Height = topBanner ? 40 : 34,
             CornerRadius = new CornerRadius(topBanner ? 20 : 17),
@@ -628,9 +638,16 @@ internal sealed class CallStripView : UserControl
         host.DetachedFromVisualTree += (_, _) => Reset();
     }
 
-    internal void ShowIncoming(string displayName)
+    private void SetAvatarIdentity(string? identity)
+    {
+        avatar.Background = AvatarVisual.Background(identity);
+        avatarInitial.Foreground = AvatarVisual.Foreground(identity);
+    }
+
+    internal void ShowIncoming(string displayName, string? identity = null)
     {
         isIncoming = true;
+        SetAvatarIdentity(identity);
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
         baseStatus = "Incoming voice call";
@@ -642,9 +659,10 @@ internal sealed class CallStripView : UserControl
         SetVideoCapabilities(false, false);
     }
 
-    internal void ShowActive(string displayName, CallConnectionState state)
+    internal void ShowActive(string displayName, CallConnectionState state, string? identity = null)
     {
         isIncoming = false;
+        SetAvatarIdentity(identity);
         this.displayName = DisplayName(displayName);
         titleText.Text = this.displayName;
         avatarInitial.Text = Initial(titleText.Text);

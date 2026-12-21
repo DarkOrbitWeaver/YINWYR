@@ -71,6 +71,7 @@ public sealed partial class YinwyrWireClient : IEncryptedAttachmentTransport
             throw new InvalidOperationException("A linked device session is required.");
         using var request = BuildCborPost("/v1/attachments/" + action, body, includeSession: true);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        ThrowIfServiceBusy(response);
         response.EnsureSuccessStatusCode();
         return await ReadBoundedBytesAsync(response.Content, maxResponse, ct).ConfigureAwait(false);
     }

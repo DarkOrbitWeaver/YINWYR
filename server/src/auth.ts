@@ -1,6 +1,7 @@
 import { decodeCborIntMap, encodeCbor } from "./cbor.js";
 import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyP256Signature } from "./crypto.js";
 import { enforceNetworkStartRateLimit } from "./quota.js";
+import { purgeStaleRowsIfDue } from "./retention.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
@@ -8,7 +9,10 @@ const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover
 
 export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const ipBucket = request.headers.get("CF-Connecting-IP") ?? "local";
-  enforceNetworkStartRateLimit(ipBucket, nowSec);
+  await enforceNetworkStartRateLimit(env, ipBucket, nowSec);
+  // Runs at most once every 15 minutes across all isolates (claimed in D1). Expired rows
+  // remain replay fences until a sweep removes them in bounded batches.
+  await purgeStaleRowsIfDue(env, nowSec);
 
   const fields = decodeCborIntMap(body);
   const ceremony = fields.get(1);
@@ -358,7 +362,15 @@ export async function requireSession(
   }
 
   const nonceHash = toHex(await sha256(new TextEncoder().encode(`${row.account_id}:${row.device_id}:${nonceHex}`)));
-  await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pop_nonces WHERE expires_at <= ?").bind(nowSec).run();
+  // Drop this caller's own expired nonce first so a fresh proof may reuse
+  // the nonce value, then clear one bounded batch of other expired nonces.
+  // Unexpired rows stay, so the insert below still rejects live replays.
+  await env.YINWYR_ACCOUNTS.prepare(
+    "DELETE FROM pop_nonces WHERE nonce_hash = ? AND expires_at <= ?"
+  ).bind(nonceHash, nowSec).run();
+  await env.YINWYR_ACCOUNTS.prepare(
+    "DELETE FROM pop_nonces WHERE nonce_hash IN (SELECT nonce_hash FROM pop_nonces WHERE expires_at <= ? LIMIT 64)"
+  ).bind(nowSec).run();
   const nonceInsert = await env.YINWYR_ACCOUNTS.prepare(
     "INSERT OR IGNORE INTO pop_nonces(nonce_hash, expires_at) VALUES(?, ?)"
   ).bind(nonceHash, nowSec + LIMITS.popNonceTtlSeconds).run();

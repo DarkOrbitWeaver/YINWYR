@@ -13,6 +13,15 @@ using Yinwyr.Core.Sync;
 
 namespace Yinwyr.Core.Transport;
 
+// The service asked the caller to slow down (429 or 503). RetryAfterSeconds
+// carries the server Retry-After value when one was sent. This derives from
+// HttpRequestException so existing failure handling keeps its exact behavior.
+public sealed class ServiceBusyException(string message, HttpStatusCode status, long? retryAfterSeconds)
+    : HttpRequestException(message, null, status)
+{
+    public long? RetryAfterSeconds { get; } = retryAfterSeconds;
+}
+
 // Typed deterministic-CBOR HTTP/WebSocket client for yinwyr-api.
 // Enforces TLS 1.3, optional SPKI pinning, header-only credentials + device PoP,
 // optional RFC 9458 OHTTP relay routing for sender-anonymous calls, and bounded reads.
@@ -179,8 +188,10 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             reqBytes = w.ToArray();
         }
 
-        var (status, body, _) = await SendAnonymousCborPostAsync("/v1/lookup", reqBytes, ct).ConfigureAwait(false);
+        var (status, body, retryAfter) = await SendAnonymousCborPostAsync("/v1/lookup", reqBytes, ct).ConfigureAwait(false);
         if (status == HttpStatusCode.NotFound) return [];
+        if (status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            throw new ServiceBusyException($"Directory lookup failed ({(int)status}).", status, retryAfter);
         if (status != HttpStatusCode.OK)
             throw new HttpRequestException($"Directory lookup failed ({(int)status}).", null, status);
 
@@ -223,6 +234,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
 
         using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        ThrowIfServiceBusy(resp);
         resp.EnsureSuccessStatusCode();
 
         byte[] body = await ReadBoundedBytesAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
@@ -275,6 +287,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
 
         using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        ThrowIfServiceBusy(resp);
         resp.EnsureSuccessStatusCode();
     }
 
@@ -486,6 +499,26 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         }
     }
 
+    // Retry-After can be delay-seconds or an HTTP date. Values in the past
+    // count as zero instead of a negative wait.
+    private static long? ReadRetryAfterSeconds(HttpResponseHeaders headers)
+    {
+        if (headers.RetryAfter?.Delta is TimeSpan delta)
+            return Math.Max(0, (long)Math.Ceiling(delta.TotalSeconds));
+        if (headers.RetryAfter?.Date is DateTimeOffset date)
+            return Math.Max(0, (long)Math.Ceiling((date - DateTimeOffset.UtcNow).TotalSeconds));
+        return null;
+    }
+
+    private static void ThrowIfServiceBusy(HttpResponseMessage response)
+    {
+        if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            throw new ServiceBusyException(
+                $"Service returned {(int)response.StatusCode}.",
+                response.StatusCode,
+                ReadRetryAfterSeconds(response.Headers));
+    }
+
     private async Task<(HttpStatusCode Status, byte[] Body, long? RetryAfter)> SendAnonymousCborPostAsync(
         string path,
         byte[] cborBody,
@@ -505,7 +538,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
                 req.Content.Headers.ContentType = new MediaTypeHeaderValue("message/ohttp-req");
                 using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
-                    return (resp.StatusCode, [], resp.Headers.RetryAfter?.Delta is TimeSpan d ? (long)Math.Ceiling(d.TotalSeconds) : null);
+                    return (resp.StatusCode, [], ReadRetryAfterSeconds(resp.Headers));
 
                 byte[] encResp = await ReadBoundedBytesAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
                 byte[] bhttpResp = ctx.DecapsulateResponse(encResp);
@@ -516,7 +549,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
 
         using var direct = BuildCborPost(path, cborBody, includeSession: false);
         using var directResp = await http.SendAsync(direct, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        long? retry = directResp.Headers.RetryAfter?.Delta is TimeSpan delta ? (long)Math.Ceiling(delta.TotalSeconds) : null;
+        long? retry = ReadRetryAfterSeconds(directResp.Headers);
         byte[] directBody = await ReadBoundedBytesAsync(directResp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
         return (directResp.StatusCode, directBody, retry);
     }

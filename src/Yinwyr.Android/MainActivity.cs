@@ -30,8 +30,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private TaskCompletionSource<bool>? notificationPermission;
     private TaskCompletionSource<bool>? mediaPermission;
     private AndroidNotificationPresenter? notificationPresenter;
+    private AndroidSensitiveClipboard? sensitiveClipboard;
     private global::Android.Net.ConnectivityManager? connectivityManager;
     private global::Android.Net.ConnectivityManager.NetworkCallback? networkCallback;
+    private PlatformLockReceiver? platformLockReceiver;
     private AccountHost? host;
     private Func<LoginView, Control>? configureMobile;
     private TopLevel? backRoot;
@@ -39,6 +41,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private string? pendingNotificationChat;
     private string? pendingCallAction;
     private string? pendingCallChatId;
+    private string? pendingCallToken;
 
     public bool RequiresNotificationPermission => OperatingSystem.IsAndroidVersionAtLeast(33);
 
@@ -208,7 +211,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
         if (!sessionActive)
         {
-            notificationPresenter?.ClearAll();
+            notificationPresenter?.SetContentHidden(true);
             StopBackgroundService();
             return;
         }
@@ -260,6 +263,8 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 var intent = new Intent(this, typeof(AndroidCallService));
                 if (host?.ActiveCallDisplayName is { Length: > 0 } caller)
                     intent.PutExtra(AndroidCallService.CallerExtra, caller);
+                if (host?.ActiveCallToken is { Length: > 0 } callToken)
+                    intent.PutExtra(AndroidNotificationPresenter.CallTokenExtra, callToken);
                 StartForegroundService(intent);
             }
             catch (Java.Lang.Exception ex) { throw new IOException("Call audio service could not start.", ex); }
@@ -299,36 +304,115 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
     }
 
-    internal void HandleCallActionFromPlatform(string action, string? chatId)
+    internal void HandleCallActionFromPlatform(string action, string? chatId, string? callToken = null)
     {
         if (Looper.MyLooper() != Looper.MainLooper)
         {
-            RunOnUiThread(() => HandleCallActionFromPlatform(action, chatId));
+            RunOnUiThread(() => HandleCallActionFromPlatform(action, chatId, callToken));
+            return;
+        }
+        if (action != CallNotificationActions.Accept && pendingCallAction == CallNotificationActions.Accept)
+        {
+            pendingCallAction = null;
+            pendingCallChatId = null;
+            pendingCallToken = null;
+        }
+        if (action == CallNotificationActions.Accept && !CanAcceptFromPlatform())
+        {
+            // Keep the tap until the next unlocked foreground moment; the host
+            // revalidates that the exact call is still pending before accepting it.
+            pendingCallAction = action;
+            pendingCallChatId = chatId;
+            pendingCallToken = callToken;
             return;
         }
         if (host is not null)
         {
-            host.HandleCallNotificationAction(action, chatId);
+            host.HandleCallNotificationAction(action, chatId, callToken);
             return;
         }
         pendingCallAction = action;
         pendingCallChatId = chatId;
+        pendingCallToken = callToken;
     }
 
     private void DeliverPendingCallAction()
     {
         if (pendingCallAction is not { } action || host is null) return;
+        if (action == CallNotificationActions.Accept && !CanAcceptFromPlatform()) return;
         string? chatId = pendingCallChatId;
+        string? callToken = pendingCallToken;
         pendingCallAction = null;
         pendingCallChatId = null;
-        host.HandleCallNotificationAction(action, chatId);
+        pendingCallToken = null;
+        host.HandleCallNotificationAction(action, chatId, callToken);
     }
 
-    internal static void OpenCallAction(Context context, string action, string? chatId)
+    internal void OnNotificationContentVisible()
+    {
+        if (Looper.MyLooper() != Looper.MainLooper)
+        {
+            RunOnUiThread(OnNotificationContentVisible);
+            return;
+        }
+        new Handler(Looper.MainLooper!).Post(DeliverPendingCallAction);
+    }
+
+    private bool CanAcceptFromPlatform() =>
+        resumed && !AndroidNotificationPresenter.IsContentHidden && !IsDeviceLocked();
+
+    private bool IsDeviceLocked()
+    {
+        if (GetSystemService(KeyguardService) is not KeyguardManager keyguard ||
+            keyguard.IsDeviceLocked || keyguard.IsKeyguardLocked)
+            return true;
+        return GetSystemService(PowerService) is not PowerManager power || !power.IsInteractive;
+    }
+
+    private void SyncPlatformLockState()
+    {
+        if (host is null) return;
+        if (IsDeviceLocked()) host.HandleSystemLock();
+        else host.HandleSystemUnlock();
+    }
+
+    private void RegisterPlatformPrivacyMonitoring()
+    {
+        try
+        {
+            var filter = new IntentFilter();
+            filter.AddAction(Intent.ActionScreenOff);
+            filter.AddAction(Intent.ActionScreenOn);
+            filter.AddAction(Intent.ActionUserPresent);
+            platformLockReceiver = new PlatformLockReceiver(() => RunOnUiThread(SyncPlatformLockState));
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                RegisterReceiver(platformLockReceiver, filter, ReceiverFlags.NotExported);
+            else
+                RegisterReceiver(platformLockReceiver, filter);
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            platformLockReceiver?.Dispose();
+            platformLockReceiver = null;
+            global::Android.Util.Log.Warn("Yinwyr", "Lock state monitoring unavailable: " + ex.GetType().Name);
+        }
+    }
+
+    private void UnregisterPlatformPrivacyMonitoring()
+    {
+        if (platformLockReceiver is null) return;
+        try { UnregisterReceiver(platformLockReceiver); }
+        catch (Java.Lang.Exception) { }
+        platformLockReceiver.Dispose();
+        platformLockReceiver = null;
+    }
+
+    internal static void OpenCallAction(Context context, string action, string? chatId, string? callToken = null)
     {
         var intent = new Intent(context, typeof(MainActivity));
         intent.SetAction(action);
         if (!string.IsNullOrEmpty(chatId)) intent.PutExtra(AndroidNotificationPresenter.ChatExtra, chatId);
+        if (!string.IsNullOrEmpty(callToken)) intent.PutExtra(AndroidNotificationPresenter.CallTokenExtra, callToken);
         intent.SetFlags(ActivityFlags.SingleTop);
         context.StartActivity(intent);
     }
@@ -393,11 +477,14 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         {
             pendingCallAction = Intent!.Action;
             pendingCallChatId = Intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
+            pendingCallToken = Intent.GetStringExtra(AndroidNotificationPresenter.CallTokenExtra);
             Intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
+            Intent.RemoveExtra(AndroidNotificationPresenter.CallTokenExtra);
         }
         configureMobile = login =>
         {
             notificationPresenter ??= new AndroidNotificationPresenter(this);
+            sensitiveClipboard ??= new AndroidSensitiveClipboard(this);
 #if DEBUG && YINWYR_LOCAL_WORKER
             host = CreateLocalWorkerHost(login);
 #else
@@ -411,6 +498,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
                 callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
                 applyScreenProtection: SetScreenProtection,
+                sensitiveClipboard: sensitiveClipboard,
                 androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct));
 #endif
@@ -435,6 +523,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 #endif
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
         RegisterNetworkMonitoring();
+        RegisterPlatformPrivacyMonitoring();
         DeliverPendingCallAction();
     }
 
@@ -470,6 +559,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             mediaPlaybackHost: new AndroidMediaPlaybackHost(this), mediaLibrary: new AndroidMediaLibrary(this), videoPlaybackHost: new AndroidVideoPlaybackHost(this),
             callMediaFactory: (lifecycle, call) => new CallMediaSession(lifecycle, call, () => new AndroidCallAudio(this)),
             applyScreenProtection: SetScreenProtection,
+            sensitiveClipboard: sensitiveClipboard,
             androidGallerySave: (name, kind, bytes, ct, stillAuthorized) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized),
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
@@ -517,8 +607,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         {
             string action = intent.Action!;
             string? callChat = intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
+            string? callToken = intent.GetStringExtra(AndroidNotificationPresenter.CallTokenExtra);
             intent.RemoveExtra(AndroidNotificationPresenter.ChatExtra);
-            HandleCallActionFromPlatform(action, callChat);
+            intent.RemoveExtra(AndroidNotificationPresenter.CallTokenExtra);
+            HandleCallActionFromPlatform(action, callChat, callToken);
             return;
         }
         string? chat = TakeNotificationChat(intent);
@@ -562,6 +654,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     {
         base.OnResume();
         resumed = true;
+        SyncPlatformLockState();
         host?.RefreshPlatformState();
         host?.RestorePinGate();
         host?.OnNetworkAvailable();
@@ -589,21 +682,29 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         public override void OnAvailable(global::Android.Net.Network network) => callback();
     }
 
+    private sealed class PlatformLockReceiver(Action changed) : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent) => changed();
+    }
+
     protected override void OnPause()
     {
         resumed = false;
+        _ = sensitiveClipboard?.ClearIfCurrentAsync();
         host?.PauseVoiceOnInterruption();
         base.OnPause();
     }
 
     protected override void OnStop()
     {
+        SyncPlatformLockState();
         host?.HandleAppBackground();
         base.OnStop();
     }
 
     protected override void OnDestroy()
     {
+        UnregisterPlatformPrivacyMonitoring();
         AndroidCallActions.Detach(this);
         if (connectivityManager is not null && networkCallback is not null)
         {
@@ -620,7 +721,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         mediaPermission?.TrySetCanceled();
         mediaPermission = null;
         StopBackgroundService();
-        notificationPresenter?.ClearAll();
+        notificationPresenter?.SetContentHidden(true);
         if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
         backRoot = null;
         if (ReferenceEquals(App.ConfigureMobile, configureMobile)) App.ConfigureMobile = null;

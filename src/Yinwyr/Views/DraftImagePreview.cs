@@ -126,7 +126,7 @@ internal sealed class DraftImagePreview : UserControl
         peekLayer = new Border
         {
             IsHitTestVisible = false, IsVisible = false, ClipToBounds = true,
-            Background = Brushes.Black, RenderTransform = peekOffset
+            Background = Palette.Canvas, RenderTransform = peekOffset
         };
         pager = new HorizontalSwipePager(this, peekLayer, swipeTransform, peekOffset,
             position, count,

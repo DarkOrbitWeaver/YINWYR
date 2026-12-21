@@ -23,6 +23,14 @@ using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Views;
 
+// Platform clipboard hook for high-risk secrets. Implementations mark copied text
+// as sensitive where the OS supports it and remove only the entry they placed.
+public interface ISensitiveClipboard
+{
+    Task SetSensitiveTextAsync(string text);
+    Task ClearIfCurrentAsync();
+}
+
 // All account transitions run on the UI dispatcher. Lock detaches sensitive views
 // before cancelling any ceremony, then waits for its owner and durable writers.
 public sealed partial class AccountHost : UserControl
@@ -35,6 +43,7 @@ public sealed partial class AccountHost : UserControl
     private readonly IVoiceNoteAudio? voiceAudio;
     private readonly Func<IReadOnlyList<Uri>>? readAndroidClipboardUris;
     private readonly INotificationPresenter? notifications;
+    private readonly ISensitiveClipboard? sensitiveClipboard;
     private readonly IBackgroundDelivery? backgroundDelivery;
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
@@ -67,6 +76,7 @@ public sealed partial class AccountHost : UserControl
     private Task? inboxSyncTask;
     private CancellationTokenSource? pendingRetryCancellation;
     private Task? pendingRetryTask;
+    private int pendingRetryDelayMs = 1500;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -102,7 +112,8 @@ public sealed partial class AccountHost : UserControl
         Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice = null,
         IMediaLibrary? mediaLibrary = null,
         IVideoPlaybackHost? videoPlaybackHost = null,
-        bool videoCallsSupported = false
+        bool videoCallsSupported = false,
+        ISensitiveClipboard? sensitiveClipboard = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -116,6 +127,7 @@ public sealed partial class AccountHost : UserControl
         this.voiceAudio = voiceAudio;
         this.readAndroidClipboardUris = readAndroidClipboardUris;
         this.notifications = notifications;
+        this.sensitiveClipboard = sensitiveClipboard;
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
@@ -141,6 +153,12 @@ public sealed partial class AccountHost : UserControl
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
+        // Any page that replaces the workspace (lock gate, prompts, entry) is a
+        // private surface; return to the workspace restores platform content.
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ContentControl.ContentProperty) ApplyPrivacySurfaces();
+        };
         idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         idleTimer.Tick += (_, _) =>
         {
@@ -228,6 +246,7 @@ public sealed partial class AccountHost : UserControl
                 login.SetAvailability(true, canSignInAfterSignOut, false,
                     message ?? (canSignInAfterSignOut ? "" : "Account access is unavailable."), false, false);
                 Content = login;
+                ApplyPrivacySurfaces();
 #if DEBUG
                 debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -250,6 +269,7 @@ public sealed partial class AccountHost : UserControl
                         Begin(TryAutoOpenAsync, showWaitPage: false);
                     });
                 }
+                ApplyPrivacySurfaces();
 #if DEBUG
                 debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -264,6 +284,7 @@ public sealed partial class AccountHost : UserControl
                     _ => canSignIn ? "Sign in to continue." : "Account access is unavailable."
                 }), false, false);
             Content = login;
+            ApplyPrivacySurfaces();
 #if DEBUG
             debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -275,6 +296,7 @@ public sealed partial class AccountHost : UserControl
         login.SetAvailability(false, false, canEnroll, message ??
             (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
         Content = login;
+        ApplyPrivacySurfaces();
 #if DEBUG
         debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -810,6 +832,7 @@ public sealed partial class AccountHost : UserControl
         StartSessionRenewal();
         StartInboxSync();
         UpdateBackgroundDeliveryState();
+        ApplyPrivacySurfaces();
         ConsumePendingChat();
         if (malformedPinReset)
             Dispatcher.UIThread.Post(() => shell?.ShowOperationError(
@@ -854,7 +877,7 @@ public sealed partial class AccountHost : UserControl
     private async Task RunPendingRetryAsync(CancellationTokenSource cancellation)
     {
         var ct = cancellation.Token;
-        int delayMilliseconds = Random.Shared.Next(1500, 3000);
+        int delayMilliseconds = Math.Clamp(pendingRetryDelayMs, 1500, 12000);
         try
         {
             while (!ct.IsCancellationRequested)
@@ -865,28 +888,60 @@ public sealed partial class AccountHost : UserControl
                 bool hadPending = false;
                 try
                 {
-                    hadPending = await Task.Run(() => activeVault.HasPendingOutbound(), ct).ConfigureAwait(false);
-                    if (!hadPending) break;
+                    long nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    long? earliestDue = await Task.Run(() => activeVault.GetEarliestPendingRetryUnixSeconds(nowSec), ct).ConfigureAwait(false);
+                    if (earliestDue is null)
+                    {
+                        pendingRetryDelayMs = 1500;
+                        break;
+                    }
+                    if (earliestDue > nowSec)
+                    {
+                        // Nothing is due yet. Wait locally in chunks instead of
+                        // syncing against a service that told us to back off.
+                        delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(null, earliestDue, nowSec, delayMilliseconds);
+                        pendingRetryDelayMs = delayMilliseconds;
+                        continue;
+                    }
+                    hadPending = true;
                     InboxSyncResult result = await owner.SyncPendingDirectInboxesAsync(ct).ConfigureAwait(false);
                     Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                     if (result.Changed)
                         Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
-                    bool stillPending = await Task.Run(() => activeVault.HasPendingOutbound(), ct).ConfigureAwait(false);
-                    if (!stillPending)
+                    nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    long? stillDue = await Task.Run(() => activeVault.GetEarliestPendingRetryUnixSeconds(nowSec), ct).ConfigureAwait(false);
+                    if (stillDue is null)
                     {
+                        pendingRetryDelayMs = 1500;
                         Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                         Dispatcher.UIThread.Post(() => RefreshWorkspaceAfterBackgroundChange());
                         break;
                     }
+                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(result.RetryAfterSeconds, stillDue, nowSec,
+                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
+                    pendingRetryDelayMs = delayMilliseconds;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (ServiceBusyException ex)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (hadPending)
+                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(ex.RetryAfterSeconds, null,
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
+                    pendingRetryDelayMs = delayMilliseconds;
+                }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or
                     System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
                 {
                     if (hadPending)
                         Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(null, null,
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
+                    pendingRetryDelayMs = delayMilliseconds;
                 }
-                delayMilliseconds = Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -900,7 +955,6 @@ public sealed partial class AccountHost : UserControl
             cancellation.Dispose();
         }
     }
-
     private void RefreshWorkspaceAfterBackgroundChange()
     {
         if (stopped || stopping || locking is not null || shell is null || operation is not null) return;
@@ -925,6 +979,7 @@ public sealed partial class AccountHost : UserControl
         {
             while (!ct.IsCancellationRequested)
             {
+                long? busyRetryAfterSeconds = null;
                 long started = Environment.TickCount64;
                 try
                 {
@@ -951,6 +1006,12 @@ public sealed partial class AccountHost : UserControl
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
+                catch (ServiceBusyException ex) when (!ct.IsCancellationRequested)
+                {
+                    busyRetryAfterSeconds = ex.RetryAfterSeconds;
+                    Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
+                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
                     InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
                 {
@@ -961,6 +1022,8 @@ public sealed partial class AccountHost : UserControl
                     }
                 }
                 if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
+                if (busyRetryAfterSeconds is long busyRetryAfter)
+                    retrySeconds = (int)Math.Clamp(busyRetryAfter, 5, 300);
                 await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
                 retrySeconds = Math.Min(30, retrySeconds * 2);
             }
@@ -986,9 +1049,9 @@ public sealed partial class AccountHost : UserControl
         if (shell is { NotificationsEnabled: true } workspace && notifications is not null && result.Received.Count > 0)
         {
             bool sound = workspace.NotificationSoundEnabled;
-            if (pinLocked)
+            if (IsContentPrivate)
             {
-                // A locked screen never shows who wrote or how many messages arrived.
+                // A locked, backgrounded or otherwise private surface never shows who wrote or how many messages arrived.
                 if (result.Received.Any(chat => chat.Count > 0 && !chat.IsMuted))
                     notifications.ShowMessage("", null, 0, null, sound, () => OpenFromNotification(owner, null));
             }
@@ -1001,7 +1064,12 @@ public sealed partial class AccountHost : UserControl
                     string chatId = chat.ChatId;
                     string? peerId = workspace.ConversationPeerAccountId(chatId);
                     string? preview = workspace.NotificationShowPreview ? chat.Preview : null;
-                    Action<string>? reply = peerId is null ? null : text => RequestSendText(peerId, chatId, text, null);
+                    Action<string>? reply = peerId is null ? null : text =>
+                    {
+                        // A reply action from a previous lock, background state or account must not send.
+                        if (IsContentPrivate || !ReferenceEquals(lifecycle, owner) || !CanUseWorkspace()) return;
+                        RequestSendText(peerId, chatId, text, null);
+                    };
                     notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, preview, sound,
                         () => OpenFromNotification(owner, chatId), reply);
                     sound = false;
@@ -1197,6 +1265,7 @@ public sealed partial class AccountHost : UserControl
         pendingChatAfterUnlock = null;
         if (activeCall is not null || incomingCall is not null) BeginCallShutdownAsync(notifyServer: true);
         Content = Page("Locking", "", Progress());
+        ApplyPrivacySurfaces(clearExisting: true);
         clearPrompt?.Invoke();
         ClearLinkPage();
         operationCancellation?.Cancel();
@@ -1263,6 +1332,7 @@ public sealed partial class AccountHost : UserControl
         lifecycle = null;
         vault = null;
         backgroundDelivery?.UpdateBackgroundDelivery(false, false, false);
+        ApplyPrivacySurfaces(clearExisting: true);
         bool saved = true;
         try
         {
@@ -1371,6 +1441,28 @@ public sealed partial class AccountHost : UserControl
         return await Dispatcher.UIThread.InvokeAsync(() => ShowRecoveryKeyAsync(record, ct));
     }
 
+    private async Task CopySensitiveTextAsync(string text)
+    {
+        if (sensitiveClipboard is not null)
+        {
+            await sensitiveClipboard.SetSensitiveTextAsync(text);
+            return;
+        }
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) throw new InvalidOperationException("Clipboard is unavailable.");
+        await clipboard.SetTextAsync(text);
+    }
+
+    private async Task ClearOwnedSensitiveClipboardAsync()
+    {
+        if (sensitiveClipboard is null) return;
+        try { await sensitiveClipboard.ClearIfCurrentAsync(); }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"Sensitive clipboard cleanup skipped ({ex.GetType().Name}).");
+        }
+    }
+
     private async Task<bool> ShowRecoveryKeyAsync(string record, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -1395,17 +1487,17 @@ public sealed partial class AccountHost : UserControl
 
         var copy = new Button { Content = "Copy recovery key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
         copy.Classes.Add("secondary");
+        var warning = Note("Copying puts this key on the clipboard. Other apps, clipboard history and sync tools can keep their own copy that YINWYR can't remove. Paste it somewhere safe, then clear the clipboard.");
+        warning.Foreground = Palette.WarningText;
         var status = Note("");
         status.IsVisible = false;
         copy.Click += async (_, _) =>
         {
             try
             {
-                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-                if (clipboard is null) throw new InvalidOperationException("Clipboard is unavailable.");
-                await clipboard.SetTextAsync(record);
+                await CopySensitiveTextAsync(record);
                 copy.Content = "Copied";
-                status.Text = "Copied to clipboard.";
+                status.Text = "Copied to clipboard. Clear it after pasting.";
                 status.IsVisible = true;
             }
             catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
@@ -1422,13 +1514,14 @@ public sealed partial class AccountHost : UserControl
         var cancel = Link("Cancel");
         var panel = Page("Save your recovery key",
             "Use it to reset your password or recover your account. It won't be shown again.",
-            key, copy, status, saved, proceed, cancel);
+            key, copy, warning, status, saved, proceed, cancel);
 
         void Clear()
         {
             key.Text = "";
             saved.IsChecked = false;
             status.Text = "";
+            _ = ClearOwnedSensitiveClipboardAsync();
         }
 
         void Cancel()
@@ -1493,17 +1586,17 @@ public sealed partial class AccountHost : UserControl
             AutomationProperties.SetName(shown, "Key");
             var copy = new Button { Content = "Copy key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
             copy.Classes.Add("secondary");
+            var warning = Note("Copying puts this key on the clipboard. Other apps, clipboard history and sync tools can keep their own copy that YINWYR can't remove. Paste it somewhere safe, then clear the clipboard.");
+            warning.Foreground = Palette.WarningText;
             var notice = Note("");
             notice.IsVisible = false;
             copy.Click += async (_, _) =>
             {
                 try
                 {
-                    var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-                    if (clipboard is null) throw new InvalidOperationException("Clipboard is unavailable.");
-                    await clipboard.SetTextAsync(record);
+                    await CopySensitiveTextAsync(record);
                     copy.Content = "Copied";
-                    notice.Text = "Copied to clipboard.";
+                    notice.Text = "Copied to clipboard. Clear it after pasting.";
                     notice.IsVisible = true;
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
@@ -1517,7 +1610,7 @@ public sealed partial class AccountHost : UserControl
             proceed.IsEnabled = false;
             saved.IsCheckedChanged += (_, _) => proceed.IsEnabled = saved.IsChecked == true;
             var cancel = Link("Cancel");
-            var panel = Page(title, description, shown, copy, notice, saved, proceed, cancel);
+            var panel = Page(title, description, shown, copy, warning, notice, saved, proceed, cancel);
 
             void Clear()
             {
@@ -1525,6 +1618,7 @@ public sealed partial class AccountHost : UserControl
                 saved.IsChecked = false;
                 notice.Text = "";
                 notice.IsVisible = false;
+                _ = ClearOwnedSensitiveClipboardAsync();
             }
 
             void Cancel()

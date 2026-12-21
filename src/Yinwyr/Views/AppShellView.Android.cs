@@ -245,6 +245,14 @@ public sealed partial class AppShellView
         Point start = default;
         TranslateTransform? drag = null;
         bool captured = false;
+        double lastX = 0, velocity = 0;
+        ulong pressTime = 0, lastTime = 0;
+        static bool IsInteractive(Visual source)
+        {
+            foreach (var ancestor in source.GetSelfAndVisualAncestors())
+                if (ancestor is Button or TextBox or Slider or ScrollBar or ToggleSwitch) return true;
+            return false;
+        }
         void FinishDrag(TranslateTransform activeDrag, bool dismiss)
         {
             int generation = ++profileSwipeMotion;
@@ -281,15 +289,15 @@ public sealed partial class AppShellView
         {
             if (!inspectorOpen || pointer is not null || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary)
                 return;
-            var point = e.GetPosition(this);
-            if (point.X > 36) return;
-            if (e.Source is Visual source && source.GetSelfAndVisualAncestors().OfType<Button>().Any()) return;
+            if (e.Source is Visual source && IsInteractive(source)) return;
             profileSwipeMotion++;
             if (drag is not null && ReferenceEquals(profileCard.RenderTransform, drag))
                 profileCard.RenderTransform = null;
             drag = null;
             pointer = e.Pointer;
-            start = point;
+            start = e.GetPosition(this);
+            pressTime = lastTime = e.Timestamp;
+            lastX = velocity = 0;
             captured = false;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         profileCard.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
@@ -298,12 +306,19 @@ public sealed partial class AppShellView
             var delta = e.GetPosition(this) - start;
             if (drag is null)
             {
-                if (delta.X < 6 || delta.X < Math.Abs(delta.Y)) return;
+                if (delta.X < 6 || delta.X < Math.Abs(delta.Y) * 1.2) return;
                 profileCard.RenderTransform = drag = new TranslateTransform();
                 e.Pointer.Capture(profileCard);
                 captured = true;
             }
-            if (!MotionReduced) drag.X = delta.X;
+            if (e.Timestamp > lastTime)
+            {
+                double speed = (delta.X - lastX) * 1000 / (e.Timestamp - lastTime);
+                velocity = lastX == 0 ? speed : velocity * 0.35 + speed * 0.65;
+                lastTime = e.Timestamp;
+                lastX = delta.X;
+            }
+            if (!MotionReduced) drag.X = Math.Max(0, delta.X);
             e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         profileCard.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
@@ -322,7 +337,11 @@ public sealed partial class AppShellView
             }
             if (!dragged || activeDrag is null) return;
             e.Handled = true;
-            FinishDrag(activeDrag, delta.X >= 72 && delta.X >= Math.Abs(delta.Y));
+            if (e.Timestamp > lastTime + 90) velocity = 0;
+            else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 180 && delta.X * velocity >= 0)
+                velocity = delta.X * 1000 / (e.Timestamp - pressTime);
+            bool dismiss = HorizontalSwipePager.ShouldCommitSwipe(delta.X, delta.Y, velocity, Bounds.Width);
+            FinishDrag(activeDrag, dismiss);
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         profileCard.PointerCaptureLost += (_, e) =>
         {

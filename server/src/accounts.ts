@@ -152,13 +152,14 @@ export async function handlePackagesUpload(
       throw new ApiError(400, "invalid_package_item", "Missing KeyPackage fields.");
     }
     const refHex = toHex(refBytes);
-    unique.set(refHex, { refHex, pkgBytes, expiresAt });
+    const boundedExpiry = Math.min(expiresAt, nowSec + 30 * 24 * 3600);
+    unique.set(refHex, { refHex, pkgBytes, expiresAt: boundedExpiry });
   }
   const rows = [...unique.values()];
   const valuesSql = rows.map(() => "(?, ?, ?)").join(", ");
   const bindings: unknown[] = [];
   for (const row of rows) bindings.push(row.refHex, row.pkgBytes, row.expiresAt);
-  bindings.push(session.deviceId, session.deviceId, nowSec, LIMITS.maxPackagesPerDevice,
+  bindings.push(session.deviceId, nowSec, session.deviceId, nowSec, LIMITS.maxPackagesPerDevice,
     session.deviceId, session.accountId);
   // Capacity, ownership and insert are one statement. The count excludes refs already in
   // this batch so an exact retry stays idempotent while concurrent uploads cannot exceed 16.
@@ -168,7 +169,7 @@ export async function handlePackagesUpload(
        SELECT * FROM input
        WHERE NOT EXISTS (
                SELECT 1 FROM key_packages k JOIN input i ON i.package_ref = k.package_ref
-               WHERE k.device_id != ?)
+               WHERE k.device_id != ? OR k.claimed_at IS NOT NULL OR k.expires_at <= ?)
          AND (SELECT COUNT(*) FROM key_packages
               WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?
                 AND package_ref NOT IN (SELECT package_ref FROM input)) +
@@ -181,8 +182,9 @@ export async function handlePackagesUpload(
   if (changes !== rows.length) {
     const existing = await env.YINWYR_ACCOUNTS.prepare(
       `SELECT COUNT(*) AS cnt FROM key_packages
-       WHERE device_id = ? AND package_ref IN (${rows.map(() => "?").join(",")})`
-    ).bind(session.deviceId, ...rows.map(row => row.refHex)).first<{ cnt: number }>();
+       WHERE device_id = ? AND claimed_at IS NULL AND expires_at > ?
+         AND package_ref IN (${rows.map(() => "?").join(",")})`
+    ).bind(session.deviceId, nowSec, ...rows.map(row => row.refHex)).first<{ cnt: number }>();
     if ((existing?.cnt ?? 0) !== rows.length) {
       throw new ApiError(409, "package_conflict", "KeyPackage reference is unavailable or the device quota is full.");
     }
@@ -236,8 +238,13 @@ export async function handlePackageClaim(
   }
 
   const claimRes = await env.YINWYR_ACCOUNTS.prepare(
-    "UPDATE key_packages SET claimed_by_request = ?, claimed_at = ? WHERE package_ref = ? AND claimed_at IS NULL"
-  ).bind(reqHex, nowSec, candidate.package_ref).run();
+    `UPDATE key_packages SET claimed_by_request = ?, claimed_at = ?
+     WHERE package_ref = ? AND claimed_at IS NULL AND expires_at > ?
+       AND EXISTS (
+         SELECT 1 FROM devices d JOIN accounts a ON a.account_id = d.account_id
+         WHERE d.device_id = key_packages.device_id AND d.account_id = key_packages.account_id
+           AND d.is_revoked = 0 AND a.is_retired = 0)`
+  ).bind(reqHex, nowSec, candidate.package_ref, nowSec).run();
 
   if ((claimRes.meta?.changes ?? 0) !== 1) {
     throw new ApiError(409, "claim_race", "KeyPackage claimed concurrently; retry.");

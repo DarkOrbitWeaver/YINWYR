@@ -330,6 +330,12 @@ internal static class Program
         await Task.Delay(260);
         Require(committed is null && Math.Abs(currentOffset.X) < 0.5 && !pager.IsPeeking,
             "A reversed short pager drag cancels and settles without switching pages.");
+        var flickPointer = new Pointer(404, PointerType.Touch, true);
+        TouchPress(host, window, flickPointer, start);
+        TouchMove(host, window, flickPointer, start + new Vector(44, 0), timestamp: 80);
+        TouchRelease(host, window, flickPointer, start + new Vector(44, 0), timestamp: 105);
+        for (int i = 0; i < 40 && committed is null; i++) await Task.Delay(20);
+        Require(committed == -1, "A fast short flick commits using release velocity.");
 
         var reducedHost = new Grid { Width = 360, Height = 480, Background = Brushes.Black };
         var reducedPage = new Border { Background = Brushes.DarkSlateBlue };
@@ -363,7 +369,21 @@ internal static class Program
         inspector.SetCallAccess(true, video: true);
         window.SetView(inspector);
         await SettleAsync(window);
+        var darkAvatar = inspector.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Mira avatar");
+        Color stableColor = ((ISolidColorBrush)darkAvatar.Background!).Color;
         Capture(window, captures, "profile-call-actions.png");
+        UiTheme.Apply(UiTheme.Snow);
+        window.SetView(inspector);
+        await SettleAsync(window);
+        var snowAvatar = inspector.GetVisualDescendants().OfType<Border>()
+            .Single(b => AutomationProperties.GetName(b) == "Mira avatar");
+        Require(((ISolidColorBrush)snowAvatar.Background!).Color == stableColor,
+            "Avatar colour stays tied to account identity across a live theme switch.");
+        Capture(window, captures, "profile-call-actions-snow.png");
+        UiTheme.Apply(UiTheme.Obsidian);
+        window.SetView(inspector);
+        await SettleAsync(window);
         var voiceButton = inspector.GetVisualDescendants().OfType<Button>()
             .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Voice call");
         var videoButton = inspector.GetVisualDescendants().OfType<Button>()
@@ -391,7 +411,6 @@ internal static class Program
             .Single(b => AutomationProperties.GetName(b) == "Mira avatar");
         Require(avatar.Width >= 96 && avatar.Height >= 96 && avatar.Background is ISolidColorBrush,
             "The profile avatar is large including its initials fallback.");
-        Color stableColor = ((ISolidColorBrush)avatar.Background!).Color;
         Color avatarInk = ((ISolidColorBrush)AvatarVisual.Foreground(friend.Id)).Color;
         Require(ContrastRatio(stableColor, avatarInk) >= 4.5,
             "The identity-derived avatar background keeps initials readable.");
@@ -1524,7 +1543,7 @@ internal static class Program
             "The now-playing bar exposes title, elapsed/total time and real playback speed.");
         var seekStrip = shell.GetVisualDescendants().OfType<Border>()
             .Single(b => AutomationProperties.GetName(b) == "Seek audio");
-        Require(seekStrip.Bounds.Height >= 18 && seekStrip.IsHitTestVisible,
+        Require(seekStrip.Bounds.Height >= 32 && seekStrip.IsHitTestVisible,
             "The docked bar has a tall seek target in place of the dead progress line.");
         var dockedPause = shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Pause audio");
         Require(dockedPause.GetVisualDescendants().OfType<Image>().Any(i => AutomationProperties.GetName(i) == "Now playing artwork"),
@@ -3007,6 +3026,31 @@ internal static class Program
         Require(NotificationText.Clean("  line one\n\n line two  ") == "line one line two",
             "Notification previews collapse control characters and whitespace.");
         Capture(window, captures, "notification-toast.png");
+        var callToast = new NotificationToastView("Mira", 0, incomingCall: true);
+        bool answered = false, declined = false;
+        callToast.AnswerRequested += () => answered = true;
+        callToast.DeclineRequested += () => declined = true;
+        Require(callToast.HasCallActions, "A named incoming call toast offers Answer and Decline actions.");
+        var callFrame = new Border
+        {
+            Width = 380, Height = 130, Background = Palette.Canvas, Child = callToast,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        callToast.Width = 360;
+        callToast.Height = 116;
+        window.SetView(callFrame);
+        await SettleAsync(window);
+        callToast.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Answer call")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        callToast.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Decline call")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(answered && declined, "Incoming call toast actions raise their callbacks.");
+        Capture(window, captures, "notification-call.png");
+        var callWindow = new NotificationToastWindow("Mira", 0, incomingCall: true);
+        Require(callWindow.IsCall && !callWindow.AutoDismisses,
+            "Incoming call toasts stay visible until answered, declined or cleared.");
 
         byte[] wav = NotificationChime.CreateWav();
         Require(wav.Length > 44 && wav[0] == (byte)'R' && wav[1] == (byte)'I' && wav[8] == (byte)'W' && wav[9] == (byte)'A',
@@ -3563,8 +3607,9 @@ internal static class Program
             TouchPress(galleryScroll, window, swipePointer, swipeStart);
             TouchMove(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
             await SettleAsync(window);
-            Require(gallery.GetVisualDescendants().OfType<Image>().Count(i => i.IsEffectivelyVisible && i.Source is not null) == 2 &&
-                galleryLoads[0] == 1 && galleryLoads[1] == 0, "Dragging reveals a cached neighbor without fetching it.");
+            int visibleGalleryImages = gallery.GetVisualDescendants().OfType<Image>().Count(i => i.IsEffectivelyVisible && i.Source is not null);
+            Require(visibleGalleryImages == 2 && galleryLoads[0] == 1 && galleryLoads[1] == 0,
+                $"Dragging reveals a cached neighbor without fetching it (visible={visibleGalleryImages}, loads={galleryLoads[0]}/{galleryLoads[1]}).");
             TouchRelease(galleryScroll, window, swipePointer, swipeStart + new Vector(160, 0));
             for (int i = 0; i < 30 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1 of 2"); i++)
                 await Task.Delay(20);
@@ -3965,8 +4010,8 @@ internal static class Program
         window.Height = 740;
 
         var callToast = new NotificationToastView("Mira", 0, incomingCall: true);
-        Require(callToast.Summary == "Incoming call" && callToast.Sender == "Mira",
-            "Call notifications identify incoming calls.");
+        Require(callToast.Summary == "Incoming call" && callToast.Sender == "Mira" && callToast.HasCallActions,
+            "Call notifications identify incoming calls and expose their actions.");
         shell.HideCallUi();
         await SettleAsync(window);
         Require(!shell.CallSurfaceVisible && !shell.CallStripVisible, "Ending a call hides the call surface and strip.");

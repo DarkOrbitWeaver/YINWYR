@@ -14,7 +14,8 @@ public sealed class AndroidCallActionReceiver : BroadcastReceiver
     {
         if (context is null || intent?.Action is not { Length: > 0 } action) return;
         string? chatId = intent.GetStringExtra(AndroidNotificationPresenter.ChatExtra);
-        AndroidCallActions.Dispatch(context, action, chatId);
+        string? callToken = intent.GetStringExtra(AndroidNotificationPresenter.CallTokenExtra);
+        AndroidCallActions.Dispatch(context, action, chatId, callToken);
     }
 }
 
@@ -33,18 +34,18 @@ internal static class AndroidCallActions
         action is CallNotificationActions.Accept or CallNotificationActions.Decline or
             CallNotificationActions.ToggleMute or CallNotificationActions.End or CallNotificationActions.Show;
 
-    internal static void Dispatch(Context context, string action, string? chatId)
+    internal static void Dispatch(Context context, string action, string? chatId, string? callToken = null)
     {
         MainActivity? activity = Volatile.Read(ref owner);
         if (activity is not null)
         {
-            activity.HandleCallActionFromPlatform(action, chatId);
+            activity.HandleCallActionFromPlatform(action, chatId, callToken);
             return;
         }
         // The activity normally owns the live call. If it was destroyed while the
         // foreground service remained, route the notification action back into it.
         if (action is CallNotificationActions.Accept or CallNotificationActions.Decline or
             CallNotificationActions.Show or CallNotificationActions.End or CallNotificationActions.ToggleMute)
-            MainActivity.OpenCallAction(context, action, chatId);
+            MainActivity.OpenCallAction(context, action, chatId, callToken);
     }
 }

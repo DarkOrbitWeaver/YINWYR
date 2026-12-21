@@ -26,9 +26,13 @@ public static class CallNotificationActions
 public interface INotificationPresenter
 {
     void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null);
-    void ShowCall(string chatId, string? caller, bool playSound, Action open);
+    // callToken binds notification actions to the exact pending call.
+    void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null);
     void ClearCall();
     void ClearAll();
+    // Local lock/background state for surfaces that outlive individual alerts,
+    // such as Android call and media notifications.
+    void SetContentHidden(bool hidden);
 }
 
 // Platform-owned background sync and permission hook. Windows leaves this null;
@@ -125,14 +129,18 @@ public sealed class NotificationToastView : UserControl
     internal string Summary { get; }
     internal string? Preview { get; }
     internal TextBox? ReplyBox { get; }
+    internal bool HasCallActions { get; }
     internal event Action? Clicked;
     internal event Action<string>? ReplySubmitted;
     internal event Action? ReplyFocusRequested;
+    internal event Action? AnswerRequested;
+    internal event Action? DeclineRequested;
 
     public NotificationToastView(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
     {
         bool generic = string.IsNullOrWhiteSpace(sender);
         Sender = generic ? "YINWYR" : sender!;
+        HasCallActions = incomingCall && !generic;
         string cleaned = NotificationText.Clean(preview);
         Preview = cleaned.Length == 0 ? null : cleaned;
         if (incomingCall) Summary = "Incoming call";
@@ -246,6 +254,36 @@ public sealed class NotificationToastView : UserControl
             content = stack;
             ReplyBox = replyBox;
         }
+        if (HasCallActions)
+        {
+            var decline = new Button
+            {
+                Content = "Decline", Height = 36, MinHeight = 36, Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            decline.Classes.Add("secondary");
+            AutomationProperties.SetName(decline, "Decline call");
+            decline.Click += (_, _) => DeclineRequested?.Invoke();
+            var answer = new Button
+            {
+                Content = "Answer", Height = 36, MinHeight = 36, Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            answer.Classes.Add("primary");
+            AutomationProperties.SetName(answer, "Answer call");
+            answer.Click += (_, _) => AnswerRequested?.Invoke();
+            var actions = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                ColumnSpacing = 8,
+                Margin = new Thickness(10, 0, 10, 10),
+                Children = { decline, answer }
+            };
+            Grid.SetColumn(answer, 1);
+            content = new StackPanel { Children = { openButton, actions } };
+        }
 
         Content = new Border
         {
@@ -267,7 +305,10 @@ public sealed class NotificationToastWindow : Window
     private PixelPoint lastPosition;
     public event Action? OpenRequested;
     public event Action<string>? ReplyRequested;
+    public event Action? AnswerRequested;
+    public event Action? DeclineRequested;
     public bool IsCall { get; }
+    internal bool AutoDismisses => !IsCall;
 
     public NotificationToastWindow(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
     {
@@ -281,11 +322,11 @@ public sealed class NotificationToastWindow : Window
         Width = 380;
         bool hasReply = showReply && !incomingCall && !string.IsNullOrWhiteSpace(sender);
         bool hasPreview = !string.IsNullOrWhiteSpace(NotificationText.Clean(preview));
-        Height = hasReply ? (hasPreview ? 124 : 98) : 84;
         Background = Brushes.Transparent;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Title = "YINWYR notification";
         view = new NotificationToastView(sender, count, incomingCall, preview, hasReply);
+        Height = view.HasCallActions ? 116 : hasReply ? (hasPreview ? 124 : 98) : 84;
         view.Clicked += () =>
         {
             OpenRequested?.Invoke();
@@ -296,6 +337,8 @@ public sealed class NotificationToastWindow : Window
             ReplyRequested?.Invoke(text);
             CloseNow();
         };
+        view.AnswerRequested += () => AnswerRequested?.Invoke();
+        view.DeclineRequested += () => DeclineRequested?.Invoke();
         view.ReplyFocusRequested += () =>
         {
             if (!IsActive) Activate();
@@ -305,9 +348,9 @@ public sealed class NotificationToastWindow : Window
             });
         };
         Content = view;
-        dismiss.Interval = incomingCall ? TimeSpan.FromSeconds(10) : TimeSpan.FromSeconds(6);
+        dismiss.Interval = TimeSpan.FromSeconds(6);
         dismiss.Tick += (_, _) => DismissAnimated();
-        Opened += (_, _) => { lastPosition = Position; dismiss.Start(); };
+        Opened += (_, _) => { lastPosition = Position; if (!IsCall) dismiss.Start(); };
         Closed += (_, _) => { dismiss.Stop(); closing = true; };
     }
 

@@ -18,28 +18,59 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private readonly byte[] chime = NotificationChime.CreateWav();
     private GCHandle sound;
     private bool playing;
+    private bool contentHidden;
 
-    public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null) =>
+    public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
+    {
+        if (contentHidden)
+        {
+            ShowToast(new NotificationToastWindow(null, 0), playSound, open, null);
+            return;
+        }
         ShowToast(new NotificationToastWindow(sender, count, preview: preview, showReply: reply is not null), playSound, open, reply);
+    }
 
-    public void ShowCall(string chatId, string? caller, bool playSound, Action open) =>
-        ShowToast(new NotificationToastWindow(caller, 0, incomingCall: true), playSound, open, null);
+    public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null)
+    {
+        ClearCall();
+        var toast = new NotificationToastWindow(contentHidden ? null : caller, 0, incomingCall: true);
+        ShowToast(toast, playSound, open, null, contentHidden ? null : answer, contentHidden ? null : decline);
+    }
 
-    private void ShowToast(NotificationToastWindow toast, bool playSound, Action open, Action<string>? reply)
+    public void SetContentHidden(bool hidden)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => ShowToast(toast, playSound, open, reply));
+            Dispatcher.UIThread.Post(() => SetContentHidden(hidden));
+            return;
+        }
+        contentHidden = hidden;
+        if (hidden) ClearAll();
+    }
+
+    private void ShowToast(NotificationToastWindow toast, bool playSound, Action open, Action<string>? reply,
+        Action? answer = null, Action? decline = null)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowToast(toast, playSound, open, reply, answer, decline));
             return;
         }
         while (active.Count >= MaxToasts)
         {
-            var oldest = active[0];
-            active.RemoveAt(0);
+            var oldest = active.FirstOrDefault(t => !t.IsCall) ?? active[0];
+            active.Remove(oldest);
             oldest.DismissAnimated();
         }
         toast.OpenRequested += open;
-        toast.ReplyRequested += text => reply?.Invoke(text);
+        toast.ReplyRequested += text =>
+        {
+            if (!contentHidden) reply?.Invoke(text);
+        };
+        if (answer is not null)
+            toast.AnswerRequested += () => { if (!contentHidden) answer(); };
+        if (decline is not null)
+            toast.DeclineRequested += () => { if (!contentHidden) decline(); };
         toast.Closed += (_, _) =>
         {
             active.Remove(toast);

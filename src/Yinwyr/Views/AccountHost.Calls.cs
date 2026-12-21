@@ -19,6 +19,7 @@ public sealed partial class AccountHost
     private ICallMedia? activeCall;
     private IncomingDirectCall? incomingCall;
     private string? activeCallChatId;
+    private string? activeCallToken;
     private Action<CallConnectionState>? activeCallStateHandler;
     private Action<string>? activeCallFailedHandler;
     private Action? activeCallVideoStateHandler;
@@ -30,11 +31,52 @@ public sealed partial class AccountHost
     private CancellationTokenSource? callSetupCancellation;
     private Task? callShutdown;
     private bool callBusy;
-    private int pendingCallRefreshBusy;
-    private (string Action, string? ChatId)? pendingCallNotificationAction;
+    private readonly object pendingCallRefreshGate = new();
+    private bool pendingCallRefreshBusy;
+    private bool pendingCallRefreshQueued;
+    private sealed record PendingCallAction(string Action, string? ChatId, string? CallToken, long ExpiresAtUnixSeconds);
+    private PendingCallAction? pendingCallNotificationAction;
 
     public string? ActiveCallDisplayName =>
         activeCallChatId is not null && shell is not null ? shell.ConversationDisplayName(activeCallChatId) : null;
+
+    public string? ActiveCallToken => activeCallToken;
+
+    private void NotifyIncomingCall(AccountLifecycle owner, IncomingDirectCall call, string? caller)
+    {
+        if (notifications is null || shell is null) return;
+        string callToken = CallIdToken(call);
+        Action open = () => OpenFromNotification(owner, call.ChatId);
+        Action answer = () =>
+        {
+            OpenFromNotification(owner, call.ChatId);
+            HandleCallNotificationAction(CallNotificationActions.Accept, call.ChatId, callToken);
+        };
+        Action decline = () => HandleCallNotificationAction(CallNotificationActions.Decline, call.ChatId, callToken);
+        notifications.ShowCall(call.ChatId, caller, shell.NotificationSoundEnabled, open, answer, decline, callToken);
+    }
+
+    private static string CallIdToken(IncomingDirectCall call) => Convert.ToHexString(call.Pending.CallId);
+
+    private static bool MatchesCall(IncomingDirectCall call, string? chatId, string? callToken) =>
+        !string.IsNullOrWhiteSpace(callToken) &&
+        (string.IsNullOrWhiteSpace(chatId) || string.Equals(call.ChatId, chatId, StringComparison.Ordinal)) &&
+        string.Equals(CallIdToken(call), callToken, StringComparison.OrdinalIgnoreCase);
+
+    private static long PendingCallExpiry(IncomingDirectCall call, long now) =>
+        call.Pending.ExpiresAtUnixSeconds > now ? call.Pending.ExpiresAtUnixSeconds : now + 120;
+
+    private static IncomingDirectCall? FindPendingCall(IReadOnlyList<IncomingDirectCall> calls, PendingCallAction pending)
+    {
+        if (string.IsNullOrWhiteSpace(pending.CallToken)) return null;
+        foreach (IncomingDirectCall call in calls)
+        {
+            if (!string.IsNullOrWhiteSpace(pending.ChatId) && call.ChatId != pending.ChatId) continue;
+            if (string.Equals(CallIdToken(call), pending.CallToken, StringComparison.OrdinalIgnoreCase))
+                return call;
+        }
+        return null;
+    }
 
     // A call that arrived while the app was focused has no system notification yet.
     // Post it as soon as the app leaves the foreground so it is not missed.
@@ -43,10 +85,8 @@ public sealed partial class AccountHost
         if (stopped || stopping || incomingCall is not { } call || notifications is null || shell is null ||
             !shell.NotificationsEnabled || lifecycle is not { } owner)
             return;
-        bool privateCall = pinLocked || Content != shell;
-        string? caller = privateCall ? null : shell.ConversationDisplayName(call.ChatId);
-        notifications.ShowCall(call.ChatId, caller, shell.NotificationSoundEnabled,
-            () => OpenFromNotification(owner, call.ChatId));
+        string? caller = IsContentPrivate ? null : shell.ConversationDisplayName(call.ChatId);
+        NotifyIncomingCall(owner, call, caller);
     }
 
     private void WireCallEvents(AppShellView workspace)
@@ -95,53 +135,121 @@ public sealed partial class AccountHost
     {
         if (callMediaFactory is null || !AccountAvailability.CanUseCalls)
             return;
-        if (Interlocked.Exchange(ref pendingCallRefreshBusy, 1) != 0) return;
+        lock (pendingCallRefreshGate)
+        {
+            if (pendingCallRefreshBusy)
+            {
+                pendingCallRefreshQueued = true;
+                return;
+            }
+            pendingCallRefreshBusy = true;
+        }
+        try
+        {
+            while (true)
+            {
+                await RefreshPendingCallsCoreAsync(owner, ct).ConfigureAwait(false);
+                lock (pendingCallRefreshGate)
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        pendingCallRefreshBusy = false;
+                        pendingCallRefreshQueued = false;
+                        return;
+                    }
+                    if (!pendingCallRefreshQueued)
+                    {
+                        pendingCallRefreshBusy = false;
+                        return;
+                    }
+                    pendingCallRefreshQueued = false;
+                }
+            }
+        }
+        catch
+        {
+            lock (pendingCallRefreshGate)
+            {
+                pendingCallRefreshBusy = false;
+                pendingCallRefreshQueued = false;
+            }
+            throw;
+        }
+    }
+
+    private async Task RefreshPendingCallsCoreAsync(AccountLifecycle owner, CancellationToken ct)
+    {
         try
         {
             IReadOnlyList<IncomingDirectCall> calls = await owner.GetPendingDirectCallsAsync(ct).ConfigureAwait(false);
-            if (calls.Count == 0)
+            List<IncomingDirectCall>? toDecline = null;
+            await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                pendingCallNotificationAction = null;
-                notifications?.ClearCall();
-                if (incomingCall is not null && activeCall is null)
+                if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner) || shell is null)
+                    return;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (pendingCallNotificationAction is { } queued && queued.ExpiresAtUnixSeconds <= now)
+                    pendingCallNotificationAction = null;
+                if (pendingCallNotificationAction is { } pendingCheck && FindPendingCall(calls, pendingCheck) is null)
+                    pendingCallNotificationAction = null;
+                if (calls.Count == 0)
                 {
-                    incomingCall = null;
-                    shell?.HideCallUi();
-                }
-                return;
-            }
-            if (activeCall is not null || incomingCall is not null || callBusy)
-            {
-                // A second caller gets a prompt decline instead of ringing until timeout.
-                string? currentChatId = activeCallChatId ?? incomingCall?.ChatId;
-                foreach (IncomingDirectCall pending in calls)
-                {
-                    if (currentChatId is not null && pending.ChatId == currentChatId) continue;
-                    try { await owner.DeclineDirectCallAsync(pending.ChatId, pending.Pending, ct).ConfigureAwait(false); }
-                    catch (Exception ex) when (IsCallFailure(ex))
+                    pendingCallNotificationAction = null;
+                    notifications?.ClearCall();
+                    if (incomingCall is not null && activeCall is null)
                     {
-                        Trace.TraceWarning($"Busy call decline failed ({ex.GetType().Name}).");
+                        incomingCall = null;
+                        shell.HideCallUi();
+                    }
+                    return;
+                }
+                if (activeCall is not null || incomingCall is not null || callBusy)
+                {
+                    // A second caller gets a prompt decline instead of ringing until timeout.
+                    string? currentChatId = activeCallChatId ?? incomingCall?.ChatId;
+                    toDecline = [];
+                    foreach (IncomingDirectCall pending in calls)
+                        if (currentChatId is null || pending.ChatId != currentChatId)
+                            toDecline.Add(pending);
+                    if (incomingCall is { } current) ApplyPendingCallAction(current);
+                    return;
+                }
+                IncomingDirectCall next = calls[0];
+                if (pendingCallNotificationAction is { } pendingAction)
+                {
+                    IncomingDirectCall? match = FindPendingCall(calls, pendingAction);
+                    if (match is null)
+                    {
+                        pendingCallNotificationAction = null;
+                    }
+                    else
+                    {
+                        pendingCallNotificationAction = pendingAction with
+                        {
+                            ChatId = match.ChatId,
+                            CallToken = CallIdToken(match),
+                            ExpiresAtUnixSeconds = PendingCallExpiry(match, now)
+                        };
+                        next = match;
                     }
                 }
-                return;
-            }
-            IncomingDirectCall next = calls[0];
-            if (pendingCallNotificationAction is { ChatId: { Length: > 0 } wanted })
+                ShowIncomingCallIfAllowed(owner, next);
+            });
+            if (toDecline is null) return;
+            foreach (IncomingDirectCall pending in toDecline)
             {
-                var match = calls.FirstOrDefault(call => call.ChatId == wanted);
-                if (match is not null) next = match;
+                try { await owner.DeclineDirectCallAsync(pending.ChatId, pending.Pending, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (IsCallFailure(ex))
+                {
+                    Trace.TraceWarning($"Busy call decline failed ({ex.GetType().Name}).");
+                }
             }
-            await Dispatcher.UIThread.InvokeAsync(() => ShowIncomingCallIfAllowed(owner, next));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or IOException or CryptographicException or
             InvalidOperationException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
         {
             Trace.TraceWarning($"Pending call refresh failed ({ex.GetType().Name}).");
-        }
-        finally
-        {
-            Volatile.Write(ref pendingCallRefreshBusy, 0);
         }
     }
 
@@ -157,15 +265,14 @@ public sealed partial class AccountHost
         bool focused = isForeground?.Invoke() ?? window?.IsActive == true;
         string caller = locked || !visible ? "YINWYR" : shell.ConversationDisplayName(call.ChatId);
         if ((locked || !focused) && notifications is not null && shell.NotificationsEnabled)
-            notifications.ShowCall(call.ChatId, locked ? null : caller, shell.NotificationSoundEnabled,
-                () => OpenFromNotification(owner, call.ChatId));
+            NotifyIncomingCall(owner, call, locked || !visible || platformContentHidden ? null : caller);
         if (locked || !visible) return;
         incomingCall = call;
         shell.ShowIncomingCall(call.ChatId, caller);
         ApplyPendingCallAction(call);
     }
 
-    public void HandleCallNotificationAction(string action, string? chatId)
+    public void HandleCallNotificationAction(string action, string? chatId, string? callToken = null)
     {
         if (stopped || stopping || locking is not null) return;
         if (action == CallNotificationActions.Show)
@@ -174,46 +281,93 @@ public sealed partial class AccountHost
             return;
         }
         if (action == CallNotificationActions.Accept && incomingCall is { } accept &&
-            (chatId is null || accept.ChatId == chatId) && CanBeginCallSetup())
+            MatchesCall(accept, chatId, callToken) && CanBeginCallSetup())
         {
             RequestAcceptCall(accept.ChatId);
             return;
         }
         if (action == CallNotificationActions.Decline && incomingCall is { } decline &&
-            (chatId is null || decline.ChatId == chatId))
+            MatchesCall(decline, chatId, callToken))
         {
             RequestDeclineCall(decline.ChatId);
             return;
         }
         if (action == CallNotificationActions.ToggleMute)
         {
-            if (activeCall is not null) RequestToggleCallMute();
+            if (activeCall is not null && MatchesActiveCall(callToken)) RequestToggleCallMute();
             return;
         }
         if (action == CallNotificationActions.End)
         {
-            if (activeCall is not null) RequestHangUpCall();
-            else shell?.HideCallUi();
+            if (activeCall is not null && MatchesActiveCall(callToken)) RequestHangUpCall();
             return;
         }
         if (action is not (CallNotificationActions.Accept or CallNotificationActions.Decline)) return;
-        pendingCallNotificationAction = (action, chatId);
+        QueuePendingCallAction(action, chatId, callToken);
+    }
+
+    private bool MatchesActiveCall(string? callToken) =>
+        !string.IsNullOrWhiteSpace(callToken) && activeCallToken is not null &&
+        string.Equals(callToken, activeCallToken, StringComparison.OrdinalIgnoreCase);
+
+    private void QueuePendingCallAction(string action, string? chatId, string? callToken)
+    {
+        if (string.IsNullOrWhiteSpace(callToken)) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long expires = now + 120;
+        if (incomingCall is { } current && MatchesCall(current, chatId, callToken))
+        {
+            chatId = current.ChatId;
+            callToken = CallIdToken(current);
+            expires = PendingCallExpiry(current, now);
+        }
+        pendingCallNotificationAction = new PendingCallAction(action, chatId, callToken, expires);
         RequestPendingCallRefresh();
     }
 
     private void ApplyPendingCallAction(IncomingDirectCall call)
     {
         if (pendingCallNotificationAction is not { } pending) return;
-        if (pending.ChatId is not null && pending.ChatId != call.ChatId) return;
-        pendingCallNotificationAction = null;
-        if (pending.Action == CallNotificationActions.Decline) RequestDeclineCall(call.ChatId);
-        else if (pending.Action == CallNotificationActions.Accept) RequestAcceptCall(call.ChatId);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (pending.ExpiresAtUnixSeconds <= now)
+        {
+            pendingCallNotificationAction = null;
+            return;
+        }
+        if (!MatchesCall(call, pending.ChatId, pending.CallToken)) return;
+        if (pending.Action == CallNotificationActions.Decline)
+        {
+            pendingCallNotificationAction = null;
+            RequestDeclineCall(call.ChatId);
+        }
+        else if (pending.Action == CallNotificationActions.Accept && CanBeginCallSetup())
+        {
+            pendingCallNotificationAction = null;
+            RequestAcceptCall(call.ChatId);
+        }
+    }
+
+    internal void ResumePendingCallAction()
+    {
+        if (pendingCallNotificationAction is null) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (pendingCallNotificationAction.ExpiresAtUnixSeconds <= now)
+        {
+            pendingCallNotificationAction = null;
+            return;
+        }
+        if (incomingCall is { } current)
+        {
+            ApplyPendingCallAction(current);
+            if (pendingCallNotificationAction is null) return;
+        }
+        RequestPendingCallRefresh();
     }
 
     private bool CanBeginCallSetup()
     {
         return !stopped && !stopping && locking is null && operation is null && Content == shell &&
-            !pinLocked && callMediaFactory is not null && lifecycle is not null && shell is not null &&
+            !pinLocked && !platformContentHidden && callMediaFactory is not null && lifecycle is not null && shell is not null &&
             AccountAvailability.CanUseCalls && !callBusy && activeCall is null;
     }
 
@@ -346,6 +500,7 @@ public sealed partial class AccountHost
         activeCall = media;
         callStartsWithCamera = startVideo;
         activeCallChatId = call.ChatId;
+        activeCallToken = Convert.ToHexString(call.CallId);
         activeCallStateHandler = next => Dispatcher.UIThread.Post(() => OnCallStateChanged(media, next));
         activeCallFailedHandler = message => Dispatcher.UIThread.Post(() => OnCallFailed(media, message));
         activeCallVideoStateHandler = () => Dispatcher.UIThread.Post(() => { if (ReferenceEquals(activeCall, media)) SyncCallVideoState(media); });
@@ -543,6 +698,7 @@ public sealed partial class AccountHost
         ICallMedia? media = activeCall;
         activeCall = null;
         activeCallChatId = null;
+        activeCallToken = null;
         shell?.HideCallUi();
         if (media is null) return null;
         UnsubscribeCallMedia(media);

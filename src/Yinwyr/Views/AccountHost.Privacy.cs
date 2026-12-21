@@ -16,6 +16,27 @@ namespace Yinwyr.Views;
 public sealed partial class AccountHost
 {
     private bool verifyingDevicePresence;
+    private bool platformContentHidden;
+    private bool privacySurfacesHidden;
+    private bool privacySurfacesSynced;
+
+    // platformContentHidden reflects the OS/keyguard/session lock only. Ordinary
+    // backgrounding stays usable in Normal mode; PIN mode locks through pinLocked.
+    private bool IsContentPrivate =>
+        platformContentHidden || pinLocked || stopped || stopping || locking is not null ||
+        shell is null || vault is null || !ReferenceEquals(Content, shell);
+
+    private void ApplyPrivacySurfaces(bool clearExisting = false)
+    {
+        bool hidden = IsContentPrivate;
+        bool changed = hidden != privacySurfacesHidden;
+        bool first = !privacySurfacesSynced;
+        privacySurfacesSynced = true;
+        privacySurfacesHidden = hidden;
+        if (clearExisting || (hidden && changed)) notifications?.ClearAll();
+        if (hidden && (changed || clearExisting)) _ = ClearOwnedSensitiveClipboardAsync();
+        if (changed || first) notifications?.SetContentHidden(hidden);
+    }
 
     private void UpdateBackgroundDeliveryState()
     {
@@ -39,6 +60,11 @@ public sealed partial class AccountHost
 
     public void RefreshPlatformState()
     {
+        // OS/keyguard lock is owned by HandleSystemLock/HandleSystemUnlock; this
+        // foreground refresh must not clear lock state unconditionally.
+        if (!platformContentHidden && !pinLocked && ReferenceEquals(Content, shell) &&
+            (isForeground?.Invoke() ?? true) && shell?.ActiveViewer is AttachmentImageView viewer)
+            viewer.ResumeForForeground();
         if (shell is not null && backgroundDelivery is not null)
             shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateBackgroundDeliveryState();
@@ -56,6 +82,10 @@ public sealed partial class AccountHost
     {
         if (stopping || locking is not null || pinLocked || shell is null) return;
         Content = shell;
+        ApplyPrivacySurfaces();
+        if (!platformContentHidden && (isForeground?.Invoke() ?? true) &&
+            shell.ActiveViewer is AttachmentImageView viewer)
+            viewer.ResumeForForeground();
         RequestPendingCallRefresh();
     }
 
@@ -190,8 +220,8 @@ public sealed partial class AccountHost
         view.UnlockRequested += code => _ = TryUnlockPinAsync(view, code);
         view.UsePasswordRequested += UsePasswordFromPinGate;
         pinLockView = view;
-        notifications?.ClearAll();
         Content = view;
+        ApplyPrivacySurfaces(clearExisting: true);
         UpdateBackgroundDeliveryState();
         view.FocusPrimary();
     }
@@ -259,20 +289,46 @@ public sealed partial class AccountHost
     {
         if (pinLocked) return;
         if (lockMode == AppLockMode.Pin && vault is not null && shell is not null)
+        {
+            _ = ClearOwnedSensitiveClipboardAsync();
             EnterPinLock();
+        }
     }
 
-    // Windows session lock/suspend and Android backgrounding use the same policy.
+    // OS/keyguard/session lock hides every surface. Android backgrounding alone
+    // stays usable in Normal mode and still locks in PIN mode.
     public void HandleSystemLock()
     {
         if (stopped || stopping || vault is null) return;
         if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
+        _ = ClearOwnedSensitiveClipboardAsync();
+        platformContentHidden = true;
         if (lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
+        ApplyPrivacySurfaces(clearExisting: true);
+        RefreshIncomingCallNotificationForBackground();
+    }
+
+    public void HandleSystemUnlock()
+    {
+        if (stopped || stopping || vault is null || !platformContentHidden) return;
+        platformContentHidden = false;
+        ApplyPrivacySurfaces();
+        bool foreground = isForeground?.Invoke() ?? false;
+        if (incomingCall is not null)
+        {
+            notifications?.ClearCall();
+            if (!foreground) RefreshIncomingCallNotificationForBackground();
+        }
+        if (!pinLocked && ReferenceEquals(Content, shell) && foreground &&
+            shell?.ActiveViewer is AttachmentImageView viewer)
+            viewer.ResumeForForeground();
+        RequestPendingCallRefresh();
     }
 
     public void HandleAppBackground()
     {
         if (stopped || stopping || vault is null) return;
+        _ = ClearOwnedSensitiveClipboardAsync();
         if (shell?.ActiveViewer is VideoPlayerView video) video.PauseForBackground();
         else if (shell?.ActiveViewer is AttachmentImageView viewer) viewer.PauseForBackground();
         if (lockMode == AppLockMode.Pin && shell is not null)
@@ -280,14 +336,16 @@ public sealed partial class AccountHost
             pinLocked = true;
             shell?.ClearHistoryCache();
             operationCancellation?.Cancel();
-            notifications?.ClearAll();
             pinLockView = null;
             Content = new Border { Background = Palette.Canvas };
-            UpdateBackgroundDeliveryState();
-            RefreshIncomingCallNotificationForBackground();
-            return;
+            ApplyPrivacySurfaces(clearExisting: true);
         }
-        HandleSystemLock();
+        else
+        {
+            if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
+            ApplyPrivacySurfaces();
+        }
+        UpdateBackgroundDeliveryState();
         RefreshIncomingCallNotificationForBackground();
     }
 

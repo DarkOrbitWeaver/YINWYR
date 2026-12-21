@@ -1,0 +1,63 @@
+import { Env } from "./types.js";
+
+// Expired rows are removed in small batches so cleanup cannot turn into an
+// unbounded delete on a request path. Only rows past their expiry (and, for
+// password limits, past the lock as well) are eligible, so a row kept until
+// the next sweep still works as a replay or lock fence in the meantime.
+// Rows beyond one batch wait for the next sweep.
+const SWEEP_INTERVAL_SECONDS = 900;
+const SWEEP_BATCH_LIMIT = 512;
+// Password lockouts use a 900-second failure window (see auth.ts). A limit
+// row is stale only once that window and any lock have both passed. Deleting
+// it earlier would erase failure history the lockout still relies on.
+const PASSWORD_LIMIT_WINDOW_SECONDS = 900;
+// Matches the fixed auth-start window in quota.ts.
+const NETWORK_START_WINDOW_SECONDS = 60;
+
+export async function purgeStaleRowsIfDue(env: Env, nowSec: number): Promise<boolean> {
+  // Read first so ordinary auth starts do not pay for a write. Only when a
+  // sweep is due does one isolate claim the interval in a conditional upsert.
+  const state = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT last_sweep_at FROM retention_state WHERE id = ?"
+  ).bind(1).first<{ last_sweep_at: number }>();
+  if (state && nowSec - state.last_sweep_at < SWEEP_INTERVAL_SECONDS) return false;
+  const claimed = await env.YINWYR_ACCOUNTS.prepare(
+    `INSERT INTO retention_state(id, last_sweep_at) VALUES(1, ?)
+     ON CONFLICT(id) DO UPDATE SET last_sweep_at = excluded.last_sweep_at
+     WHERE retention_state.last_sweep_at <= ? - ${SWEEP_INTERVAL_SECONDS}`
+  ).bind(nowSec, nowSec).run();
+  if ((claimed.meta?.changes ?? 0) !== 1) return false;
+  await purgeStaleRows(env, nowSec);
+  return true;
+}
+
+export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
+  const db = env.YINWYR_ACCOUNTS;
+  await db.prepare(
+    `DELETE FROM challenges WHERE challenge_id IN
+       (SELECT challenge_id FROM challenges WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM pop_nonces WHERE nonce_hash IN
+       (SELECT nonce_hash FROM pop_nonces WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM sessions WHERE token_hash IN
+       (SELECT token_hash FROM sessions WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM key_packages WHERE package_ref IN
+       (SELECT package_ref FROM key_packages WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM password_limits WHERE account_id IN
+       (SELECT account_id FROM password_limits
+        WHERE locked_until <= ? AND window_start <= ? - ${PASSWORD_LIMIT_WINDOW_SECONDS}
+        LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec, nowSec).run();
+  await db.prepare(
+    `DELETE FROM network_start_limits WHERE bucket_hash IN
+       (SELECT bucket_hash FROM network_start_limits WHERE window_start <= ? - ${NETWORK_START_WINDOW_SECONDS}
+        LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+}

@@ -353,20 +353,22 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
+        double headerCallSize = OperatingSystem.IsAndroid() ? 44 : 40;
         callButton = CallVisuals.CreateSimpleButton(Icons.Phone, "Voice call", () =>
         {
             if (current is not null && callAccess && !workspaceBusy) CallRequested?.Invoke(current);
-        });
+        }, headerCallSize);
         callButton.IsVisible = false;
         callVideoButton = CallVisuals.CreateSimpleButton(Icons.Video, "Video call", () =>
         {
             if (current is not null && callAccess && videoCallAccess && !workspaceBusy)
                 VideoCallRequested?.Invoke(current);
-        });
+        }, headerCallSize);
         callVideoButton.IsVisible = false;
         var callActions = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Orientation = Orientation.Horizontal, Spacing = OperatingSystem.IsAndroid() ? 6 : 4,
+            VerticalAlignment = VerticalAlignment.Center,
             Children = { callButton, callVideoButton }
         };
 
@@ -379,7 +381,7 @@ internal sealed partial class ChatPane : UserControl
         var headerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
-            ColumnSpacing = OperatingSystem.IsAndroid() ? 2 : 6,
+            ColumnSpacing = OperatingSystem.IsAndroid() ? 4 : 6,
             Margin = OperatingSystem.IsAndroid() ? new Thickness(6, 5) : new Thickness(14, 6)
         };
         headerGrid.Children.Add(backButton);

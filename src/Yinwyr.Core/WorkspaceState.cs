@@ -66,7 +66,7 @@ public sealed record MessageSearchResults(IReadOnlyList<MessageCursor> Matches, 
 
 public sealed record InboxSyncChat(string ChatId, int Count, bool IsMuted, string Preview = "");
 
-public sealed record InboxSyncResult(bool Changed, IReadOnlyList<InboxSyncChat> Received);
+public sealed record InboxSyncResult(bool Changed, IReadOnlyList<InboxSyncChat> Received, long? RetryAfterSeconds = null);
 
 public sealed record MessageDetails(string Author, bool IsOwn, long CreatedAt, long? EditedAt, long? ExpiresAt,
     bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave);

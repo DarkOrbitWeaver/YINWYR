@@ -66,8 +66,9 @@ public sealed partial class AppShellView
         callBannerHidden = false;
         ResetCallClock();
         callChatId = chatId;
-        callSurface.ShowIncoming(displayName);
-        callStrip.ShowIncoming(displayName);
+        string identity = ConversationPeerAccountId(chatId) ?? chatId;
+        callSurface.ShowIncoming(displayName, identity);
+        callStrip.ShowIncoming(displayName, identity);
         callSurface.SetVideoCapabilities(false, false);
         callStrip.SetVideoCapabilities(false, false);
         ShowCallUi();
@@ -79,8 +80,9 @@ public sealed partial class AppShellView
         callBannerHidden = false;
         ResetCallClock();
         callChatId = chatId;
-        callSurface.ShowActive(displayName, state);
-        callStrip.ShowActive(displayName, state);
+        string identity = ConversationPeerAccountId(chatId) ?? chatId;
+        callSurface.ShowActive(displayName, state, identity);
+        callStrip.ShowActive(displayName, state, identity);
         callSurface.SetVideoCapabilities(false, false);
         callStrip.SetVideoCapabilities(false, false);
         ShowCallUi();

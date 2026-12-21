@@ -91,6 +91,7 @@ public sealed partial class AccountHost
             {
                 shell?.SetWorkspaceBusy(false);
                 UpdateServiceAccess();
+                ResumePendingCallAction();
             }
         }
     }

@@ -40,11 +40,6 @@ internal sealed class AndroidPlaybackControls : IDisposable
             // Attachment loading completes on a worker thread. MediaSession needs a looper for callbacks.
             using var handler = new Handler(Looper.MainLooper ?? throw new InvalidOperationException("Main looper unavailable."));
             session.SetCallback(new SessionCallback(this), handler);
-            using var builder = new MediaMetadata.Builder();
-            builder.PutString(MediaMetadata.MetadataKeyTitle, title);
-            builder.PutLong(MediaMetadata.MetadataKeyDuration, owner.DurationMilliseconds);
-            using var metadata = builder.Build() ?? throw new InvalidOperationException("Media metadata is unavailable.");
-            session.SetMetadata(metadata);
             session.Active = true;
             Update(owner.IsPlaying, owner.PositionMilliseconds);
             Interlocked.Exchange(ref active, this);
@@ -60,6 +55,14 @@ internal sealed class AndroidPlaybackControls : IDisposable
     public void Update(bool playing, long positionMilliseconds)
     {
         if (disposed) return;
+        bool hidden = AndroidNotificationPresenter.IsContentHidden;
+        string displayTitle = hidden ? "YINWYR" : title;
+        using var metadataBuilder = new MediaMetadata.Builder();
+        metadataBuilder.PutString(MediaMetadata.MetadataKeyTitle, displayTitle);
+        if (!hidden) metadataBuilder.PutLong(MediaMetadata.MetadataKeyDuration, owner.DurationMilliseconds);
+        using var metadata = metadataBuilder.Build() ?? throw new InvalidOperationException("Media metadata is unavailable.");
+        session.SetMetadata(metadata);
+
         long position = Math.Max(0, positionMilliseconds);
         var stateBuilder = new PlaybackState.Builder();
         if (stateBuilder is null) throw new InvalidOperationException("Playback state is unavailable.");
@@ -79,14 +82,22 @@ internal sealed class AndroidPlaybackControls : IDisposable
             ?? throw new InvalidOperationException("Playback icon is unavailable.");
         var toggleAction = new Notification.Action.Builder(toggleDrawable, playing ? "Pause" : "Play", toggleIntent)
             .Build() ?? throw new InvalidOperationException("Playback action is unavailable.");
+        var publicVersion = new Notification.Builder(context, AndroidNotificationPresenter.MediaPlaybackChannel)
+            .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
+            .SetColor(AndroidNotificationPresenter.AccentColor)
+            .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(context))
+            .SetContentTitle("YINWYR")
+            .SetContentText(playing ? "Playing" : "Paused")
+            .Build();
         var notificationBuilder = new Notification.Builder(context, AndroidNotificationPresenter.MediaPlaybackChannel)
             .SetSmallIcon(Resource.Drawable.ic_stat_yinwyr)
             .SetColor(AndroidNotificationPresenter.AccentColor)
             .SetLargeIcon(AndroidNotificationPresenter.LargeIcon(context))
-            .SetContentTitle(title)
+            .SetContentTitle(displayTitle)
             .SetContentText(playing ? "Playing" : "Paused")
             .SetContentIntent(AndroidNotificationPresenter.CreateOpenAppIntent(context, null))
             .SetVisibility(NotificationVisibility.Private)
+            .SetPublicVersion(publicVersion)
             .SetOnlyAlertOnce(true)
             .SetShowWhen(false)
             .SetOngoing(playing)
@@ -95,6 +106,13 @@ internal sealed class AndroidPlaybackControls : IDisposable
         var notification = notificationBuilder.Build()
             ?? throw new InvalidOperationException("Media notification is unavailable.");
         manager.Notify(AndroidNotificationPresenter.MediaNotificationId, notification);
+    }
+
+    internal static void RefreshPrivacyState()
+    {
+        var current = Volatile.Read(ref active);
+        if (current is null || current.disposed) return;
+        current.Update(current.owner.IsPlaying, current.owner.PositionMilliseconds);
     }
 
     public static void HandleAction(string? action)

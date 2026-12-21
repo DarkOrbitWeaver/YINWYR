@@ -3,6 +3,7 @@ using Android.Content;
 using Android.Graphics;
 using Android.Media;
 using Android.OS;
+using System.Threading;
 using Yinwyr.Views;
 
 namespace Yinwyr.Android;
@@ -20,6 +21,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     internal const int IncomingCallNotificationId = 1703;
     internal const int MediaNotificationId = 1704;
     internal const string ChatExtra = "yinwyr.chat_id";
+    internal const string CallTokenExtra = "yinwyr.call_id";
     internal const string ReplyAction = "yinwyr.reply";
     internal const string ReplyTextKey = "yinwyr.reply.text";
     internal const int ConnectionNotificationId = 1701;
@@ -31,6 +33,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     private const string LegacyQuietChannel = "yinwyr_messages_quiet";
     private const string LegacySilentChannel = "yinwyr_messages_silent";
     private const int GenericNotificationId = 2100;
+    private const int MessageNotificationBase = 2200;
+    private const int MessageNotificationCount = 100000;
     private readonly Context context;
     private readonly NotificationManager manager;
     private static Bitmap? largeIcon;
@@ -56,8 +60,12 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     }
     private readonly HashSet<int> shown = [];
     private static readonly Dictionary<string, Action<string>> ReplyHandlers = new(StringComparer.Ordinal);
+    private static int contentHidden = 1;
     private readonly object gate = new();
     private bool incomingCallOnService;
+
+    // Fail closed until the account host reports an unlocked, non-private workspace.
+    internal static bool IsContentHidden => Volatile.Read(ref contentHidden) != 0;
 
     public AndroidNotificationPresenter(Context context)
     {
@@ -157,7 +165,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     {
         if (!manager.AreNotificationsEnabled()) return;
 
-        bool generic = string.IsNullOrWhiteSpace(sender) || count <= 0;
+        bool generic = IsContentHidden || string.IsNullOrWhiteSpace(sender) || count <= 0;
         string cleaned = NotificationText.Clean(preview);
         string title = generic ? "YINWYR" : count > 1 ? $"{sender} · {count}" : sender!;
         string body = generic ? "New message"
@@ -191,14 +199,17 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             var replyIntent = new Intent(context, typeof(AndroidReplyReceiver));
             replyIntent.SetAction(ReplyAction);
             replyIntent.PutExtra(ChatExtra, chatId);
+            // The system attaches RemoteInput results to the intent, so this one
+            // PendingIntent must stay mutable. It targets our non-exported receiver
+            // and the handler is consumed on first use.
             var replyPending = PendingIntent.GetBroadcast(context, notificationId, replyIntent,
-                PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
+                PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Mutable)!;
             var replyIcon = global::Android.Graphics.Drawables.Icon.CreateWithResource(context, Resource.Drawable.ic_stat_yinwyr);
             var replyAction = new Notification.Action.Builder(replyIcon, "Reply", replyPending)
                 .AddRemoteInput(remoteInput).Build()!;
             builder.AddAction(replyAction);
         }
-        else if (!generic)
+        else
         {
             lock (ReplyHandlers) ReplyHandlers.Remove(chatId);
         }
@@ -210,10 +221,10 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         lock (gate) shown.Add(notificationId);
     }
 
-    public void ShowCall(string chatId, string? caller, bool playSound, Action open)
+    public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null)
     {
         if (!manager.AreNotificationsEnabled()) return;
-        bool generic = string.IsNullOrWhiteSpace(caller);
+        bool generic = IsContentHidden || string.IsNullOrWhiteSpace(caller);
         string title = generic ? "YINWYR" : caller!;
         bool actionable = !generic && !string.IsNullOrWhiteSpace(chatId);
 
@@ -222,7 +233,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         // while notifications are enabled, so it owns the ringing notification.
         if (actionable && AndroidInboxService.Current is { } inbox)
         {
-            Notification call = BuildIncomingNotification(chatId!, title, generic: false, playSound, callStyle: true);
+            Notification call = BuildIncomingNotification(chatId!, title, generic: false, playSound, callStyle: true, callToken);
             if (inbox.ShowIncomingCallNotification(call))
             {
                 incomingCallOnService = true;
@@ -233,7 +244,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
         try
         {
-            Notification plain = BuildIncomingNotification(chatId, title, generic, playSound, callStyle: false);
+            Notification plain = BuildIncomingNotification(chatId, title, generic, playSound, callStyle: false, callToken);
             manager.Notify(IncomingCallNotificationId, plain);
             lock (gate) shown.Add(IncomingCallNotificationId);
         }
@@ -243,7 +254,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         }
     }
 
-    private Notification BuildIncomingNotification(string? chatId, string title, bool generic, bool playSound, bool callStyle)
+    private Notification BuildIncomingNotification(string? chatId, string title, bool generic, bool playSound, bool callStyle, string? callToken)
     {
         string channel = playSound ? CallChannel : CallSilentChannel;
         var publicVersion = new Notification.Builder(context, CallSilentChannel)
@@ -276,8 +287,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             personBuilder.SetName(title);
             personBuilder.SetImportant(true);
             var person = personBuilder.Build()!;
-            PendingIntent decline = CreateCallPendingIntent(context, CallNotificationActions.Decline, chatId, 1705, openApp: false);
-            PendingIntent answer = CreateCallPendingIntent(context, CallNotificationActions.Accept, chatId, 1704, openApp: true);
+            PendingIntent decline = CreateCallPendingIntent(context, CallNotificationActions.Decline, chatId, 1705, openApp: false, callToken: callToken);
+            PendingIntent answer = CreateCallPendingIntent(context, CallNotificationActions.Accept, chatId, 1704, openApp: true, callToken: callToken);
             builder.SetStyle(Notification.CallStyle.ForIncomingCall(person, decline, answer));
             builder.AddPerson(person);
             builder.SetOngoing(true);
@@ -285,8 +296,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             return builder.Build()!;
         }
         builder.SetAutoCancel(true);
-        builder.AddAction(CreateCallAction(context, "Answer", CallNotificationActions.Accept, chatId, 1704, openApp: true));
-        builder.AddAction(CreateCallAction(context, "Decline", CallNotificationActions.Decline, chatId, 1705, openApp: false));
+        builder.AddAction(CreateCallAction(context, "Answer", CallNotificationActions.Accept, chatId, 1704, openApp: true, callToken: callToken));
+        builder.AddAction(CreateCallAction(context, "Decline", CallNotificationActions.Decline, chatId, 1705, openApp: false, callToken: callToken));
         return builder.Build()!;
     }
 
@@ -315,31 +326,56 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             shown.Clear();
         }
         foreach (int id in ids) manager.Cancel(id);
+        // Message alerts outlive a process restart, so also cancel any alerts of
+        // this shape that an earlier presenter instance posted.
+        try
+        {
+            foreach (var notification in manager.GetActiveNotifications() ?? [])
+            {
+                if (!string.Equals(notification.PackageName, context.PackageName, StringComparison.Ordinal)) continue;
+                int id = notification.Id;
+                if (id == GenericNotificationId || id == IncomingCallNotificationId ||
+                    (id >= MessageNotificationBase && id < MessageNotificationBase + MessageNotificationCount))
+                    manager.Cancel(id);
+            }
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            global::Android.Util.Log.Warn("Yinwyr", "Notification scrub failed: " + ex.GetType().Name);
+        }
         lock (ReplyHandlers) ReplyHandlers.Clear();
     }
 
-    internal static int MessageNotificationId(string chatId) => 2200 + StableHash(chatId);
+    public void SetContentHidden(bool hidden)
+    {
+        bool changed = (Volatile.Read(ref contentHidden) != 0) != hidden;
+        Volatile.Write(ref contentHidden, hidden ? 1 : 0);
+        if (hidden) ClearAll();
+        AndroidCallService.Current?.RefreshPrivacyState();
+        AndroidPlaybackControls.RefreshPrivacyState();
+        if (changed && !hidden && context is MainActivity activity)
+            activity.OnNotificationContentVisible();
+    }
+
+    internal static int MessageNotificationId(string chatId) => MessageNotificationBase + StableHash(chatId);
 
     internal static bool DeliverReply(string chatId, string text)
     {
+        if (IsContentHidden) return false;
         Action<string>? handler;
-        lock (ReplyHandlers) ReplyHandlers.TryGetValue(chatId, out handler);
+        lock (ReplyHandlers) ReplyHandlers.Remove(chatId, out handler);
         if (handler is null) return false;
         handler(text);
         return true;
     }
 
-    internal static void ForgetReply(string chatId)
-    {
-        lock (ReplyHandlers) ReplyHandlers.Remove(chatId);
-    }
-
     internal static PendingIntent CreateCallPendingIntent(Context context, string action, string? chatId,
-        int requestCode, bool openApp)
+        int requestCode, bool openApp, string? callToken = null)
     {
         var intent = new Intent(context, openApp ? typeof(MainActivity) : typeof(AndroidCallActionReceiver));
         intent.SetAction(action);
         if (!string.IsNullOrWhiteSpace(chatId)) intent.PutExtra(ChatExtra, chatId);
+        if (!string.IsNullOrWhiteSpace(callToken)) intent.PutExtra(CallTokenExtra, callToken);
         PendingIntentFlags flags = PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable;
         return openApp
             ? PendingIntent.GetActivity(context, requestCode, intent, flags)!
@@ -347,9 +383,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     }
 
     internal static Notification.Action CreateCallAction(Context context, string title, string action,
-        string? chatId, int requestCode, bool openApp)
+        string? chatId, int requestCode, bool openApp, string? callToken = null)
     {
-        PendingIntent pending = CreateCallPendingIntent(context, action, chatId, requestCode, openApp);
+        PendingIntent pending = CreateCallPendingIntent(context, action, chatId, requestCode, openApp, callToken);
         var icon = global::Android.Graphics.Drawables.Icon.CreateWithResource(context, Resource.Drawable.ic_stat_yinwyr);
         return new Notification.Action.Builder(icon, title, pending).Build()!;
     }

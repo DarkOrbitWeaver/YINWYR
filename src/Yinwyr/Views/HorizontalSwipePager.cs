@@ -25,6 +25,8 @@ internal sealed class HorizontalSwipePager
     private IPointer? pointer;
     private Point start;
     private double origin;
+    private ulong pressTime, lastTime;
+    private double lastX, velocity;
     private bool horizontal;
     private bool captured;
     private bool disposed;
@@ -64,6 +66,15 @@ internal sealed class HorizontalSwipePager
     internal double DragOffset => currentOffset.X;
     internal Control? PeekContent => peekLayer.Child;
 
+    internal static bool ShouldCommitSwipe(double deltaX, double deltaY, double velocityX, double pageWidth)
+    {
+        if (Math.Abs(deltaX) < 24 || Math.Abs(deltaX) < Math.Abs(deltaY) * 1.5) return false;
+        double threshold = Math.Clamp(pageWidth * 0.18, 56, 120);
+        double velocity = Math.Sign(deltaX) * velocityX > 0 ? Math.Abs(velocityX) : 0;
+        double projected = Math.Abs(deltaX) + Math.Clamp(velocity * 0.10, 0, 120);
+        return projected >= threshold && (Math.Abs(deltaX) >= threshold * 0.55 || velocity >= 650);
+    }
+
     internal void Cancel(bool settle)
     {
         var active = pointer;
@@ -98,6 +109,8 @@ internal sealed class HorizontalSwipePager
         pointer = e.Pointer;
         start = e.GetPosition(host);
         origin = currentOffset.X;
+        pressTime = lastTime = e.Timestamp;
+        lastX = velocity = 0;
         horizontal = captured = false;
         motionGeneration++;
         currentOffset.Transitions = null;
@@ -130,6 +143,13 @@ internal sealed class HorizontalSwipePager
                 e.Pointer.Capture(host);
                 captured = true;
             }
+        }
+        if (e.Timestamp > lastTime)
+        {
+            double speed = (delta.X - lastX) * 1000 / (e.Timestamp - lastTime);
+            velocity = lastX == 0 ? speed : velocity * 0.35 + speed * 0.65;
+            lastTime = e.Timestamp;
+            lastX = delta.X;
         }
         double pageWidth = Math.Max(1, host.Bounds.Width);
         int direction = delta.X < 0 ? 1 : -1;
@@ -174,11 +194,14 @@ internal sealed class HorizontalSwipePager
             return;
         }
         onActivity?.Invoke();
+        if (e.Timestamp > lastTime + 90) velocity = 0;
+        else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 180 && delta.X * velocity >= 0)
+            velocity = delta.X * 1000 / (e.Timestamp - pressTime);
         double pageWidth = Math.Max(1, host.Bounds.Width);
         int direction = delta.X < 0 ? 1 : -1;
         int target = position + direction;
         bool canPage = target >= 0 && target < count;
-        bool go = canPage && Math.Abs(delta.X) >= 56 && Math.Abs(delta.X) >= Math.Abs(delta.Y) * 1.5;
+        bool go = canPage && ShouldCommitSwipe(delta.X, delta.Y, velocity, pageWidth);
         e.Handled = true;
         if (reduceMotion)
         {

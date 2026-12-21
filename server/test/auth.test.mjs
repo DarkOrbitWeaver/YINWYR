@@ -50,7 +50,7 @@ async function buildPopHeader(serviceKey, method, path, ts, nonceHex, bodyBytes,
 function loadDirectory(db) {
   for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
     "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql"]) {
+    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql"]) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
     for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) db.exec(statement);
   }
@@ -318,6 +318,9 @@ it("keeps concurrent KeyPackage uploads within the device cap and expires claim 
     const claimBody = encodeCbor(new Map([[1, bob.device], [2, requestId]]));
     const firstClaim = await handlePackageClaim(env, alice.session, claimBody, now);
     expect(decodeCborIntMap(firstClaim).get(1)).toEqual(packageBytes);
+    await expect(handlePackagesUpload(env, bob.session, encodeCbor(new Map([[1, [new Map([
+      [1, packageRef], [2, packageBytes], [3, now + 60],
+    ])]]])), now)).rejects.toMatchObject({ status: 409, code: "package_conflict" });
     const retry = await handlePackageClaim(env, alice.session, claimBody, now + 1);
     expect(decodeCborIntMap(retry).get(1)).toEqual(packageBytes);
     await expect(handlePackageClaim(env, alice.session, claimBody, now + 61))

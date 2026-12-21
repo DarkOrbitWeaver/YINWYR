@@ -398,6 +398,31 @@ public sealed partial class EncryptedVault
         return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
     });
 
+    // Earliest time pending outbound work should be tried again, or null when
+    // nothing is pending. Queued text and attachment sends still need
+    // processing, so they are due now. Attempts mirror the dispatchable
+    // statuses in GetPendingOutboxAttempts. This only times local retry
+    // loops. Send authority still comes from the engine checks when an
+    // attempt is actually tried.
+    public long? GetEarliestPendingRetryUnixSeconds(long nowUnixSeconds) => RunRead<long?>(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                CASE WHEN EXISTS(SELECT 1 FROM pending_text_sends WHERE delivery_state != $failed)
+                      OR EXISTS(SELECT 1 FROM pending_attachment_sends WHERE delivery_state != $failed)
+                     THEN $now
+                     ELSE (SELECT MIN(o.next_retry_at) FROM outbox_attempts o
+                           JOIN events e ON e.event_id = o.event_id
+                           WHERE o.status IN ('Queued','WaitingProof','Sealed','Uncertain'))
+                END;
+            """;
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        object? due = cmd.ExecuteScalar();
+        return due is null || due == DBNull.Value ? null : Convert.ToInt64(due);
+    });
+
     public IReadOnlyList<byte[]> LoadPendingOutboundPeerIds() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
