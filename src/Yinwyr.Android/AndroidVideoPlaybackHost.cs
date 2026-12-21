@@ -6,6 +6,7 @@ using Android.Views;
 using Avalonia.Android;
 using Avalonia.Controls;
 using Avalonia.Platform;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Platform;
 using Yinwyr.Views;
 
@@ -15,6 +16,12 @@ internal sealed class AndroidVideoPlaybackHost(MainActivity activity) : IVideoPl
 {
     public MediaLibraryThumbnail? ReadPoster(byte[] bytes)
     {
+        try { AttachmentMediaBudget.ValidateVideo(bytes); }
+        catch (InvalidDataException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Video poster rejected by decoder budget.");
+            return null;
+        }
         using var source = new MemoryMediaDataSource(bytes);
         try
         {
@@ -35,6 +42,7 @@ internal sealed class AndroidVideoPlaybackHost(MainActivity activity) : IVideoPl
     {
         if (bytes.Length == 0) throw new InvalidDataException("The video attachment is empty.");
         ct.ThrowIfCancellationRequested();
+        AttachmentMediaBudget.ValidateVideo(bytes, fileName, ct);
         if (global::Android.OS.Looper.MyLooper() != global::Android.OS.Looper.MainLooper)
             throw new InvalidOperationException("Video playback must open on the UI thread.");
         return new AndroidVideoSession(activity, bytes);

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Yinwyr.Controls;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
@@ -26,6 +27,11 @@ internal static class AttachmentPresentation
 
     internal static bool IsPreviewableImage(AttachmentInfo info) => info.Kind == AttachmentKind.Image &&
         Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp";
+
+    internal static string? MetadataNote(AttachmentInfo info) =>
+        info.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio
+            ? AttachmentMediaBudget.OriginalMetadataPolicy
+            : null;
 
     internal static Control Row(AttachmentInfo info, IBrush foreground, IBrush secondary, string? subtitle = null)
     {

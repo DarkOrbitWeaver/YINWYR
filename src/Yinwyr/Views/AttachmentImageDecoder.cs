@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using SkiaSharp;
+using Yinwyr.Core.Media;
 
 namespace Yinwyr.Views;
 
@@ -12,15 +13,21 @@ internal static class AttachmentImageDecoder
     private const long MaxSourcePixels = 24_000_000;
     private const int MaxDisplayDimension = 4096;
     private const long MaxDisplayPixels = 4_194_304;
+    private static readonly SemaphoreSlim DecodeGate = new(2, 2);
 
-    public static DecodedAttachmentImage Decode(byte[] encoded, CancellationToken ct = default) =>
-        Decode(encoded, MaxDisplayDimension, ct);
+    public static DecodedAttachmentImage Decode(byte[] encoded, CancellationToken ct = default, string? fileName = null) =>
+        Decode(encoded, MaxDisplayDimension, ct, fileName);
 
-    private static DecodedAttachmentImage Decode(byte[] encoded, int preferredEdge, CancellationToken ct)
+    private static DecodedAttachmentImage Decode(byte[] encoded, int preferredEdge, CancellationToken ct,
+        string? fileName = null)
     {
+        ct.ThrowIfCancellationRequested();
+        AttachmentMediaBudget.ValidateImage(encoded, fileName, ct);
+        DecodeGate.Wait(ct);
+        try
+        {
         if (encoded.Length is < 12 or > MaxEncodedBytes || !IsSupportedSignature(encoded))
             throw new InvalidDataException("This image format cannot be previewed.");
-        ct.ThrowIfCancellationRequested();
         using var stream = new MemoryStream(encoded, writable: false);
         using var codec = SKCodec.Create(stream) ?? throw new InvalidDataException("The image is invalid.");
         // Skia reports zero frames for a still image.
@@ -84,11 +91,14 @@ internal static class AttachmentImageDecoder
             finally { CryptographicOperations.ZeroMemory(oriented); }
         }
         finally { CryptographicOperations.ZeroMemory(pixels); }
+        }
+        finally { DecodeGate.Release(); }
     }
 
-    public static DecodedAttachmentImage DecodeThumbnail(byte[] encoded, CancellationToken ct, int maxEdge = 160)
+    public static DecodedAttachmentImage DecodeThumbnail(byte[] encoded, CancellationToken ct, int maxEdge = 160,
+        string? fileName = null)
     {
-        using var source = Decode(encoded, maxEdge * 2, ct);
+        using var source = Decode(encoded, maxEdge * 2, ct, fileName);
         double scale = Math.Min(1, maxEdge / (double)Math.Max(source.Width, source.Height));
         int width = Math.Max(1, (int)(source.Width * scale));
         int height = Math.Max(1, (int)(source.Height * scale));

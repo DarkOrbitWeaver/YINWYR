@@ -2,6 +2,7 @@ using Android.Content;
 using Android.Media;
 using Android.Runtime;
 using System.Security.Cryptography;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Android;
@@ -19,6 +20,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
     {
         if (bytes.Length == 0) throw new InvalidDataException("The audio attachment is empty.");
         ct.ThrowIfCancellationRequested();
+        AttachmentMediaBudget.ValidateAudio(bytes, fileName, ct);
         var source = new MemoryMediaDataSource(bytes);
         MediaPlayer? player = null;
         var prepared = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

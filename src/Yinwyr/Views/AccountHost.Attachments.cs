@@ -277,7 +277,7 @@ public sealed partial class AccountHost
             if (!AttachmentPresentation.IsPreviewableImage(draft.Info)) continue;
             ct.ThrowIfCancellationRequested();
             byte[] bytes = await lifecycle!.OpenDirectImageDraftAsync(chatId, draft.Id, ct);
-            try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
+            try { await ShowDraftThumbnailAsync(chatId, draft.Id, draft.Info.Name, bytes, ct); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
     }
@@ -344,7 +344,7 @@ public sealed partial class AccountHost
                 if (encoded.TryGetBuffer(out var buffer) && buffer.Count > 0)
                 {
                     byte[] bytes = buffer.AsSpan().ToArray();
-                    try { await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct); }
+                    try { await ShowDraftThumbnailAsync(chatId, draft.Id, "Pasted image.png", bytes, ct); }
                     finally { CryptographicOperations.ZeroMemory(bytes); }
                 }
                 shell.ShowMobileAttachmentReview(chatId);
@@ -584,17 +584,18 @@ public sealed partial class AccountHost
             try
             {
                 await ReviewAttachmentImageAsync(draft.Info.Name, bytes, ct);
-                await ShowDraftThumbnailAsync(chatId, draft.Id, bytes, ct);
+                await ShowDraftThumbnailAsync(chatId, draft.Id, draft.Info.Name, bytes, ct);
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         });
     }
 
-    private async Task ShowDraftThumbnailAsync(string chatId, Guid id, byte[] bytes, CancellationToken ct)
+    private async Task ShowDraftThumbnailAsync(string chatId, Guid id, string fileName, byte[] bytes, CancellationToken ct)
     {
         try
         {
-            using var thumbnail = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, OperatingSystem.IsAndroid() ? 640 : 160), ct);
+            using var thumbnail = await Task.Run(
+                () => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, OperatingSystem.IsAndroid() ? 640 : 160, fileName), ct);
             ct.ThrowIfCancellationRequested();
             SetDraftThumbnail(chatId, id, thumbnail);
         }
@@ -681,9 +682,10 @@ public sealed partial class AccountHost
                         if (bytes is null) return null;
                         try
                         {
+                            string fileName = gallery[itemIndex].Name;
                             return thumbnailSize is { } edge
-                                ? AttachmentImageDecoder.DecodeThumbnail(bytes, token, edge)
-                                : AttachmentImageDecoder.Decode(bytes, token);
+                                ? AttachmentImageDecoder.DecodeThumbnail(bytes, token, edge, fileName)
+                                : AttachmentImageDecoder.Decode(bytes, token, fileName);
                         }
                         finally { CryptographicOperations.ZeroMemory(bytes); }
                     }, token);
@@ -737,7 +739,7 @@ public sealed partial class AccountHost
                     try
                     {
                         token.ThrowIfCancellationRequested();
-                        return await Task.Run(() => AttachmentImageDecoder.Decode(bytes, token), token);
+                        return await Task.Run(() => AttachmentImageDecoder.Decode(bytes, token, item.Name), token);
                     }
                     finally { CryptographicOperations.ZeroMemory(bytes); }
                 }, async (itemIndex, token) =>
@@ -810,7 +812,7 @@ public sealed partial class AccountHost
         attachmentPreviewActive = true;
         try
         {
-            using var decoded = await Task.Run(() => AttachmentImageDecoder.Decode(bytes, ct), ct);
+            using var decoded = await Task.Run(() => AttachmentImageDecoder.Decode(bytes, ct, name), ct);
             ct.ThrowIfCancellationRequested();
             using var view = new AttachmentImageView(name, decoded, shell?.MotionReduced == true);
             decoded.Dispose();

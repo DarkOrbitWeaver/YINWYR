@@ -5,6 +5,7 @@ using Windows.Media;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Streams;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Platform;
 
 namespace Yinwyr.Desktop;
@@ -17,6 +18,7 @@ internal sealed class WindowsMediaPlaybackHost : IMediaPlaybackHost
     {
         if (bytes.Length == 0) throw new InvalidDataException("The audio attachment is empty.");
         ct.ThrowIfCancellationRequested();
+        AttachmentMediaBudget.ValidateAudio(bytes, fileName, ct);
         var stream = new InMemoryRandomAccessStream();
         MediaSource? source = null;
         MediaPlayer? player = null;

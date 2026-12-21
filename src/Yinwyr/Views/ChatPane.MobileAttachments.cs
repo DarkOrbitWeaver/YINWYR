@@ -585,6 +585,11 @@ internal sealed partial class ChatPane
             caption.Margin = new Thickness(0, 6, 0, 0);
             detailsPanel.Children.Add(caption);
         }
+        if (AttachmentPresentation.MetadataNote(draft.Info) is { } metadataNote)
+            detailsPanel.Children.Add(new TextBlock
+            {
+                Text = metadataNote, Foreground = SecondaryBrush, FontSize = 11.5, TextWrapping = TextWrapping.Wrap
+            });
         var page = new Grid
         {
             RowDefinitions = new RowDefinitions("*,Auto"),

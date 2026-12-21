@@ -3468,6 +3468,8 @@ internal static class Program
                 "A supported image decodes to a bounded bitmap.");
             try { using var invalid = AttachmentImageDecoder.Decode([1, 2, 3]); throw new Exception("Invalid image accepted."); }
             catch (InvalidDataException) { }
+            try { using var mismatch = AttachmentImageDecoder.Decode(encoded, default, "photo.png"); throw new Exception("Mismatched image extension accepted."); }
+            catch (InvalidDataException) { }
             byte[] exif = [0xff, 0xe1, 0, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0,
                 0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
             byte[] rotated = [.. encoded.AsSpan(0, 2), .. exif, .. encoded.AsSpan(2)];

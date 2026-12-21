@@ -1693,13 +1693,20 @@ internal sealed partial class ChatPane
             previewFrame.MaxWidth = previewHeight;
         }
 
-        desktopStageHost.Child = new StackPanel
+        var stagePanel = new StackPanel
         {
             Spacing = 8,
             MaxWidth = 520,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Children = { previewFrame, topRow }
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        stagePanel.Children.Add(previewFrame);
+        stagePanel.Children.Add(topRow);
+        if (AttachmentPresentation.MetadataNote(selected.Info) is { } metadataNote)
+            stagePanel.Children.Add(new TextBlock
+            {
+                Text = metadataNote, FontSize = 11.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+            });
+        desktopStageHost.Child = stagePanel;
         desktopStageHost.IsVisible = true;
         UpdateMobileReviewAudioState(audioPlaybackEventId, audioPlaybackPosition, audioPlaybackDuration, audioPlaybackPlaying);
     }
