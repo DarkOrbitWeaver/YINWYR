@@ -8,6 +8,9 @@ const tagBytes = 16;
 const maxFileBytes = 8 * 1024 * 1024;
 const maxStoredBytes = 32 * 1024 * 1024;
 const maxAccountBytes = 16 * 1024 * 1024;
+const maxObjectCount = 256;
+const maxAccountObjects = 64;
+const maxPendingObjects = 6;
 const pendingSeconds = 30 * 60;
 const deliverySeconds = 7 * 24 * 3600;
 const daySeconds = 24 * 3600;
@@ -155,14 +158,15 @@ export class AttachmentStore extends DurableObject<Env> {
         return;
       }
       const usage = sql.exec<{ bytes: number; count: number }>(
-        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments").one();
+        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE state<>2").one();
       const owned = sql.exec<{ bytes: number; count: number }>(
         "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE account_id=? AND state<>2",
         account).one();
       const pending = sql.exec<{ count: number }>(
         "SELECT COUNT(*) AS count FROM attachments WHERE account_id=? AND state=0", account).one();
-      if (usage.bytes + storedBytes > maxStoredBytes || usage.count >= 256 ||
-          owned.bytes + storedBytes > maxAccountBytes || pending.count >= 4)
+      if (usage.bytes + storedBytes > maxStoredBytes || usage.count >= maxObjectCount ||
+          owned.bytes + storedBytes > maxAccountBytes || owned.count >= maxAccountObjects ||
+          pending.count >= maxPendingObjects)
         throw new ApiError(507, "attachment_full", "Attachment storage quota reached.");
       sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
         id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);

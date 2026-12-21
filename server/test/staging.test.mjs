@@ -25,10 +25,30 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
         import { AttachmentStore } from "./src/attachments.ts";
         export class TestAttachmentStore extends AttachmentStore {
           async fetch(request) {
-            if (new URL(request.url).pathname === "/expire-test") {
+            const pathname = new URL(request.url).pathname;
+            if (pathname === "/expire-test") {
               this.ctx.storage.sql.exec("UPDATE attachments SET expires_at=0");
               await this.alarm();
               return new Response("expired");
+            }
+            if (pathname === "/seed-tombstones" || pathname === "/seed-active" || pathname === "/seed-global-full") {
+              const sql = this.ctx.storage.sql;
+              sql.exec("DELETE FROM attachment_chunks");
+              sql.exec("DELETE FROM attachments");
+              sql.exec("DELETE FROM attachment_operations");
+              const now = Math.floor(Date.now() / 1000);
+              const seed = (prefix, count, account, state, byteCount) => {
+                const expiry = now + (state === 2 ? 3600 : 7 * 24 * 3600);
+                for (let i = 0; i < count; i++) {
+                  sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,?,?)",
+                    prefix + i.toString(16).padStart(31, "0"), account, "e".repeat(32),
+                    new Uint8Array([1]), byteCount, state, expiry);
+                }
+              };
+              if (pathname === "/seed-tombstones") seed("c", 256, "f".repeat(64), 2, 0);
+              else if (pathname === "/seed-active") seed("a", 64, "a".repeat(64), 1, 17);
+              else seed("b", 256, "d".repeat(64), 1, 17);
+              return new Response("seeded");
             }
             return super.fetch(request);
           }
@@ -261,6 +281,44 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     const mediaStore = mediaNamespace.get(mediaNamespace.idFromName("bounded-pilot-v1"));
     expect((await mediaStore.fetch("https://test/expire-test")).status).toBe(200);
     expect((await media(a, at, "read", fields(mediaId, 0))).status).toBe(404);
+
+    const quotaStore = id => mediaNamespace.get(mediaNamespace.idFromName(id));
+    const quotaHeaders = (account, device) => ({
+      "X-Account": hex(account), "X-Device": hex(device), "Content-Type": "application/cbor"
+    });
+    const quotaReserve = (store, account, device, id = bytes(16)) => store.fetch("https://test/reserve", {
+      method: "POST", headers: quotaHeaders(account, device), body: fields(id, 16, [new Uint8Array(48)])
+    });
+    const accountA = new Uint8Array(32).fill(0xaa), accountB = bytes(32), deviceA = bytes(16);
+    const pendingStore = quotaStore("quota-pending");
+    const pendingIds = Array.from({ length: 6 }, () => bytes(16));
+    for (const pendingId of pendingIds)
+      expect((await quotaReserve(pendingStore, accountA, deviceA, pendingId)).status).toBe(200);
+    expect((await quotaReserve(pendingStore, accountA, deviceA)).status).toBe(507);
+    expect((await quotaReserve(pendingStore, accountA, deviceA, pendingIds[0])).status).toBe(200);
+    expect((await pendingStore.fetch("https://test/cancel", {
+      method: "POST", headers: quotaHeaders(accountA, deviceA), body: fields(pendingIds[0])
+    })).status).toBe(200);
+    expect((await quotaReserve(pendingStore, accountA, deviceA, pendingIds[0])).status).toBe(409);
+    expect((await quotaReserve(pendingStore, accountA, deviceA)).status).toBe(200);
+
+    const tombstoneStore = quotaStore("quota-tombstones");
+    expect((await quotaReserve(tombstoneStore, accountA, deviceA)).status).toBe(200);
+    expect((await tombstoneStore.fetch("https://test/seed-tombstones")).status).toBe(200);
+    expect((await quotaReserve(tombstoneStore, accountB, deviceA)).status).toBe(200);
+    const seededTombstoneId = new Uint8Array(Buffer.from("c" + "0".repeat(31), "hex"));
+    expect((await quotaReserve(tombstoneStore, accountB, deviceA, seededTombstoneId)).status).toBe(409);
+
+    const fairStore = quotaStore("quota-fair");
+    expect((await quotaReserve(fairStore, accountA, deviceA)).status).toBe(200);
+    expect((await fairStore.fetch("https://test/seed-active")).status).toBe(200);
+    expect((await quotaReserve(fairStore, accountA, deviceA)).status).toBe(507);
+    expect((await quotaReserve(fairStore, accountB, deviceA)).status).toBe(200);
+
+    const fullStore = quotaStore("quota-global-full");
+    expect((await quotaReserve(fullStore, accountA, deviceA)).status).toBe(200);
+    expect((await fullStore.fetch("https://test/seed-global-full")).status).toBe(200);
+    expect((await quotaReserve(fullStore, accountB, deviceA)).status).toBe(507);
     expect((await authorized(b, bt, "inbox/pull", pull)).status).toBe(403);
     expect((await put(cap, bytes(16), ciphertext, digest)).status).toBe(404);
     const day=new Date().toISOString().slice(0,10);
