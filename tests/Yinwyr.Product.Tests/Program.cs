@@ -369,7 +369,7 @@ internal static class Program
         await SettleAsync(window);
         var names = shell.VisibleNames.ToArray();
         var list = shell.GetVisualDescendants().OfType<ScrollViewer>()
-            .First(s => s.IsEffectivelyVisible && s.Content is StackPanel && s.Bounds.Height > 250);
+            .First(s => s.IsEffectivelyVisible && s.Content is ItemsControl && s.Bounds.Height > 250);
         var pointer = new Pointer(380, PointerType.Touch, true);
         var start = list.TranslatePoint(new Point(310, 165), window)!.Value;
         var halfway = start - new Vector(200, 0);
@@ -379,6 +379,9 @@ internal static class Program
         Require(shell.CurrentRoute == AppRoute.Messages && names.SequenceEqual(shell.VisibleNames) &&
             shell.GetVisualDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && t.PlaceholderText == "Search friends"),
             "Dragging reveals Friends without changing the active chat list.");
+        Require(new[] { "Aya", "Kai", "Mira", "Ren" }.All(name => shell.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b)?.StartsWith(name + ", @", StringComparison.Ordinal) == true)),
+            "The incoming Friends page has its rows while it is still being dragged in.");
         Require(shell.TabIndicatorPosition is > 0.25 and < 0.75,
             "The active tab pill follows the swipe instead of waiting for navigation.");
         Capture(window, captures, "root-drag.png");
@@ -434,7 +437,7 @@ internal static class Program
         Require(Math.Abs(shell.TabIndicatorPosition - 1) < 0.02, "The active tab pill settles on Friends.");
         shell.SetPlatformMotionPreference(true);
         var friends = shell.GetVisualDescendants().OfType<ScrollViewer>()
-            .First(s => s.IsEffectivelyVisible && s.Content is StackPanel && s.Bounds.Height > 250);
+            .First(s => s.IsEffectivelyVisible && s.Content is ItemsControl && s.Bounds.Height > 250);
         TouchPress(friends, window, pointer, start);
         TouchMove(friends, window, pointer, halfway);
         Require(shell.CurrentRoute == AppRoute.Friends, "Reduced motion still waits for release.");
@@ -1216,6 +1219,7 @@ internal static class Program
                     return;
                 case "list-search":
                     await ExerciseMessageSearchAsync(window);
+                    await ExerciseLargeListAsync(window);
                     return;
                 case "composer-input":
                     await ExerciseComposerInputAsync(window);
@@ -1252,6 +1256,7 @@ internal static class Program
         await ExerciseViewerTextFollowsItemAsync(window);
         await ExerciseViewerUncachedSwipeAsync(window);
         await ExerciseMessageSearchAsync(window);
+        await ExerciseLargeListAsync(window);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
@@ -3152,7 +3157,6 @@ internal static class Program
         Button? FindRow(string text) => shell.GetVisualDescendants().OfType<Button>()
             .FirstOrDefault(b => AutomationProperties.GetName(b) == text);
         Require(HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "The chat list shows chats before searching.");
-        var miraRow = FindRow("Mira");
         var search = shell.GetVisualDescendants().OfType<TextBox>().Single(t => t.PlaceholderText == "Search chats and friends");
         search.Text = "zoe";
         await SettleAsync(window);
@@ -3160,7 +3164,11 @@ internal static class Program
         search.Text = "ren";
         await SettleAsync(window);
         Require(!HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "Searching hides chats that do not match.");
-        Require(ReferenceEquals(FindRow("Mira"), miraRow), "Typing in search reuses the existing chat row controls.");
+        Require(FindRow("Mira") is null, "Rows that do not match are not kept in the list.");
+        var renRow = FindRow("Ren");
+        search.Text = "re";
+        await SettleAsync(window);
+        Require(renRow is not null && ReferenceEquals(FindRow("Ren"), renRow), "Typing in search keeps the rows that still match.");
         search.Text = "nothing-matches";
         await SettleAsync(window);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "No results"),
@@ -3168,7 +3176,85 @@ internal static class Program
         search.Text = "";
         await SettleAsync(window);
         Require(HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "Clearing the search restores the normal chat list.");
-        Require(ReferenceEquals(FindRow("Mira"), miraRow), "Clearing the search keeps the same row controls.");
+    }
+
+    private static async Task ExerciseLargeListAsync(MainWindow window)
+    {
+        const int count = 3000;
+        static string PeerId(int i) => i.ToString("x64");
+        var chats = Enumerable.Range(0, count).Select(i => MakeChat($"chat-{i}", $"Contact {i:0000}",
+            [new($"m{i}", "x", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)]) with { PeerAccountId = PeerId(i) }).ToList();
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            Conversations = chats,
+            Friends = [.. chats.Select(c => new FriendEntry(c.ContactId, c.DisplayName, c.DisplayName.Replace(" ", ""), "C",
+                FriendTrustState.Verified, "fp", null, true))]
+        });
+        shell.SetPreviewMessagingAccess(true);
+        window.Width = 1120;
+        window.Height = 740;
+        var timer = Stopwatch.StartNew();
+        window.SetView(shell);
+        window.UpdateLayout();
+        Console.WriteLine($"{count} chats: list ready in {timer.ElapsedMilliseconds} ms.");
+        await SettleAsync(window);
+
+        List<Button> Rows() => shell.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("list-row") && b.IsVisible).ToList();
+        Button? Row(int i) => Rows().FirstOrDefault(b => AutomationProperties.GetName(b)?.StartsWith($"Contact {i:0000}", StringComparison.Ordinal) == true);
+        string? Focused() => Rows().FirstOrDefault(b => b.IsFocused) is { } row ? AutomationProperties.GetName(row) : null;
+        void Press(Key key) => ((InputElement)TopLevel.GetTopLevel(shell)!.FocusManager!.GetFocusedElement()!)
+            .RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+        Require(shell.VisibleNames.Count == count && Rows().Count is > 5 and < 40, "A long chat list only creates the rows near the viewport.");
+
+        var scroll = shell.GetVisualDescendants().OfType<ScrollViewer>().First(s => s.IsEffectivelyVisible && s.Content is ItemsControl);
+        var search = shell.GetVisualDescendants().OfType<TextBox>().Single(t => t.PlaceholderText == "Search chats and friends");
+        search.Focus();
+        Press(Key.Down);
+        Require(Focused() == "Contact 0000", "Down from search lands on the first chat.");
+        Press(Key.End);
+        await SettleAsync(window);
+        Require(Focused() == $"Contact {count - 1:0000}" && scroll.Offset.Y > 1000, "End reaches the last chat even though its row did not exist yet.");
+        Press(Key.Up);
+        Require(Focused() == $"Contact {count - 2:0000}", "Arrow keys keep working at the end of a long list.");
+        Press(Key.Home);
+        await SettleAsync(window);
+        Require(Focused() == "Contact 0000" && scroll.Offset.Y < 10, "Home returns to the first chat.");
+
+        scroll.Offset = new Vector(0, 40000);
+        await SettleAsync(window);
+        double held = scroll.Offset.Y;
+        var visible = Rows().First(b => b.TranslatePoint(default, scroll) is { Y: > 100 });
+        await shell.SetChatSettingsAsync("chat-10", pinned: false, muted: true, archived: false);
+        await SettleAsync(window);
+        Require(Math.Abs(scroll.Offset.Y - held) < 1 && Rows().Contains(visible), "Changing another chat keeps the scroll position and the visible rows.");
+
+        timer.Restart();
+        search.Text = "contact 29";
+        window.UpdateLayout();
+        Console.WriteLine($"{count} chats: search applied in {timer.ElapsedMilliseconds} ms.");
+        await SettleAsync(window);
+        Require(shell.VisibleNames.Count == 100 && Row(2900) is not null && scroll.Offset.Y == 0, "Search starts at its first match.");
+        search.Text = "";
+        await SettleAsync(window);
+
+        await shell.SetChatSettingsAsync($"chat-{count - 1}", pinned: true, muted: false, archived: false);
+        await SettleAsync(window);
+        Require(shell.VisibleNames[0] == $"Contact {count - 1:0000}" && Row(count - 1) is not null && shell.VisibleNames.Count == count,
+            "Pinning the last chat moves it to the top once.");
+        shell.SelectConversation("chat-1");
+        shell.WriteDraft("Half a thought");
+        await SettleAsync(window);
+        bool ShowsDraft() => Row(1)!.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Draft: Half a thought");
+        Require(ShowsDraft(), "The chat row shows its draft.");
+        scroll.Offset = new Vector(0, 40000);
+        await SettleAsync(window);
+        scroll.Offset = default;
+        await SettleAsync(window);
+        Require(ShowsDraft(), "The draft is still there after its row was scrolled away and rebuilt.");
+        shell.WriteDraft("");
+        await SettleAsync(window);
+        Require(!ShowsDraft(), "Clearing the draft restores the message preview.");
     }
     private static async Task ExerciseViewerUncachedSwipeAsync(MainWindow window)
     {

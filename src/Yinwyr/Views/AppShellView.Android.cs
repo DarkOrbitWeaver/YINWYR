@@ -179,7 +179,7 @@ public sealed partial class AppShellView
 
     private void RetainTab(AppRoute tab, RootPage previous)
     {
-        if (closed || previous.Rows.Children.Count > 64 || !string.IsNullOrEmpty(previous.Search.Text)) return;
+        if (closed || !string.IsNullOrEmpty(previous.Search.Text)) return;
         inactiveTabs[tab] = previous;
     }
 
@@ -223,7 +223,8 @@ public sealed partial class AppShellView
         ClearPageDrag();
         ClearTouchMotion(ref touchListMotion);
         ShowNeighbor(destination);
-        PositionPages(0);
+        // Rows are only created inside the visible area, so the incoming page starts one unit in view.
+        PositionPages(destination > route ? -1 : 1);
         SettlePages(true, 0);
     }
 
