@@ -22,6 +22,8 @@ public sealed partial class AppShellView
         CancelHistoryOpen();
         historyCache.Clear();
         chatPane.ClearMediaLibraryPreviews();
+        chatPane.ClearBubbleThumbnails();
+        Dispatcher.UIThread.Post(() => chatPane.ClearBubbleThumbnails(), DispatcherPriority.Background);
     }
 
     private void CancelHistoryOpen()

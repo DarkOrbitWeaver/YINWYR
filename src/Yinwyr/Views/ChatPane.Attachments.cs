@@ -483,12 +483,51 @@ internal sealed partial class ChatPane
         return stack;
     }
 
+    private sealed class BubbleThumbnail
+    {
+        public required WriteableBitmap Bitmap { get; init; }
+        public int Users { get; set; }
+        public long LastUsed { get; set; }
+    }
+
+    private readonly Dictionary<(string ChatId, string EventId, bool Video), BubbleThumbnail> bubbleThumbnails = [];
+    private const int MaxBubbleThumbnails = 32;
+    private long bubbleThumbnailClock;
+
     private void AttachCachedThumbnail(Control owner, string chatId, string eventId, Border frame, Control placeholder,
         Action<bool>? cachedAvailability = null, bool video = false, bool single = false)
     {
         if (video ? CachedVideoPosterReader is null : CachedImageReader is null) return;
+        var key = (chatId, eventId, video);
+        Stretch stretch = single ? Stretch.Uniform : Stretch.UniformToFill;
         CancellationTokenSource? cancellation = null;
         WriteableBitmap? loaded = null;
+        BubbleThumbnail? cachedEntry = null;
+
+        void TrimBubbleThumbnails()
+        {
+            if (bubbleThumbnails.Count <= MaxBubbleThumbnails) return;
+            var removable = bubbleThumbnails.Where(pair => pair.Value.Users == 0)
+                .OrderBy(pair => pair.Value.LastUsed)
+                .Take(bubbleThumbnails.Count - MaxBubbleThumbnails)
+                .Select(pair => pair.Key)
+                .ToArray();
+            foreach (var remove in removable)
+            {
+                if (!bubbleThumbnails.Remove(remove, out var entry)) continue;
+                AttachmentBitmap.ClearAndDispose(entry.Bitmap);
+            }
+        }
+
+        void Show(BubbleThumbnail entry)
+        {
+            entry.Users++;
+            entry.LastUsed = ++bubbleThumbnailClock;
+            cachedEntry = entry;
+            loaded = entry.Bitmap;
+            frame.Child = new Image { Source = entry.Bitmap, Stretch = stretch };
+            cachedAvailability?.Invoke(true);
+        }
 
         void Stop()
         {
@@ -501,13 +540,28 @@ internal sealed partial class ChatPane
             }
             if (loaded is null) return;
             frame.Child = placeholder;
-            AttachmentBitmap.ClearAndDispose(loaded);
+            if (cachedEntry is not null)
+            {
+                cachedEntry.Users--;
+                cachedEntry.LastUsed = ++bubbleThumbnailClock;
+                cachedEntry = null;
+                TrimBubbleThumbnails();
+            }
+            else
+            {
+                AttachmentBitmap.ClearAndDispose(loaded);
+            }
             loaded = null;
         }
 
         void Start()
         {
             if (cancellation is not null || loaded is not null) return;
+            if (bubbleThumbnails.TryGetValue(key, out var existing))
+            {
+                Show(existing);
+                return;
+            }
             var active = new CancellationTokenSource();
             cancellation = active;
             _ = LoadBubbleThumbnailAsync(chatId, eventId, frame, active.Token, bitmap =>
@@ -517,12 +571,23 @@ internal sealed partial class ChatPane
                     AttachmentBitmap.ClearAndDispose(bitmap);
                     return;
                 }
+                if (bubbleThumbnails.TryGetValue(key, out var raced))
+                {
+                    // Another row decoded the same thumbnail first.
+                    AttachmentBitmap.ClearAndDispose(bitmap);
+                    Show(raced);
+                    return;
+                }
+                var entry = new BubbleThumbnail { Bitmap = bitmap, Users = 1, LastUsed = ++bubbleThumbnailClock };
+                bubbleThumbnails[key] = entry;
+                cachedEntry = entry;
                 loaded = bitmap;
+                TrimBubbleThumbnails();
                 cachedAvailability?.Invoke(true);
             }, () =>
             {
                 if (ReferenceEquals(cancellation, active)) cachedAvailability?.Invoke(false);
-            }, video, single ? Stretch.Uniform : Stretch.UniformToFill);
+            }, video, stretch);
         }
 
         owner.DetachedFromVisualTree += (_, _) => Stop();
@@ -530,6 +595,17 @@ internal sealed partial class ChatPane
         if (owner.IsAttachedToVisualTree()) Start();
     }
 
+    // Rows share decoded thumbnails while scrolling, so scrolling a photo or song row back
+    // into view does not hit the vault and decode it again. Cleared when the workspace locks.
+    internal void ClearBubbleThumbnails()
+    {
+        foreach (var pair in bubbleThumbnails.ToArray())
+        {
+            if (pair.Value.Users > 0) continue;
+            bubbleThumbnails.Remove(pair.Key);
+            AttachmentBitmap.ClearAndDispose(pair.Value.Bitmap);
+        }
+    }
     private Control BuildVideoAttachment(MessageEntry message, string caption)
     {
         double width = Math.Clamp(maxBubbleWidth - 12, 160, 292);
