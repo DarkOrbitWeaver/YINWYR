@@ -22,7 +22,7 @@ internal static class Palette
     public static readonly SolidColorBrush NestedSurface = Brush("#1F1F1F");
     public static readonly SolidColorBrush Divider = Brush("#222222");
     public static readonly SolidColorBrush Selected = Brush("#242424");
-    public static readonly SolidColorBrush IncomingBorder = Brush("#252525");
+    public static readonly SolidColorBrush IncomingBorder = Brush("#363636");
     public static readonly SolidColorBrush Outgoing = Brush("#262626");
     public static readonly SolidColorBrush SelectedAvatar = Brush("#2C2C2C");
     public static readonly SolidColorBrush AvatarBorder = Brush("#2D2D2D");
@@ -78,7 +78,7 @@ internal static class Palette
         Set(NestedSurface, snow ? "#F0F0EE" : "#1F1F1F");
         Set(Divider, snow ? "#E2E2DE" : "#222222");
         Set(Selected, snow ? "#E6E6E2" : "#242424");
-        Set(IncomingBorder, snow ? "#DDDDD8" : "#252525");
+        Set(IncomingBorder, snow ? "#D3D3CE" : "#363636");
         Set(Outgoing, snow ? "#E9E9E6" : "#262626");
         Set(SelectedAvatar, snow ? "#E3E3DF" : "#2C2C2C");
         Set(AvatarBorder, snow ? "#D9D9D4" : "#2D2D2D");
