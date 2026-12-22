@@ -3269,16 +3269,11 @@ public sealed partial class AppShellView : UserControl
 
     private void ConfirmRemoveFriend(string friendId)
     {
-        if (localVault is not null)
-        {
-            ShowLocalError("This action is not available yet.");
-            return;
-        }
         var friend = friends.FirstOrDefault(f => f.Id == friendId);
         if (friend is null) return;
         var body = new TextBlock
         {
-            Text = "Your chat stays. They can still message you.",
+            Text = "Removes them from your friends list on this device. Your chat stays and they can still message you.",
             FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var cancel = new Button { Content = "Cancel" };
@@ -3287,13 +3282,34 @@ public sealed partial class AppShellView : UserControl
 
         var remove = new Button { Content = "Remove" };
         remove.Classes.Add("danger");
-        remove.Click += (_, _) =>
+        remove.Click += async (_, _) =>
         {
-            friends.RemoveAll(f => f.Id == friendId);
-            if (selectedFriendId == friendId) { selectedFriendId = null; inspectorOpen = false; compactDetailOpen = false; }
-            CloseSheet();
-            RefreshList();
-            ProjectLayout();
+            if (localVault is not { } vault)
+            {
+                friends.RemoveAll(f => f.Id == friendId);
+                if (selectedFriendId == friendId) { selectedFriendId = null; inspectorOpen = false; compactDetailOpen = false; }
+                CloseSheet();
+                RefreshList();
+                ProjectLayout();
+                return;
+            }
+            if (closed || workspaceBusy) return;
+            byte[] id;
+            try { id = Convert.FromHexString(friendId); }
+            catch (FormatException) { return; }
+            bool saved = false;
+            try
+            {
+                saved = vault.SetContactFriend(id, false, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                if (!saved) throw new InvalidOperationException();
+                CloseSheet();
+                if (inspectorOpen && selectedFriendId == friendId) CloseProfile();
+                await RefreshLocalWorkspaceAsync();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldnâ€™t remove this friend.");
+            }
         };
         ShowSheet($"Remove {friend.DisplayName}?", body, cancel, remove);
         cancel.Focus();

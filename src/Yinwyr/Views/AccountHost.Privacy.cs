@@ -122,7 +122,7 @@ public sealed partial class AccountHost
         }
 
         lockMode = target;
-        pinFailures = 0;
+        vault.ResetPinFailures();
         UpdateBackgroundDeliveryState();
         var privacy = vault.ReadPrivacyPreferences();
         PresentPrivacy(privacy);
@@ -139,7 +139,7 @@ public sealed partial class AccountHost
             string code = await ShowPinSetupAsync("Change PIN", "Change PIN", ct);
             vault.SetPinLock(code);
             lockMode = AppLockMode.Pin;
-            pinFailures = 0;
+            vault.ResetPinFailures();
             PresentPrivacy(vault.ReadPrivacyPreferences());
             ShowShellContent();
             Touch();
@@ -294,7 +294,7 @@ public sealed partial class AccountHost
 
         if (valid)
         {
-            pinFailures = 0;
+            activeVault.ResetPinFailures();
             pinLocked = false;
             pinLockView = null;
             ShowShellContent();
@@ -306,15 +306,15 @@ public sealed partial class AccountHost
             return;
         }
 
-        pinFailures++;
-        int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - pinFailures;
+        int failures = activeVault.AddPinFailure();
+        int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
         if (remaining > 0)
         {
             view.ShowError($"That PIN doesn't match. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left.");
             return;
         }
 
-        pinFailures = 0;
+        activeVault.ResetPinFailures();
         RequestSignOutCore("Too many PIN attempts. Sign in with your password.");
     }
 

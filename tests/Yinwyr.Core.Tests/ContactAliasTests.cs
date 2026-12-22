@@ -45,4 +45,27 @@ public sealed class ContactAliasTests
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
+
+    [Fact]
+    public void RemovingAFriendKeepsTheContactAndChat()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-friend-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        var contact = new StoredContact(peer, RandomNumberGenerator.GetBytes(32), "handle", "Profile", FriendTrustState.Verified, null, null, "fingerprint", null, 1);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.UpsertContact(contact);
+            vault.EnsureConversation(new StoredConversation("chat", peer, RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+            Assert.Single(vault.BuildWorkspaceSnapshot(false, true).Friends);
+            Assert.False(vault.SetContactFriend(RandomNumberGenerator.GetBytes(32), false, 2));
+            Assert.True(vault.SetContactFriend(peer, false, 2));
+            Assert.Empty(vault.BuildWorkspaceSnapshot(false, true).Friends);
+            Assert.NotNull(vault.FindContact(peer));
+            Assert.Single(vault.BuildWorkspaceSnapshot(false, true).Conversations);
+            Assert.True(vault.SetContactFriend(peer, true, 3));
+            Assert.Single(vault.BuildWorkspaceSnapshot(false, true).Friends);
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
 }

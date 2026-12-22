@@ -121,6 +121,30 @@ public sealed class MessageHistoryTests
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
     [Fact]
+    public void PinFailureCountSurvivesReopen()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-pin-failures-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            string path = Path.Combine(directory.FullName, "vault.db");
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.SetPinLock("482915");
+                Assert.Equal(1, vault.AddPinFailure());
+                Assert.Equal(2, vault.AddPinFailure());
+            }
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.Equal(3, vault.AddPinFailure());
+                vault.ResetPinFailures();
+                Assert.Equal(1, vault.AddPinFailure());
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+
+    [Fact]
     public void PrivacyPreferencesDefaultNormalAndPinPolicyHold()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-privacy-");

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
@@ -5570,12 +5570,12 @@ internal static class Program
                 }
                 Require(tile is not null, "The seeded chat renders the attachment tile.");
                 tile!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                for (int i = 0; i < 100 && !candidate.DebugShell.GetVisualDescendants().OfType<AttachmentImageView>().Any(v => v.IsEffectivelyVisible); i++)
+                for (int i = 0; i < 100 && !candidate.DebugShell!.GetVisualDescendants().OfType<AttachmentImageView>().Any(v => v.IsEffectivelyVisible); i++)
                 {
                     await Task.Delay(50);
                     await SettleAsync(window);
                 }
-                return candidate.DebugShell.GetVisualDescendants().OfType<AttachmentImageView>().Single(v => v.IsEffectivelyVisible);
+                return candidate.DebugShell!.GetVisualDescendants().OfType<AttachmentImageView>().Single(v => v.IsEffectivelyVisible);
             }
             MenuItem DownloadMenuItem(AttachmentImageView viewer) => ((MenuFlyout)viewer.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "More options").Flyout!).Items.OfType<MenuItem>()

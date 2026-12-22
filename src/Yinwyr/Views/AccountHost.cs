@@ -56,7 +56,6 @@ public sealed partial class AccountHost : UserControl
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
     private bool pinLocked;
-    private int pinFailures;
     private bool suppressAutoOpen;
     private bool autoOpenPending;
     private bool welcomeChecked;
@@ -737,7 +736,7 @@ public sealed partial class AccountHost : UserControl
         }
         ApplyScreenProtectionPreference(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
-        if (authenticated) pinFailures = 0;
+        if (authenticated) vault.ResetPinFailures();
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
@@ -993,6 +992,7 @@ public sealed partial class AccountHost : UserControl
     {
         var ct = cancellation.Token;
         int retrySeconds = 2;
+        int renewalDelayMs = 5000;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -1019,11 +1019,15 @@ public sealed partial class AccountHost : UserControl
                             // A refused device is connected; the chat asks for a sign-in instead.
                             bool connected = signInNeeded;
                             Dispatcher.UIThread.Post(() => shell?.SetConnectionState(connected));
-                            int renewalDelay = MessagingEngine.ComputePendingRetryDelayMs(
-                                renewalRetryAfter, null, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 5000);
+                            int renewalDelay = renewalRetryAfter is null
+                                ? renewalDelayMs
+                                : MessagingEngine.ComputePendingRetryDelayMs(renewalRetryAfter, null,
+                                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(), renewalDelayMs);
+                            renewalDelayMs = renewalRetryAfter is null ? Math.Min(30_000, renewalDelayMs * 2) : 5000;
                             await Task.Delay(TimeSpan.FromMilliseconds(renewalDelay), ct).ConfigureAwait(false);
                             continue;
                         }
+                        renewalDelayMs = 5000;
                         Dispatcher.UIThread.Post(UpdateServiceAccess);
                     }
                     await owner.ListenForInboxWakeAsync(async token =>

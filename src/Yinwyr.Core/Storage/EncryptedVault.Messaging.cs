@@ -100,6 +100,20 @@ public sealed partial class EncryptedVault
         });
     }
 
+    public bool SetContactFriend(ReadOnlySpan<byte> accountId, bool isFriend, long nowUnixSeconds)
+    {
+        byte[] aid = accountId.ToArray();
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE contacts SET is_friend = $friend, updated_at = $ts WHERE account_id = $aid;";
+            cmd.Parameters.AddWithValue("$friend", isFriend ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
+            cmd.Parameters.AddWithValue("$aid", aid);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
     public StoredContact? FindContact(ReadOnlySpan<byte> accountId)
     {
         byte[] aid = accountId.ToArray();

@@ -161,6 +161,31 @@ public sealed partial class EncryptedVault
         });
     }
 
+    // The attempt counter lives in the vault so restarting the app does not reset it.
+    public int AddPinFailure() => RunWriteTransaction((conn, tx) =>
+    {
+        using (var bump = conn.CreateCommand())
+        {
+            bump.Transaction = tx;
+            bump.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, pin_failures) VALUES(1, 0, 1)
+                ON CONFLICT(id) DO UPDATE SET pin_failures = pin_failures + 1;
+                """;
+            bump.ExecuteNonQuery();
+        }
+        using var read = conn.CreateCommand();
+        read.Transaction = tx;
+        read.CommandText = "SELECT pin_failures FROM local_privacy WHERE id=1;";
+        return Convert.ToInt32(read.ExecuteScalar());
+    });
+
+    public void ResetPinFailures() => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE local_privacy SET pin_failures = 0 WHERE id = 1;";
+        cmd.ExecuteNonQuery();
+    });
     public bool VerifyPin(string? pin)
     {
         if (string.IsNullOrEmpty(pin)) return false;

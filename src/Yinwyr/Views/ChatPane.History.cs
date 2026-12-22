@@ -112,25 +112,27 @@ internal sealed partial class ChatPane
         Point start = default;
         bool pulling = false;
 
-        async Task SpringBackAsync(TranslateTransform transform)
+        void SpringBack(TranslateTransform transform)
         {
             if (!ReferenceEquals(timelineHost.RenderTransform, transform)) return;
-            transform.Transitions = new Transitions
+            if (TopLevel.GetTopLevel(this) is not { } top)
             {
-                new DoubleTransition
-                {
-                    Property = TranslateTransform.YProperty,
-                    Duration = MotionPrefs.DialogOut(false),
-                    Easing = new Avalonia.Animation.Easings.CubicEaseOut()
-                }
-            };
-            // A transition needs a frame with the starting value before the target
-            // is applied. Same approach as ViewMotion.
-            await Task.Delay(16);
-            if (!ReferenceEquals(timelineHost.RenderTransform, transform)) return;
-            transform.Y = 0;
-            await Task.Delay(MotionPrefs.DialogOut(false));
-            if (ReferenceEquals(timelineHost.RenderTransform, transform)) timelineHost.RenderTransform = null;
+                timelineHost.RenderTransform = null;
+                return;
+            }
+            double from = transform.Y;
+            TimeSpan duration = MotionPrefs.DialogOut(false);
+            TimeSpan? started = null;
+            void Frame(TimeSpan now)
+            {
+                if (!ReferenceEquals(timelineHost.RenderTransform, transform)) return;
+                started ??= now;
+                double t = Math.Clamp((now - started.Value) / duration, 0, 1);
+                transform.Y = from * (1 - Math.Pow(1 - t, 3));
+                if (t < 1) { top.RequestAnimationFrame(Frame); return; }
+                timelineHost.RenderTransform = null;
+            }
+            top.RequestAnimationFrame(Frame);
         }
 
         void ReleasePull()
@@ -141,7 +143,7 @@ internal sealed partial class ChatPane
             historyPull = null;
             if (transform is null) return;
             if (reducedMotion) timelineHost.RenderTransform = null;
-            else _ = SpringBackAsync(transform);
+            else SpringBack(transform);
         }
 
         historyScroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>

@@ -275,12 +275,14 @@ internal sealed class ContactInspectorView : UserControl
             }
         }
 
-        if (!localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust != FriendTrustState.Blocked)
+        bool canRemoveFriend = knownContact;
+        bool canBlockContact = !localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts;
+        if (canRemoveFriend || canBlockContact)
         {
             var safetyActions = new StackPanel { Spacing = 4 };
             safetyActions.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 0, 0, 4) });
-            if (!localWorkspace && knownContact) safetyActions.Children.Add(ActionRow("Remove friend", Icons.UserMinus, () => RemoveFriendRequested?.Invoke(friend.Id)));
-            safetyActions.Children.Add(ActionRow(
+            if (canRemoveFriend) safetyActions.Children.Add(ActionRow("Remove friend", Icons.UserMinus, () => RemoveFriendRequested?.Invoke(friend.Id)));
+            if (canBlockContact) safetyActions.Children.Add(ActionRow(
                 friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
                 Icons.ShieldAlert,
                 () => BlockRequested?.Invoke(friend.Id),
