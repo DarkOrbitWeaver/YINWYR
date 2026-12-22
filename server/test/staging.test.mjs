@@ -434,18 +434,24 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
         hash("sha384", siblingPayload), now + 600))).status).toBe(200);
 
     const day=new Date().toISOString().slice(0,10);
+    const quotaUsed = async () => (await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count;
     await db.prepare("UPDATE daily_quotas SET request_count=948 WHERE day_utc=?").bind(day).run();
-    const race=await Promise.all(Array.from({length:12},()=>post("inbox/put",fields(b.device,cap,bytes(16),ciphertext,digest,now+600))));
-    expect(race.filter(r=>r.status===404)).toHaveLength(2);
+    // Rejected anonymous requests (revoked destination) never reach the shared budget.
+    const rejected=await Promise.all(Array.from({length:12},()=>post("inbox/put",fields(b.device,cap,bytes(16),ciphertext,digest,now+600))));
+    expect(rejected.every(r=>r.status===404)).toBe(true);
+    expect(await quotaUsed()).toBe(948);
+    // Twelve concurrent authorized pulls still admit exactly the two slots left under the ceiling.
+    const race=await Promise.all(Array.from({length:12},()=>authorized(a, at, "inbox/pull", pull)));
+    expect(race.filter(r=>r.status===200)).toHaveLength(2);
     expect(race.filter(r=>r.status===503)).toHaveLength(10);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
+    expect(await quotaUsed()).toBe(950);
     const controlBody = fields(bytes(32), bytes(48), bytes(32));
     await db.prepare("UPDATE daily_quotas SET request_count=949 WHERE day_utc=?").bind(day).run();
     expect((await post("control", controlBody)).status).toBe(401);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
     expect((await post("control", controlBody)).status).toBe(503);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
-    expect((await post("inbox/put", fields(b.device, cap, bytes(16), ciphertext, digest, now + 600))).status).toBe(503);
+    expect((await post("inbox/put", fields(b.device, cap, bytes(16), ciphertext, digest, now + 600))).status).toBe(404);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(403);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(951);
     await db.prepare("UPDATE daily_quotas SET request_count=999 WHERE day_utc=?").bind(day).run();
@@ -457,7 +463,13 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(503);
     expect((await post("control", controlBody)).status).toBe(503);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
+    expect(await quotaUsed()).toBe(1000);
+    // Unauthenticated endpoints have their own small row (10% of the configured budget).
+    const unauthRow = day + ":unauthenticated";
+    await db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,99,99) ON CONFLICT(day_utc) DO UPDATE SET request_count=99").bind(unauthRow).run();
+    expect((await post("auth/start", fields("login", b.account))).status).toBe(200);
+    expect((await post("auth/start", fields("login", b.account))).status).toBe(503);
+    expect(await quotaUsed()).toBe(1000);
   } finally {
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });

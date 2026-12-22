@@ -16,29 +16,29 @@ public static class AccountServiceConfiguration
     public static bool HasWitnessConfiguration => witness is not null;
 
     public static HttpFreshnessWitness? CreateWitness() =>
-        witness is { } configuration ? new HttpFreshnessWitness(configuration.Origin,configuration.Key) : null;
+        witness is { } configuration ? new HttpFreshnessWitness(configuration.Origin, configuration.Key) : null;
 
-    private static (Uri Origin,byte[] Key)? ReadWitness()
+    private static (Uri Origin, byte[] Key)? ReadWitness()
     {
-        var metadata=typeof(AccountServiceConfiguration).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
-        string? address=metadata.SingleOrDefault(a=>a.Key=="YinwyrWitnessOrigin")?.Value;
-        string? key=metadata.SingleOrDefault(a=>a.Key=="YinwyrWitnessPublicKey")?.Value;
+        var metadata = typeof(AccountServiceConfiguration).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
+        string? address = metadata.SingleOrDefault(a => a.Key == "YinwyrWitnessOrigin")?.Value;
+        string? key = metadata.SingleOrDefault(a => a.Key == "YinwyrWitnessPublicKey")?.Value;
         if (string.IsNullOrEmpty(address) && string.IsNullOrEmpty(key)) return null;
-        if (Origin is null || !Uri.TryCreate(address,UriKind.Absolute,out var uri) ||
-            uri.Scheme!=Uri.UriSchemeHttps || uri.UserInfo.Length!=0 || uri.Port!=443 ||
-            uri.AbsolutePath!="/" || uri.Query.Length!=0 || uri.Fragment.Length!=0 || uri.IsLoopback ||
-            Uri.CheckHostName(uri.IdnHost)!=UriHostNameType.Dns ||
-            uri.IdnHost.EndsWith(".example",StringComparison.OrdinalIgnoreCase) ||
-            uri.IdnHost.Equals(Origin.IdnHost,StringComparison.OrdinalIgnoreCase) ||
-            address!=uri.GetLeftPart(UriPartial.Authority) || key is null)
+        if (Origin is null || !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Port != 443 ||
+            uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.IsLoopback ||
+            Uri.CheckHostName(uri.IdnHost) != UriHostNameType.Dns ||
+            uri.IdnHost.EndsWith(".example", StringComparison.OrdinalIgnoreCase) ||
+            uri.IdnHost.Equals(Origin.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+            address != uri.GetLeftPart(UriPartial.Authority) || key is null)
             throw new InvalidOperationException("Invalid configured witness origin.");
-        byte[] publicKey=Convert.FromBase64String(key);
-        if (publicKey.Length!=SignaturePrimitives.MlDsa44PublicKeySize ||
-            publicKey.All(b=>b==0) || Convert.ToBase64String(publicKey)!=key)
+        byte[] publicKey = Convert.FromBase64String(key);
+        if (publicKey.Length != SignaturePrimitives.MlDsa44PublicKeySize ||
+            publicKey.All(b => b == 0) || Convert.ToBase64String(publicKey) != key)
             throw new InvalidOperationException("Invalid configured witness key.");
         // Different hostnames do not establish different operators. The build
         // owner must verify independence before enabling the release gates.
-        return (uri,publicKey);
+        return (uri, publicKey);
     }
 
     private static string? ReadAndroidOrigin()

@@ -18,7 +18,7 @@ internal static class AvatarVisual
         ("#8A4B08", "#F7F7F5"),
         ("#9F1239", "#F7F7F5"),
         ("#475569", "#F7F7F5"),
-        ("#6B21A8", "#F7F7F5"),
+        ("#86198F", "#F7F7F5"),
         ("#166534", "#F7F7F5")
     ];
 

@@ -545,7 +545,7 @@ public sealed partial class AccountHost
             CryptographicException or InvalidDataException or NotSupportedException)
         {
             Trace.TraceWarning($"Call media failed ({ex.GetType().Name})");
-            await Dispatcher.UIThread.InvokeAsync(() => { if (ReferenceEquals(activeCall, media)) OnCallFailed(media, "Call failed."); });
+            await Dispatcher.UIThread.InvokeAsync(() => { if (ReferenceEquals(activeCall, media)) OnCallFailed(media, "The call ended unexpectedly."); });
         }
     }
 
@@ -766,10 +766,10 @@ public sealed partial class AccountHost
 
     private static string VideoFailureMessage(Exception ex) => ex switch
     {
-        NotSupportedException => "This call cannot use video here.",
+        NotSupportedException => "Video isn't available in this call.",
         IOException => "Camera or screen capture is unavailable.",
-        HttpRequestException => "Video could not connect right now.",
-        _ => "Video could not start."
+        HttpRequestException => "Couldn't connect video.",
+        _ => "Couldn't start video."
     };
 
     private static string CallFailureMessage(Exception ex) => ex switch
@@ -777,7 +777,7 @@ public sealed partial class AccountHost
         HttpRequestException { StatusCode: HttpStatusCode.ServiceUnavailable } => "Calls are unavailable right now.",
         HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } =>
             "Sign in again to start a call.",
-        IOException => "Audio devices are unavailable.",
+        IOException => "No microphone or speaker is available.",
         CryptographicException => "This conversation is not ready for a secure call.",
         _ => "Couldn't start the call."
     };

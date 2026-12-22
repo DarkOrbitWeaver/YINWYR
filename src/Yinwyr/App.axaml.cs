@@ -35,6 +35,18 @@ public sealed partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        // Release builds have no Debug harness sink. Record the exception type
+        // only: messages can carry user data and must not reach traces.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception error)
+                System.Diagnostics.Trace.TraceWarning($"Unhandled exception ({error.GetType().Name}).");
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            System.Diagnostics.Trace.TraceWarning($"Unobserved task exception ({e.Exception.GetType().Name}).");
+            e.SetObserved();
+        };
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var login = new LoginView();

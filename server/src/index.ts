@@ -60,9 +60,9 @@ export default {
       }
 
       if (url.pathname === "/v1/socket" && request.method === "GET") {
-        await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
         const session = await requireSession(request, env, nowSec, true, new Uint8Array(0));
         if (!session.tokenHash) throw new ApiError(401, "session_expired", "Session invalid or expired.");
+        await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
         const headers = new Headers(request.headers);
         headers.delete("Authorization");
         headers.delete("X-Yinwyr-Proof");
@@ -91,40 +91,48 @@ export default {
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
-        throw new ApiError(503, "authority_unavailable", "Signed state transitions are unavailable.");
+        throw new ApiError(503, "authority_unavailable", "This feature is not enabled.");
       }
       const body = await readBoundedBody(request, LIMITS.maxBodyBytes);
       const priority = classifyPriority(url.pathname);
-      // Reserved revocation/control capacity is charged only after the session
-      // that authorizes it has been verified.
-      if (priority !== "critical_revocation")
-        await checkAndIncrementDailyBudget(env, priority, nowSec);
+      // Shared capacity is charged only after a request proves it may spend it:
+      // a verified session or a validated capability. Unauthenticated endpoints
+      // draw from their own small daily row instead.
+      const charge = (p: TrafficPriority = priority) => checkAndIncrementDailyBudget(env, p, nowSec);
 
       let responseBytes: Uint8Array;
 
       switch (url.pathname) {
         case "/v1/auth/start":
+          await charge("unauthenticated");
           responseBytes = await handleAuthStart(request, env, body, nowSec);
           break;
         case "/v1/auth/finish":
+          await charge("unauthenticated");
           responseBytes = await handlePasswordSignIn(env, body, nowSec);
           break;
         case "/v1/auth/device":
+          await charge("unauthenticated");
           responseBytes = await handleDeviceSession(env, body, nowSec);
           break;
         case "/v1/auth/password/reset":
+          await charge("unauthenticated");
           responseBytes = await handlePasswordReset(env, body, nowSec);
           break;
         case "/v1/auth/logout":
+          await charge("unauthenticated");
           responseBytes = await handleAuthLogout(request, env, body, nowSec);
           break;
         case "/v1/recovery/reset":
+          await charge("unauthenticated");
           responseBytes = await completeEnrollment(env, body, nowSec, true);
           break;
         case "/v1/link/enroll":
+          await charge("unauthenticated");
           responseBytes = await completeLinkEnrollment(env, body, nowSec);
           break;
         case "/v1/accounts":
+          await charge();
           responseBytes = await handleAccountGenesis(env, body, nowSec);
           break;
         case "/v1/control": {
@@ -133,24 +141,29 @@ export default {
           break;
         }
         case "/v1/lookup":
+          await charge("unauthenticated");
           responseBytes = await handleLookup(env, body);
           break;
         case "/v1/packages/upload": {
           const session = await requireSession(request, env, nowSec, true, body);
+          await charge();
           responseBytes = await handlePackagesUpload(env, session, body, nowSec);
           break;
         }
         case "/v1/packages/claim": {
           const session = await requireSession(request, env, nowSec, true, body);
+          await charge();
           responseBytes = await handlePackageClaim(env, session, body, nowSec);
           break;
         }
         case "/v1/groups/advance":
         case "/v1/groups/read":
+          await charge("unauthenticated");
           responseBytes=await handleGroupOrder(env,body,nowSec,url.pathname==="/v1/groups/advance");
           break;
         case "/v1/inbox/capability": {
           const session=await requireSession(request,env,nowSec,true,body);
+          await charge();
           responseBytes=await updateMailboxCapability(env,session,body,nowSec);
           break;
         }
@@ -175,6 +188,7 @@ export default {
           }
 
           if(!devRow.capability_hash) throw new ApiError(403,"invalid_capability","Mailbox write capability rejected.");
+          await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(destHex));
           return stub.fetch(
             new Request("https://yinwyr-inbox/put", {
@@ -190,11 +204,13 @@ export default {
         }
         case "/v1/inbox/pull": {
           const session = await requireSession(request, env, nowSec, true, body);
+          await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body }));
         }
         case "/v1/inbox/ack": {
           const session = await requireSession(request, env, nowSec, true, body);
+          await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/ack", { method: "POST", body }));
         }
@@ -212,6 +228,7 @@ export default {
               AND source.is_revoked=0 AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?`)
             .bind(dest,session.deviceId,session.accountId,session.tokenHash??null,nowSec).first();
           if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
+          await charge();
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
           return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
             method:"POST", headers:{"X-Yinwyr-Priority":"control"}, body
@@ -220,6 +237,7 @@ export default {
         case "/v1/owner/pull":
         case "/v1/owner/ack": {
           const session=await requireSession(request,env,nowSec,true,body);
+          await charge();
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body}));
         }
@@ -229,6 +247,7 @@ export default {
         case "/v1/attachments/read":
         case "/v1/attachments/cancel": {
           const session = await requireSession(request, env, nowSec, true, body);
+          await charge();
           const media = env.YINWYR_MEDIA!;
           const stub = media.get(media.idFromName("bounded-pilot-v1"));
           return stub.fetch(new Request("https://yinwyr-media/" + url.pathname.split("/").at(-1), {
@@ -247,11 +266,13 @@ export default {
           const session = url.pathname === "/v1/history/retire"
             ? await requireCriticalSession(request, env, nowSec, body)
             : await requireSession(request, env, nowSec, true, body);
+          if (url.pathname !== "/v1/history/retire") await charge();
           return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
         }
         default:
           if (url.pathname.startsWith("/v1/calls/")) {
             const session = await requireSession(request, env, nowSec, true, body);
+            await charge();
             responseBytes = await handleCallRoute(env, session, url.pathname.slice("/v1/calls/".length), body, nowSec);
             break;
           }
