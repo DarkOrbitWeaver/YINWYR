@@ -1206,6 +1206,9 @@ internal static class Program
                 case "list-search":
                     await ExerciseMessageSearchAsync(window);
                     return;
+                case "composer-input":
+                    await ExerciseComposerInputAsync(window);
+                    return;
                 case "viewer-state":
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
@@ -3077,6 +3080,40 @@ internal static class Program
             AccountHost.SignOutResultMessage(true, true) == "Signed out.",
             "Sign-out copy distinguishes confirmed revocation from local-only completion.");
     }
+    private static async Task ExerciseComposerInputAsync(MainWindow window)
+    {
+        var mira = MakeChat("mira", "Mira", [new("m1", "Mira", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)]);
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            Conversations = [mira],
+            Friends = [new FriendEntry(mira.ContactId, "Mira", "mira", "M", FriendTrustState.Verified, "fp", null, true)]
+        });
+        shell.SetPreviewMessagingAccess(true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(shell);
+        await SettleAsync(window);
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        var composer = shell.GetVisualDescendants().OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Message");
+        Require(Avalonia.Input.TextInput.TextInputOptions.GetMultiline(composer) &&
+                Avalonia.Input.TextInput.TextInputOptions.GetReturnKeyType(composer) == Avalonia.Input.TextInput.TextInputReturnKeyType.Return,
+            "The composer asks the on-screen keyboard for a multiline field with a return key instead of Done.");
+        composer.Text = "\n\nfirst line";
+        await SettleAsync(window);
+        Require(composer.Text == "first line", "Leading blank lines are dropped when the composer had no text before them.");
+        composer.Text = "\n";
+        await SettleAsync(window);
+        Require(composer.Text == "", "Pressing Enter in an empty composer leaves the draft empty.");
+        composer.Text = "line one\nline two";
+        await SettleAsync(window);
+        Require(composer.Text == "line one\nline two", "Newlines after typed text still stay in the draft.");
+        composer.Text = "";
+        await SettleAsync(window);
+    }
+
     private static async Task ExerciseMessageSearchAsync(MainWindow window)
     {
         var mira = MakeChat("mira", "Mira", [new("m1", "Mira", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)]);

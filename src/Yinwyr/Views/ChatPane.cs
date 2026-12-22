@@ -11,6 +11,7 @@ using Avalonia.Controls.Platform;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -601,15 +602,29 @@ internal sealed partial class ChatPane : UserControl
         };
         composerBox.Classes.Add("obsidian-inner");
         AutomationProperties.SetName(composerBox, "Message");
+        // Android chooses the IME action from TextInputOptions, not AcceptsReturn: ask for a
+        // multiline field whose Enter key inserts a line break instead of showing Done.
+        TextInputOptions.SetMultiline(composerBox, true);
+        TextInputOptions.SetReturnKeyType(composerBox, TextInputReturnKeyType.Return);
         composerBox.TextChanged += (_, _) =>
         {
             if (updatingComposer) return;
+            string raw = composerBox.Text ?? "";
+            string composerText = NormalizeComposerText(raw);
+            if (!string.Equals(composerText, raw, StringComparison.Ordinal))
+            {
+                int removed = raw.Length - composerText.Length;
+                updatingComposer = true;
+                composerBox.Text = composerText;
+                composerBox.CaretIndex = Math.Clamp(composerBox.CaretIndex - removed, 0, composerText.Length);
+                updatingComposer = false;
+            }
             UpdateAttachmentBar();
             UpdateSendButtonState();
             if (editingMessage is not null)
-                editPreview.Text = TextExcerpt(composerBox.Text ?? "");
+                editPreview.Text = TextExcerpt(composerText);
             else
-                DraftChanged?.Invoke(composerBox.Text ?? "");
+                DraftChanged?.Invoke(composerText);
         };
         
         composerBox.AddHandler(InputElement.KeyDownEvent, OnComposerKeyDown,
@@ -3186,6 +3201,18 @@ internal sealed partial class ChatPane : UserControl
             composerHintText.IsVisible = false;
             composerHintText.Text = "";
         }
+    }
+
+    // A line break before any actual text only grows an empty draft, for example
+    // pressing Enter in an empty composer. Leave newlines after text alone.
+    private static string NormalizeComposerText(string text)
+    {
+        int first = 0;
+        while (first < text.Length && char.IsWhiteSpace(text[first])) first++;
+        if (first == text.Length)
+            return text.IndexOfAny(['\n', '\r']) >= 0 ? "" : text;
+        if (first == 0) return text;
+        return text.AsSpan(0, first).IndexOfAny('\n', '\r') >= 0 ? text[first..] : text;
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
