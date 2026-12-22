@@ -778,7 +778,7 @@ public sealed partial class EncryptedVault
                 using var upd = conn.CreateCommand();
                 upd.Transaction = tx;
                 upd.CommandText = """
-                    UPDATE outbox_attempts SET status = 'Delivered'
+                    UPDATE outbox_attempts SET status = 'Delivered', sealed_bytes = X''
                     WHERE event_id = $event AND group_id = $group AND target_device_id = $device AND is_sibling=$sibling AND status NOT IN ('Delivered','RevokedTarget');
                     """;
                 upd.Parameters.AddWithValue("$event", eventId);

@@ -615,6 +615,13 @@ public sealed class DurablePreviousEpochTests
             Assert.Equal(MessageDeliveryState.Delivered, aMsgs.Single(m => m.Id == uncertainEventId).Delivery);
             Assert.Equal(MessageDeliveryState.Delivered, aMsgs.Single(m => m.Body == "fresh-e2").Delivery);
             Assert.Equal(MessageDeliveryState.Expired, aMsgs.Single(m => m.Id == queuedEventId).Delivery);
+            int deliveredWithSealedBytes = av.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM outbox_attempts WHERE status='Delivered' AND length(sealed_bytes) > 0;";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            });
+            Assert.Equal(0, deliveredWithSealedBytes);
         }
     }
 
