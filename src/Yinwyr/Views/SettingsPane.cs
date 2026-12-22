@@ -100,6 +100,7 @@ internal sealed class SettingsPane : UserControl
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
+    public event Action<string>? UnblockContactRequested;
 
     public event Action? BackRequested;
     public event Action? LockRequested;
@@ -389,6 +390,41 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ProtectScreenContent) ScreenProtectionRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Screenshot protection", screenToggle));
+
+        var blocked = snapshot.Friends.Where(f => f.Trust == FriendTrustState.Blocked)
+            .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        if (blocked.Count > 0)
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = "Blocked contacts", FontSize = 14, FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush, Margin = new Thickness(0, 10, 0, 0)
+            });
+            foreach (var contact in blocked)
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10, MinHeight = 48 };
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+                info.Children.Add(new TextBlock
+                {
+                    Text = contact.DisplayName, FontSize = 14, Foreground = PrimaryBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                info.Children.Add(Note("@" + contact.Handle));
+                row.Children.Add(info);
+                var unblock = new Button
+                {
+                    Content = "Unblock", MinHeight = OperatingSystem.IsAndroid() ? 48 : 36,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                unblock.Classes.Add("secondary");
+                AutomationProperties.SetName(unblock, $"Unblock {contact.DisplayName}");
+                string blockedId = contact.Id;
+                unblock.Click += (_, _) => UnblockContactRequested?.Invoke(blockedId);
+                Grid.SetColumn(unblock, 1);
+                row.Children.Add(unblock);
+                body.Children.Add(row);
+            }
+        }
 
         if (!downloadVerificationAvailable && !privacy.VerifyDownloads) return;
         var downloadToggle = new ToggleSwitch

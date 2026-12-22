@@ -1019,6 +1019,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.LinkDeviceRequested += () => LinkDeviceRequested?.Invoke();
         settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
+        settingsPane.UnblockContactRequested += ConfirmUnblockContact;
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
