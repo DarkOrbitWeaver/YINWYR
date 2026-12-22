@@ -803,7 +803,6 @@ public sealed partial class AccountHost : UserControl
         shell.CancelPendingSendRequested += RequestCancelPendingSend;
         shell.RetryPendingSendRequested += RequestRetryPendingSend;
         shell.SendReactionRequested += RequestSendReaction;
-        shell.RefreshMessagesRequested += RequestRefreshMessages;
         shell.BlockContactRequested += ShowBlockContact;
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
@@ -988,11 +987,15 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
+    private bool HasOtherDevices() =>
+        vault is { } store && store.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Devices.Count > 1;
+
     private async Task RunInboxSyncAsync(AccountLifecycle owner, CancellationTokenSource cancellation)
     {
         var ct = cancellation.Token;
         int retrySeconds = 2;
         int renewalDelayMs = 5000;
+        long nextSiblingSyncAt = 0;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -1029,6 +1032,17 @@ public sealed partial class AccountHost : UserControl
                         }
                         renewalDelayMs = 5000;
                         Dispatcher.UIThread.Post(UpdateServiceAccess);
+                    }
+                    // Multi-device accounts reconcile owner-group grants in the background instead
+                    // of a manual chat menu action; single-device accounts skip the network work.
+                    long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    if (nowSeconds >= nextSiblingSyncAt && HasOtherDevices())
+                    {
+                        nextSiblingSyncAt = nowSeconds + 900;
+                        try { await SynchronizeOwnDevicesAsync(ct).ConfigureAwait(false); }
+                        catch (Exception ex) when (!ct.IsCancellationRequested && ex is CryptographicException or InvalidOperationException or
+                            HttpRequestException or IOException or Microsoft.Data.Sqlite.SqliteException or TimeoutException)
+                        { Trace.TraceWarning($"Device grant sync skipped ({ex.GetType().Name})."); }
                     }
                     await owner.ListenForInboxWakeAsync(async token =>
                     {
@@ -1459,8 +1473,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.CancelPendingSendRequested -= RequestCancelPendingSend;
                 closingShell.RetryPendingSendRequested -= RequestRetryPendingSend;
                 closingShell.SendReactionRequested -= RequestSendReaction;
-                closingShell.RefreshMessagesRequested -= RequestRefreshMessages;
-                closingShell.BlockContactRequested -= ShowBlockContact;
+                    closingShell.BlockContactRequested -= ShowBlockContact;
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;

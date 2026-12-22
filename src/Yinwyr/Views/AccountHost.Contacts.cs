@@ -607,23 +607,6 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestRefreshMessages()
-    {
-        if(!CanUseWorkspace()||!AccountAvailability.CanSendMessages)return;
-        BeginWorkspace(async ct=>
-        {
-            var peers = await Task.Run(() => vault!.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
-                .Where(c => c.Kind == ConversationKind.Direct && !c.IsArchived && c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
-                .Select(c => Convert.FromHexString(c.PeerAccountId!)).DistinctBy(Convert.ToHexString).ToArray(), ct);
-            bool synchronized=await SynchronizeOwnDevicesAsync(ct);
-            foreach(var peer in peers)
-                await lifecycle!.ReceiveDirectMessagesAsync(peer,ct);
-            ct.ThrowIfCancellationRequested();
-            await shell!.RefreshLocalWorkspaceAsync();
-            if(!synchronized)shell.ShowOperationError("Messages checked. Your other devices will get them later.");
-        });
-    }
-
     private async Task<bool> SynchronizeOwnDevicesAsync(CancellationToken ct)
     {
         try{return await lifecycle!.SynchronizeSiblingGrantsAsync(ct);}

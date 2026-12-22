@@ -154,7 +154,6 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry>? VideoCallRequested;
     public event Action<string>? DraftChanged;
     public event Action<ConversationEntry, string, string?>? SendRequested;
-    public event Action? RefreshRequested;
     public event Action<ConversationEntry>? ManageMembershipRequested;
     public event Action<ConversationEntry>? PinToggled;
     public event Action<ConversationEntry>? MuteToggled;

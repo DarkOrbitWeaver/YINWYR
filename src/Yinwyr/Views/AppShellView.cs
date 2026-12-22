@@ -214,7 +214,6 @@ public sealed partial class AppShellView : UserControl
         remove => chatPane.DraftThumbnailsRequested -= value;
     }
 
-    public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
     private bool serviceAvailable;
     private bool serviceAuthenticated;
@@ -949,7 +948,6 @@ public sealed partial class AppShellView : UserControl
         {
             if (chat.PeerAccountId is not null) SendReactionRequested?.Invoke(chat.PeerAccountId, chat.Id, id, glyph);
         };
-        chatPane.RefreshRequested += () => RefreshMessagesRequested?.Invoke();
         chatPane.ManageMembershipRequested += c =>
         {
             if(serviceAuthenticated && AccountAvailability.CanInviteContacts && c.PeerAccountId is not null)
