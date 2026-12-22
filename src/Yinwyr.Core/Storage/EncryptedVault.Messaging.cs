@@ -111,7 +111,15 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$friend", isFriend ? 1 : 0);
             cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
             cmd.Parameters.AddWithValue("$aid", aid);
-            return cmd.ExecuteNonQuery() == 1;
+            if (cmd.ExecuteNonQuery() != 1) return false;
+            if (isFriend) return true;
+            // A removed friend connects from the start if added again, so the half-finished code goes too.
+            using var link = conn.CreateCommand();
+            link.Transaction = tx;
+            link.CommandText = "DELETE FROM pending_contact_links WHERE peer_account_id = $aid;";
+            link.Parameters.AddWithValue("$aid", aid);
+            link.ExecuteNonQuery();
+            return true;
         });
     }
     public StoredContact? FindContact(ReadOnlySpan<byte> accountId)

@@ -87,4 +87,26 @@ public sealed class ContactAliasTests
             Assert.False(vault.ClearPendingContactLink(peer));
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
-    }}
+    }
+
+    [Fact]
+    public void RemovingAFriendDropsTheHalfFinishedConnection()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-link-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32), other = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.UpsertContact(new StoredContact(peer, RandomNumberGenerator.GetBytes(32), "handle", "Profile", FriendTrustState.Verified, null, null, "fingerprint", null, 1));
+            vault.UpsertContact(new StoredContact(other, RandomNumberGenerator.GetBytes(32), "other", "Other", FriendTrustState.Verified, null, null, "fingerprint", null, 1));
+            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", 10);
+            vault.SavePendingContactLink(other, replyReady: true, "reply-code", 10);
+            Assert.True(vault.SetContactFriend(peer, true, 2));
+            Assert.NotNull(vault.ReadPendingContactLink(peer));
+            Assert.True(vault.SetContactFriend(peer, false, 3));
+            Assert.Null(vault.ReadPendingContactLink(peer));
+            Assert.Equal(new PendingContactLink(true, "reply-code"), vault.ReadPendingContactLink(other));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }
+}
