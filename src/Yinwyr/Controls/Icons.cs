@@ -101,7 +101,8 @@ internal static class Icons
         {
             Data = Geometry.Parse(data),
             Stroke = stroke ?? Palette.Primary,
-            StrokeThickness = thickness,
+            // The dots are only as large as the stroke that draws them.
+            StrokeThickness = data == More ? 3 : thickness,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,
             Width = 24,

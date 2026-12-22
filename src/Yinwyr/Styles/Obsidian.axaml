@@ -95,6 +95,15 @@
     <Setter Property="BorderBrush" Value="{StaticResource DisabledBorderBrush}"/>
   </Style>
 
+  <!-- The default template halves placeholder opacity, which leaves it under 3:1. Only a
+       state selector such as :empty can override a value set inside the template. -->
+  <Style Selector="TextBox">
+    <Setter Property="PlaceholderForeground" Value="{StaticResource MutedBrush}"/>
+  </Style>
+  <Style Selector="TextBox:empty /template/ TextBlock#PART_Placeholder">
+    <Setter Property="Opacity" Value="1"/>
+  </Style>
+
   <!-- Search / inline obsidian inputs -->
   <Style Selector="TextBox.obsidian-inner">
     <Setter Property="Background" Value="Transparent"/>

@@ -3163,6 +3163,24 @@ internal static class Program
             .FirstOrDefault(b => AutomationProperties.GetName(b) == text);
         Require(HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "The chat list shows chats before searching.");
         var search = shell.GetVisualDescendants().OfType<TextBox>().Single(t => t.PlaceholderText == "Search chats and friends");
+        static double Luminance(Color c)
+        {
+            static double Channel(byte v) => v / 255.0 <= 0.03928 ? v / 255.0 / 12.92 : Math.Pow((v / 255.0 + 0.055) / 1.055, 2.4);
+            return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+        }
+        foreach (string theme in new[] { "snow", "dark" })
+        {
+            shell.SetPreferences(1, true, false, theme);
+            foreach (bool focused in new[] { false, true })
+            {
+                if (focused) search.Focus();
+                await SettleAsync(window);
+                var hint = search.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "PART_Placeholder");
+                double text = Luminance(((ISolidColorBrush)hint.Foreground!).Color), back = Luminance(Palette.Raised.Color);
+                double contrast = (Math.Max(text, back) + 0.05) / (Math.Min(text, back) + 0.05);
+                Require(hint.Opacity == 1 && contrast >= 4.5, $"The search placeholder is readable ({theme}, focused {focused}, {contrast:0.0}:1, opacity {hint.Opacity}).");
+            }
+        }
         search.Text = "zoe";
         await SettleAsync(window);
         Require(!HasVisible("Mira") && !HasVisible("Ren") && HasVisible("Zoe"), "Searching shows the matching friend without a chat.");
