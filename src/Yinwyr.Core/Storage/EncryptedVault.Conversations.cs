@@ -76,12 +76,16 @@ public sealed partial class EncryptedVault
             DELETE FROM events WHERE chat_id=$chat AND event_type IN ('text','attachment')
                 AND NOT EXISTS (SELECT 1 FROM outbox_attempts o WHERE o.event_id=events.event_id);
             DELETE FROM staged_attachments WHERE id IN (SELECT attachment_id FROM draft_attachments WHERE chat_id=$chat);
+            DELETE FROM staged_attachments WHERE id IN (SELECT attachment_id FROM pending_attachment_sends WHERE chat_id=$chat);
+            DELETE FROM pending_attachment_sends WHERE chat_id=$chat;
+            DELETE FROM pending_text_sends WHERE chat_id=$chat;
             DELETE FROM drafts WHERE chat_id=$chat;
             DELETE FROM pending_message_controls WHERE chat_id=$chat AND kind<>3;
             UPDATE conversations SET is_hidden_local=1,is_pinned=0,last_activity=0 WHERE chat_id=$chat;
             """;
         cmd.ExecuteNonQuery();
-        // Pending ciphertext remains retryable. Suppression prevents its local plaintext from returning.
+        // Sealed outbox ciphertext remains retryable. Queued plaintext and unsent attachment drafts are cancelled
+        // so a deleted chat leaves nothing behind and cannot send later.
         return true;
     });
 

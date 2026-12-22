@@ -69,6 +69,12 @@ public sealed class ConversationDeletionTests
                     INSERT INTO outbox_attempts(attempt_id,event_id,group_id,target_device_id,delivery_id,sealed_bytes,
                         payload_digest,attempt_count,next_retry_at,status)
                         VALUES('attempt','queued',$group,$device,$delivery,$sealed,$digest,0,1,'Sealed');
+                    INSERT INTO staged_attachments(id,group_id,byte_count,file_name,file_kind,caption,is_pasted_text,is_forward)
+                        VALUES($pendingAttachment,$group,16,'waiting.png',1,NULL,0,0);
+                    INSERT INTO pending_attachment_sends(event_id,chat_id,peer_account_id,attachment_id,created_at,logical_seq,delivery_state,reason)
+                        VALUES('pending-photo','chat',$peer,$pendingAttachment,3,4,0,NULL);
+                    INSERT INTO pending_text_sends(event_id,chat_id,peer_account_id,body_text,reply_to_id,created_at,logical_seq,delivery_state,reason)
+                        VALUES('pending-text','chat',$peer,'waiting text',NULL,3,4,0,NULL);
                     """;
                 cmd.Parameters.AddWithValue("$peer", peer);
                 cmd.Parameters.AddWithValue("$device", new byte[16]);
@@ -76,6 +82,7 @@ public sealed class ConversationDeletionTests
                 cmd.Parameters.AddWithValue("$delivery", new byte[16]);
                 cmd.Parameters.AddWithValue("$sealed", new byte[16]);
                 cmd.Parameters.AddWithValue("$digest", new byte[48]);
+                cmd.Parameters.AddWithValue("$pendingAttachment", Enumerable.Range(1, 16).Select(i => (byte)i).ToArray());
                 cmd.ExecuteNonQuery();
             });
             Assert.True(vault.DeleteLocalConversation("chat", 10));
@@ -99,6 +106,10 @@ public sealed class ConversationDeletionTests
                 cmd.CommandText = "SELECT COUNT(*) FROM outbox_attempts WHERE event_id='queued' AND status='Sealed';";
                 Assert.Equal(1L, cmd.ExecuteScalar());
                 cmd.CommandText = "SELECT COUNT(*) FROM staged_attachments;";
+                Assert.Equal(0L, cmd.ExecuteScalar());
+                cmd.CommandText = "SELECT COUNT(*) FROM pending_attachment_sends WHERE chat_id='chat';";
+                Assert.Equal(0L, cmd.ExecuteScalar());
+                cmd.CommandText = "SELECT COUNT(*) FROM pending_text_sends WHERE chat_id='chat';";
                 Assert.Equal(0L, cmd.ExecuteScalar());
                 return true;
             });
