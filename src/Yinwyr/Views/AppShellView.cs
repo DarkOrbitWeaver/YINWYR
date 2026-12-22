@@ -2131,7 +2131,7 @@ public sealed partial class AppShellView : UserControl
         row.Key = (ReadChat(chat), IsActiveChat(id), searchBox.Text?.Trim().Length > 0);
         page.State = null;
         preview.Text = ChatRowPreview(chat, text);
-        preview.Foreground = hasDraft || chat.StagedFiles.Count > 0 ? PrimaryBrush
+        preview.Foreground = hasDraft || chat.StagedFiles.Count > 0 ? Palette.Draft
             : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
     }
 
