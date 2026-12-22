@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 using Xunit;
 
@@ -55,6 +56,24 @@ public sealed class MessageTextTests
                 .Messages.Single(m => m.Id == eventId);
             Assert.Equal("1\n\n2", edited.Body);
             Assert.Equal("", Draft(vault, saved.ChatId));
+
+            // Drafts saved by older builds before the rule still clear when the text is sent.
+            SetLegacyDraft(vault, saved.ChatId, "  legacy note  \n\n\n", 50);
+            var legacy = vault.BuildWorkspaceSnapshot(false, false).Conversations.Single(c => c.Id == saved.ChatId);
+            Assert.Equal("legacy note", legacy.Draft);
+            vault.AppendSavedText(saved.ChatId, "legacy note", null, 15, legacy.DraftRevision);
+            Assert.Equal("", Draft(vault, saved.ChatId));
+
+            // An edit draft saved before the rule clears when the edit is applied.
+            var latest = vault.BuildWorkspaceSnapshot(false, false).Conversations.Single(c => c.Id == saved.ChatId)
+                .Messages.Single(m => m.Id == eventId);
+            var latestRevision = latest.Revision ?? throw new InvalidOperationException();
+            SetLegacyEditDraft(vault, saved.ChatId, eventId, "  legacy edit \n\n\n", latestRevision);
+            Assert.Equal("  legacy edit \n\n\n", vault.BuildWorkspaceSnapshot(false, false).Conversations
+                .Single(c => c.Id == saved.ChatId).Messages.Single(m => m.Id == eventId).EditDraft);
+            Assert.True(vault.EditSavedMessage(saved.ChatId, eventId, "legacy edit", latestRevision, 20));
+            Assert.Null(vault.BuildWorkspaceSnapshot(false, false).Conversations
+                .Single(c => c.Id == saved.ChatId).Messages.Single(m => m.Id == eventId).EditDraft);
         }
         finally
         {
@@ -65,6 +84,44 @@ public sealed class MessageTextTests
 
     private static string Draft(EncryptedVault vault, string chatId) =>
         vault.BuildWorkspaceSnapshot(false, false).Conversations.Single(c => c.Id == chatId).Draft;
+
+    private static void SetLegacyDraft(EncryptedVault vault, string chatId, string text, long revision)
+    {
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO drafts(chat_id,draft_text,updated_at,revision) VALUES($cid,$txt,1,$rev)
+                ON CONFLICT(chat_id) DO UPDATE SET draft_text=excluded.draft_text,revision=excluded.revision;
+                """;
+            cmd.Parameters.AddWithValue("$cid", chatId);
+            cmd.Parameters.AddWithValue("$txt", text);
+            cmd.Parameters.AddWithValue("$rev", revision);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    private static void SetLegacyEditDraft(EncryptedVault vault, string chatId, string eventId, string text, MessageRevision revision)
+    {
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO message_edit_drafts(event_id,chat_id,body_text,revision_order,revision_id)
+                VALUES($id,$chat,$body,$order,$rev)
+                ON CONFLICT(event_id) DO UPDATE SET body_text=excluded.body_text,
+                  revision_order=excluded.revision_order,revision_id=excluded.revision_id;
+                """;
+            cmd.Parameters.AddWithValue("$id", eventId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$body", text);
+            cmd.Parameters.AddWithValue("$order", revision.Order);
+            cmd.Parameters.AddWithValue("$rev", revision.MutationId);
+            cmd.ExecuteNonQuery();
+        });
+    }
 
     private static void SeedAccount(EncryptedVault vault)
     {

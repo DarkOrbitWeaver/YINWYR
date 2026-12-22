@@ -80,15 +80,32 @@ public sealed partial class EncryptedVault
     internal static void ClearMatchingEditDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
         string eventId, string body, MessageRevision revision)
     {
+        string stored;
+        using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = """
+                SELECT body_text FROM message_edit_drafts
+                WHERE chat_id=$chat AND event_id=$id AND revision_order=$order AND revision_id=$revision;
+                """;
+            read.Parameters.AddWithValue("$chat", chatId);
+            read.Parameters.AddWithValue("$id", eventId);
+            read.Parameters.AddWithValue("$order", revision.Order);
+            read.Parameters.AddWithValue("$revision", revision.MutationId);
+            using var rows = read.ExecuteReader();
+            if (!rows.Read()) return;
+            stored = rows.IsDBNull(0) ? "" : rows.GetString(0);
+        }
+        // An edit draft kept from an older build can carry whitespace or newlines the edit no longer has.
+        if (!string.Equals(MessageText.Normalize(stored), MessageText.Normalize(body), StringComparison.Ordinal)) return;
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            DELETE FROM message_edit_drafts WHERE chat_id=$chat AND event_id=$id AND body_text=$body
+            DELETE FROM message_edit_drafts WHERE chat_id=$chat AND event_id=$id
                 AND revision_order=$order AND revision_id=$revision;
             """;
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$id", eventId);
-        cmd.Parameters.AddWithValue("$body", body);
         cmd.Parameters.AddWithValue("$order", revision.Order);
         cmd.Parameters.AddWithValue("$revision", revision.MutationId);
         cmd.ExecuteNonQuery();

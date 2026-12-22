@@ -1066,7 +1066,7 @@ public sealed partial class EncryptedVault
                 currentRevision = rows.GetInt64(1);
             }
         }
-        if (expectedText is not null && !string.Equals(currentText, expectedText, StringComparison.Ordinal)) return 0;
+        if (expectedText is not null && !string.Equals(MessageText.Normalize(currentText), expectedText, StringComparison.Ordinal)) return 0;
         if (expectedRevision.HasValue && currentRevision != expectedRevision.Value) return 0;
         long revision;
         if (explicitRevision.HasValue)

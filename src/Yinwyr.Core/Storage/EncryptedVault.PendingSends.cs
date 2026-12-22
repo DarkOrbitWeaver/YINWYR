@@ -75,14 +75,22 @@ public sealed partial class EncryptedVault
         string bodyText, long draftRevision)
     {
         if (draftRevision <= 0) return;
+        string stored;
+        using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = "SELECT draft_text,revision FROM drafts WHERE chat_id=$chat;";
+            read.Parameters.AddWithValue("$chat", chatId);
+            using var rows = read.ExecuteReader();
+            if (!rows.Read() || rows.GetInt64(1) != draftRevision) return;
+            stored = rows.IsDBNull(0) ? "" : rows.GetString(0);
+        }
+        // A draft kept from an older build can carry whitespace or newlines the message no longer has.
+        if (!string.Equals(MessageText.Normalize(stored), MessageText.Normalize(bodyText), StringComparison.Ordinal)) return;
         using var draft = conn.CreateCommand();
         draft.Transaction = tx;
-        draft.CommandText = """
-            UPDATE drafts SET draft_text=''
-            WHERE chat_id=$chat AND draft_text=$body AND revision=$revision;
-            """;
+        draft.CommandText = "UPDATE drafts SET draft_text='' WHERE chat_id=$chat AND revision=$revision;";
         draft.Parameters.AddWithValue("$chat", chatId);
-        draft.Parameters.AddWithValue("$body", bodyText);
         draft.Parameters.AddWithValue("$revision", draftRevision);
         draft.ExecuteNonQuery();
     }

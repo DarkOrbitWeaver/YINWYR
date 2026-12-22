@@ -1901,6 +1901,8 @@ public sealed partial class AppShellView : UserControl
             _ => MessageRows(target, listState)
         };
         SyncRows(target.Items, rows);
+        // Rows that left the list no longer own a draft preview.
+        foreach (var stale in target.Drafts.Keys.Where(id => !rows.Any(row => row.Id == id)).ToList()) target.Drafts.Remove(stale);
         target.Names = rows.Where(row => row.Name is not null).Select(row => row.Name!).ToList();
         if (previous is not null && previous.Term != term) target.Scroll.Offset = default;
         if (focused is not null && target == page && FocusedRowId(target) != focused)
