@@ -395,7 +395,7 @@ internal sealed partial class ChatPane
                     Text = $"+{hiddenCount}",
                     FontSize = 24,
                     FontWeight = FontWeight.SemiBold,
-                    Foreground = PrimaryBrush,
+                    Foreground = Brushes.White,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
@@ -421,7 +421,7 @@ internal sealed partial class ChatPane
         {
             content.Children.Add(new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)),
+                Background = Palette.VoicePlayScrim,
                 CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 3),
                 Margin = new Thickness(8), VerticalAlignment = VerticalAlignment.Bottom,
                 HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false,

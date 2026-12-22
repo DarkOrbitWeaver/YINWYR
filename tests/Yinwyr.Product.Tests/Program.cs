@@ -2536,6 +2536,12 @@ internal static class Program
         for (int i = 0; i < 80 && !ActiveTile("Photo two.png"); i++) await Task.Delay(20);
         Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
             "Swipe back from the song commits to the previous photo after a mid-drag thumbnail update.");
+        var removeTile = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Remove Photo two.png");
+        var stripContent = (Grid)((Border)removeTile.Content!).Child!;
+        var trashDisc = (Border)stripContent.Children.OfType<Border>().Single(b => b.Child is Border).Child!;
+        Require(ReferenceEquals(trashDisc.Background, Palette.VoicePlayScrim),
+            "The active review tile trash disc uses the shared media scrim token.");
         Capture(window, captures, "mobile-review-mixed-photo.png");
 
         preview = VisiblePreview();
@@ -2562,6 +2568,20 @@ internal static class Program
         await SettleAsync(window);
         Require(ActiveTile("Photo one.png"),
             "Back from review returns to the chat and the Review chip reopens the selection at the first item.");
+        var clipDraft = new AttachmentDraft(Guid.NewGuid(), new AttachmentInfo("clip.mp4", AttachmentKind.Video, 8192), false);
+        var clipChat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = new string('a', 64),
+            AttachmentDrafts = [clipDraft]
+        };
+        pane.LoadConversation(clipChat, "", null, true);
+        await SettleAsync(window);
+        pane.ShowMobileAttachmentReviewForPreview(clipChat.Id);
+        await SettleAsync(window);
+        var playDisc = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Preview video");
+        Require(ReferenceEquals(playDisc.Background, Palette.VoicePlayScrim),
+            "The mobile video review play disc uses the shared media scrim token.");
         pane.ClearPrivateText();
         AccountAvailability.SetDebugOverride(false);
         window.Width = 1040;
@@ -2898,6 +2918,35 @@ internal static class Program
             "Album tiles load their cached thumbnails.");
         tiles[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(opened == "album-0", "Tapping a tile opens that exact album item.");
+        var moreText = pane.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "+2");
+        Require(ReferenceEquals(moreText.Foreground, Brushes.White),
+            "The album remaining count uses white on its photo scrim.");
+        var singleVideo = MakeChat("mira", "Mira",
+        [
+            new MessageEntry("clip-1", "Mira", "", "12:31", false, false,
+                MessageDeliveryState.Delivered, "Today",
+                Attachment: new AttachmentInfo("clip.mp4", AttachmentKind.Video, 2_500_000))
+        ]);
+        try
+        {
+            UiTheme.Apply(UiTheme.Snow);
+            await SettleAsync(window);
+            Require(ReferenceEquals(moreText.Foreground, Brushes.White),
+                "The album remaining count stays white on its photo scrim in the Snow theme.");
+            pane.LoadConversation(singleVideo, "", null, false);
+            await SettleAsync(window);
+            var sizeText = pane.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == AttachmentPresentation.Size(2_500_000));
+            var sizePill = (Border)sizeText.Parent!;
+            Require(ReferenceEquals(sizePill.Background, Palette.VoicePlayScrim) &&
+                    ReferenceEquals(sizeText.Foreground, Brushes.White),
+                "The video size pill uses the shared media scrim token with white text.");
+        }
+        finally
+        {
+            UiTheme.Apply(UiTheme.Obsidian);
+            await SettleAsync(window);
+        }
         Capture(window, captures, "attachment-album.png");
         pane.ClearPrivateText();
     }

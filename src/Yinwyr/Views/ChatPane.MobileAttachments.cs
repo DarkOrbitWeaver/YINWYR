@@ -393,7 +393,7 @@ internal sealed partial class ChatPane
                     Child = new Border
                     {
                         Width = 26, Height = 26, CornerRadius = new CornerRadius(13),
-                        Background = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0)),
+                        Background = Palette.VoicePlayScrim,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Child = Icons.Stroke(Icons.Trash, 15, Brushes.White, 1.8)
@@ -511,7 +511,7 @@ internal sealed partial class ChatPane
             var play = new Button
             {
                 Width = 64, Height = 64, CornerRadius = new CornerRadius(32),
-                Background = new SolidColorBrush(Color.FromArgb(155, 0, 0, 0)),
+                Background = Palette.VoicePlayScrim,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
                 Content = Icons.Stroke(Icons.Play, 28, Brushes.White)
