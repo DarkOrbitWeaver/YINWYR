@@ -38,23 +38,31 @@ export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, adv
     if(!(payload instanceof Uint8Array)||payload.length<1||payload.length>maxCommitBytes ||
         !constantTimeEqual(await sha384(payload),digest))
       throw new ApiError(400,"invalid_group_order","Invalid transition digest or length.");
-    // Bound the anonymous storage before the flag can be opened: drop expired slots,
-    // then refuse new ones when the table reaches its slot or byte ceiling.
+    // Bound anonymous storage before the flag opens: drop expired slots other than the
+    // requested one, then insert only when the slot is new and the table is under its
+    // slot and byte ceilings. A retry of a stored slot still reads back cleanly.
     await db.prepare("DELETE FROM group_order_slots WHERE expires_at <= ? AND slot_id <> ?").bind(now, slotHex).run();
-    const usage = await db.prepare(
-      "SELECT COUNT(*) AS slots, COALESCE(SUM(length(payload)),0) AS bytes FROM group_order_slots"
-    ).first<{ slots: number; bytes: number }>();
-    if ((usage?.slots ?? 0) >= maxStoredSlots || (usage?.bytes ?? 0) + payload.length > maxStoredBytes)
-      throw new ApiError(503, "group_order_full", "Group ordering storage is full; try again later.", 300);
-    // Unique slot, one winner. A lost response is resolved by reading the same
-    // exact slot. Expired slots are never reopened by retrying INSERT.
     await db.prepare(`INSERT INTO group_order_slots(slot_id,capability_hash,parent_digest,request_id,transition_digest,payload,created_at,expires_at)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(slot_id) DO NOTHING`)
-      .bind(slotHex,toHex(capHash),parentHex,toHex(id),toHex(digest),payload,now,now+ttl).run();
+      SELECT ?,?,?,?,?,?,?,?
+      WHERE NOT EXISTS (SELECT 1 FROM group_order_slots WHERE slot_id = ?)
+        AND (SELECT COUNT(*) FROM group_order_slots) < ?
+        AND (SELECT COALESCE(SUM(length(payload)),0) FROM group_order_slots) + ? <= ?
+      ON CONFLICT(slot_id) DO NOTHING`)
+      .bind(slotHex,toHex(capHash),parentHex,toHex(id),toHex(digest),payload,now,now+ttl,
+        slotHex,maxStoredSlots,payload.length,maxStoredBytes).run();
   }
   const stored=await db.prepare("SELECT capability_hash,parent_digest,request_id,transition_digest,payload,expires_at FROM group_order_slots WHERE slot_id=?")
     .bind(slotHex).first<Slot>();
-  if(!stored)throw new ApiError(404,"group_order_missing","No ordered transition.");
+  if(!stored){
+    if (advance) {
+      // Only a full table can keep a valid new advance out; otherwise the slot was never stored.
+      const usage = await db.prepare("SELECT COUNT(*) AS slots, COALESCE(SUM(length(payload)),0) AS bytes FROM group_order_slots")
+        .first<{ slots: number; bytes: number }>();
+      if ((usage?.slots ?? 0) >= maxStoredSlots || (usage?.bytes ?? 0) >= maxStoredBytes)
+        throw new ApiError(503,"group_order_full","Group ordering storage is full; try again later.");
+    }
+    throw new ApiError(404,"group_order_missing","No ordered transition.");
+  }
   if(!constantTimeEqual(unhex(stored.capability_hash),capHash)||stored.parent_digest!==parentHex)
     throw new ApiError(403,"group_order_authority","Ordering capability rejected.");
   if(stored.expires_at<=now)throw new ApiError(410,"group_order_expired","Ordering slot expired; rejoin required.");

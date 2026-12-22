@@ -55,6 +55,14 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
        (SELECT rowid FROM key_package_claim_limits WHERE day_utc < ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(claimDayCutoff).run();
   await db.prepare(
+    `DELETE FROM daily_quotas WHERE day_utc IN
+       (SELECT day_utc FROM daily_quotas WHERE substr(day_utc, 1, 10) < ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(claimDayCutoff).run();
+  await db.prepare(
+    `DELETE FROM route_rate_limits WHERE bucket_hash IN
+       (SELECT bucket_hash FROM route_rate_limits WHERE window_start <= ? - ${NETWORK_START_WINDOW_SECONDS}
+        LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();  await db.prepare(
     `DELETE FROM password_limits WHERE account_id IN
        (SELECT account_id FROM password_limits
         WHERE locked_until <= ? AND window_start <= ? - ${PASSWORD_LIMIT_WINDOW_SECONDS}

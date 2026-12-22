@@ -14,7 +14,7 @@ import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute } from "./calls.js";
-import { checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
+import { admitAddressDaily, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
@@ -63,6 +63,7 @@ export default {
         const session = await requireSession(request, env, nowSec, true, new Uint8Array(0));
         if (!session.tokenHash) throw new ApiError(401, "session_expired", "Session invalid or expired.");
         await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
+        await checkAccountDailyBudget(env, session.accountId, nowSec);
         const headers = new Headers(request.headers);
         headers.delete("Authorization");
         headers.delete("X-Yinwyr-Proof");
@@ -102,8 +103,8 @@ export default {
       // Authorized work also spends a per-account daily row, so one signed-in account
       // cannot drain the shared ordinary budget for everyone.
       const chargeSession = async (accountId: string) => {
-        await checkAccountDailyBudget(env, accountId, nowSec);
         await charge();
+        await checkAccountDailyBudget(env, accountId, nowSec);
       };
 
       let responseBytes: Uint8Array;
@@ -112,7 +113,7 @@ export default {
         case "/v1/auth/start":
           // The per-address limit runs first, so an address over its limit stops
           // spending the row that every other sign-in shares.
-          responseBytes = await handleAuthStart(request, env, body, nowSec, () => charge("unauthenticated"));
+          responseBytes = await handleAuthStart(request, env, body, nowSec, async () => { await admitAddressDaily(env, request, "auth", nowSec); await charge("unauthenticated"); });
           break;
         case "/v1/auth/finish":
           await enforceRouteRateLimit(env, request, "auth", nowSec);
@@ -203,6 +204,8 @@ export default {
           }
 
           if(!devRow.capability_hash) throw new ApiError(403,"invalid_capability","Mailbox write capability rejected.");
+          if (source) await checkAccountDailyBudget(env, source.accountId, nowSec);
+          await enforceMailboxPutRateLimit(env, destHex, nowSec);
           await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(destHex));
           return stub.fetch(
@@ -331,6 +334,7 @@ async function requireCriticalSession(request: Request, env: Env, nowSec: number
     throw error;
   }
   await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);
+  await checkAccountDailyBudget(env, session.accountId, nowSec);
   return session;
 }
 

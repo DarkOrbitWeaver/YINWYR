@@ -235,10 +235,16 @@ export async function handlePackageClaim(
        WHERE key_package_claim_limits.claim_count < ?`
     ).bind(claimerHash, targetKey, dayUtc, limit).run();
     if ((result.meta?.changes ?? 0) !== 1)
-      throw new ApiError(429, "claim_limit", "Too many KeyPackage claims today; try again tomorrow.", 3600);
+      throw new ApiError(429, "claim_limit", "Too many KeyPackage claims today; try again tomorrow.",
+        Math.max(1, 86400 - (nowSec % 86400)));
   };
-  await admitClaim("*", 200);
+  const refundClaim = async (targetKey: string) => {
+    await env.YINWYR_ACCOUNTS.prepare(
+      "UPDATE key_package_claim_limits SET claim_count = MAX(claim_count - 1, 0) WHERE claimer_hash = ? AND target_device_id = ? AND day_utc = ?"
+    ).bind(claimerHash, targetKey, dayUtc).run();
+  };
   await admitClaim(targetDevHex, 8);
+  try { await admitClaim("*", 200); } catch (error) { await refundClaim(targetDevHex); throw error; }
   const candidate = await env.YINWYR_ACCOUNTS.prepare(
     `SELECT k.package_ref, k.package_bytes
      FROM key_packages k
@@ -250,6 +256,8 @@ export async function handlePackageClaim(
   ).bind(targetDevHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
 
   if (!candidate) {
+    await refundClaim(targetDevHex);
+    await refundClaim("*");
     throw new ApiError(404, "no_packages", "No unspent KeyPackages available for device.");
   }
 
@@ -263,6 +271,8 @@ export async function handlePackageClaim(
   ).bind(reqHex, nowSec, candidate.package_ref, nowSec).run();
 
   if ((claimRes.meta?.changes ?? 0) !== 1) {
+    await refundClaim(targetDevHex);
+    await refundClaim("*");
     throw new ApiError(409, "claim_race", "KeyPackage claimed concurrently; retry.");
   }
 

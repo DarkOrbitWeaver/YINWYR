@@ -11,6 +11,44 @@ export type TrafficPriority =
   | "directory"
   | "recovery";
 
+function clientBucket(request: Request): string {
+  return request.headers.get("CF-Connecting-IP") ?? "local";
+}
+
+function utcDay(nowSec: number): string {
+  return new Date(nowSec * 1000).toISOString().slice(0, 10);
+}
+
+function secondsUntilUtcMidnight(nowSec: number): number {
+  return Math.max(1, 86400 - (nowSec % 86400));
+}
+
+function configuredBudget(env: Env): number {
+  const configured = Number(env.YINWYR_MAX_DAILY_REQUESTS || "45000");
+  if (!Number.isSafeInteger(configured) || configured < 1000 || configured > 45000)
+    throw new ApiError(503, "quota_configuration", "Request budget is not configured safely.");
+  return configured;
+}
+
+async function admitWindow(
+  env: Env,
+  table: "network_start_limits" | "route_rate_limits",
+  bucketKey: string,
+  nowSec: number,
+  limit: number,
+  message: string
+): Promise<void> {
+  const bucketHash = toHex(await sha256(new TextEncoder().encode(bucketKey)));
+  const result = await env.YINWYR_ACCOUNTS.prepare(
+    `INSERT INTO ${table}(bucket_hash, window_start, attempt_count) VALUES(?1, ?2, 1)
+     ON CONFLICT(bucket_hash) DO UPDATE SET
+       window_start = CASE WHEN ?2 - ${table}.window_start >= 60 THEN ?2 ELSE ${table}.window_start END,
+       attempt_count = CASE WHEN ?2 - ${table}.window_start >= 60 THEN 1 ELSE ${table}.attempt_count + 1 END
+     WHERE ?2 - ${table}.window_start >= 60 OR ${table}.attempt_count < ?3`
+  ).bind(bucketHash, nowSec, limit).run();
+  if ((result.meta?.changes ?? 0) !== 1) throw new ApiError(429, "rate_limited", message, 60);
+}
+
 // Network auth starts are limited per client bucket in D1, keyed by a hash of
 // the bucket so a raw client address is not stored. The hash is pseudonymous
 // and correlatable, not anonymous. One conditional upsert
@@ -23,51 +61,8 @@ export async function enforceNetworkStartRateLimit(
   clientIpBucketKey: string,
   nowSec: number
 ): Promise<void> {
-  await admitWindow(env, `yinwyr-network-start-v1:${clientIpBucketKey}`, nowSec, 30,
+  await admitWindow(env, "network_start_limits", `yinwyr-network-start-v1:${clientIpBucketKey}`, nowSec, 30,
     "Too many authentication starts; try again shortly.");
-}
-
-// Per-address burst limit for an unauthenticated route family. Each family has
-// its own bucket so one busy route cannot block another.
-export async function enforceRouteRateLimit(
-  env: Env,
-  request: Request,
-  family: string,
-  nowSec: number,
-  limit = 30
-): Promise<void> {
-  const clientIpBucketKey = request.headers.get("CF-Connecting-IP") ?? "local";
-  await admitWindow(env, `yinwyr-route-limit-v1:${family}:${clientIpBucketKey}`, nowSec, limit,
-    "Too many requests; try again shortly.");
-}
-
-async function admitWindow(
-  env: Env,
-  bucketKey: string,
-  nowSec: number,
-  limit: number,
-  message: string
-): Promise<void> {
-  const bucketHash = toHex(await sha256(new TextEncoder().encode(bucketKey)));
-  const result = await env.YINWYR_ACCOUNTS.prepare(
-    `INSERT INTO network_start_limits(bucket_hash, window_start, attempt_count) VALUES(?1, ?2, 1)
-     ON CONFLICT(bucket_hash) DO UPDATE SET
-       window_start = CASE WHEN ?2 - network_start_limits.window_start >= 60 THEN ?2 ELSE network_start_limits.window_start END,
-       attempt_count = CASE WHEN ?2 - network_start_limits.window_start >= 60 THEN 1 ELSE network_start_limits.attempt_count + 1 END
-     WHERE ?2 - network_start_limits.window_start >= 60 OR network_start_limits.attempt_count < ?3`
-  ).bind(bucketHash, nowSec, limit).run();
-  if ((result.meta?.changes ?? 0) !== 1) throw new ApiError(429, "rate_limited", message, 60);
-}
-
-function configuredBudget(env: Env): number {
-  const configured = Number(env.YINWYR_MAX_DAILY_REQUESTS || "45000");
-  if (!Number.isSafeInteger(configured) || configured < 1000 || configured > 45000)
-    throw new ApiError(503, "quota_configuration", "Request budget is not configured safely.");
-  return configured;
-}
-
-function utcDay(nowSec: number): string {
-  return new Date(nowSec * 1000).toISOString().slice(0, 10);
 }
 
 async function reserveDailyRow(env: Env, row: string, ceiling: number): Promise<boolean> {
@@ -77,6 +72,41 @@ async function reserveDailyRow(env: Env, row: string, ceiling: number): Promise<
       WHERE daily_quotas.request_count < ?`
   ).bind(row, ceiling).run();
   return (result.meta?.changes ?? 0) === 1;
+}
+
+// A single address or small network gets a daily allowance well under the shared
+// row, so pacing requests through the minute window cannot spend the whole day.
+export async function admitAddressDaily(env: Env, request: Request, family: string, nowSec: number): Promise<void> {
+  const configured = configuredBudget(env);
+  const percent = family === "auth" ? 3 : family === "recovery" ? 1 : family === "directory" ? 4 : 2;
+  const minimum = family === "auth" ? 30 : family === "recovery" ? 10 : family === "directory" ? 60 : 20;
+  const ceiling = Math.max(minimum, Math.floor(configured * percent / 100));
+  const address = clientBucket(request);
+  const addressHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-address-daily-v1:${family}:${address}`)));
+  if (await reserveDailyRow(env, `${utcDay(nowSec)}:address:${family}:${addressHash}`, ceiling)) return;
+  throw new ApiError(429, "rate_limited", "Too many requests from this network today; try again tomorrow.",
+    secondsUntilUtcMidnight(nowSec));
+}
+
+// Per-address burst limit plus daily cap for an unauthenticated route family.
+export async function enforceRouteRateLimit(
+  env: Env,
+  request: Request,
+  family: string,
+  nowSec: number,
+  limit = 30
+): Promise<void> {
+  const address = clientBucket(request);
+  await admitWindow(env, "route_rate_limits", `yinwyr-route-limit-v1:${family}:${address}`, nowSec, limit,
+    "Too many requests; try again shortly.");
+  await admitAddressDaily(env, request, family, nowSec);
+}
+
+// Mailbox writes come from many addresses, so the destination device gets its own
+// generous burst window instead of touching the shared budget through one sender.
+export async function enforceMailboxPutRateLimit(env: Env, destDeviceHex: string, nowSec: number): Promise<void> {
+  await admitWindow(env, "route_rate_limits", `yinwyr-inbox-put-v1:${destDeviceHex}`, nowSec, 300,
+    "Too many mailbox writes; try again shortly.");
 }
 
 export async function checkAndIncrementDailyBudget(
@@ -106,8 +136,8 @@ export async function checkAndIncrementDailyBudget(
   if (priority === "bulk_sync")
     throw new ApiError(503, "sync_shed", "Cloud sync traffic temporarily paused to preserve delivery and revocation.", 120);
   if (priority === "critical_revocation")
-    throw new ApiError(503, "quota_exhausted", "Service limit reached; try again later.", 300);
-  throw new ApiError(503, "service_busy", "Service busy; retrying shortly.", 60);
+    throw new ApiError(503, "quota_exhausted", "Service limit reached; try again later.", secondsUntilUtcMidnight(nowSec));
+  throw new ApiError(503, "service_busy", "Service busy; retrying shortly.", secondsUntilUtcMidnight(nowSec));
 }
 
 // Authorized work also gets a per-account daily cap so one signed-in account in a
@@ -119,5 +149,6 @@ export async function checkAccountDailyBudget(env: Env, accountId: string, nowSe
   const ceiling = Math.max(50, Math.floor(configured * 25 / 100));
   const accountHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-account-quota-v1:${accountId}`)));
   if (await reserveDailyRow(env, `${dayUtc}:account:${accountHash}`, ceiling)) return;
-  throw new ApiError(503, "service_busy", "This account reached its daily request limit; try again later.", 60);
+  throw new ApiError(503, "service_busy", "This account reached its daily request limit; try again later.",
+    secondsUntilUtcMidnight(nowSec));
 }

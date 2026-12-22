@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import api from "../src/index.js";
+import { checkAccountDailyBudget } from "../src/quota.js";
 
 function directory(db) {
   return {
@@ -29,6 +30,7 @@ function open() {
 }
 
 const spent = db => db.prepare("SELECT day_utc, request_count FROM daily_quotas ORDER BY day_utc").all()
+  .filter(row => !row.day_utc.includes(":address:") && !row.day_utc.includes(":account:"))
   .map(row => ({ row: row.day_utc.includes(":") ? row.day_utc.slice(row.day_utc.indexOf(":") + 1) : "shared", count: row.request_count }));
 
 const post = (path, headers) => new Request("https://api.invalid" + path,
@@ -53,21 +55,20 @@ it("an address over its auth-start limit stops spending the unauthenticated row"
 it("lookup draws from the directory row instead of the sign-in row", async () => {
   const { db, env } = open();
   const response = await api.fetch(post("/v1/lookup"), env);
-  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(response.status).not.toBe(500);
   expect(spent(db)).toEqual([{ row: "directory", count: 1 }]);
 });
 
 it("recovery draws from its own row", async () => {
   const { db, env } = open();
   const response = await api.fetch(post("/v1/recovery/reset"), env);
-  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(response.status).not.toBe(500);
   expect(spent(db)).toEqual([{ row: "recovery", count: 1 }]);
 });
 
 it("one account's daily cap blocks only that account", async () => {
   const { db, env } = open();
   const limited = { ...env, YINWYR_MAX_DAILY_REQUESTS: "1000" };
-  const { checkAccountDailyBudget } = await import("../src/quota.js");
   for (let i = 0; i < 250; i++) await checkAccountDailyBudget(limited, "a".repeat(64), 1700000000);
   await expect(checkAccountDailyBudget(limited, "a".repeat(64), 1700000000)).rejects.toMatchObject({ status: 503 });
   await checkAccountDailyBudget(limited, "b".repeat(64), 1700000000);
@@ -80,4 +81,13 @@ it("a busy unauthenticated route is rate limited per address", async () => {
     statuses.push((await api.fetch(post("/v1/auth/finish", { "CF-Connecting-IP": "203.0.113.9" }), env)).status);
   expect(statuses[30]).toBe(429);
   expect(spent(db)).toEqual([{ row: "unauthenticated", count: 30 }]);
+});
+
+it("directory bursts past the per-address minute limit get 429 instead of a constraint error", async () => {
+  const { env } = open();
+  const statuses = [];
+  for (let i = 0; i < 121; i++)
+    statuses.push((await api.fetch(post("/v1/lookup", { "CF-Connecting-IP": "203.0.113.50" }), env)).status);
+  expect(statuses.slice(0, 120).every(status => status !== 429 && status !== 500)).toBe(true);
+  expect(statuses[120]).toBe(429);
 });
