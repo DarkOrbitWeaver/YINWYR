@@ -47,9 +47,13 @@ public sealed class ProtectedVaultTests
             }
         }
 
+        public bool FailDestroy { get; set; }
+        public bool Destroyed { get; private set; }
         public Task DestroyAsync(CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (FailDestroy) throw new CryptographicException("Test destroy failure.");
+            Destroyed = true;
             CryptographicOperations.ZeroMemory(key);
             return Task.CompletedTask;
         }
@@ -530,4 +534,37 @@ public sealed class ProtectedVaultTests
             if (Directory.Exists(root2)) Directory.Delete(root2, true);
             if (Directory.Exists(copy2)) Directory.Delete(copy2, true);
         }
+    }
+
+    [Fact]
+    public async Task DestroyAttemptsEveryStepAndStillDestroysKeysWhenFilesAreGone()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var primary = new Protector();
+        using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey, FailDestroy = true };
+        try
+        {
+            var store = new ProtectedVault(root, primary, device);
+            using (var vault = await store.CreateAsync(enableDeviceUnlock: true))
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            await Assert.ThrowsAsync<IOException>(() => store.DestroyAsync());
+            Assert.True(primary.Destroyed);
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+            Assert.Empty(Directory.GetFiles(root, "*.vault"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+
+        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var only = new Protector();
+        try
+        {
+            var store = new ProtectedVault(missing, only);
+            using (var vault = await store.CreateAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            Directory.Delete(missing, true);
+            await store.DestroyAsync();
+            Assert.True(only.Destroyed);
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+        }
+        finally { if (Directory.Exists(missing)) Directory.Delete(missing, true); }
     }}

@@ -1261,30 +1261,42 @@ public sealed partial class AccountHost : UserControl
         suppressAutoOpen = true;
         Begin(async ct =>
         {
-            bool remoteConfirmed = false;
-            if (lifecycle is not null)
+            bool remoteConfirmed = false, saved = true, cleared = true;
+            try
             {
-                try { remoteConfirmed = await lifecycle.SignOutAsync(ct); }
-                catch (Exception ex) when (!ct.IsCancellationRequested &&
-                    ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+                if (lifecycle is not null)
                 {
-                    remoteConfirmed = false;
+                    try { remoteConfirmed = await lifecycle.SignOutAsync(ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested &&
+                        ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or
+                            Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException)
+                    {
+                        remoteConfirmed = false;
+                    }
                 }
+                else vault.SetStaySignedIn(false);
+                ct.ThrowIfCancellationRequested();
+                saved = await DisposeWorkspaceAsync();
+                ct.ThrowIfCancellationRequested();
             }
-            else vault.SetStaySignedIn(false);
-            ct.ThrowIfCancellationRequested();
-            bool saved = await DisposeWorkspaceAsync();
-            ct.ThrowIfCancellationRequested();
-            // A PIN lockout also destroys the local vault and its hardware key, so a copy
-            // of the app data taken earlier cannot be reopened to guess the PIN again.
-            bool cleared = true;
-            if (destroyLocalVault)
+            catch (Exception ex) when (destroyLocalVault)
             {
-                try { await Store().DestroyAsync(ct); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+                // A PIN lockout must clear the local vault even when the normal sign-out was interrupted.
+                saved = false;
+                Trace.TraceWarning($"Sign-out before PIN lockout cleanup failed ({ex.GetType().Name}).");
+            }
+            finally
+            {
+                if (destroyLocalVault)
                 {
-                    cleared = false;
-                    Trace.TraceWarning($"Local vault cleanup after sign-out failed ({ex.GetType().Name}).");
+                    // Destroy the local vault and its hardware key, so a copy of the app
+                    // data taken earlier cannot be reopened to guess the PIN again.
+                    try { await Store().DestroyAsync(CancellationToken.None); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+                    {
+                        cleared = false;
+                        Trace.TraceWarning($"Local vault cleanup after sign-out failed ({ex.GetType().Name}).");
+                    }
                 }
             }
             Store().SetSignedOut(true);
