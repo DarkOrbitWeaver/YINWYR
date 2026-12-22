@@ -232,8 +232,15 @@ public sealed partial class AccountHost
         var chat = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.FirstOrDefault(c =>
             !c.IsArchived && c.PeerAccountId is not null &&
             string.Equals(c.PeerAccountId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase));
+        if (vault.ReadPendingContactLink(peerId) is { } pending)
+        {
+            if (pending.ReplyReady) ShowCreatorReplyPage(peerId, contact.DisplayName, contact.Handle, pending.Code);
+            else ShowNonCreatorInvitePage(peerId, contact.DisplayName, contact.Handle, pending.Code);
+            return;
+        }
         if (chat is not null)
         {
+            vault.ClearPendingContactLink(peerId);
             ShowEstablishedContactOptions(peerId, contact.DisplayName, contact.Handle, own, chat.Id);
             return;
         }
@@ -254,6 +261,7 @@ public sealed partial class AccountHost
             try { code = PackTransfer(ContactInvitePrefix, GrantPrefix, grant, DirectRequestPrefix, request); }
             finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
             ct.ThrowIfCancellationRequested();
+            vault!.SavePendingContactLink(peerId, replyReady: false, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             ShowNonCreatorInvitePage(peerId, displayName, handle, code);
         });
         Content = Page("Add " + displayName,
@@ -289,13 +297,14 @@ public sealed partial class AccountHost
                 }
                 finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(response); }
                 ct.ThrowIfCancellationRequested();
+                vault!.ClearPendingContactLink(peerId);
                 await shell!.RefreshLocalWorkspaceAsync();
                 ReturnToWorkspace();
             });
         };
-        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
         Content = Page("Connect " + displayName,
-            $"Send this invite to @{handle}. After they accept, paste their reply here.",
+            $"Send this invite to @{handle}. After they accept, paste their reply here. The invite stays saved until you finish.",
             Note("Invite code"), invite, Note("Reply code"), reply, check, error, finish, back);
         Touch();
     }
@@ -331,11 +340,12 @@ public sealed partial class AccountHost
                 }
                 finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
                 ct.ThrowIfCancellationRequested();
+                vault!.SavePendingContactLink(peerId, replyReady: true, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                 await shell!.RefreshLocalWorkspaceAsync();
                 ShowCreatorReplyPage(peerId, displayName, handle, code);
             });
         };
-        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
         Content = Page("Connect " + displayName,
             $"Paste the invite that @{handle} sent you. You will get one reply code to send back.",
             input, check, error, reply, back);
@@ -349,10 +359,10 @@ public sealed partial class AccountHost
         var done = Primary("Done");
         var back = Link("Back");
         clearLinkPage = () => output.Text = "";
-        done.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
-        back.Click += (_, _) => { ClearLinkPage(); ShowContactSetupCore(peerId); };
+        done.Click += (_, _) => { vault?.ClearPendingContactLink(peerId); ClearLinkPage(); ReturnToWorkspace(); };
+        back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
         Content = Page("Send this reply",
-            $"Send this code back to @{handle}. They will finish connecting.", output, done, back);
+            $"Send this code back to @{handle}. They will finish connecting. The reply stays saved until you tap Done.", output, done, back);
         Touch();
     }
 

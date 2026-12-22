@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Yinwyr.Core.Storage;
 
+public sealed record PendingContactLink(bool ReplyReady, string Code);
 public sealed partial class EncryptedVault
 {
     public static bool TryNormalizeContactAlias(string? value, out string? alias)
@@ -41,6 +42,58 @@ public sealed partial class EncryptedVault
         });
     }
 
+    // A connect flow in progress (an invite code or the reply code waiting to be sent)
+    // stays in the vault so leaving the page does not throw it away.
+    public void SavePendingContactLink(byte[] peerId, bool replyReady, string code, long nowUnixSeconds)
+    {
+        if (peerId.Length != 32) throw new ArgumentException("Invalid contact id.", nameof(peerId));
+        if (string.IsNullOrEmpty(code) || code.Length > 400_000) throw new ArgumentException("Invalid connection code.", nameof(code));
+        byte[] id = peerId.ToArray();
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO pending_contact_links(peer_account_id,reply_ready,code,updated_at)
+                VALUES($peer,$ready,$code,$ts)
+                ON CONFLICT(peer_account_id) DO UPDATE SET
+                    reply_ready=excluded.reply_ready, code=excluded.code, updated_at=excluded.updated_at;
+                """;
+            cmd.Parameters.AddWithValue("$peer", id);
+            cmd.Parameters.AddWithValue("$ready", replyReady ? 1 : 0);
+            cmd.Parameters.AddWithValue("$code", code);
+            cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public PendingContactLink? ReadPendingContactLink(byte[] peerId)
+    {
+        if (peerId.Length != 32) return null;
+        byte[] id = peerId.ToArray();
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT reply_ready,code FROM pending_contact_links WHERE peer_account_id=$peer;";
+            cmd.Parameters.AddWithValue("$peer", id);
+            using var row = cmd.ExecuteReader();
+            return row.Read() ? new PendingContactLink(row.GetInt64(0) != 0, row.GetString(1)) : null;
+        });
+    }
+
+    public bool ClearPendingContactLink(byte[] peerId)
+    {
+        if (peerId.Length != 32) return false;
+        byte[] id = peerId.ToArray();
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM pending_contact_links WHERE peer_account_id=$peer;";
+            cmd.Parameters.AddWithValue("$peer", id);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
     private static Dictionary<string, string> ReadContactAliases(SqliteConnection conn)
     {
         using var cmd = conn.CreateCommand();

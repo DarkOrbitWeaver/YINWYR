@@ -8,9 +8,9 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
-    // 2 = the schema EnsureSchema produced before it became a fast-path check; older
-    // vaults stamped 1 run the full EnsureSchema migration once on open.
-    internal const int CurrentSchemaVersion = 2;
+    // 3 = pending contact links (2 was the baseline EnsureSchema fast-path schema);
+    // older vaults run the full EnsureSchema migration once on open.
+    internal const int CurrentSchemaVersion = 3;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -656,6 +656,13 @@ public sealed partial class EncryptedVault : IDisposable
                 ciphertext BLOB NOT NULL,
                 digest BLOB NOT NULL,
                 uploaded INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_contact_links (
+                peer_account_id BLOB PRIMARY KEY NOT NULL CHECK(length(peer_account_id) = 32),
+                reply_ready INTEGER NOT NULL DEFAULT 0 CHECK(reply_ready IN (0, 1)),
+                code TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS drafts (

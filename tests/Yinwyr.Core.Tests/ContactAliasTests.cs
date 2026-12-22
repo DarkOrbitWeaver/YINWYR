@@ -68,4 +68,23 @@ public sealed class ContactAliasTests
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
-}
+
+    [Fact]
+    public void PendingContactLinkRoundTripsAndClears()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-link-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            Assert.Null(vault.ReadPendingContactLink(peer));
+            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", 10);
+            Assert.Equal(new PendingContactLink(false, "invite-code"), vault.ReadPendingContactLink(peer));
+            vault.SavePendingContactLink(peer, replyReady: true, "reply-code", 20);
+            Assert.Equal(new PendingContactLink(true, "reply-code"), vault.ReadPendingContactLink(peer));
+            Assert.True(vault.ClearPendingContactLink(peer));
+            Assert.Null(vault.ReadPendingContactLink(peer));
+            Assert.False(vault.ClearPendingContactLink(peer));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
+    }}
