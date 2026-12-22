@@ -3270,7 +3270,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldnâ€™t remove this friend.");
+                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldn’t remove this friend.");
             }
         };
         ShowSheet($"Remove {friend.DisplayName}?", body, cancel, remove);

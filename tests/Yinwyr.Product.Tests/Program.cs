@@ -3310,7 +3310,7 @@ internal static class Program
         Require(!viewer.GetVisualDescendants().OfType<Image>().Any(im => im.Source is not null && im.IsEffectivelyVisible),
             "Swiping to a photo that is not cached slides the old photo out instead of back under the new counter.");
         Require(viewer.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Loading photoâ€¦"),
+                t.IsEffectivelyVisible && t.Text == "Loading photo…"),
             "A loading page shows while the swiped-to photo downloads.");
         second.SetResult(AttachmentImageDecoder.Decode(png, default));
         for (int i = 0; i < 50 && !viewer.GetVisualDescendants().OfType<Image>().Any(im =>
@@ -3318,7 +3318,7 @@ internal static class Program
             await Task.Delay(20);
         Require(viewer.GetVisualDescendants().OfType<Image>().Any(im => im.Source is not null && im.IsEffectivelyVisible),
             "The swiped-to photo appears when it finishes loading.");
-        Require(!viewer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading photoâ€¦"),
+        Require(!viewer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading photo…"),
             "The loading page clears once the swiped-to photo is shown.");
         Require(scroll.RenderTransform is TranslateTransform { X: 0, Y: 0 },
             "The viewer returns the photo to its resting position after loading.");

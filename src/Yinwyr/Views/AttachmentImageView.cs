@@ -1310,7 +1310,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             image.IsVisible = false;
             imageReady = false;
             scroll.Opacity = 1;
-            loadingText.Text = "Loading photoâ€¦";
+            loadingText.Text = "Loading photo…";
             loadingPanel.IsVisible = true;
         }
     }
