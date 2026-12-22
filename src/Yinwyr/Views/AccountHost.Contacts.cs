@@ -245,76 +245,147 @@ public sealed partial class AccountHost
         ClearLinkPage();
         var contact = vault.FindContact(peerId);
         if (contact?.Trust != FriendTrustState.Verified) { ReturnToWorkspace(); return; }
-        var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+        if (vault.ReadPendingContactLink(peerId) is not null) { ShowConnect(peerId, contact.DisplayName, contact.Handle); return; }
         var chat = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.FirstOrDefault(c =>
             !c.IsArchived && c.PeerAccountId is not null &&
             string.Equals(c.PeerAccountId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase));
-        if (vault.ReadPendingContactLink(peerId) is { } pending)
-        {
-            if (pending.ReplyReady) ShowCreatorReplyPage(peerId, contact.DisplayName, contact.Handle, pending.Code);
-            else ShowNonCreatorInvitePage(peerId, contact.DisplayName, contact.Handle, pending.Code);
-            return;
-        }
         if (chat is not null)
         {
-            // Already connected: finish here and open the chat instead of showing device settings.
+            // Already connected: finish here and open the chat instead of showing connect or device settings.
             vault.ClearPendingContactLink(peerId);
             ReturnToWorkspace();
             shell?.SelectConversation(chat.Id);
             return;
         }
-        if (PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId, peerId)) ShowAcceptInvite(peerId, contact.DisplayName, contact.Handle);
-        else ShowCreateInvite(peerId, contact.DisplayName, contact.Handle);
+        ShowConnect(peerId, contact.DisplayName, contact.Handle);
     }
 
-    private void ShowCreateInvite(byte[] peerId, string displayName, string handle)
+    // One connect screen for both people: share the code at the top and paste the code the
+    // other person sends back. The account IDs decide which code comes first.
+    private void ShowConnect(byte[] peerId, string displayName, string handle)
     {
-        var create = Primary("Create invite");
-        var back = Link("Back");
-        back.Click += (_, _) => ReturnToWorkspace();
-        create.Click += (_, _) => BeginWorkspace(async ct =>
-        {
-            byte[] grant = await lifecycle!.IssueMailboxGrantAsync(peerId, ct: ct);
-            byte[] request = await lifecycle.CreateDirectConversationRequestAsync(peerId, ct);
-            string code;
-            try { code = PackTransfer(ContactInvitePrefix, GrantPrefix, grant, DirectRequestPrefix, request); }
-            finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
-            ct.ThrowIfCancellationRequested();
-            vault!.SavePendingContactLink(peerId, replyReady: false, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            ShowNonCreatorInvitePage(peerId, displayName, handle, code);
-        });
-        Content = Page("Add " + displayName,
-            $"Create an invite for @{handle}, send it to them, then paste their reply.", create, back);
-        Touch();
-    }
-
-    private void ShowNonCreatorInvitePage(byte[] peerId, string displayName, string handle, string inviteCode)
-    {
+        if (vault is null || lifecycle is null || shell is null) return;
         ClearLinkPage();
-        var invite = TransferField("Invite code", inviteCode, true, 200_000);
-        var reply = TransferField("Reply from @" + handle, "", false, 200_000);
-        var check = ConfirmCheck($"I received this reply directly from @{handle}.");
-        var error = ErrorNote();
-        var finish = Primary("Finish connection");
-        var back = Link("Back");
-        clearLinkPage = () => { invite.Text = reply.Text = ""; check.IsChecked = false; };
-        finish.Click += (_, _) =>
+        var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+        bool acceptor = PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId, peerId);
+        var pending = vault.ReadPendingContactLink(peerId);
+        bool replyReady = pending?.ReplyReady == true;
+        bool hasInvite = pending is { ReplyReady: false };
+        var page = new List<Control>();
+        TextBox? codeField = null;
+        if (pending is not null)
         {
-            if (check.IsChecked != true) { error.Text = "Confirm where the reply came from."; return; }
-            if (!UnpackTransfer(reply.Text, ContactReplyPrefix, GrantPrefix, 4096, out var grant, DirectResponsePrefix, 128 * 1024, out var response))
+            page.Add(Note(replyReady ? "Your reply code" : "Your invite code"));
+            codeField = TransferField(replyReady ? "Reply code" : "Invite code", pending.Code, true, 200_000);
+            page.Add(codeField);
+        }
+        else if (!acceptor)
+        {
+            var create = Primary("Create invite code");
+            create.Click += (_, _) => BeginWorkspace(async ct =>
             {
-                error.Text = "Paste the complete reply code.";
-                reply.Focus();
+                byte[] grant = await lifecycle!.IssueMailboxGrantAsync(peerId, ct: ct);
+                byte[] request = await lifecycle.CreateDirectConversationRequestAsync(peerId, ct);
+                string code;
+                try { code = PackTransfer(ContactInvitePrefix, GrantPrefix, grant, DirectRequestPrefix, request); }
+                finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
+                ct.ThrowIfCancellationRequested();
+                vault!.SavePendingContactLink(peerId, replyReady: false, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                ShowConnect(peerId, displayName, handle);
+            });
+            page.Add(create);
+            var createBack = Link("Back");
+            createBack.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
+            page.Add(createBack);
+            Content = Page("Connect " + displayName,
+                $"Create an invite code for @{handle}, send it to them, then paste their reply below.", [.. page]);
+            Touch();
+            return;
+        }
+        else
+        {
+            page.Add(Note("Paste their invite code below. Your reply code will appear here."));
+        }
+        var back = Link("Back");
+        if (replyReady)
+        {
+            clearLinkPage = () => { if (codeField is not null) codeField.Text = ""; };
+            var done = Primary("Done");
+            done.Click += (_, _) => { vault.ClearPendingContactLink(peerId); ClearLinkPage(); ReturnToWorkspace(); };
+            back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
+            page.Add(done);
+            page.Add(back);
+            Content = Page("Connect " + displayName,
+                $"Send your reply code to @{handle}. They will finish connecting. The reply stays saved until you tap Done.", [.. page]);
+            Touch();
+            return;
+        }
+        var input = TransferField("Paste code from @" + handle, "", false, 200_000);
+        var check = ConfirmCheck($"I received this code directly from @{handle}.");
+        var error = ErrorNote();
+        var paste = Primary(acceptor ? "Create reply code" : "Finish connection");
+        clearLinkPage = () => { if (codeField is not null) codeField.Text = ""; input.Text = ""; check.IsChecked = false; };
+        paste.Click += (_, _) =>
+        {
+            string codeText = (input.Text ?? "").Trim();
+            if (codeText.Length == 0) { error.Text = "Paste the code they sent you."; input.Focus(); return; }
+            if (acceptor)
+            {
+                if (!UnpackTransfer(codeText, ContactInvitePrefix, GrantPrefix, 4096, out var grant, DirectRequestPrefix, 128 * 1024, out var request))
+                {
+                    error.Text = codeText.StartsWith(ContactReplyPrefix, StringComparison.Ordinal)
+                        ? "That is a reply code. Ask @" + handle + " for the invite code."
+                        : "Paste the complete invite code they sent you.";
+                    input.Focus();
+                    return;
+                }
+                if (check.IsChecked != true)
+                {
+                    CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request);
+                    error.Text = "Confirm where the invite came from.";
+                    return;
+                }
+                BeginWorkspace(async ct =>
+                {
+                    string code;
+                    try
+                    {
+                        await lifecycle!.AcceptMailboxGrantAsync(peerId, grant, ct);
+                        byte[] response = await lifecycle.AcceptDirectConversationRequestAsync(peerId, request, ct);
+                        byte[] ownGrant = await lifecycle.IssueMailboxGrantAsync(peerId, ct: ct);
+                        try { code = PackTransfer(ContactReplyPrefix, GrantPrefix, ownGrant, DirectResponsePrefix, response); }
+                        finally { CryptographicOperations.ZeroMemory(ownGrant); CryptographicOperations.ZeroMemory(response); }
+                    }
+                    finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
+                    ct.ThrowIfCancellationRequested();
+                    vault!.SavePendingContactLink(peerId, replyReady: true, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                    await shell!.RefreshLocalWorkspaceAsync();
+                    ShowConnect(peerId, displayName, handle);
+                });
+                return;
+            }
+            if (!UnpackTransfer(codeText, ContactReplyPrefix, GrantPrefix, 4096, out var replyGrant, DirectResponsePrefix, 128 * 1024, out var response2))
+            {
+                error.Text = codeText.StartsWith(ContactInvitePrefix, StringComparison.Ordinal)
+                    ? "That is an invite code. Create an invite code and send it to @" + handle + "."
+                    : "Paste the complete reply code they sent you.";
+                input.Focus();
+                return;
+            }
+            if (check.IsChecked != true)
+            {
+                CryptographicOperations.ZeroMemory(replyGrant); CryptographicOperations.ZeroMemory(response2);
+                error.Text = "Confirm where the reply came from.";
                 return;
             }
             BeginWorkspace(async ct =>
             {
                 try
                 {
-                    await lifecycle!.AcceptMailboxGrantAsync(peerId, grant, ct);
-                    await lifecycle.CompleteDirectConversationAsync(peerId, response, ct);
+                    await lifecycle!.AcceptMailboxGrantAsync(peerId, replyGrant, ct);
+                    await lifecycle.CompleteDirectConversationAsync(peerId, response2, ct);
                 }
-                finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(response); }
+                finally { CryptographicOperations.ZeroMemory(replyGrant); CryptographicOperations.ZeroMemory(response2); }
                 ct.ThrowIfCancellationRequested();
                 vault!.ClearPendingContactLink(peerId);
                 await shell!.RefreshLocalWorkspaceAsync();
@@ -322,66 +393,16 @@ public sealed partial class AccountHost
             });
         };
         back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
-        Content = Page("Connect " + displayName,
-            $"Send this invite to @{handle}. After they accept, paste their reply here. The invite stays saved until you finish.",
-            Note("Invite code"), invite, Note("Reply code"), reply, check, error, finish, back);
-        Touch();
-    }
-
-    private void ShowAcceptInvite(byte[] peerId, string displayName, string handle)
-    {
-        ClearLinkPage();
-        var input = TransferField("Invite from @" + handle, "", false, 200_000);
-        var check = ConfirmCheck($"I received this invite directly from @{handle}.");
-        var error = ErrorNote();
-        var reply = Primary("Create reply");
-        var back = Link("Back");
-        clearLinkPage = () => { input.Text = ""; check.IsChecked = false; };
-        reply.Click += (_, _) =>
-        {
-            if (check.IsChecked != true) { error.Text = "Confirm where the invite came from."; return; }
-            if (!UnpackTransfer(input.Text, ContactInvitePrefix, GrantPrefix, 4096, out var grant, DirectRequestPrefix, 128 * 1024, out var request))
-            {
-                error.Text = "Paste the complete invite code.";
-                input.Focus();
-                return;
-            }
-            BeginWorkspace(async ct =>
-            {
-                string code;
-                try
-                {
-                    await lifecycle!.AcceptMailboxGrantAsync(peerId, grant, ct);
-                    byte[] response = await lifecycle.AcceptDirectConversationRequestAsync(peerId, request, ct);
-                    byte[] ownGrant = await lifecycle.IssueMailboxGrantAsync(peerId, ct: ct);
-                    try { code = PackTransfer(ContactReplyPrefix, GrantPrefix, ownGrant, DirectResponsePrefix, response); }
-                    finally { CryptographicOperations.ZeroMemory(ownGrant); CryptographicOperations.ZeroMemory(response); }
-                }
-                finally { CryptographicOperations.ZeroMemory(grant); CryptographicOperations.ZeroMemory(request); }
-                ct.ThrowIfCancellationRequested();
-                vault!.SavePendingContactLink(peerId, replyReady: true, code, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                await shell!.RefreshLocalWorkspaceAsync();
-                ShowCreatorReplyPage(peerId, displayName, handle, code);
-            });
-        };
-        back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
-        Content = Page("Connect " + displayName,
-            $"Paste the invite that @{handle} sent you. You will get one reply code to send back.",
-            input, check, error, reply, back);
-        Touch();
-    }
-
-    private void ShowCreatorReplyPage(byte[] peerId, string displayName, string handle, string replyCode)
-    {
-        ClearLinkPage();
-        var output = TransferField("Reply code", replyCode, true, 200_000);
-        var done = Primary("Done");
-        var back = Link("Back");
-        clearLinkPage = () => output.Text = "";
-        done.Click += (_, _) => { vault?.ClearPendingContactLink(peerId); ClearLinkPage(); ReturnToWorkspace(); };
-        back.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
-        Content = Page("Send this reply",
-            $"Send this code back to @{handle}. They will finish connecting. The reply stays saved until you tap Done.", output, done, back);
+        page.Add(Note("Paste their code"));
+        page.Add(input);
+        page.Add(check);
+        page.Add(error);
+        page.Add(paste);
+        page.Add(back);
+        string description = hasInvite
+            ? $"Send your invite code to @{handle}. After they accept, paste their reply below. The invite stays saved until you finish."
+            : $"Paste the invite code @{handle} sent you below. You will get one reply code to send back.";
+        Content = Page("Connect " + displayName, description, [.. page]);
         Touch();
     }
 
