@@ -108,30 +108,30 @@ export class InboxMailbox extends DurableObject<Env> {
         const authorizedControl = request.headers.get("X-Yinwyr-Priority") === "control";
         const out = await this.handlePut(body, nowSec, request.headers.get("X-Write-Cap-Hash") ?? "",
           url.pathname === "/owner-put", authorizedControl);
-        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
+        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" } });
       }
 
       if (url.pathname === "/pull") {
         const out = this.handlePull(body, nowSec);
-        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
+        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" } });
       }
 
       if (url.pathname === "/ack") {
         const out = this.handleAck(body);
-        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor" } });
+        return new Response(out, { status: 200, headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" } });
       }
 
-      return new Response("Not found", { status: 404 });
+      return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
     } catch (err) {
       if (err instanceof ApiError) {
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
         if (err.retryAfterSeconds) headers["Retry-After"] = String(err.retryAfterSeconds);
         return new Response(JSON.stringify({ error: err.code, message: err.message }), {
           status: err.status,
           headers,
         });
       }
-      return new Response(JSON.stringify({ error: "internal" }), { status: 500 });
+      return new Response(JSON.stringify({ error: "internal" }), { status: 500, headers: { "Cache-Control": "no-store" } });
     }
   }
 

@@ -109,7 +109,7 @@ export class AttachmentStore extends DurableObject<Env> {
       if (error instanceof ApiError) return new Response(JSON.stringify({ error: error.code }), {
         status: error.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       });
-      return new Response(JSON.stringify({ error: "internal_error" }), { status: 500 });
+      return new Response(JSON.stringify({ error: "internal_error" }), { status: 500, headers: { "Cache-Control": "no-store" } });
     }
   }
 

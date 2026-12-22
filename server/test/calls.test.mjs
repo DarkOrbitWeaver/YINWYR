@@ -312,3 +312,14 @@ it("bounds streamed SFU responses before buffering them", async () => {
     db.close();
   }
 });
+
+it("names a duplicate invitee instead of reporting it as unavailable", async () => {
+  const db = new DatabaseSync(":memory:");
+  loadDirectory(db);
+  const now = 1700000000;
+  const alice = seedPerson(db, "alice", now), bob = seedPerson(db, "bob", now);
+  const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_CALLS: "true",
+    YINWYR_SFU_APP_ID: "a".repeat(32), YINWYR_SFU_SECRET: "s".repeat(40) };
+  await expect(handleCallRoute(env, alice.session, "open",
+    fields(bytes(32), bytes(32), [bob.account, bob.account]), now)).rejects.toMatchObject({ status: 400, code: "duplicate_invitee" });
+});

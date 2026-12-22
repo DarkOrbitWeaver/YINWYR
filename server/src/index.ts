@@ -104,8 +104,9 @@ export default {
 
       switch (url.pathname) {
         case "/v1/auth/start":
-          await charge("unauthenticated");
-          responseBytes = await handleAuthStart(request, env, body, nowSec);
+          // The per-address limit runs first, so an address over its limit stops
+          // spending the row that every other sign-in shares.
+          responseBytes = await handleAuthStart(request, env, body, nowSec, () => charge("unauthenticated"));
           break;
         case "/v1/auth/finish":
           await charge("unauthenticated");
@@ -303,15 +304,16 @@ export default {
   },
 };
 
-// Failed authentication on critical routes must still consume the ordinary
-// budget; only an authenticated session can spend the critical reserve.
+// Only an authenticated session can spend the critical reserve. A failed attempt
+// proves nothing, so it spends the unauthenticated row: junk requests must not
+// use up the budget that authorized delivery depends on.
 async function requireCriticalSession(request: Request, env: Env, nowSec: number,
   body: Uint8Array): Promise<SessionContext> {
   let session: SessionContext;
   try {
     session = await requireSession(request, env, nowSec, true, body);
   } catch (error) {
-    await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
+    await checkAndIncrementDailyBudget(env, "unauthenticated", nowSec);
     throw error;
   }
   await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);

@@ -98,7 +98,8 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
   for (const raw of rawInvitees) {
     const account = toHex(readBytes(raw, 32, "invitee"));
     if (account === session.accountId) throw new ApiError(400, "self_invite", "The call initiator cannot invite itself.");
-    if (!seen.add(account)) throw new ApiError(400, "duplicate_invitee", "Duplicate invitee account ID.");
+    if (seen.has(account)) throw new ApiError(400, "duplicate_invitee", "Duplicate invitee account ID.");
+    seen.add(account);
     inviteeHex.push(account);
   }
 

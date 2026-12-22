@@ -3,6 +3,7 @@ import { decodeCbor, decodeCborIntMap, encodeCbor } from "../src/cbor.js";
 import { isReservedHandle, parseCoseControlStructure, verifyP256Signature } from "../src/crypto.js";
 import worker from "../src/index.js";
 import { checkAndIncrementDailyBudget } from "../src/quota.js";
+import { InboxMailbox } from "../src/inbox.js";
 import { ApiError, Env } from "../src/types.js";
 
 describe("Canonical CBOR codec", () => {
@@ -174,6 +175,14 @@ describe("Control parsing and admission quota shedding", () => {
     expect(failed.status).toBe(500);
     expect(failed.headers.get("Cache-Control")).toBe("no-store");
     expect(await failed.json()).toEqual({ error: "internal_error" });
+    const mailbox = new InboxMailbox({
+      storage: { sql: { exec: () => ({ toArray: () => [] }) } },
+    } as unknown as DurableObjectState, mockEnv);
+    const mailboxReply = await mailbox.fetch(new Request("https://yinwyr-inbox/pull", {
+      method: "POST", body: encodeCbor(new Map()),
+    }));
+    expect(mailboxReply.status).toBe(200);
+    expect(mailboxReply.headers.get("Cache-Control")).toBe("no-store");
     expect(await pqHealth.json()).toEqual({
       status: "ok",
       historyEnabled: false,

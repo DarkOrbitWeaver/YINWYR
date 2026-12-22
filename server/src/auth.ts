@@ -7,9 +7,11 @@ import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
 const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset"]);
 
-export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number,
+  admit?: () => Promise<void>): Promise<Uint8Array> {
   const ipBucket = request.headers.get("CF-Connecting-IP") ?? "local";
   await enforceNetworkStartRateLimit(env, ipBucket, nowSec);
+  await admit?.();
   // Runs at most once every 15 minutes across all isolates (claimed in D1). Expired rows
   // remain replay fences until a sweep removes them in bounded batches.
   await purgeStaleRowsIfDue(env, nowSec);
@@ -93,17 +95,16 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
     service_p256_pub: ArrayBuffer;
   }>();
 
-  if (!credential) {
-    await recordPasswordFailure(env, accountHex, nowSec);
+  // Without the registered device key a request cannot sign in and learns nothing
+  // about the password, so it does not count toward the account's lock. Counting it
+  // would let anyone who knows a username keep its owner out.
+  const transcript = encodeCbor(["yinwyr-password-login-v1", nonce, accountId, deviceId, challengeId]);
+  if (!credential ||
+      !await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
-  }
 
   const supplied = await passwordVerifier(new Uint8Array(credential.salt), credential.iterations, passwordKey);
-  const passwordOk = constantTimeEqual(supplied, new Uint8Array(credential.verifier));
-  const transcript = encodeCbor(["yinwyr-password-login-v1", nonce, accountId, deviceId, challengeId]);
-  const deviceOk = await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig);
-
-  if (!passwordOk || !deviceOk) {
+  if (!constantTimeEqual(supplied, new Uint8Array(credential.verifier))) {
     await recordPasswordFailure(env, accountHex, nowSec);
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
   }
@@ -168,17 +169,14 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
      JOIN password_credentials p ON p.account_id = a.account_id
      WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
   ).bind(accountHex, deviceHex).first<{ recovery_pub: ArrayBuffer; service_p256_pub: ArrayBuffer }>();
-  if (!credential) {
-    await recordPasswordFailure(env, accountHex, nowSec);
-    throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
-  }
-
+  // As in sign-in, only the registered device can count toward the lock.
   const nonce = new Uint8Array(challenge.nonce);
-  const recoveryOk = await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
-    encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]));
-  const deviceOk = await verifyP256Signature(new Uint8Array(credential.service_p256_pub),
-    encodeCbor(["yinwyr-password-reset-device-v1", nonce, binding]), deviceSig);
-  if (!recoveryOk || !deviceOk) {
+  if (!credential || !await verifyP256Signature(new Uint8Array(credential.service_p256_pub),
+    encodeCbor(["yinwyr-password-reset-device-v1", nonce, binding]), deviceSig))
+    throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
+
+  if (!await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
+    encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]))) {
     await recordPasswordFailure(env, accountHex, nowSec);
     throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
   }

@@ -446,11 +446,15 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect(race.filter(r=>r.status===503)).toHaveLength(10);
     expect(await quotaUsed()).toBe(950);
     const controlBody = fields(bytes(32), bytes(48), bytes(32));
-    await db.prepare("UPDATE daily_quotas SET request_count=949 WHERE day_utc=?").bind(day).run();
+    // A failed critical request proves nothing: it spends the unauthenticated row
+    // and leaves the shared budget for authorized work.
+    const failedRow = async () => (await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?")
+      .bind(day + ":unauthenticated").first())?.request_count ?? 0;
+    const failedBefore = await failedRow();
     expect((await post("control", controlBody)).status).toBe(401);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
-    expect((await post("control", controlBody)).status).toBe(503);
-    expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(950);
+    expect((await post("control", controlBody)).status).toBe(401);
+    expect(await failedRow()).toBe(failedBefore + 2);
+    expect(await quotaUsed()).toBe(950);
     expect((await post("inbox/put", fields(b.device, cap, bytes(16), ciphertext, digest, now + 600))).status).toBe(404);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(403);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(951);
@@ -462,7 +466,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect(controlRace.map(response => response.status).sort()).toEqual([403, 503]);
     expect((await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?").bind(day).first()).request_count).toBe(1000);
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(503);
-    expect((await post("control", controlBody)).status).toBe(503);
+    expect((await post("control", controlBody)).status).toBe(401);
     expect(await quotaUsed()).toBe(1000);
     // Unauthenticated endpoints have their own small row (10% of the configured budget).
     const unauthRow = day + ":unauthenticated";
