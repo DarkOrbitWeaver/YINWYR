@@ -9,6 +9,9 @@ public sealed partial class EncryptedVault
     private const int MaxPendingControls = 256;
     private const int MaxPendingControlsPerChat = 64;
 
+    internal const string PendingControlsFullMessage =
+        "Too many pending message changes. Delivery remains unacknowledged.";
+
     internal MessageRevision? ReadEditRevision(string chatId, string targetId, byte[] author) =>
         RunRead(conn => ReadEditRevisionInTx(conn, null, chatId, targetId, author));
 
@@ -184,7 +187,7 @@ public sealed partial class EncryptedVault
         {
             if (!row.Read()) throw new InvalidDataException("Could not check pending message controls.");
             if (row.GetInt32(0) == 0 && (row.GetInt32(1) >= MaxPendingControls || row.GetInt32(2) >= MaxPendingControlsPerChat))
-                throw new InvalidOperationException("Too many pending message changes. Delivery remains unacknowledged.");
+                throw new InvalidOperationException(PendingControlsFullMessage);
         }
         cmd.CommandText = """
             INSERT INTO pending_message_controls VALUES($chat,$target,$author,$kind,$body,$order,$mutation,$created)
@@ -201,6 +204,27 @@ public sealed partial class EncryptedVault
         cmd.ExecuteNonQuery();
         return true;
     }
+
+    // Mirrors the capacity rule in SavePendingControl for the sender-side
+    // deferred-reaction path, which maps a full queue to a Failed outcome
+    // instead of the throw used inside a write transaction.
+    internal bool HasPendingReactionControlCapacity(string chatId, string targetId, byte[] authorAccountId) =>
+        RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT EXISTS(SELECT 1 FROM pending_message_controls WHERE chat_id=$chat AND target_id=$target
+                    AND author_id=$author AND kind=$kind), COUNT(*), COALESCE(SUM(chat_id=$chat),0)
+                FROM pending_message_controls;
+                """;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$target", targetId);
+            cmd.Parameters.AddWithValue("$author", authorAccountId);
+            cmd.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.Reaction);
+            using var row = cmd.ExecuteReader();
+            return row.Read() && (row.GetInt32(0) != 0 ||
+                (row.GetInt32(1) < MaxPendingControls && row.GetInt32(2) < MaxPendingControlsPerChat));
+        });
 
     internal static void ResolvePendingControlsInTx(SqliteConnection conn, SqliteTransaction tx, string chatId, string targetId)
     {

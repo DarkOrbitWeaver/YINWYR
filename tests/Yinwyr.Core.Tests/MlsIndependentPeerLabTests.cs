@@ -26,6 +26,7 @@ public sealed class MlsIndependentPeerLabTests
         byte[] bobCredential = RandomNumberGenerator.GetBytes(32);
         using var bobPackage = MlsGroupSession.CreateKeyPackage(suite,
             MlsCredential.Basic(bobCredential), bobSigPriv, bobSigPub, 0, ulong.MaxValue);
+        CryptographicOperations.ZeroMemory(bobSigPriv);
         byte[] bobPackageBytes = bobPackage.KeyPackage.EncodeMlsMessage();
         var bobPackageOnA = MlsKeyPackage.DecodeMlsMessage(bobPackageBytes);
         Assert.Equal(MlsCipherSuiteId.PqHybrid0x0020, bobPackageOnA.CipherSuite);
@@ -37,6 +38,7 @@ public sealed class MlsIndependentPeerLabTests
         byte[] aliceCredential = RandomNumberGenerator.GetBytes(32);
         using var aliceStart = MlsGroupSession.CreateNewGroup(suite, RandomNumberGenerator.GetBytes(16),
             MlsCredential.Basic(aliceCredential), aliceSigPriv, aliceSigPub);
+        CryptographicOperations.ZeroMemory(aliceSigPriv);
         using var addBob = aliceStart.CreateCommit(
             [new Proposal(ProposalType.Add, AddKeyPackage: bobPackageOnA)], forcePath: true);
         byte[] welcomeBytes = addBob.WelcomeBytes!;
@@ -65,6 +67,8 @@ public sealed class MlsIndependentPeerLabTests
         bob.Dispose();
         using var aliceRestored = MlsGroupSession.ImportSnapshot(aliceSnapshot);
         using var bobRestored = MlsGroupSession.ImportSnapshot(bobSnapshot);
+        CryptographicOperations.ZeroMemory(aliceSnapshot);
+        CryptographicOperations.ZeroMemory(bobSnapshot);
         Assert.Equal(0x0020, (ushort)aliceRestored.Suite.Id);
         Assert.Equal(0x0020, (ushort)bobRestored.Suite.Id);
         AssertConverged(aliceRestored, bobRestored);

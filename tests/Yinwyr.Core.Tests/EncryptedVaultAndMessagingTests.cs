@@ -1646,6 +1646,74 @@ public sealed class EncryptedVaultAndMessagingTests
             var bobSticker2 = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
                 .Single(m => m.Id == queuedSticker.EventId);
             Assert.Equal(["🔥"], bobSticker2.Reactions);
+
+            // A Failed pending target is excluded: the reaction returns the
+            // existing Failed outcome and queues nothing.
+            var queuedFailed = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "failed target", null, t + 10);
+            Assert.NotNull(queuedFailed);
+            Assert.True(aliceVault.UpdatePendingTextSendState("chat-bob", queuedFailed!.EventId,
+                MessageDeliveryState.Failed, "offline too long"));
+            var reactFailed = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queuedFailed.EventId, "👍", t + 11);
+            Assert.Equal(MessageDeliveryState.Failed, reactFailed.State);
+            Assert.Equal("", reactFailed.EventId);
+            Assert.Equal("This message is no longer available.", reactFailed.ErrorMessage);
+            Assert.Empty(aliceVault.GetPendingOutboxAttempts(bob.AccountId));
+            Assert.Equal(0, aliceVault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM pending_message_controls WHERE target_id=$target;";
+                cmd.Parameters.AddWithValue("$target", queuedFailed.EventId);
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            }));
+            long failedNow = t + 11;
+            Assert.Equal(0, await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                IdentityAndFreshnessTests.SignedProof(bobChain, failedNow),
+                IdentityAndFreshnessTests.SignedProof(aliceChain, failedNow), 0, failedNow));
+
+            // Two reactions to the same pending target in the same second: the
+            // second bumps past the deferred first and wins locally and remotely.
+            var queuedTwice = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "twice", null, t + 12);
+            Assert.NotNull(queuedTwice);
+            var reactTwice1 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queuedTwice!.EventId, "👀", t + 13);
+            var reactTwice2 = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queuedTwice.EventId, "🔥", t + 13);
+            Assert.Equal(MessageDeliveryState.Queued, reactTwice1.State);
+            Assert.Equal(MessageDeliveryState.Queued, reactTwice2.State);
+            Assert.NotEqual(reactTwice1.EventId, reactTwice2.EventId);
+            var pendingTwice = Assert.Single(aliceVault.LoadPendingTextSends("chat-bob", bob.AccountId, includeFailed: false));
+            var sealedTwice = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, pendingTwice.Body, pendingTwice.ReplyToId, t + 14,
+                existingEventId: pendingTwice.EventId, eventCreatedAtUnixSeconds: pendingTwice.CreatedAtUnixSeconds,
+                eventLogicalSequence: pendingTwice.LogicalSequence);
+            Assert.Equal(MessageDeliveryState.Sent, sealedTwice.State);
+            var aliceTwice = aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queuedTwice.EventId);
+            Assert.Equal(["🔥"], aliceTwice.Reactions);
+            await aliceEngine.RetryPendingOutboxAsync(aliceChain, bobChain, aliceProof, bobProof, t + 15);
+            Assert.True(await bobEngine.ReceivePendingAsync("chat-alice", group, bobChain, aliceChain,
+                bobProof, aliceProof, 0, t + 15) >= 1);
+            var bobTwice = bobVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages
+                .Single(m => m.Id == queuedTwice.EventId);
+            Assert.Equal(["🔥"], bobTwice.Reactions);
+
+            // At the pending-controls bound for this chat, a deferred reaction
+            // returns the Failed outcome instead of throwing raw.
+            aliceVault.RunWriteTransaction((conn, tx) =>
+            {
+                for (int i = 0; i < 64; i++)
+                    Assert.True(EncryptedVault.ApplyMessageControlInTx(conn, tx, "chat-bob", $"bound-target-{i}",
+                        alice.AccountId, ApplicationEventKind.Reaction, "👍", 100 + i, $"bound-{i}", t + 16, true));
+            });
+            var queuedBound = aliceVault.QueuePendingTextSend(bob.AccountId, "chat-bob", "bound", null, t + 17);
+            Assert.NotNull(queuedBound);
+            var reactBound = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
+                aliceChain, bobChain, aliceProof, bobProof, queuedBound!.EventId, "👍", t + 18);
+            Assert.Equal(MessageDeliveryState.Failed, reactBound.State);
+            Assert.Equal("", reactBound.EventId);
+            Assert.Equal("Too many pending message changes. Delivery remains unacknowledged.", reactBound.ErrorMessage);
+            Assert.Empty(aliceVault.GetPendingOutboxAttempts(bob.AccountId));
         }
         finally
         {
