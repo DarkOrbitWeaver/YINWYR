@@ -126,6 +126,7 @@ public sealed partial class AccountHost
         clearLinkPage = () => handle.Text = "";
         search.Click += (_, _) =>
         {
+            error.Text = "";
             string normalized;
             try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
             catch (ReservedNameException ex)
@@ -143,22 +144,21 @@ public sealed partial class AccountHost
             BeginWorkspace(async ct =>
             {
                 var own = ControlChainState.ReplayLog(vault!.LoadControlLog());
+                // Starting the search cleared the field, so a refused name is put back to be corrected.
+                void Refuse(string message)
+                {
+                    handle.Text = normalized;
+                    clearLinkPage = () => handle.Text = "";
+                    error.Text = message;
+                    handle.Focus();
+                }
                 ContactLookup? found;
                 try { found = await LookupContactAsync(normalized, ct); }
-                catch (InvalidDataException)
-                {
-                    error.Text = "No account found with that username.";
-                    handle.Focus();
-                    return;
-                }
-                if (found is null) return;
-                if (found.AccountId.AsSpan().SequenceEqual(own.AccountId))
-                {
-                    error.Text = "That is your own username.";
-                    handle.Focus();
-                    return;
-                }
+                catch (InvalidDataException) { found = null; }
                 ct.ThrowIfCancellationRequested();
+                // An unknown username is not an error: the lookup returns null for it.
+                if (found is null) { Refuse("No account found with that username."); return; }
+                if (found.AccountId.AsSpan().SequenceEqual(own.AccountId)) { Refuse("That is your own username."); return; }
                 ShowContactVerification(found);
             });
         };
