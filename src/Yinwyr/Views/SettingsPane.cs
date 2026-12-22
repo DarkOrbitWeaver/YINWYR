@@ -322,24 +322,30 @@ internal sealed class SettingsPane : UserControl
         Grid.SetColumn(identityStack, 1);
         body.Children.Add(identityRow);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        // On Android the two account actions stack as full-width rows so an expired
+        // session shows a clear way back in above signing out on this device.
+        var actions = new StackPanel
+        {
+            Orientation = OperatingSystem.IsAndroid() ? Orientation.Vertical : Orientation.Horizontal,
+            Spacing = 10
+        };
         if (serviceAvailable && !serviceAuthenticated)
-            actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke()));
+            actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke(), primary: true));
         if (localWorkspace)
             actions.Children.Add(ActionButton("Sign out", () => SignOutRequested?.Invoke()));
         if (actions.Children.Count > 0) body.Children.Add(actions);
     }
 
-    private Button ActionButton(string text, Action action)
+    private Button ActionButton(string text, Action action, bool primary = false)
     {
         var button = new Button
         {
             Content = text,
             HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
             MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 180,
-            MinHeight = 40
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40
         };
-        button.Classes.Add("secondary");
+        button.Classes.Add(primary ? "primary" : "secondary");
         button.Click += (_, _) => action();
         return button;
     }
