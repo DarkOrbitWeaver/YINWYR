@@ -497,8 +497,8 @@ public sealed partial class AccountHost
                 if (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 {
                     shell.ShowOperationError(result.State == MessageDeliveryState.Uncertain
-                        ? "Delivery is unconfirmed. The file stays queued and retries with the same encrypted bytes."
-                        : result.ErrorMessage ?? "The relay rejected this file. It stays in the chat marked as not delivered.");
+                        ? "Not confirmed yet. It will be sent again."
+                        : result.ErrorMessage ?? "The service didn't accept this file. It was not delivered.");
                     break;
                 }
             }

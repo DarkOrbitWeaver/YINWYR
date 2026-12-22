@@ -361,7 +361,7 @@ internal sealed partial class ChatPane : UserControl
         ToolTip.SetTip(headerIdentityButton, "Contact details");
         headerIdentityButton.Click += (_, _) => DetailsRequested?.Invoke();
 
-        double headerCallSize = OperatingSystem.IsAndroid() ? 44 : 40;
+        double headerCallSize = OperatingSystem.IsAndroid() ? 48 : 40;
         callButton = CallVisuals.CreateSimpleButton(Icons.Phone, "Voice call", () =>
         {
             if (current is not null && callAccess && !workspaceBusy) CallRequested?.Invoke(current);

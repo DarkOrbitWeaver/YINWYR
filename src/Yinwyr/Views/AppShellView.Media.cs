@@ -191,8 +191,8 @@ public sealed partial class AppShellView
         mediaTime.TextAlignment = TextAlignment.Right;
         mediaTime.Margin = new Thickness(8, 0, 2, 0);
 
-        double compactTransport = OperatingSystem.IsAndroid() ? 42 : 32;
-        double compactPlay = OperatingSystem.IsAndroid() ? 44 : 36;
+        double compactTransport = OperatingSystem.IsAndroid() ? 48 : 32;
+        double compactPlay = OperatingSystem.IsAndroid() ? 48 : 36;
         mediaPreviousButton = CreatePlayerButton(Icons.Previous, 17, compactTransport, "Previous track",
             () => MediaPreviousRequested?.Invoke());
         mediaPlayPauseButton = CreatePlayerButton(Icons.Play, 17, compactPlay, "Play audio",
@@ -507,7 +507,7 @@ public sealed partial class AppShellView
         ToolTip.SetTip(fullMediaQueueButton, "Audio in this chat");
         fullMediaQueueButton.Click += (_, _) => OpenMediaQueue();
 
-        ConfigureMediaSeek(fullMediaSeek, "Seek audio in full player", android ? 30 : 24);
+        ConfigureMediaSeek(fullMediaSeek, "Seek audio in full player", android ? 40 : 24);
         var seekPanel = new StackPanel
         {
             Spacing = 4,

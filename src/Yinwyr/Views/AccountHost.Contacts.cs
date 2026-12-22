@@ -387,8 +387,8 @@ public sealed partial class AccountHost
                     byte[] response = await lifecycle!.AcceptDirectDeviceRequestAsync(peerId, record, ct);
                     ct.ThrowIfCancellationRequested();
                     await shell!.RefreshLocalWorkspaceAsync();
-                    ShowContactRecord(peerId, "Device admission Welcome", DeviceWelcomePrefix, response,
-                        "Transfer this exact signed Welcome to the requesting installation only.");
+                    ShowContactRecord(peerId, "Code for your other device", DeviceWelcomePrefix, response,
+                        "Enter this code on that device only.");
                 });
             var join = new Button { Content = "Join this chat on another device" };
             join.Classes.Add("secondary");
@@ -396,7 +396,7 @@ public sealed partial class AccountHost
             var finish = new Button { Content = "Finish connecting this device" };
             finish.Classes.Add("secondary");
             finish.Click += (_, _) => ShowImportContactRecord(peerId, "Join conversation", DeviceWelcomePrefix, 128 * 1024,
-                "Import the exact signed Welcome from the device you selected.", async (record, ct) =>
+                "Enter the code from your other device.", async (record, ct) =>
                 {
                     await lifecycle!.CompleteDirectDeviceAdmissionAsync(peerId, record, ct);
                     ct.ThrowIfCancellationRequested();
@@ -532,12 +532,12 @@ public sealed partial class AccountHost
             if(result.EventId.Length==0)
             {
                 sentDraft=default;
-                workspace.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
+                workspace.ShowOperationError(result.ErrorMessage??"Couldn’t save the message. Your draft is still here.");
             }
             else if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 workspace.ShowOperationError(result.State==MessageDeliveryState.Uncertain
-                    ?"Delivery is unconfirmed. The message stays queued and retries with the same encrypted bytes."
-                    :result.ErrorMessage??"The relay rejected this message. It stays in the chat marked as not delivered.");
+                    ?"Not confirmed yet. It will be sent again."
+                    :result.ErrorMessage??"The service didn't accept this message. It was not delivered.");
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
             InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
@@ -612,7 +612,7 @@ public sealed partial class AccountHost
                 await lifecycle!.ReceiveDirectMessagesAsync(peer,ct);
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
-            if(!synchronized)shell.ShowOperationError("Messages checked. Other devices have not completed secure delivery setup; their copies remain pending.");
+            if(!synchronized)shell.ShowOperationError("Messages checked. Your other devices will get them later.");
         });
     }
 

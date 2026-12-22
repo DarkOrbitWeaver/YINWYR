@@ -233,7 +233,7 @@ public sealed partial class AccountHost
             }
             catch (InvalidDataException)
             {
-                description = "This request is no longer live or is invalid. Only an exact, previously signed approval can be recovered; no new approval will be issued for an expired request.";
+                description = "This request has expired. Start again on the new device.";
             }
             ShowLinkConfirmation(request, description);
         };

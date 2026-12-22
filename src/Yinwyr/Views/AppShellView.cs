@@ -1735,7 +1735,7 @@ public sealed partial class AppShellView : UserControl
         {
             IsVisible = false,
             Padding = new Thickness(11, 7),
-            MinHeight = 34,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1756,7 +1756,7 @@ public sealed partial class AppShellView : UserControl
         {
             IsVisible = false,
             Padding = new Thickness(11, 7),
-            MinHeight = 34,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1809,8 +1809,8 @@ public sealed partial class AppShellView : UserControl
         var clearSearchButton = new Button
         {
             IsVisible = false,
-            Width = 26,
-            Height = 26,
+            Width = OperatingSystem.IsAndroid() ? 44 : 26,
+            Height = OperatingSystem.IsAndroid() ? 44 : 26,
             Content = Icons.Stroke(Icons.Close, 13, SecondaryBrush)
         };
         clearSearchButton.Classes.Add("icon-btn");

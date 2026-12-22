@@ -401,7 +401,7 @@ internal sealed class ContactInspectorView : UserControl
             Content = row,
             IsEnabled = enabled,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            MinHeight = 40
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40
         };
         btn.Classes.Add("list-row");
         AutomationProperties.SetName(btn, label);

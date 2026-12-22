@@ -35,7 +35,7 @@ internal static class Palette
     public static readonly SolidColorBrush StrongBorder = Brush("#484848");
     public static readonly SolidColorBrush FocusBorder = Brush("#4A4A4A");
     public static readonly SolidColorBrush WarningBorder = Brush("#594A2E");
-    public static readonly SolidColorBrush Muted = Brush("#8A8A8A");
+    public static readonly SolidColorBrush Muted = Brush("#909090");
     public static readonly SolidColorBrush Meta = Brush("#969696");
     public static readonly SolidColorBrush SubtleText = Brush("#A8A8A8");
     public static readonly SolidColorBrush Secondary = Brush("#AAAAAA");
@@ -91,7 +91,7 @@ internal static class Palette
         Set(StrongBorder, snow ? "#9C9C96" : "#484848");
         Set(FocusBorder, snow ? "#777772" : "#4A4A4A");
         Set(WarningBorder, snow ? "#D8B469" : "#594A2E");
-        Set(Muted, snow ? "#6E6E6A" : "#8A8A8A");
+        Set(Muted, snow ? "#646460" : "#909090");
         Set(Meta, snow ? "#666662" : "#969696");
         Set(SubtleText, snow ? "#5C5C58" : "#A8A8A8");
         Set(Secondary, snow ? "#575752" : "#AAAAAA");
@@ -99,7 +99,7 @@ internal static class Palette
         Set(Match, snow ? "#4A4A46" : "#D8D8D8");
         Draft.Color = snow ? Color.Parse("#3F3F3B") : Color.Parse("#DCDCDC");
         MatchFill.Color = snow ? Color.FromArgb(132, 214, 174, 58) : Color.FromArgb(104, 224, 190, 96);
-        WarningText.Color = snow ? Color.Parse("#8F650D") : Color.Parse("#E6CF9E");
+        WarningText.Color = snow ? Color.Parse("#855C08") : Color.Parse("#E6CF9E");
         ErrorText.Color = snow ? Color.Parse("#B63B45") : Color.Parse("#F08B90");
         Primary.Color = snow ? Color.Parse("#1A1A19") : Color.Parse("#F5F5F5");
         Recording.Color = snow ? Color.Parse("#C84747") : Color.Parse("#FF8383");
