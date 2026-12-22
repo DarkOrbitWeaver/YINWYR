@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
@@ -2918,6 +2918,7 @@ internal static class Program
             "Album tiles load their cached thumbnails.");
         tiles[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(opened == "album-0", "Tapping a tile opens that exact album item.");
+        Capture(window, captures, "attachment-album.png");
         var moreText = pane.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "+2");
         Require(ReferenceEquals(moreText.Foreground, Brushes.White),
             "The album remaining count uses white on its photo scrim.");
@@ -2933,6 +2934,7 @@ internal static class Program
             await SettleAsync(window);
             Require(ReferenceEquals(moreText.Foreground, Brushes.White),
                 "The album remaining count stays white on its photo scrim in the Snow theme.");
+            Capture(window, captures, "attachment-album-snow.png");
             pane.LoadConversation(singleVideo, "", null, false);
             await SettleAsync(window);
             var sizeText = pane.GetVisualDescendants().OfType<TextBlock>()
@@ -2947,7 +2949,6 @@ internal static class Program
             UiTheme.Apply(UiTheme.Obsidian);
             await SettleAsync(window);
         }
-        Capture(window, captures, "attachment-album.png");
         pane.ClearPrivateText();
     }
     private static async Task ExerciseInteractionPolishAsync(MainWindow window, string? captures)
