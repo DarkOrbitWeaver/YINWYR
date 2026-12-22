@@ -1720,6 +1720,10 @@ public sealed partial class AppShellView : UserControl
 
     private bool CanShowAddFriend => localVault is null || AccountAvailability.CanInviteContacts && serviceAuthenticated;
 
+    // Says why the Add friend button is missing while the account cannot use it.
+    private string? AddFriendNote => CanShowAddFriend || !AccountAvailability.CanInviteContacts ? null
+        : sessionExpired && signInNeeded ? "Sign in to add friends." : "Adding friends needs a connection.";
+
     private RootPage CreateRootPage(AppRoute target)
     {
         var listHeading = new TextBlock
@@ -1907,13 +1911,13 @@ public sealed partial class AppShellView : UserControl
 
     private sealed record ListState(AppRoute Route, string Term, double TextScale, bool Archived, string? Selected,
         string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends,
-        bool HasFriends, bool CanAddFriend)
+        bool HasFriends, string? AddFriendNote)
     {
         public bool Matches(ListState other) =>
             Term == other.Term && Route == other.Route && TextScale == other.TextScale && Archived == other.Archived &&
             Selected == other.Selected && Account == other.Account && Notifications == other.Notifications &&
             HasFriends == other.HasFriends && Chats.SequenceEqual(other.Chats) &&
-            Friends.SequenceEqual(other.Friends) && CanAddFriend == other.CanAddFriend;
+            Friends.SequenceEqual(other.Friends) && AddFriendNote == other.AddFriendNote;
     }
 
     private ListState ReadListState(AppRoute route, string term)
@@ -1922,16 +1926,16 @@ public sealed partial class AppShellView : UserControl
         if (route == AppRoute.Settings)
         {
             return new ListState(route, term, textScale, false, desktop ? selectedSetting?.ToString() : null,
-                snapshot.AccountHandle, NotificationSettingsStatus(), [], [], false, false);
+                snapshot.AccountHandle, NotificationSettingsStatus(), [], [], false, null);
         }
         if (route == AppRoute.Friends)
         {
             return new ListState(route, term, textScale, false, desktop ? selectedFriendId : null,
-                null, null, [], [.. friends], friends.Count > 0, CanShowAddFriend);
+                null, null, [], [.. friends], friends.Count > 0, AddFriendNote);
         }
 
         return new ListState(route, term, textScale, viewingArchived, desktop ? selectedConversationId : null,
-            null, null, [.. conversations.Select(ReadChat)], [.. friends], friends.Count > 0, false);
+            null, null, [.. conversations.Select(ReadChat)], [.. friends], friends.Count > 0, null);
     }
 
     private ChatListEntry ReadChat(ConversationEntry chat)
@@ -2026,9 +2030,13 @@ public sealed partial class AppShellView : UserControl
     private List<ListRow> FriendRows(ListState state)
     {
         var rows = SortedFriends(state.Term).Select(FriendRow).ToList();
-        if (rows.Count > 0) return rows;
-        rows.Add(state.Term.Length > 0 ? EmptyRow("No results")
-            : EmptyRow("No friends yet", AccountAvailability.CanInviteContacts && !CanShowAddFriend ? "Adding friends needs a connection." : null));
+        if (rows.Count == 0)
+            rows.Add(state.Term.Length > 0 ? EmptyRow("No results") : EmptyRow("No friends yet", state.AddFriendNote));
+        else if (state.Term.Length == 0 && state.AddFriendNote is { } note)
+            rows.Insert(0, new ListRow("note", null, note, () => new TextBlock
+            {
+                Text = note, FontSize = 12.5, Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(18, 4, 16, 8)
+            }));
         return rows;
     }
 

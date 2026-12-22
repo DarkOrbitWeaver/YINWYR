@@ -3753,6 +3753,29 @@ internal static class Program
             Capture(window, captures, "saved-messages-list.png");
             Require(savedShell.VisibleNames.FirstOrDefault() == "Saved messages",
                 "Saved Messages is the first conversation row in Messages.");
+            bool invites = AccountAvailability.CanInviteContacts;
+            AccountAvailability.SetDebugOverride(true);
+            savedShell.Navigate(AppRoute.Friends);
+            async Task RequireAddFriendAsync(bool button, string? note, string message)
+            {
+                await SettleAsync(window);
+                var notes = savedShell.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(t => t.IsEffectivelyVisible && t.Text is "Sign in to add friends." or "Adding friends needs a connection.")
+                    .Select(t => t.Text).ToArray();
+                Require(notes.SequenceEqual(note is null ? [] : new[] { note }) && button == savedShell.GetVisualDescendants().OfType<Button>()
+                    .Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Add friend"), message);
+            }
+            savedShell.SetServiceAccess(false, false);
+            await RequireAddFriendAsync(false, "Adding friends needs a connection.", "Offline, Friends says why Add friend is missing.");
+            Capture(window, captures, "friends-offline.png");
+            savedShell.SetServiceAccess(true, false, signInNeeded: true);
+            await RequireAddFriendAsync(false, "Sign in to add friends.", "A refused session asks for a sign-in, not a connection.");
+            savedShell.SetServiceAccess(true, true);
+            await RequireAddFriendAsync(true, null, "With a session, Friends offers Add friend and drops the note.");
+            savedShell.SetServiceAccess(false, false);
+            AccountAvailability.SetDebugOverride(invites);
+            savedShell.Navigate(AppRoute.Messages);
+            await SettleAsync(window);
             savedShell.SelectConversation(saved.ChatId);
             await SettleAsync(window);
             Capture(window, captures, "saved-messages-conversation.png");
