@@ -132,9 +132,9 @@ export async function checkAndIncrementDailyBudget(
   if (await reserveDailyRow(env, row, ceiling)) return;
 
   if (priority === "registration")
-    throw new ApiError(503, "pilot_admission_paused", "Account registration is temporarily paused at pilot capacity.", 300);
+    throw new ApiError(503, "pilot_admission_paused", "Account registration is temporarily paused at pilot capacity.", secondsUntilUtcMidnight(nowSec));
   if (priority === "bulk_sync")
-    throw new ApiError(503, "sync_shed", "Cloud sync traffic temporarily paused to preserve delivery and revocation.", 120);
+    throw new ApiError(503, "sync_shed", "Cloud sync traffic temporarily paused to preserve delivery and revocation.", secondsUntilUtcMidnight(nowSec));
   if (priority === "critical_revocation")
     throw new ApiError(503, "quota_exhausted", "Service limit reached; try again later.", secondsUntilUtcMidnight(nowSec));
   throw new ApiError(503, "service_busy", "Service busy; retrying shortly.", secondsUntilUtcMidnight(nowSec));

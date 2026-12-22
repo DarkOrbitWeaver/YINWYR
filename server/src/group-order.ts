@@ -33,11 +33,13 @@ export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, adv
     throw new ApiError(400,"invalid_group_order","Invalid ordering authority.");
   const slotHex=toHex(slot), capHash=await sha256(capability), parentHex=toHex(parent);
   const db=env.YINWYR_ACCOUNTS;
+  let incomingBytes=0;
   if(advance) {
     const id=bytes(f,4,16), digest=bytes(f,5,48), payload=f.get(6);
     if(!(payload instanceof Uint8Array)||payload.length<1||payload.length>maxCommitBytes ||
         !constantTimeEqual(await sha384(payload),digest))
       throw new ApiError(400,"invalid_group_order","Invalid transition digest or length.");
+    incomingBytes=payload.length;
     // Bound anonymous storage before the flag opens: drop expired slots other than the
     // requested one, then insert only when the slot is new and the table is under its
     // slot and byte ceilings. A retry of a stored slot still reads back cleanly.
@@ -58,7 +60,7 @@ export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, adv
       // Only a full table can keep a valid new advance out; otherwise the slot was never stored.
       const usage = await db.prepare("SELECT COUNT(*) AS slots, COALESCE(SUM(length(payload)),0) AS bytes FROM group_order_slots")
         .first<{ slots: number; bytes: number }>();
-      if ((usage?.slots ?? 0) >= maxStoredSlots || (usage?.bytes ?? 0) >= maxStoredBytes)
+      if ((usage?.slots ?? 0) >= maxStoredSlots || (usage?.bytes ?? 0) + incomingBytes > maxStoredBytes)
         throw new ApiError(503,"group_order_full","Group ordering storage is full; try again later.");
     }
     throw new ApiError(404,"group_order_missing","No ordered transition.");

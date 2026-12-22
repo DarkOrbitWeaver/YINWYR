@@ -245,36 +245,37 @@ export async function handlePackageClaim(
   };
   await admitClaim(targetDevHex, 8);
   try { await admitClaim("*", 200); } catch (error) { await refundClaim(targetDevHex); throw error; }
-  const candidate = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT k.package_ref, k.package_bytes
-     FROM key_packages k
-     JOIN devices d ON d.device_id = k.device_id
-     JOIN accounts a ON a.account_id = d.account_id
-     WHERE k.device_id = ? AND k.claimed_at IS NULL AND k.expires_at > ?
-       AND d.is_revoked = 0 AND a.is_retired = 0
-     ORDER BY k.expires_at ASC LIMIT 1`
-  ).bind(targetDevHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
+  // Both counters were admitted above. Any later failure, including an unexpected
+  // database error, returns them before the error leaves this function.
+  try {
+    const candidate = await env.YINWYR_ACCOUNTS.prepare(
+      `SELECT k.package_ref, k.package_bytes
+       FROM key_packages k
+       JOIN devices d ON d.device_id = k.device_id
+       JOIN accounts a ON a.account_id = d.account_id
+       WHERE k.device_id = ? AND k.claimed_at IS NULL AND k.expires_at > ?
+         AND d.is_revoked = 0 AND a.is_retired = 0
+       ORDER BY k.expires_at ASC LIMIT 1`
+    ).bind(targetDevHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
 
-  if (!candidate) {
+    if (!candidate) throw new ApiError(404, "no_packages", "No unspent KeyPackages available for device.");
+
+    const claimRes = await env.YINWYR_ACCOUNTS.prepare(
+      `UPDATE key_packages SET claimed_by_request = ?, claimed_at = ?
+       WHERE package_ref = ? AND claimed_at IS NULL AND expires_at > ?
+         AND EXISTS (
+           SELECT 1 FROM devices d JOIN accounts a ON a.account_id = d.account_id
+           WHERE d.device_id = key_packages.device_id AND d.account_id = key_packages.account_id
+             AND d.is_revoked = 0 AND a.is_retired = 0)`
+    ).bind(reqHex, nowSec, candidate.package_ref, nowSec).run();
+
+    if ((claimRes.meta?.changes ?? 0) !== 1)
+      throw new ApiError(409, "claim_race", "KeyPackage claimed concurrently; retry.");
+
+    return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(candidate.package_bytes)]]));
+  } catch (error) {
     await refundClaim(targetDevHex);
     await refundClaim("*");
-    throw new ApiError(404, "no_packages", "No unspent KeyPackages available for device.");
+    throw error;
   }
-
-  const claimRes = await env.YINWYR_ACCOUNTS.prepare(
-    `UPDATE key_packages SET claimed_by_request = ?, claimed_at = ?
-     WHERE package_ref = ? AND claimed_at IS NULL AND expires_at > ?
-       AND EXISTS (
-         SELECT 1 FROM devices d JOIN accounts a ON a.account_id = d.account_id
-         WHERE d.device_id = key_packages.device_id AND d.account_id = key_packages.account_id
-           AND d.is_revoked = 0 AND a.is_retired = 0)`
-  ).bind(reqHex, nowSec, candidate.package_ref, nowSec).run();
-
-  if ((claimRes.meta?.changes ?? 0) !== 1) {
-    await refundClaim(targetDevHex);
-    await refundClaim("*");
-    throw new ApiError(409, "claim_race", "KeyPackage claimed concurrently; retry.");
-  }
-
-  return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(candidate.package_bytes)]]));
 }

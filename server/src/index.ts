@@ -62,8 +62,8 @@ export default {
       if (url.pathname === "/v1/socket" && request.method === "GET") {
         const session = await requireSession(request, env, nowSec, true, new Uint8Array(0));
         if (!session.tokenHash) throw new ApiError(401, "session_expired", "Session invalid or expired.");
-        await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
         await checkAccountDailyBudget(env, session.accountId, nowSec);
+        await checkAndIncrementDailyBudget(env, "ordinary", nowSec);
         const headers = new Headers(request.headers);
         headers.delete("Authorization");
         headers.delete("X-Yinwyr-Proof");
@@ -103,8 +103,10 @@ export default {
       // Authorized work also spends a per-account daily row, so one signed-in account
       // cannot drain the shared ordinary budget for everyone.
       const chargeSession = async (accountId: string) => {
-        await charge();
+        // Charge the per-account row first so a capped account cannot keep spending
+        // the shared row on requests that will be refused anyway.
         await checkAccountDailyBudget(env, accountId, nowSec);
+        await charge();
       };
 
       let responseBytes: Uint8Array;
@@ -333,8 +335,8 @@ async function requireCriticalSession(request: Request, env: Env, nowSec: number
     await checkAndIncrementDailyBudget(env, "failed_critical", nowSec);
     throw error;
   }
-  await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);
   await checkAccountDailyBudget(env, session.accountId, nowSec);
+  await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);
   return session;
 }
 

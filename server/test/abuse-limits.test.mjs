@@ -5,7 +5,8 @@ import { handlePackageClaim } from "../src/accounts.js";
 import { handleGroupOrder } from "../src/group-order.js";
 import { purgeStaleRows } from "../src/retention.js";
 import { encodeCbor } from "../src/cbor.js";
-import { sha384, toHex } from "../src/crypto.js";
+import { sha256, sha384, toHex } from "../src/crypto.js";
+import { checkAndIncrementDailyBudget } from "../src/quota.js";
 
 const bytes = n => crypto.getRandomValues(new Uint8Array(n));
 
@@ -97,6 +98,49 @@ it("an advance is refused at the slot ceiling while stored and expired slots sti
   // An expired requested slot still reports expired instead of reopening.
   db.prepare("UPDATE group_order_slots SET expires_at = ? WHERE slot_id = ?").run(now, toHex(slot));
   await expect(handleGroupOrder(env, body, now, true)).rejects.toMatchObject({ status: 410, code: "group_order_expired" });
+});
+
+it("refuses an advance as full when the table has byte room only for a smaller payload", async () => {
+  const db = open();
+  const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_GROUP_ORDERING: "true" };
+  const now = 1700000000;
+  db.prepare(`INSERT INTO group_order_slots(slot_id, capability_hash, parent_digest, request_id,
+      transition_digest, payload, created_at, expires_at)
+      VALUES (?,?,?,?,?,zeroblob(67108860),?,?)`)
+    .run("a".repeat(64), "b".repeat(64), "c".repeat(96), "d".repeat(32), "e".repeat(96), now - 10, now + 3600);
+  const payload = new Uint8Array(10);
+  const body = encodeCbor(new Map([
+    [1, bytes(32)], [2, bytes(32)], [3, bytes(48)], [4, bytes(16)], [5, await sha384(payload)], [6, payload],
+  ]));
+  const failure = await handleGroupOrder(env, body, now, true).catch(error => error);
+  expect(failure).toMatchObject({ status: 503, code: "group_order_full" });
+});
+
+it("refunds both claim counters when an unexpected database error follows admission", async () => {
+  const db = open();
+  const base = directory(db);
+  const env = { YINWYR_ACCOUNTS: { prepare(sql) {
+    if (sql.includes("k.claimed_at IS NULL AND k.expires_at >")) throw new Error("simulated database failure");
+    return base.prepare(sql);
+  } } };
+  const target = seedAccount(db, "boom", 1700000000);
+  const claimer = "f".repeat(64);
+  await expect(claim(env, target.device, claimer)).rejects.toThrow("simulated database failure");
+  const claimerHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-package-claim-v1:${claimer}`)));
+  const rows = db.prepare("SELECT claim_count FROM key_package_claim_limits WHERE claimer_hash = ?").all(claimerHash);
+  expect(rows.length).toBe(2);
+  expect(rows.reduce((sum, row) => sum + row.claim_count, 0)).toBe(0);
+});
+
+it("daily quota refusals advertise the seconds to UTC midnight", async () => {
+  const db = open();
+  const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_MAX_DAILY_REQUESTS: "1000" };
+  const now = Math.floor(Date.UTC(2023, 10, 14) / 1000) + 86100;
+  db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES (?,?,?)").run("2023-11-14", 900, 900);
+  await expect(checkAndIncrementDailyBudget(env, "registration", now))
+    .rejects.toMatchObject({ status: 503, code: "pilot_admission_paused", retryAfterSeconds: 300 });
+  await expect(checkAndIncrementDailyBudget(env, "bulk_sync", now))
+    .rejects.toMatchObject({ status: 503, code: "sync_shed", retryAfterSeconds: 300 });
 });
 
 it("retention removes yesterday's daily quota and claim-limit rows", async () => {
