@@ -219,7 +219,24 @@ public sealed partial class AccountHost
     private void ShowContactSetup(string peerId)
     {
         if(!CanUseContacts()||!TryHex(peerId,32,out var id))return;
-        ShowContactSetupCore(id);
+        ShowChatDevices(id);
+    }
+
+    // Chat settings page for a direct chat: reconnect and device admission live here,
+    // never in the connect flow. A friend with no chat yet falls through to connect.
+    private void ShowChatDevices(byte[] peerId)
+    {
+        if (vault is null || lifecycle is null || shell is null) return;
+        ClearLinkPage();
+        var contact = vault.FindContact(peerId);
+        if (contact?.Trust != FriendTrustState.Verified) { ReturnToWorkspace(); return; }
+        var chat = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.FirstOrDefault(c =>
+            !c.IsArchived && c.PeerAccountId is not null &&
+            string.Equals(c.PeerAccountId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase));
+        if (chat is null) { ShowContactSetupCore(peerId); return; }
+        vault.ClearPendingContactLink(peerId);
+        var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+        ShowEstablishedContactOptions(peerId, contact.DisplayName, contact.Handle, own, chat.Id);
     }
 
     private void ShowContactSetupCore(byte[] peerId)
@@ -240,8 +257,10 @@ public sealed partial class AccountHost
         }
         if (chat is not null)
         {
+            // Already connected: finish here and open the chat instead of showing device settings.
             vault.ClearPendingContactLink(peerId);
-            ShowEstablishedContactOptions(peerId, contact.DisplayName, contact.Handle, own, chat.Id);
+            ReturnToWorkspace();
+            shell?.SelectConversation(chat.Id);
             return;
         }
         if (PairingCeremony.ShouldCreateCanonicalGroup(own.AccountId, peerId)) ShowAcceptInvite(peerId, contact.DisplayName, contact.Handle);
@@ -432,7 +451,7 @@ public sealed partial class AccountHost
         controls.Add(importGrant);
         var back = Link("Back");
         back.Click += (_, _) => ReturnToWorkspace();
-        Content = Page("Conversation with " + displayName, "", [.. controls, back]);
+        Content = Page("Your devices in this chat", "For your chat with " + displayName + ".", [.. controls, back]);
         Touch();
     }
 
@@ -461,7 +480,7 @@ public sealed partial class AccountHost
                     "Transfer this request only to the selected installation. Import its Welcome here after it confirms the ordered change.");
             });
         };
-        back.Click+=(_,_)=>ShowContactSetupCore(peerId);
+        back.Click+=(_,_)=>ShowChatDevices(peerId);
         clearLinkPage=()=>{choices.ItemsSource=null;choices.SelectedIndex=-1;};
         Content=Page("Join existing conversation","Choose a device that has this chat. Both devices must verify the contact. This will not restore older messages.",choices,error,next,back);
         Touch();
@@ -473,7 +492,7 @@ public sealed partial class AccountHost
         var field=TransferField(title,prefix+Convert.ToBase64String(record),true,180_000);
         var back=Link("Back");
         clearLinkPage=()=>field.Text="";
-        back.Click+=(_,_)=>ShowContactSetupCore(peerId);
+        back.Click+=(_,_)=>ShowChatDevices(peerId);
         Content=Page(title,description,field,back);
         Touch();
     }
@@ -499,7 +518,7 @@ public sealed partial class AccountHost
                 finally{CryptographicOperations.ZeroMemory(record);}
             });
         };
-        back.Click+=(_,_)=>ShowContactSetupCore(peerId);
+        back.Click+=(_,_)=>ShowChatDevices(peerId);
         Content=Page(title,description,field,check,error,next,back);
         Touch();
     }
