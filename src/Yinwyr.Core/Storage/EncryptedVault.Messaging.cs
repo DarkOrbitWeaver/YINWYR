@@ -1167,7 +1167,9 @@ public sealed partial class EncryptedVault
                         peer?.Handle ?? "",
                         InitialOf(name),
                         preview,
-                        last?.Timestamp ?? "",
+                        last?.Cursor is { } at
+                            ? MessageTime.ListTime(DateTimeOffset.FromUnixTimeSeconds(at.CreatedAt).LocalDateTime, DateTime.Today)
+                            : last?.Timestamp ?? "",
                         unread,
                         Convert.ToInt32(cr["is_pinned"]) != 0,
                         Convert.ToInt32(cr["is_muted"]) != 0,
@@ -1322,7 +1324,7 @@ public sealed partial class EncryptedVault
                 isOwn,
                 Convert.ToInt32(r["is_unread"]) != 0,
                 (MessageDeliveryState)Convert.ToInt32(r["delivery_state"]),
-                local.Date == DateTime.Today ? "Today" : local.ToString("d", CultureInfo.CurrentCulture),
+                MessageTime.Day(local.DateTime, DateTime.Today),
                 replyAuthor,
                 replyPreview,
                 isEdited,
