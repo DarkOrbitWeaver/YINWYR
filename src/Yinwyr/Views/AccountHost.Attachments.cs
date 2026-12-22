@@ -585,9 +585,34 @@ public sealed partial class AccountHost
         {
             BeginWorkspace(async ct =>
             {
-                byte[] video = await lifecycle!.OpenDirectVideoDraftAsync(chatId, draft.Id, ct);
-                try { await ReviewVideoAsync(host, draft.Info.Name, video, ct, playOnOpen: true); }
-                finally { CryptographicOperations.ZeroMemory(video); }
+                attachmentPreviewActive = true;
+                try
+                {
+                    // Draft videos open in the shared media viewer, like received videos.
+                    using var view = new AttachmentImageView(
+                        [new AttachmentGalleryItem("", draft.Info.Name, draft.Info.Caption, AttachmentKind.Video)], 0,
+                        (_, _, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+                        reduceMotion: shell?.MotionReduced == true,
+                        videoLoader: async (_, _, token) =>
+                        {
+                            byte[] video = await lifecycle!.OpenDirectVideoDraftAsync(chatId, draft.Id, token);
+                            try
+                            {
+                                token.ThrowIfCancellationRequested();
+                                bool playOnOpen = isForeground?.Invoke() ?? true;
+                                return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                                    new VideoPlayerView(draft.Info.Name, host, video, token, playOnOpen: playOnOpen,
+                                        embedded: true, canAutoplay: () => isForeground?.Invoke() ?? true));
+                            }
+                            finally { CryptographicOperations.ZeroMemory(video); }
+                        });
+                    await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
+                }
+                finally
+                {
+                    attachmentPreviewActive = false;
+                    ShowShellContent();
+                }
             });
             return;
         }
@@ -803,23 +828,6 @@ public sealed partial class AccountHost
     }
 
 
-    private async Task ReviewVideoAsync(IVideoPlaybackHost host, string name, byte[] bytes, CancellationToken ct, bool playOnOpen = false)
-    {
-        ct.ThrowIfCancellationRequested();
-        attachmentPreviewActive = true;
-        try
-        {
-            await using var view = new VideoPlayerView(name, host, bytes, ct, playOnOpen,
-                canAutoplay: () => isForeground?.Invoke() ?? true);
-            CryptographicOperations.ZeroMemory(bytes);
-            await shell!.ShowViewerAsync(view, view.WaitForCloseAsync, ct);
-        }
-        finally
-        {
-            attachmentPreviewActive = false;
-            ShowShellContent();
-        }
-    }
 
     private async Task ReviewAttachmentImageAsync(string name, byte[] bytes, CancellationToken ct)
     {
