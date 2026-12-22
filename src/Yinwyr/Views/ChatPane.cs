@@ -133,6 +133,7 @@ internal sealed partial class ChatPane : UserControl
     private bool updatingComposer;
     private bool messagingAccess;
     private bool messagingSessionExpired;
+    private bool canQueueMessages;
     private bool callAccess;
     private bool videoCallAccess;
     private bool previewMessagingAccess;
@@ -234,9 +235,13 @@ internal sealed partial class ChatPane : UserControl
     {
         int revision = ++historyRevision;
         restorePending = true;
+        // Run ahead of the next frame, or that frame shows the rebuilt rows at the old offset.
+        // A pane that is not attached yet has to wait for its first layout.
+        var priority = TopLevel.GetTopLevel(this) is null ? DispatcherPriority.Loaded : DispatcherPriority.Normal;
         Dispatcher.UIThread.Post(() =>
         {
             if (revision != historyRevision) return;
+            UpdateLayout();
             restorePending = false;
             if (current is not null && TopLevel.GetTopLevel(this) is not null)
             {
@@ -276,7 +281,7 @@ internal sealed partial class ChatPane : UserControl
             }
             // A short window can still sit at the edge after restoring; let paging fill it.
             Dispatcher.UIThread.Post(RequestHistoryNearEdge, DispatcherPriority.Background);
-        }, DispatcherPriority.Loaded);
+        }, priority);
     }
 
     public ChatPane()
@@ -2447,11 +2452,37 @@ internal sealed partial class ChatPane : UserControl
         var shift = new TranslateTransform();
         bubble.RenderTransform = shift;
 
-        void Reset()
+        void Snap()
         {
             pointer = null;
             horizontal = false;
             distance = 0;
+            shift.Transitions = null;
+            shift.X = 0;
+        }
+
+        // A released swipe that did not ask for a reply glides back instead of jumping.
+        void Settle()
+        {
+            bool moved = shift.X > 0.5;
+            pointer = null;
+            horizontal = false;
+            distance = 0;
+            if (!moved || reducedMotion)
+            {
+                shift.Transitions = null;
+                shift.X = 0;
+                return;
+            }
+            shift.Transitions = new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = TranslateTransform.XProperty,
+                    Duration = MotionPrefs.Panel(false),
+                    Easing = new Avalonia.Animation.Easings.CubicEaseOut()
+                }
+            };
             shift.X = 0;
         }
 
@@ -2469,8 +2500,8 @@ internal sealed partial class ChatPane : UserControl
             var delta = e.GetPosition(row) - start;
             if (!horizontal)
             {
-                if (Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { Reset(); return; }
-                if (delta.X < -12) { Reset(); return; }
+                if (Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { Snap(); return; }
+                if (delta.X < -12) { Snap(); return; }
                 if (delta.X < 12 || delta.X < Math.Abs(delta.Y) * 1.4) return;
                 horizontal = true;
                 e.Pointer.Capture(row);
@@ -2484,16 +2515,16 @@ internal sealed partial class ChatPane : UserControl
             if (pointer != e.Pointer) return;
             bool activate = horizontal && distance >= 56;
             bool captured = horizontal;
-            Reset();
             if (captured)
             {
                 e.Pointer.Capture(null);
                 e.Handled = true;
             }
+            Settle();
             if (activate) SelectReply(message);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
-        row.PointerCaptureLost += (_, e) => { if (e.Pointer.Captured != row) Reset(); };
-        row.DetachedFromVisualTree += (_, _) => Reset();
+        row.PointerCaptureLost += (_, e) => { if (pointer == e.Pointer) Settle(); };
+        row.DetachedFromVisualTree += (_, _) => Snap();
     }
 
     private bool IsCurrentMessage(MessageEntry message) =>
@@ -2659,8 +2690,9 @@ internal sealed partial class ChatPane : UserControl
         bool hasStagedFiles = !editing && current is { StagedFiles.Count: > 0 };
         bool reviewChangedText = !editing && SpecialAttachment?.IsTextDraft == true &&
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
+        // An edit needs the service at once. A new message can wait in the queue.
         bool messaging = current?.IsSelfConversation == true ||
-            IsMessagingEnabled() && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+            (IsMessagingEnabled() || canQueueMessages && !editing) && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
         bool canSend = editing
             ? messaging && current is not null && current.PeerAccountId is not null &&
                 !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
@@ -2735,13 +2767,15 @@ internal sealed partial class ChatPane : UserControl
         if (callVideoButton.IsEnabled != videoVisible) callVideoButton.IsEnabled = videoVisible;
     }
 
-    internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false, bool sessionExpired = false)
+    internal void SetMessagingAccess(bool allowed, bool busy, bool attachmentsAllowed = false, bool sessionExpired = false,
+        bool canQueue = false)
     {
         if (messagingAccess == allowed && workspaceBusy == busy && attachmentAccess == attachmentsAllowed &&
-            messagingSessionExpired == sessionExpired) return;
+            messagingSessionExpired == sessionExpired && canQueueMessages == canQueue) return;
         messagingSessionExpired = sessionExpired;
         bool attachmentViewChanged = attachmentAccess != attachmentsAllowed;
-        bool accessChanged = messagingAccess != allowed || attachmentViewChanged;
+        bool accessChanged = messagingAccess != allowed || attachmentViewChanged || canQueueMessages != canQueue;
+        canQueueMessages = canQueue;
         bool busyChanged = workspaceBusy != busy;
         messagingAccess = allowed;
         workspaceBusy = busy;
@@ -2999,7 +3033,9 @@ internal sealed partial class ChatPane : UserControl
 
     private void RequestSend()
     {
-        if (workspaceBusy || !sendButton.IsEnabled || current is null) return;
+        if (!sendButton.IsEnabled || current is null) return;
+        // A text is stored at once and needs no free operation slot. Edits and files do.
+        if (workspaceBusy && (editingMessage is not null || current.StagedFiles.Count > 0)) return;
         string text = composerBox.Text ?? "";
         if (editingMessage is { } editing && editingRevision is { } editRevision)
         {

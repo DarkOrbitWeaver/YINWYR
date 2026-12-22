@@ -270,7 +270,6 @@ public sealed partial class AppShellView
         if (closed || workspaceBusy || selectedConversationId != chatId || localVault is not { } vault) return;
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0) return;
-        var position = chatPane.CaptureHistoryPosition(pinShortWindowToTop: older);
         try
         {
             var page = await Task.Run(() => vault.ReadConversationWindow(chatId, cursor, before: older));
@@ -303,6 +302,8 @@ public sealed partial class AppShellView
                 HasOlderMessages = older ? page.HasOlder : existing.HasOlderMessages,
                 HasNewerMessages = older ? existing.HasNewerMessages : page.HasNewer
             };
+            // The list may have kept scrolling during the read, so take its position only now.
+            var position = chatPane.CaptureHistoryPosition(pinShortWindowToTop: older);
             chatPane.LoadConversation(conversations[index], drafts.GetValueOrDefault(chatId, ""), position, Compact);
             chatPane.CompleteHistoryPage(chatId);
         }

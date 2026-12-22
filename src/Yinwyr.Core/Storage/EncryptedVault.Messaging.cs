@@ -1201,7 +1201,6 @@ public sealed partial class EncryptedVault
                 hasMissingProof,
                 conversations,
                 friends,
-                [],
                 devices,
                 ownAccountId is null ? null : Convert.ToHexString(ownAccountId));
         });

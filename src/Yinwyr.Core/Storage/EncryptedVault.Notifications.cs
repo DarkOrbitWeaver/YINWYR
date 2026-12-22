@@ -39,30 +39,21 @@ public sealed partial class EncryptedVault
         if (chatId.Length != 64) return null;
         return RunRead(conn =>
         {
-            byte[]? ownAccount = null;
-            using (var own = conn.CreateCommand())
-            {
-                own.CommandText = "SELECT account_id FROM account_meta WHERE id=1;";
-                if (own.ExecuteScalar() is byte[] id) ownAccount = id;
-            }
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT e.author_account_id, e.event_type, e.body_text, a.caption, a.file_name
-                FROM events e LEFT JOIN message_attachments a ON a.event_id=e.event_id AND a.chat_id=e.chat_id
-                WHERE e.chat_id=$chat AND e.is_withdrawn=0 AND e.is_deleted_local=0 AND e.expires_at IS NULL
-                ORDER BY e.created_at DESC, e.logical_seq DESC, e.event_id DESC LIMIT 12;
+                SELECT e.event_type, e.body_text, a.caption, a.file_name
+                FROM events e LEFT JOIN message_attachments a ON a.event_id=e.event_id
+                WHERE e.chat_id=$chat AND e.event_type IN ('text','attachment') AND e.is_withdrawn=0
+                    AND e.is_deleted_local=0 AND e.expires_at IS NULL
+                    AND e.author_account_id<>(SELECT account_id FROM account_meta WHERE id=1)
+                ORDER BY e.created_at DESC, e.logical_seq DESC, e.event_id DESC LIMIT 1;
                 """;
             cmd.Parameters.AddWithValue("$chat", chatId);
             using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                byte[] author = (byte[])reader[0];
-                if (ownAccount is not null && author.AsSpan().SequenceEqual(ownAccount)) continue;
-                if (reader.GetString(1) == "text") return reader.IsDBNull(2) ? null : reader.GetString(2);
-                return !reader.IsDBNull(3) && reader.GetString(3).Length > 0 ? reader.GetString(3)
-                    : !reader.IsDBNull(4) ? reader.GetString(4) : "Attachment";
-            }
-            return null;
+            if (!reader.Read()) return null;
+            if (reader.GetString(0) == "text") return reader.GetString(1);
+            return !reader.IsDBNull(2) && reader.GetString(2).Length > 0 ? reader.GetString(2)
+                : !reader.IsDBNull(3) ? reader.GetString(3) : "Attachment";
         });
     }
 }

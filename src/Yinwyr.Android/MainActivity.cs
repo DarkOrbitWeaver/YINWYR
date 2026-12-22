@@ -507,11 +507,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             {
                 if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
                 backRoot = TopLevel.GetTopLevel(current);
-                if (backRoot is not null)
-                {
-                    backRoot.BackRequested += OnBackRequested;
-                    ScrollMomentum.Attach(backRoot);
-                }
+                if (backRoot is not null) backRoot.BackRequested += OnBackRequested;
                 await current.ShowWelcomeOnceAsync(FilesDir!.AbsolutePath, !global::Android.Animation.ValueAnimator.AreAnimatorsEnabled());
             };
             return host;

@@ -589,6 +589,8 @@ public sealed partial class EncryptedVault : IDisposable
                 status TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_outbox_attempts_event ON outbox_attempts(event_id);
+
             CREATE TABLE IF NOT EXISTS pending_text_sends (
                 event_id TEXT PRIMARY KEY,
                 chat_id TEXT NOT NULL,

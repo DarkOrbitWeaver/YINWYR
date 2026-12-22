@@ -51,19 +51,23 @@ public sealed partial class AccountHost
 
     private void RequestMediaLibraryAction(string chatId, IReadOnlyList<MediaLibrarySelection> items, MediaLibraryAction action)
     {
-        if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || items.Count is < 1 or > AttachmentDraft.MaxFiles)
+        var results = new List<MediaLibraryStagedItem>(items.Count);
+        var accepted = new HashSet<Guid>();
+        bool completed = false;
+        // The picker stays locked until this runs, so it also has to run when the action never starts.
+        void Finish(bool accepted)
+        {
+            if (completed) return;
+            completed = true;
+            shell?.CompleteMediaLibraryAction(chatId, results, action, accepted);
+        }
+        if (!AccountAvailability.CanSendAttachments || items.Count is < 1 or > AttachmentDraft.MaxFiles)
+        {
+            Finish(false);
             return;
+        }
         BeginWorkspace(async ct =>
         {
-            var results = new List<MediaLibraryStagedItem>(items.Count);
-            var accepted = new HashSet<Guid>();
-            bool completed = false;
-            void Finish(bool accepted)
-            {
-                if (completed) return;
-                completed = true;
-                shell?.CompleteMediaLibraryAction(chatId, results, action, accepted);
-            }
             try
             {
                 var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
@@ -128,7 +132,7 @@ public sealed partial class AccountHost
                         : item).ToList();
                 Finish(accepted.Count > 0);
             }
-        });
+        }, () => Finish(false));
     }
 
     private async Task<(List<MediaLibraryStagedItem> Results, string? Failure)> StageMediaLibraryItemsAsync(
@@ -487,7 +491,7 @@ public sealed partial class AccountHost
                 }
                 accepted.Add(draft.Id);
                 if (result.State == MessageDeliveryState.Queued)
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                 else if (result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
                     Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                 if (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
@@ -873,10 +877,17 @@ public sealed partial class AccountHost
             foreach (string eventId in eventIds)
                 infos.Add(await account.GetDirectAttachmentInfoAsync(chatId, eventId, ct));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
+        catch (Exception ex) when (IsDownloadFailure(ex, ct))
         {
-            ShowDownloadError(ex.Message);
+            Fail(DownloadFailureMessage(ex));
             return;
+        }
+
+        // The viewer covers the shell, so a download started there reports there.
+        void Fail(string message)
+        {
+            if (report is not null) report(message, true);
+            else ShowDownloadError(message);
         }
 
         bool ExportStillAllowed() =>
@@ -895,14 +906,14 @@ public sealed partial class AccountHost
         {
             verified = await VerifyExportUnlockAsync(ExportDestination(infos), ct);
         }
-        catch (DeviceVerificationUnavailableException ex)
+        catch (Exception ex) when (ex is DeviceVerificationUnavailableException or IOException)
         {
-            ShowDownloadError(ex.Message);
+            Fail(ex.Message);
             return;
         }
-        catch (IOException ex)
+        catch (CryptographicException)
         {
-            ShowDownloadError(ex.Message);
+            Fail("That unlock key doesn’t match this vault. Nothing was saved.");
             return;
         }
         catch (OperationCanceledException)
@@ -950,14 +961,9 @@ public sealed partial class AccountHost
                 }
                 finally { CryptographicOperations.ZeroMemory(bytes); }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (IsDownloadFailure(ex, ct))
             {
-                failure = "This attachment is no longer available.";
-                break;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
-            {
-                failure = ex.Message;
+                failure = ExportItemStillAllowed(i) ? DownloadFailureMessage(ex) : "This attachment is no longer available.";
                 break;
             }
         }
@@ -983,6 +989,25 @@ public sealed partial class AccountHost
         if (report is not null) report(result, failed);
         else if (showShellResult) shell.ShowOperationError(result);
     }
+
+    private static bool IsDownloadFailure(Exception ex, CancellationToken ct) =>
+        !ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or TimeoutException or
+            CryptographicException or IOException or UnauthorizedAccessException or NotSupportedException or
+            InvalidDataException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException;
+
+    private static string DownloadFailureMessage(Exception ex) => ex switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } or
+            HttpRequestException { StatusCode: not null } => DescribeWorkspaceFailure(ex),
+        // The wire client's own timeout arrives as a cancellation.
+        HttpRequestException or OperationCanceledException or TimeoutException =>
+            "Couldn’t reach the service. Check your connection and try again.",
+        CryptographicException => "This file didn’t pass its integrity check, so it wasn’t saved.",
+        Microsoft.Data.Sqlite.SqliteException => "Couldn’t read this file from your vault. Try again.",
+        // Offline starts have no session yet, and the wire client refuses the download with this.
+        InvalidOperationException => "Couldn’t download this file. Check that you’re online and signed in, then try again.",
+        _ => ex.Message
+    };
 
     private void ShowDownloadError(string message)
     {

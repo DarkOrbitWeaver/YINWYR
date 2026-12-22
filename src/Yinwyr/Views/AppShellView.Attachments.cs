@@ -72,7 +72,7 @@ public sealed partial class AppShellView
         var chat = conversations.SingleOrDefault(c => c.Id == chatId);
         if (chat is null || !(chat.IsSelfConversation
                 ? localVault is not null
-                : serviceAuthenticated && chat.Trust == FriendTrustState.Verified && chat.PeerAccountId is not null))
+                : CanMessage && chat.Trust == FriendTrustState.Verified && chat.PeerAccountId is not null))
             throw new InvalidOperationException("The conversation changed.");
         if (filesToAdd > 0 && (chat.StagedFiles.Count + filesToAdd > AttachmentDraft.MaxFiles ||
                 chat.StagedFiles.Any(d => !d.IsRegularFile)))

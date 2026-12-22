@@ -425,6 +425,38 @@ public sealed partial class EncryptedVault
             return cmd.ExecuteNonQuery() == 1;
         });
 
+    // A contact who reset their identity continues in a new chat. What still waits in the old one can
+    // never be sealed, so it has to say so instead of waiting and being retried for ever.
+    internal bool FailPendingSendsOutside(string chatId, byte[] peerAccountId) =>
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE pending_text_sends SET delivery_state=$failed, reason=$reason
+                WHERE peer_account_id=$peer AND chat_id<>$chat AND delivery_state<>$failed;
+                UPDATE pending_attachment_sends SET delivery_state=$failed, reason=$reason
+                WHERE peer_account_id=$peer AND chat_id<>$chat AND delivery_state<>$failed;
+                """;
+            cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+            cmd.Parameters.AddWithValue("$reason", "This chat belongs to an earlier identity of this contact. Send it again in the current chat.");
+            cmd.Parameters.AddWithValue("$peer", peerAccountId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            return cmd.ExecuteNonQuery() > 0;
+        });
+
+    internal SendOutcome? ReadSendOutcome(string eventId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT delivery_state, reason FROM pending_text_sends WHERE event_id=$event
+            UNION ALL SELECT delivery_state, NULL FROM events WHERE event_id=$event LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$event", eventId);
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? new SendOutcome(eventId, (MessageDeliveryState)row.GetInt32(0), row.IsDBNull(1) ? null : row.GetString(1)) : null;
+    });
+
     public bool CancelPendingTextSend(string chatId, string eventId) =>
         RunWriteTransaction((conn, tx) =>
         {

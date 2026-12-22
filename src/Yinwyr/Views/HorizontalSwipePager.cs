@@ -35,6 +35,8 @@ internal sealed class HorizontalSwipePager
     private bool settling;
     private int motionGeneration;
     private int peekIndex = -1;
+    private bool caught;
+    private int commitDirection, caughtCommit;
 
     internal HorizontalSwipePager(Control host, Border peekLayer,
         TranslateTransform currentOffset, TranslateTransform peekOffset, int position, int count,
@@ -73,6 +75,8 @@ internal sealed class HorizontalSwipePager
     internal static bool ShouldCommitSwipe(double deltaX, double deltaY, double velocityX, double pageWidth)
     {
         if (Math.Abs(deltaX) < 24 || Math.Abs(deltaX) < Math.Abs(deltaY) * 1.5) return false;
+        // Flicking back toward the start cancels, however far the page has moved.
+        if (Math.Sign(deltaX) * velocityX <= -400) return false;
         double threshold = Math.Clamp(pageWidth * 0.18, 56, 120);
         double velocity = Math.Sign(deltaX) * velocityX > 0 ? Math.Abs(velocityX) : 0;
         double projected = Math.Abs(deltaX) + Math.Clamp(velocity * 0.10, 0, 120);
@@ -83,7 +87,7 @@ internal sealed class HorizontalSwipePager
     {
         var active = pointer;
         pointer = null;
-        horizontal = false;
+        horizontal = caught = false;
         settling = false;
         if (captured && active is not null) active.Capture(null);
         captured = false;
@@ -109,18 +113,28 @@ internal sealed class HorizontalSwipePager
 
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (disposed || committing || pointer is not null || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary)
+        if (disposed || pointer is not null || e.Pointer.Type != PointerType.Touch || !e.Pointer.IsPrimary)
             return;
         if (!canStart()) return;
-        if (canStartFrom is not null && e.Source is Visual source && !canStartFrom(source)) return;
+        if (!settling && canStartFrom is not null && e.Source is Visual source && !canStartFrom(source)) return;
         pointer = e.Pointer;
         start = e.GetPosition(host);
         origin = currentOffset.X;
         pressTime = lastTime = e.Timestamp;
         lastX = velocity = 0;
-        horizontal = captured = false;
-        settling = false;
         motionGeneration++;
+        horizontal = caught = settling;
+        if (caught)
+        {
+            // This finger holds the moving page, and its release decides where it goes.
+            caughtCommit = committing ? commitDirection : 0;
+            settling = committing = false;
+            e.Pointer.Capture(host);
+            captured = e.Pointer.Captured == host;
+            e.Handled = true;
+            return;
+        }
+        captured = false;
         currentOffset.Transitions = null;
         peekOffset.Transitions = null;
         ResetPeek();
@@ -159,11 +173,11 @@ internal sealed class HorizontalSwipePager
             lastX = delta.X;
         }
         double pageWidth = Math.Max(1, host.Bounds.Width);
-        int direction = delta.X < 0 ? 1 : -1;
+        double travel = origin + delta.X;
+        int direction = travel < 0 ? 1 : -1;
         int target = position + direction;
         bool canPage = target >= 0 && target < count;
-        double distance = canPage ? delta.X : delta.X * 0.22;
-        double offset = Math.Clamp(origin + distance, -pageWidth, pageWidth);
+        double offset = Math.Clamp(canPage ? travel : travel * 0.22, -pageWidth, pageWidth);
         onActivity?.Invoke();
         if (!reduceMotion)
         {
@@ -187,31 +201,37 @@ internal sealed class HorizontalSwipePager
     {
         if (pointer != e.Pointer) return;
         var delta = e.GetPosition(host) - start;
-        bool wasHorizontal = horizontal;
+        bool wasHorizontal = horizontal, wasCaught = caught;
         pointer = null;
         if (captured)
         {
             e.Pointer.Capture(null);
             captured = false;
         }
-        horizontal = false;
+        horizontal = caught = false;
         if (!wasHorizontal)
         {
-            // A press can catch a page mid-settle. Finish the settle instead of
-            // leaving the page where it was caught.
             Cancel(settle: true);
             return;
         }
         onActivity?.Invoke();
-        if (e.Timestamp > lastTime + 90) velocity = 0;
-        else if (e.Timestamp > pressTime && e.Timestamp - pressTime <= 180 && delta.X * velocity >= 0)
-            velocity = delta.X * 1000 / (e.Timestamp - pressTime);
+        e.Handled = true;
         double pageWidth = Math.Max(1, host.Bounds.Width);
-        int direction = delta.X < 0 ? 1 : -1;
+        if (wasCaught && Math.Abs(delta.X) < 8)
+        {
+            // A tap on a caught page lets it finish where it was heading.
+            if (caughtCommit != 0) CommitPage(caughtCommit, pageWidth);
+            else Cancel(settle: true);
+            return;
+        }
+        if (e.Timestamp > lastTime + 90) velocity = 0;
+        else if (!wasCaught && e.Timestamp > pressTime && e.Timestamp - pressTime <= 180 && delta.X * velocity >= 0)
+            velocity = delta.X * 1000 / (e.Timestamp - pressTime);
+        double travel = origin + delta.X;
+        int direction = travel < 0 ? 1 : -1;
         int target = position + direction;
         bool canPage = target >= 0 && target < count;
-        bool go = canPage && ShouldCommitSwipe(delta.X, delta.Y, velocity, pageWidth);
-        e.Handled = true;
+        bool go = canPage && ShouldCommitSwipe(travel, delta.Y, velocity, pageWidth);
         if (reduceMotion)
         {
             ResetPeek();
@@ -219,24 +239,28 @@ internal sealed class HorizontalSwipePager
             onSettled?.Invoke();
             return;
         }
-        if (go)
-        {
-            double endX = direction > 0 ? -pageWidth : pageWidth;
-            committing = true;
-            AnimateTo(endX, 0, () =>
-            {
-                committing = false;
-                if (disposed) return;
-                ResetPeek();
-                commit?.Invoke(direction);
-                onSettled?.Invoke();
-            });
-        }
+        if (go) CommitPage(direction, pageWidth);
         else
         {
             double peekEnd = peekOffset.X >= 0 ? pageWidth : -pageWidth;
             AnimateTo(0, peekEnd, () => { ResetPeek(); onSettled?.Invoke(); });
         }
+    }
+
+    private void CommitPage(int direction, double pageWidth)
+    {
+        commitDirection = direction;
+        committing = true;
+        AnimateTo(direction > 0 ? -pageWidth : pageWidth, 0, () =>
+        {
+            committing = false;
+            if (disposed) return;
+            ResetPeek();
+            commit?.Invoke(direction);
+            // The owner normally replaces this page. If it keeps it, bring it back.
+            if (!disposed) currentOffset.X = 0;
+            onSettled?.Invoke();
+        });
     }
 
     private void OnCaptureLost(object? sender, PointerCaptureLostEventArgs e)

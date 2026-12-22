@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input.TextInput;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
@@ -23,10 +24,10 @@ public sealed partial class AccountHost
     private bool CanUseContacts()=>CanUseWorkspace() && AccountAvailability.CanInviteContacts &&
         lifecycle!.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null, bool markActivity = true)
+    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
     {
         if(!CanUseWorkspace()) { cleanup?.Invoke(); return; }
-        if (markActivity) Touch();
+        Touch();
         ClearLinkPage();
         var cancellation=new CancellationTokenSource();
         operationCancellation=cancellation;
@@ -59,7 +60,7 @@ public sealed partial class AccountHost
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
             InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
-            Microsoft.Data.Sqlite.SqliteException or OperationCanceledException)
+            Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
         {
             if(fence.IsStillValid(generation) && shell is not null)
             {
@@ -92,6 +93,13 @@ public sealed partial class AccountHost
                 shell?.SetWorkspaceBusy(false);
                 UpdateServiceAccess();
                 ResumePendingCallAction();
+                // Whatever the action left queued or unconfirmed is sent again from here.
+                KickPendingRetry();
+                if (refreshAfterPreview)
+                {
+                    refreshAfterPreview = false;
+                    RefreshWorkspaceAfterBackgroundChange();
+                }
             }
         }
     }
@@ -476,37 +484,71 @@ public sealed partial class AccountHost
 
     private void RequestSendText(string peerId,string chatId,string body,string? replyId,long draftRevision)
     {
-        if(!CanUseWorkspace())return;
-        if(vault!.IsSavedConversation(chatId))
+        if(stopped||stopping||locking is not null||shell is null||vault is null||lifecycle is null)return;
+        byte[] peer=[];
+        bool saved=vault.IsSavedConversation(chatId);
+        if(!saved&&(!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
+        // Until the composer clears, another tap on Send carries the same draft revision.
+        if(draftRevision>0&&sentDraft==(chatId,draftRevision))return;
+        sentDraft=(chatId,draftRevision);
+        _=SendTextAsync(shell,lifecycle,vault,saved?null:peer,chatId,body,replyId,draftRevision);
+    }
+
+    // Runs beside the operation slot, so an upload, an open photo or an earlier send can't swallow a text.
+    // No peer means Saved messages.
+    private async Task SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
+        string chatId,string body,string? replyId,long draftRevision)
+    {
+        Touch();
+        long generation=fence.CurrentGeneration;
+        bool Current()=>fence.IsStillValid(generation)&&ReferenceEquals(workspace,shell);
+        void ShowStored()
         {
-            BeginWorkspace(async ct=>
-            {
-                ct.ThrowIfCancellationRequested();
-                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                await Task.Run(()=>vault.AppendSavedText(chatId,body,replyId,now,draftRevision),ct);
-                ct.ThrowIfCancellationRequested();
-                await shell!.RefreshLocalWorkspaceAsync();
-                shell.CompleteReply(chatId,replyId);
-            });
-            return;
+            if(!Current())return;
+            workspace.CompleteReply(chatId,replyId);
+            RefreshWorkspaceAfterBackgroundChange();
         }
-        if(!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out var id))return;
-        BeginWorkspace(async ct=>
+        try
         {
-            var result=await lifecycle!.SendDirectTextAsync(id,body,replyTo:replyId,ct:ct,expectedChatId:chatId,draftRevision:draftRevision);
-            ct.ThrowIfCancellationRequested();
-            if (result.State == MessageDeliveryState.Queued)
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
-            else if (result.EventId.Length != 0 && result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
-            await shell!.RefreshLocalWorkspaceAsync();
-            if(result.EventId.Length!=0) shell.CompleteReply(chatId,replyId);
-            else shell.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
-            if(result.EventId.Length!=0 && (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain))
-                shell.ShowOperationError(result.State==MessageDeliveryState.Uncertain
+            if(!await workspace.FlushDraftsAsync()) throw new IOException("Drafts could not be saved.");
+            if(peer is null)
+            {
+                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
+                ShowStored();
+                return;
+            }
+            var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,
+                stored:()=>Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored));
+            if(!Current())return;
+            if(result.State is MessageDeliveryState.Queued or MessageDeliveryState.Uncertain)
+            {
+                workspace.SetConnectionState(false);
+                // An older message may have made the retry loop wait minutes.
+                KickPendingRetry(restart: true);
+            }
+            else if(result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered) workspace.SetConnectionState(true);
+            RefreshWorkspaceAfterBackgroundChange();
+            if(result.EventId.Length==0)
+            {
+                sentDraft=default;
+                workspace.ShowOperationError(result.ErrorMessage??"Message was not committed. Your draft remains local.");
+            }
+            else if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+                workspace.ShowOperationError(result.State==MessageDeliveryState.Uncertain
                     ?"Delivery is unconfirmed. The message stays queued and retries with the same encrypted bytes."
-                    :"The relay rejected this message. It stays in the chat marked as not delivered.");
-        });
+                    :result.ErrorMessage??"The relay rejected this message. It stays in the chat marked as not delivered.");
+        }
+        catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
+            InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
+            Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
+        {
+            if(!Current())return;
+            sentDraft=default;
+            RefreshWorkspaceAfterBackgroundChange();
+            workspace.ShowOperationError(DescribeWorkspaceFailure(ex));
+        }
+        finally { if(Current()) KickPendingRetry(); }
     }
 
     private void RequestSendReaction(string peerId,string chatId,string messageId,string glyph)
@@ -517,7 +559,7 @@ public sealed partial class AccountHost
             var result=await lifecycle!.SendDirectReactionAsync(id,chatId,messageId,glyph,ct);
             ct.ThrowIfCancellationRequested();
             if (result.State == MessageDeliveryState.Queued)
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
             else if (result.EventId.Length != 0 && result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
             await shell!.RefreshLocalWorkspaceAsync();
@@ -550,7 +592,7 @@ public sealed partial class AccountHost
                 catch (Exception ex) when ((ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException) ||
                     (ex is OperationCanceledException && !ct.IsCancellationRequested)) { offline = true; }
                 if (offline)
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => { shell?.SetConnectionState(false); KickPendingRetry(); });
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
             }
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();

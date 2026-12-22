@@ -48,6 +48,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly TextBlock separator;
+    private bool itemTextPending;
     private readonly TextBlock captionText = new()
     {
         FontSize = 13.5, LineHeight = 19, Foreground = ViewerInk,
@@ -161,7 +163,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         if (!reduceMotion) scroll.RenderTransform = swipeTransform;
         adjacent.RenderTransform = adjacentOffset;
         image.GestureRecognizers.Add(new PinchGestureRecognizer());
-        image.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = true, CanVerticallyScroll = true });
+        ViewMotion.AddPhotoPan(image);
         image.AddHandler(InputElement.PinchEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;
@@ -364,7 +366,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         moreButton.Flyout = downloadMenu;
         controlsTimer.Tick += (_, _) => OnControlsTimerTick();
 
-        var separator = new TextBlock
+        separator = new TextBlock
         {
             Text = "·", FontSize = 12.5, Foreground = ViewerMuted, VerticalAlignment = VerticalAlignment.Center,
             IsVisible = items.Count > 1
@@ -599,17 +601,26 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
-    private void UpdateHeader()
+    // The file name and caption describe the item on screen. While another one loads
+    // they stay empty, so neither item's text flashes over the other's picture.
+    private void ShowItemText(bool pending)
     {
+        itemTextPending = pending;
         var item = items[index];
-        bool video = item.Kind == AttachmentKind.Video;
         titleText.Text = items.Count > 1 && !string.IsNullOrWhiteSpace(albumTitle)
             ? albumTitle!
-            : item.Name;
+            : pending ? "" : item.Name;
+        separator.IsVisible = items.Count > 1 && titleText.Text.Length > 0;
+        captionText.Text = pending ? "" : item.Caption ?? "";
+        captionBar.IsVisible = captionText.Text.Trim().Length > 0;
+    }
+
+    private void UpdateHeader()
+    {
+        bool video = items[index].Kind == AttachmentKind.Video;
+        ShowItemText(pending: false);
         counterText.Text = $"{index + 1} of {items.Count}";
         counterText.IsVisible = items.Count > 1;
-        captionText.Text = item.Caption ?? "";
-        captionBar.IsVisible = !string.IsNullOrWhiteSpace(item.Caption);
         bool hasStrip = items.Count > 1;
         bool touch = OperatingSystem.IsAndroid();
         UpdateNavigationButtons();
@@ -693,7 +704,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         bool stripOpening = showStrip && !thumbnailStripHost.IsVisible;
         thumbnailStripHost.IsVisible = showStrip;
         if (stripOpening) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
-        captionBar.IsVisible = controlsVisible && hasCaption;
+        captionBar.IsVisible = controlsVisible && hasCaption && !itemTextPending;
         activeVideo?.SetEmbeddedChromeVisible(controlsVisible);
     }
 
@@ -774,10 +785,14 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             {
                 // Keep the previously loaded frame intact while the next one loads.
                 // Showing the loading overlay immediately makes fast swipes flash.
-                loadingBar.IsVisible = false;
+                loadingText.Text = "Loading photo…";
+                loadingPanel.IsHitTestVisible = false;
+                loadingBar.IsIndeterminate = !reduceMotion;
+                loadingBar.IsVisible = true;
                 loadingPanel.IsVisible = false;
                 retryButton.IsVisible = false;
                 scroll.Opacity = 1;
+                _ = RevealSlowLoadAsync(cancellation);
             }
             else
             {
@@ -925,6 +940,16 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
+    // The counter already names the next photo, so a load that takes a while has to show itself.
+    private async Task RevealSlowLoadAsync(CancellationTokenSource cancellation)
+    {
+        try { await Task.Delay(300, cancellation.Token); }
+        catch (OperationCanceledException) { return; }
+        if (disposed || !ReferenceEquals(loadCancellation, cancellation)) return;
+        scroll.Opacity = 0.45;
+        loadingPanel.IsVisible = true;
+    }
+
     private void UpdateLoadingProgress(AttachmentProgress progress)
     {
         if (progress.Phase != AttachmentPhase.Downloading || progress.TotalBytes <= 0) return;
@@ -941,6 +966,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     private void ShowError(string message)
     {
+        // The previous picture stays on screen, so its own text comes back with it.
+        if (itemTextPending) ShowItemText(pending: false);
         loadingText.Text = message;
         loadingBar.IsVisible = false;
         loadingPanel.IsVisible = true;
@@ -986,6 +1013,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                     ? Math.Clamp(swipeTransform.X + direction * pageWidth, -pageWidth, pageWidth)
                     : direction * pageWidth;
             }
+            ShowItemText(pending: true);
             TrackFrame(LoadCurrentAsync(target));
         }
         if (!fromSwipe) SettleSwipeDrag();
@@ -1356,6 +1384,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or
             System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException)
         {
+            System.Diagnostics.Trace.TraceWarning($"Media thumbnail load failed ({ex.GetType().Name}).");
         }
         finally
         {

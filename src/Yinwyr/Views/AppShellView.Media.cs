@@ -655,7 +655,7 @@ public sealed partial class AppShellView
             if (ReferenceEquals(e.Source, mediaPlayerOverlay)) CloseMediaPlayer();
         };
         AutomationProperties.SetName(mediaPlayerOverlay, "Full audio player");
-        BindMediaFullScreenGesture();
+        if (OperatingSystem.IsAndroid()) BindMediaFullScreenGesture();
     }
 
     private void UpdateFullMediaCoverSize()
@@ -747,7 +747,11 @@ public sealed partial class AppShellView
         {
             if (!mediaSeekInteracting) return;
             mediaSeekInteracting = false;
-            CommitMediaSeek(slider);
+            // A lost touch cancels the drag instead of seeking to where it stopped.
+            updatingMediaSeek = true;
+            fullMediaSeek.Value = Math.Clamp(mediaPositionShown.TotalSeconds, 0, Math.Max(1, mediaTotalSeconds));
+            updatingMediaSeek = false;
+            SetMediaText(fullMediaElapsed, FormatMediaTime(mediaPositionShown));
         };
         slider.KeyUp += (_, _) => CommitMediaSeek(slider);
     }
@@ -1263,9 +1267,8 @@ public sealed partial class AppShellView
     private void OpenMediaPlayer()
     {
         if (!mediaBar.IsVisible) return;
-        mediaSwipeMotion++;
+        mediaDismissal?.Reset();
         UpdateFullMediaSeek();
-        mediaPlayerCard.RenderTransform = null;
         mediaPlayerOverlay.IsVisible = true;
         if (OperatingSystem.IsAndroid() && !MotionReduced)
             _ = ViewMotion.EnterAsync(mediaPlayerCard, MotionPrefs.Panel(false), y: 28, initialOpacity: 0.94);
@@ -1275,9 +1278,8 @@ public sealed partial class AppShellView
     private void CloseMediaPlayer()
     {
         if (!mediaPlayerOverlay.IsVisible) return;
-        mediaSwipeMotion++;
+        mediaDismissal?.Reset();
         CloseMediaQueue();
-        mediaPlayerCard.RenderTransform = null;
         mediaPlayerOverlay.IsVisible = false;
         Dispatcher.UIThread.Post(() => mediaIdentityButton.Focus());
     }
@@ -1297,7 +1299,7 @@ public sealed partial class AppShellView
         mediaQueueList.ItemsSource = null;
         fullMediaLoadingBar.IsVisible = false;
         mediaBar.IsVisible = false;
-        mediaPlayerCard.RenderTransform = null;
+        mediaDismissal?.Reset();
         mediaPlayerOverlay.IsVisible = false;
         SetMediaText(mediaTitle, "");
         SetMediaText(fullMediaTitle, "");

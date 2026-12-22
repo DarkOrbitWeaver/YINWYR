@@ -64,6 +64,7 @@ public sealed partial class AccountHost : UserControl
     private string? fullLockMessage;
     private VoiceRecordingGesture? activeVoiceGesture;
     private bool attachmentPreviewActive;
+    private bool refreshAfterPreview;
     private bool exportingAttachments;
     private readonly LockGenerationFence fence = new();
     private readonly DispatcherTimer idleTimer;
@@ -77,6 +78,7 @@ public sealed partial class AccountHost : UserControl
     private CancellationTokenSource? pendingRetryCancellation;
     private Task? pendingRetryTask;
     private int pendingRetryDelayMs = 1500;
+    private (string ChatId, long Revision) sentDraft;
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -920,8 +922,11 @@ public sealed partial class AccountHost : UserControl
                         Dispatcher.UIThread.Post(() => RefreshWorkspaceAfterBackgroundChange());
                         break;
                     }
-                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(result.RetryAfterSeconds, stillDue, nowSec,
-                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
+                    // The service answered, yet something that is due can't go out, for example because its contact
+                    // fails verification. Asking again every few seconds only spends the service's daily budget.
+                    delayMilliseconds = result.RetryAfterSeconds is null && stillDue <= nowSec
+                        ? Math.Min(300_000, delayMilliseconds * 2)
+                        : MessagingEngine.ComputePendingRetryDelayMs(result.RetryAfterSeconds, stillDue, nowSec, delayMilliseconds);
                     pendingRetryDelayMs = delayMilliseconds;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -966,8 +971,10 @@ public sealed partial class AccountHost : UserControl
     }
     private void RefreshWorkspaceAfterBackgroundChange()
     {
-        if (stopped || stopping || locking is not null || shell is null || operation is not null) return;
-        _ = RefreshWorkspaceSafeAsync();
+        if (stopped || stopping || locking is not null || shell is null) return;
+        // The list has no layout behind an open viewer, so it catches up when the viewer closes.
+        if (attachmentPreviewActive) refreshAfterPreview = true;
+        else _ = RefreshWorkspaceSafeAsync();
     }
 
     private async Task RefreshWorkspaceSafeAsync()
@@ -977,6 +984,7 @@ public sealed partial class AccountHost : UserControl
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
             Trace.TraceWarning($"Background workspace refresh failed ({ex.GetType().Name}).");
+            if (ReferenceEquals(workspace, shell)) workspace.ShowOperationError("Couldn’t show the latest messages. Reopen the app if this continues.");
         }
     }
 
@@ -996,12 +1004,19 @@ public sealed partial class AccountHost : UserControl
                     {
                         bool renewed;
                         long? renewalRetryAfter = null;
-                        try { renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false); }
+                        try
+                        {
+                            renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false);
+                            signInNeeded = !renewed;
+                        }
                         catch (ServiceBusyException ex) { renewalRetryAfter = ex.RetryAfterSeconds; renewed = false; }
-                        catch (HttpRequestException) { renewed = false; }
+                        catch (HttpRequestException ex) { signInNeeded = IsRefusal(ex); renewed = false; }
                         if (!renewed)
                         {
-                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
+                            Dispatcher.UIThread.Post(UpdateServiceAccess);
+                            // A refused device is connected; the chat asks for a sign-in instead.
+                            bool connected = signInNeeded;
+                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(connected));
                             int renewalDelay = MessagingEngine.ComputePendingRetryDelayMs(
                                 renewalRetryAfter, null, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 5000);
                             await Task.Delay(TimeSpan.FromMilliseconds(renewalDelay), ct).ConfigureAwait(false);
@@ -1026,8 +1041,10 @@ public sealed partial class AccountHost : UserControl
                     Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
-                    InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException)
+                    InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException or
+                    Microsoft.Data.Sqlite.SqliteException or TimeoutException or UnauthorizedAccessException)
                 {
+                    // A vault error must not end this loop: nothing would restart it until the network changes.
                     if (!ct.IsCancellationRequested)
                     {
                         Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
@@ -1053,13 +1070,15 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
-    private void RefreshAfterInboxSync(AccountLifecycle owner, InboxSyncResult result)
+    // Runs while an upload, a recording or a viewer is open too, so their messages still notify.
+    internal void RefreshAfterInboxSync(AccountLifecycle owner, InboxSyncResult result)
     {
-        if (!CanUseWorkspace() || !ReferenceEquals(lifecycle, owner) || operation is not null || locking is not null) return;
+        if (stopped || stopping || locking is not null || shell is not { } workspace || vault is null ||
+            !ReferenceEquals(lifecycle, owner)) return;
         var window = TopLevel.GetTopLevel(this) as Window;
-        bool focused = isForeground?.Invoke() ?? window?.IsActive == true;
-        string? selected = shell?.SelectedConversationId;
-        if (shell is { NotificationsEnabled: true } workspace && notifications is not null && result.Received.Count > 0)
+        bool focused = (isForeground?.Invoke() ?? window?.IsActive == true) && !attachmentPreviewActive;
+        string? selected = workspace.SelectedConversationId;
+        if (workspace.NotificationsEnabled && notifications is not null && result.Received.Count > 0)
         {
             bool sound = workspace.NotificationSoundEnabled;
             if (IsContentPrivate)
@@ -1080,7 +1099,7 @@ public sealed partial class AccountHost : UserControl
                     Action<string>? reply = peerId is null ? null : text =>
                     {
                         // A reply action from a previous lock, background state or account must not send.
-                        if (IsContentPrivate || !ReferenceEquals(lifecycle, owner) || !CanUseWorkspace()) return;
+                        if (IsContentPrivate || !ReferenceEquals(lifecycle, owner)) return;
                         RequestSendText(peerId, chatId, text, null, 0);
                     };
                     notifications.ShowMessage(chatId, workspace.ConversationDisplayName(chatId), chat.Count, preview, sound,
@@ -1089,10 +1108,7 @@ public sealed partial class AccountHost : UserControl
                 }
             }
         }
-        BeginWorkspace(async _ =>
-        {
-            if (shell is not null) await shell.RefreshLocalWorkspaceAsync();
-        }, markActivity: false);
+        RefreshWorkspaceAfterBackgroundChange();
     }
 
     internal void OpenFromNotification(AccountLifecycle owner, string? chatId)
@@ -1163,9 +1179,18 @@ public sealed partial class AccountHost : UserControl
     private void UpdateServiceAccess()
     {
         shell?.SetServiceAccess(lifecycle is not null,
-            lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds(), signInNeeded);
         UpdateCallAvailability();
     }
+
+    // The session can only come back through a sign-in, not through a connection.
+    private volatile bool signInNeeded;
+
+    // The service answered and turned this device down, so it is not offline.
+    private static bool IsRefusal(Exception ex) => ex is HttpRequestException
+    {
+        StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+    };
 
     // Opening local chats shouldn't wait on the network. Renew the short service
     // session after the shell is visible; offline leaves local history readable.
@@ -1182,10 +1207,12 @@ public sealed partial class AccountHost : UserControl
         try
         {
             renewed = await owner.RenewSessionAsync().ConfigureAwait(false);
+            signInNeeded = !renewed;
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or
             CryptographicException or InvalidDataException or InvalidOperationException)
         {
+            signInNeeded = IsRefusal(ex);
             Trace.TraceWarning($"Session renewal failed ({ex.GetType().Name}).");
         }
         if (!Dispatcher.UIThread.CheckAccess())
@@ -1330,6 +1357,7 @@ public sealed partial class AccountHost : UserControl
         pinLockView = null;
         pendingChatAfterUnlock = null;
         lockMode = AppLockMode.Normal;
+        sentDraft = default;
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;

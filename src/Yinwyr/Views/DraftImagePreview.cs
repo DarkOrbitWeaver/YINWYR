@@ -73,7 +73,7 @@ internal sealed class DraftImagePreview : UserControl
         };
         if (!reduceMotion) scroll.RenderTransform = swipeTransform;
         image.GestureRecognizers.Add(new PinchGestureRecognizer());
-        image.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = true, CanVerticallyScroll = true });
+        ViewMotion.AddPhotoPan(image);
         image.AddHandler(InputElement.PinchEvent, (_, e) =>
         {
             if (width <= 0 || height <= 0) return;

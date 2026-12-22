@@ -82,6 +82,281 @@ internal static class Program
         shell.SelectConversation("mira");
     }
 
+    private static async Task ExerciseViewerTextFollowsItemAsync(MainWindow window)
+    {
+        static DecodedAttachmentImage Frame() => new(4, 4, new byte[4 * 4 * 4]);
+        var loads = new Queue<TaskCompletionSource<DecodedAttachmentImage?>>([new(), new()]);
+        var (failing, working) = (loads.ElementAt(0), loads.ElementAt(1));
+        using var viewer = new AttachmentImageView(
+            [new AttachmentGalleryItem("a", "first.png", "First caption"),
+             new AttachmentGalleryItem("b", "second.png", "Second caption")],
+            0, (index, _) => index == 0 ? Task.FromResult<DecodedAttachmentImage?>(Frame()) : loads.Dequeue().Task);
+        window.SetView(viewer);
+        await SettleAsync(window);
+        bool Shows(string text) => viewer.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == text);
+        void Click(string name) => viewer.GetVisualDescendants().OfType<Button>()
+            .First(b => AutomationProperties.GetName(b) == name)
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(Shows("first.png") && Shows("First caption"), "The viewer names the visible photo.");
+        Click("Next item");
+        await SettleAsync(window);
+        Require(!Shows("first.png") && !Shows("First caption") && !Shows("second.png") && !Shows("Second caption"),
+            "While the next photo loads, the viewer shows neither photo's name or caption.");
+        failing.SetException(new IOException("fixture"));
+        await SettleAsync(window);
+        Require(Shows("first.png") && Shows("First caption") && Shows("1 of 2"),
+            "A failed load keeps the visible photo and its own text.");
+        Click("Retry item");
+        working.SetResult(Frame());
+        await SettleAsync(window);
+        Require(Shows("second.png") && Shows("Second caption") && Shows("2 of 2"), "The loaded photo shows its own name and caption.");
+    }
+
+    private static async Task ExercisePagerCatchAsync(MainWindow window)
+    {
+        var current = new Avalonia.Media.TranslateTransform();
+        var peekOffset = new Avalonia.Media.TranslateTransform();
+        var peek = new Border { IsVisible = false, IsHitTestVisible = false, RenderTransform = peekOffset };
+        var page = new Border { Background = Avalonia.Media.Brushes.Gray, RenderTransform = current };
+        var host = new Grid { Background = Avalonia.Media.Brushes.Transparent, Children = { peek, page } };
+        int commits = 0;
+        var pager = new HorizontalSwipePager(host, peek, current, peekOffset, 1, 3, () => true, null,
+            _ => new Border(), _ => commits++, reduceMotion: false);
+        window.SetView(new UserControl { Content = host });
+        await SettleAsync(window);
+        var start = host.TranslatePoint(new Point(host.Bounds.Width * 0.6, host.Bounds.Height / 2), window)!.Value;
+        async Task<Finger> CatchCommitAsync()
+        {
+            var flick = new Finger(window);
+            flick.Press(start);
+            flick.Move(start - new Vector(200, 0), 80);
+            flick.Release(start - new Vector(200, 0), 105);
+            await Task.Delay(50);
+            var finger = new Finger(window);
+            finger.Press(start);
+            return finger;
+        }
+        var held = await CatchCommitAsync();
+        double at = pager.DragOffset;
+        await Task.Delay(300);
+        Require(commits == 0 && at < -150 && Math.Abs(pager.DragOffset - at) < 0.5 && pager.IsPeeking, "A finger on a committing page holds it.");
+        held.Move(start + new Vector(-at / 2, 0), 200);
+        held.Move(start + new Vector(-at - 20, 0), 400);
+        held.Release(start + new Vector(-at - 20, 0), 600);
+        await Task.Delay(320);
+        Require(commits == 0 && pager.DragOffset == 0 && !pager.IsPeeking, "Dragging a caught page back cancels the commit.");
+        (await CatchCommitAsync()).Release(start, 40);
+        await Task.Delay(320);
+        Require(commits == 1, "Releasing a caught page without moving finishes its commit once.");
+        Require(!HorizontalSwipePager.ShouldCommitSwipe(-180, 0, 900, 400) && HorizontalSwipePager.ShouldCommitSwipe(-180, 0, 0, 400),
+            "Flicking back cancels a page change that a plain release would commit.");
+    }
+
+    // Covers Avalonia's own list momentum. ScrollMomentum, the second fling kept for
+    // Android, does not attach on desktop.
+    private static async Task ExerciseMomentumCatchAsync(MainWindow window)
+    {
+        var rows = new StackPanel();
+        for (int i = 0; i < 600; i++)
+            rows.Children.Add(new Button { Content = "Row", Height = 40, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch });
+        var scroll = new ScrollViewer { Content = rows };
+        window.SetView(new UserControl { Content = scroll });
+        await SettleAsync(window);
+        var start = scroll.TranslatePoint(new Point(scroll.Bounds.Width / 2, scroll.Bounds.Height * 0.8), window)!.Value;
+        async Task FlickAsync()
+        {
+            var flick = new Finger(window);
+            flick.Press(start);
+            flick.Move(start - new Vector(0, 40), 16);
+            flick.Move(start - new Vector(0, 140), 32);
+            flick.Move(start - new Vector(0, 260), 48);
+            double from = scroll.Offset.Y;
+            flick.Release(start - new Vector(0, 260), 52);
+            await Task.Delay(140);
+            Require(scroll.Offset.Y > from + 20, "A flick keeps the list gliding.");
+        }
+        foreach (var (at, where) in new[] { (start, "a row button"), (start + new Vector(0, 20), "the gap below a row") })
+        {
+            await FlickAsync();
+            var stop = new Finger(window);
+            stop.Press(at);
+            double caught = scroll.Offset.Y;
+            await Task.Delay(220);
+            Require(Math.Abs(scroll.Offset.Y - caught) < 0.5, $"A touch on {where} stops the glide at once.");
+            stop.Release(at, 230);
+        }
+    }
+
+    private static async Task ExerciseExpiredSessionAsync(MainWindow window)
+    {
+        AccountAvailability.SetDebugOverride(true);
+        var shell = PreviewWorkspace.Create();
+        shell.SetPreviewMessagingAccess(false);
+        window.SetView(shell);
+        shell.SelectConversation("mira");
+        shell.WriteDraft("Written offline");
+        await SettleAsync(window);
+        Button Send() => shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send message");
+        bool AsksForSignIn() => shell.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved.");
+        var sent = new List<string>();
+        shell.SendTextRequested += (_, _, text, _, _) => sent.Add(text);
+
+        shell.SetServiceAccess(true, false);
+        Require(Send().IsEnabled && !AsksForSignIn(), "An expired session without a connection still accepts messages for the queue.");
+        shell.SetWorkspaceBusy(true);
+        shell.SetWorkspaceBusy(false);
+        Require(Send().IsEnabled && !AsksForSignIn(), "Finishing a background operation does not close the composer again.");
+        Send().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(sent.SequenceEqual(["Written offline"]), "Sending in that state hands the message over once.");
+        shell.SetServiceAccess(true, false, signInNeeded: true);
+        Require(!Send().IsEnabled && AsksForSignIn(), "A session the service refuses asks for a sign-in.");
+        shell.SetWorkspaceBusy(true);
+        shell.SetWorkspaceBusy(false);
+        Require(AsksForSignIn(), "The sign-in hint stays while operations finish.");
+        shell.SetServiceAccess(true, true);
+        Require(Send().IsEnabled && !AsksForSignIn(), "A renewed session sends normally.");
+        AccountAvailability.SetDebugOverride(false);
+    }
+
+    private static async Task ExerciseSwipeDismissalAsync(MainWindow window)
+    {
+        int dismissed = 0, clicks = 0;
+        var rows = new StackPanel();
+        for (int i = 0; i < 80; i++)
+        {
+            var row = new Button { Content = "Row", Height = 44, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
+            row.Click += (_, _) => clicks++;
+            rows.Children.Add(row);
+        }
+        var scroll = new ScrollViewer { Content = rows };
+        var card = new Border { Background = Avalonia.Media.Brushes.Gray, Child = scroll };
+        _ = new SwipeDismissal(card, card, vertical: false, MotionPrefs.DialogOut(false), _ => true,
+            (distance, speed) => HorizontalSwipePager.ShouldCommitSwipe(distance, 0, speed, 400), () => dismissed++, () => false);
+        window.SetView(new UserControl { Content = card });
+        await SettleAsync(window);
+        double Shift() => (card.RenderTransform as Avalonia.Media.TranslateTransform)?.X ?? 0;
+        var at = new Point(window.Bounds.Width * 0.3, window.Bounds.Height * 0.5);
+
+        var drag = new Finger(window);
+        drag.Press(at);
+        drag.Move(at + new Vector(50, 0), 100);
+        drag.Release(at + new Vector(50, 0), 400);
+        var tap = new Finger(window);
+        tap.Press(at + new Vector(50, 0));
+        double held = Shift();
+        await Task.Delay(260);
+        Require(held > 0 && Math.Abs(Shift() - held) < 0.5, "A touch holds a card that is settling.");
+        tap.Release(at + new Vector(50, 0), 300);
+        await Task.Delay(320);
+        Require(Shift() == 0 && dismissed == 0, "Releasing a caught card finishes its settle instead of leaving it displaced.");
+
+        var scrolling = new Finger(window);
+        scrolling.Press(at);
+        for (int step = 1; step <= 6; step++) scrolling.Move(at - new Vector(0, step * 7), (ulong)(step * 16));
+        scrolling.Release(at - new Vector(0, 42), 400);
+        Require(scroll.Offset.Y > 0, "The card content scrolled.");
+        var swipe = new Finger(window);
+        swipe.Press(at);
+        Require(swipe.Hit?.GetSelfAndVisualAncestors().OfType<Button>().Any() == true, "The swipe starts on a row button.");
+        swipe.Move(at + new Vector(40, 0), 30);
+        swipe.Move(at + new Vector(200, 0), 60);
+        swipe.Release(at + new Vector(200, 0), 70);
+        await Task.Delay(320);
+        Require(dismissed == 1 && Shift() == 0, "A swipe still dismisses the card after its content was scrolled.");
+        Require(clicks == 0, "A swipe that starts on a button does not press it.");
+    }
+
+    private static async Task ExerciseHistoryTouchAsync(MainWindow window)
+    {
+        var pane = new ChatPane();
+        window.SetView(pane);
+        pane.LoadConversation(MakeChat("mira", "Mira", Enumerable.Range(0, 60).Select(i =>
+            new MessageEntry($"m{i}", "Mira", $"Message {i}", "12:30", false, false, MessageDeliveryState.Delivered)).ToArray()),
+            "", null, false);
+        await SettleAsync(window);
+        var scroll = pane.GetVisualDescendants().OfType<ScrollViewer>()
+            .First(s => s.IsEffectivelyVisible && s.Extent.Height > s.Viewport.Height * 2);
+        scroll.Offset = default;
+        await SettleAsync(window);
+        var list = scroll.GetVisualDescendants().OfType<ItemsControl>().First();
+        double Pull() => (list.RenderTransform as Avalonia.Media.TranslateTransform)?.Y ?? 0;
+        var at = scroll.TranslatePoint(new Point(scroll.Bounds.Width / 2, scroll.Bounds.Height / 2), window)!.Value;
+        var scrolling = new Finger(window);
+        scrolling.Press(at);
+        for (int step = 1; step <= 5; step++) scrolling.Move(at - new Vector(0, step * 7), (ulong)(step * 16));
+        scrolling.Release(at - new Vector(0, 35), 400);
+        Require(scroll.Offset.Y > 0, "The history scrolled away from its top.");
+        scroll.Offset = default;
+        await SettleAsync(window);
+        var pull = new Finger(window);
+        pull.Press(at);
+        pull.Move(at + new Vector(0, 60), 30);
+        Require(Pull() > 0, "The top of the history still gives under the finger after a slow scroll started there.");
+        pull.Lose();
+        await Task.Delay(260);
+        Require(Pull() == 0, "The history springs back when the touch ends.");
+
+        var bubble = pane.GetVisualDescendants().OfType<Border>().First(b => b.Tag is MessageEntry &&
+            b.TranslatePoint(default, window) is { Y: > 160 });
+        at = bubble.TranslatePoint(new Point(20, bubble.Bounds.Height / 2), window)!.Value;
+        double Shift() => (bubble.RenderTransform as Avalonia.Media.TranslateTransform)?.X ?? 0;
+        var swipe = new Finger(window);
+        swipe.Press(at);
+        swipe.Move(at + new Vector(30, 0), 40);
+        swipe.Move(at + new Vector(80, 0), 80);
+        double held = Shift();
+        swipe.Release(at + new Vector(80, 0), 100);
+        Require(held > 40, "The bubble follows a reply swipe.");
+        await SettleAsync(window);
+        Require(Shift() == 0 && pane.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Cancel reply"), "The reply swipe returns to rest and starts a reply.");
+    }
+
+    // A touch delivered the way Avalonia's touch device does it: hit-tested on press,
+    // captured by the element under the finger, and handed straight to a gesture
+    // recognizer once one takes the pointer over.
+    private sealed class Finger(Window window)
+    {
+        private const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        private static int nextId = 900;
+        private readonly Pointer pointer = new(nextId++, PointerType.Touch, true);
+        private Control? target;
+        public Visual? Hit => target;
+
+        public void Press(Point at, ulong time = 1)
+        {
+            target = (Control)window.InputHitTest(at)!;
+            pointer.Capture(target);
+            target.RaiseEvent(new PointerPressedEventArgs(target, pointer, window, at, time,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+        }
+
+        public void Move(Point at, ulong time) => Send(new PointerEventArgs(InputElement.PointerMovedEvent, target!, pointer, window, at,
+            time, new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other), KeyModifiers.None));
+
+        public void Release(Point at, ulong time)
+        {
+            Send(new PointerReleasedEventArgs(target!, pointer, window, at, time,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+            pointer.Capture(null);
+        }
+
+        public void Lose() => pointer.Capture(null);
+
+        private void Send(PointerEventArgs args)
+        {
+            var recognizer = typeof(Pointer).GetProperty("CapturedGestureRecognizer", Any)!.GetValue(pointer);
+            if (recognizer is null) { ((pointer.Captured as Control) ?? target!).RaiseEvent(args); return; }
+            typeof(Avalonia.Input.GestureRecognizers.GestureRecognizer)
+                .GetMethod(args is PointerReleasedEventArgs ? "PointerReleasedInternal" : "PointerMovedInternal", Any)!
+                .Invoke(recognizer, [args]);
+        }
+    }
+
     private static async Task ExerciseTabSwipeAsync(MainWindow window, string? captures)
     {
         var shell = PreviewWorkspace.Create();
@@ -89,6 +364,8 @@ internal static class Program
         window.Width = 410;
         window.Height = 780;
         window.SetView(shell);
+        // X11 applies the size later, and a resize during a drag cancels it by design.
+        for (int i = 0; i < 40 && Math.Abs(shell.Bounds.Width - 410) > 1; i++) await Task.Delay(25);
         await SettleAsync(window);
         var names = shell.VisibleNames.ToArray();
         var list = shell.GetVisualDescendants().OfType<ScrollViewer>()
@@ -117,9 +394,40 @@ internal static class Program
         TouchRelease(list, window, pointer, shortDrag, timestamp: 400);
         await Task.Delay(320);
         Require(shell.CurrentRoute == AppRoute.Messages, "A pause before release cancels a short swipe.");
-        TouchPress(list, window, pointer, start);
-        TouchMove(list, window, pointer, shortDrag, timestamp: 80);
-        TouchRelease(list, window, pointer, shortDrag, timestamp: 105);
+        bool NeighborShown() => shell.GetVisualDescendants().OfType<TextBox>().Any(t => t.PlaceholderText == "Search friends");
+        void CommitFlick()
+        {
+            var flick = new Finger(window);
+            flick.Press(start);
+            flick.Move(shortDrag, 80);
+            flick.Release(shortDrag, 105);
+        }
+        // The incoming page arrives from the right, so the right side is where a
+        // finger meets it.
+        CommitFlick();
+        await Task.Delay(60);
+        var incoming = start + new Vector(40, 0);
+        var catching = new Finger(window);
+        catching.Press(incoming);
+        await Task.Delay(350);
+        Require(shell.CurrentRoute == AppRoute.Messages, "A finger on the incoming page holds it.");
+        catching.Move(incoming + new Vector(70, 0), 200);
+        catching.Move(incoming + new Vector(330, 0), 400);
+        catching.Release(incoming + new Vector(330, 0), 600);
+        await Task.Delay(350);
+        Require(shell.CurrentRoute == AppRoute.Messages && !NeighborShown(), "Dragging a caught page back cancels the change.");
+        var lost = new Finger(window);
+        lost.Press(start);
+        lost.Move(halfway, 80);
+        lost.Lose();
+        Require(NeighborShown(), "Losing the touch animates the page back instead of snapping it.");
+        await Task.Delay(350);
+        Require(shell.CurrentRoute == AppRoute.Messages && !NeighborShown(), "A lost touch returns to the current page.");
+        CommitFlick();
+        await Task.Delay(60);
+        var tap = new Finger(window);
+        tap.Press(incoming);
+        tap.Release(incoming, 40);
         await Task.Delay(350);
         Require(shell.CurrentRoute == AppRoute.Friends && shell.GetVisualDescendants().OfType<TextBox>()
             .Count(t => t.PlaceholderText == "Search friends") == 1, "Release activates a single Friends page.");
@@ -873,6 +1181,16 @@ internal static class Program
         {
             switch (focus)
             {
+                case "gestures":
+                    await ExerciseTabSwipeAsync(window, captures);
+                    await ExercisePagerCatchAsync(window);
+                    await ExerciseMomentumCatchAsync(window);
+                    await ExerciseSwipeDismissalAsync(window);
+                    await ExerciseHistoryTouchAsync(window);
+                    return;
+                case "expired-session":
+                    await ExerciseExpiredSessionAsync(window);
+                    return;
                 case "mobile-mixed-review":
                     await ExerciseMobileMixedReviewPagingAsync(window, captures);
                     return;
@@ -887,6 +1205,7 @@ internal static class Program
                     return;
                 case "viewer-state":
                     await ExerciseViewerStateAsync(window, captures);
+                    await ExerciseViewerTextFollowsItemAsync(window);
                     return;
                 case "mobile-audio-review":
                     await ExerciseMobileAudioReviewAsync(window, captures);
@@ -896,6 +1215,11 @@ internal static class Program
             }
         }
         await ExerciseTabSwipeAsync(window, captures);
+        await ExercisePagerCatchAsync(window);
+        await ExerciseMomentumCatchAsync(window);
+        await ExerciseSwipeDismissalAsync(window);
+        await ExerciseHistoryTouchAsync(window);
+        await ExerciseExpiredSessionAsync(window);
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
@@ -907,6 +1231,7 @@ internal static class Program
         await ExerciseAlbumBubblesAsync(window, captures);
         await ExerciseMixedMediaViewerAsync(window, captures);
         await ExerciseViewerStateAsync(window, captures);
+        await ExerciseViewerTextFollowsItemAsync(window);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
@@ -1400,16 +1725,6 @@ internal static class Program
         try { AttachmentImageDecoder.Decode(GifBytes(2, new[] { 1, 1, 1, 1 }), default, "still.png"); }
         catch (InvalidDataException) { mismatchedRejected = true; }
         Require(mismatchedRejected, "GIF bytes under a PNG name are rejected by the container budget.");
-        pane.SetMessagingAccess(false, false, true, sessionExpired: true);
-        await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved."),
-            "An expired session shows a sign-in hint instead of silently disabling Send.");
-        pane.SetMessagingAccess(true, false, true);
-        await SettleAsync(window);
-        Require(!pane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved."),
-            "Restoring messaging access hides the sign-in hint.");
         Button RemoveTile(string name) => pane.GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == $"Remove {name}");
         Require(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.X <
@@ -2535,10 +2850,18 @@ internal static class Program
         await SettleAsync(window);
 
         var audioHost = AudioPagerHost();
-        var reverse = new Pointer(703, PointerType.Touch, true);
+        int previews = 0;
+        pane.MediaDraftReviewRequested += (_, _) => previews++;
+        var reverse = new Finger(window);
         var audioCenter = audioHost.TranslatePoint(new Point(audioHost.Bounds.Width / 2, audioHost.Bounds.Height / 2), window)!.Value;
-        TouchPress(audioHost, window, reverse, audioCenter);
-        TouchMove(audioHost, window, reverse, audioCenter + new Vector(150, 0));
+        var playButton = pane.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetName(b) == "Play audio preview");
+        audioCenter = playButton.TranslatePoint(new Point(playButton.Bounds.Width / 2, playButton.Bounds.Height / 2), window)!.Value;
+        reverse.Press(audioCenter);
+        Require(reverse.Hit?.GetSelfAndVisualAncestors().OfType<Button>().Any(b =>
+            AutomationProperties.GetName(b) == "Play audio preview") == true, "The swipe starts on the song's play button.");
+        reverse.Move(audioCenter + new Vector(60, 0), 60);
+        reverse.Move(audioCenter + new Vector(150, 0), 120);
         Require(pane.GetVisualDescendants().OfType<TextBlock>()
                 .Any(t => t.IsEffectivelyVisible && t.Text == "Photo two.png"),
             "Swiping back from the song reveals the previous photo while the finger is down.");
@@ -2547,7 +2870,8 @@ internal static class Program
             "Song artwork arriving mid-swipe is accepted without losing the active review page.");
         Require(ReferenceEquals(audioHost, AudioPagerHost()),
             "A thumbnail update during a swipe keeps the active review pager attached.");
-        TouchRelease(audioHost, window, reverse, audioCenter + new Vector(150, 0));
+        reverse.Release(audioCenter + new Vector(150, 0), 160);
+        Require(previews == 0, "A swipe that starts on the play button does not play the song.");
         for (int i = 0; i < 80 && !ActiveTile("Photo two.png"); i++) await Task.Delay(20);
         Require(ActiveTile("Photo two.png") && VisiblePreview().IsVisible,
             "Swipe back from the song commits to the previous photo after a mid-drag thumbnail update.");
@@ -2800,6 +3124,11 @@ internal static class Program
         Require(!gallery.GetVisualDescendants().OfType<TextBlock>().Any(t =>
                 t.IsEffectivelyVisible && (t.Text ?? "").StartsWith("Downloading", StringComparison.Ordinal)),
             "Download progress for the next photo does not flash the loading overlay over the previous frame.");
+        await Task.Delay(320);
+        await SettleAsync(window);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && (t.Text ?? "").StartsWith("Downloading", StringComparison.Ordinal)),
+            "A slow download shows its progress instead of leaving the previous photo under the new counter.");
         secondPhoto.SetResult(AttachmentImageDecoder.Decode(png, default));
         for (int i = 0; i < 50 && !gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Second photo"); i++)
             await Task.Delay(20);
@@ -5183,6 +5512,7 @@ internal static class Program
                     cmd.ExecuteNonQuery();
                 });
                 seeded.EnsureConversation(new StoredConversation(chatId, peer, group, false, false, false, 1));
+                seeded.UpsertContact(new StoredContact(peer, new byte[32], "mira", "Mira", FriendTrustState.Verified, null, null, "fp", null, 1));
                 Guid stagedId = await seeded.StageFileAttachmentAsync(group, fileName, new MemoryStream(pngBytes), default, chatId);
                 using var staged = seeded.ReadStagedAttachmentForTransfer(group, stagedId);
                 seeded.RunWriteTransaction((conn, tx) =>
@@ -5203,7 +5533,9 @@ internal static class Program
                 });
             }
 
-            AccountHost NewHost() => new(new LoginView(), root, new Uri("https://yinwyr.test"), _ => null, true, deviceKeyProtector: () => deviceProtector,
+            var alerts = new AlertRecorder();
+            AccountHost NewHost() => new(new LoginView(), root, new Uri("https://yinwyr.test"), _ => null, true, notifications: alerts,
+                deviceKeyProtector: () => deviceProtector,
                 debugHooks: new AccountHost.DebugHooks
                 {
                     OverrideProtector = _ => protector,
@@ -5295,6 +5627,61 @@ internal static class Program
             Require(File.Exists(siblingPath) && File.ReadAllBytes(siblingPath).AsSpan().SequenceEqual(pngBytes) &&
                     File.ReadAllBytes(savedPath).AsSpan().SequenceEqual(pngBytes),
                 "A second export takes the next numbered name and leaves the first file intact.");
+            string late = "arrived behind the photo";
+            host.DebugShell!.SetNotificationSettings(enabled: true, sound: false, showPreview: true);
+            host.DebugVault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                        body_text,delivery_state,created_at,is_unread)
+                    VALUES('h9-late-event',$chat,$peer,$device,2,'text',$body,5,2,1);
+                    """;
+                cmd.Parameters.AddWithValue("$chat", chatId);
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$device", new byte[16]);
+                cmd.Parameters.AddWithValue("$body", late);
+                cmd.ExecuteNonQuery();
+            });
+            host.RefreshAfterInboxSync(host.DebugLifecycle!, new InboxSyncResult(true, [new InboxSyncChat(chatId, 1, false, late)]));
+            Require(alerts.Chats.SequenceEqual([chatId]), "A message that arrives while a photo is open still notifies.");
+            string[] Waiting() => [.. host.DebugVault!.LoadPendingTextSends(chatId).Select(text => text.Body)];
+            async Task WaitForSendsAsync(int count)
+            {
+                for (int i = 0; i < 100 && Waiting().Length < count; i++) await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            alerts.Reply!("on my way");
+            await WaitForSendsAsync(1);
+            Require(Waiting().SequenceEqual(["on my way"]), "A notification reply is kept while a photo is open.");
+            viewer.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) is "Close" or "Back")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            bool Listed() => host.DebugShell!.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == late);
+            for (int i = 0; i < 100 && !Listed(); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(Listed(), "Closing the photo shows the message that arrived behind it.");
+            var composer = host.DebugShell!.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Message");
+            var send = host.DebugShell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Send message");
+            void TapSend() => send.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            composer.Text = "first";
+            await SettleAsync(window);
+            Require(send.IsEnabled, "A text can be sent before the session is renewed, so that it waits for the connection.");
+            TapSend();
+            TapSend();
+            composer.Text = "second";
+            await SettleAsync(window);
+            TapSend();
+            await WaitForSendsAsync(3);
+            await Task.Delay(200);
+            Require(Waiting().SequenceEqual(["on my way", "first", "second"]),
+                "Texts sent in quick succession are all kept, and a double tap sends once: " + string.Join(", ", Waiting()));
+            for (int i = 0; i < 40 && composer.Text != ""; i++) await SettleAsync(window);
+            Require(composer.Text == "" && host.DebugShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "second"),
+                "A sent text moves from the composer into the chat before any answer from the service.");
             host.HandleAppBackground();
             await SettleAsync(window);
             Require(File.Exists(savedPath) && File.Exists(siblingPath) &&
@@ -5311,6 +5698,17 @@ internal static class Program
             bool reopenedMatches = reopened is not null && reopened.AsSpan().SequenceEqual(pngBytes);
             if (reopened is not null) CryptographicOperations.ZeroMemory(reopened);
             Require(reopenedMatches, "The attachment stays cached and exportable after stop and reopen.");
+            viewer = await OpenViewerAsync(host);
+            Require(host.DebugVault.ClearDownloadedAttachments(host.DebugVault.ReadLocalStorageUsage().CacheRevision),
+                "The fixture clears downloaded files.");
+            ClickMenu(DownloadMenuItem(viewer));
+            for (int i = 0; i < 100 && !ViewerStatus(viewer).Contains("Couldn", StringComparison.Ordinal); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(ViewerStatus(viewer) == "Couldn’t download this file. Check that you’re online and signed in, then try again.",
+                "A download that fails offline says so in the viewer. Viewer status: " + ViewerStatus(viewer));
             await host.StopAsync();
             host = null;
         }
@@ -5483,6 +5881,21 @@ internal static class Program
     private static ConversationEntry MakeChat(string id, string name, IReadOnlyList<MessageEntry> messages) =>
         new(id, name, id, name[..1], messages.LastOrDefault()?.Body ?? "", "12:30", 0,
             false, false, false, FriendTrustState.Verified, null, messages);
+
+    private sealed class AlertRecorder : INotificationPresenter
+    {
+        public List<string> Chats { get; } = [];
+        public Action<string>? Reply { get; private set; }
+        public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
+        {
+            Chats.Add(chatId);
+            Reply = reply;
+        }
+        public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null) { }
+        public void ClearCall() { }
+        public void ClearAll() { }
+        public void SetContentHidden(bool hidden) { }
+    }
 
     private sealed class OfflineHttpHandler : System.Net.Http.HttpMessageHandler
     {

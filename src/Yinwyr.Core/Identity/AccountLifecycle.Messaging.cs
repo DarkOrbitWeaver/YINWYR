@@ -38,29 +38,33 @@ public sealed partial class AccountLifecycle
         }, ct);
     }
 
-    public Task<SendOutcome> SendDirectTextAsync(byte[] peerAccountId,string body,string? replyTo=null,CancellationToken ct=default,string? expectedChatId=null,long draftRevision=0)
+    // The text is stored before any network work, so it survives a crash and can show while it is sent.
+    // An offline or expired-session send stays stored and is sealed by the next online sync pass. Other
+    // failures surface, and the text stays stored then too.
+    public async Task<SendOutcome> SendDirectTextAsync(byte[] peerAccountId,string body,string? replyTo=null,
+        CancellationToken ct=default,string? expectedChatId=null,long draftRevision=0,Action? stored=null)
     {
         byte[] peerId=peerAccountId.ToArray();
-        return RunAsync(async token=>
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var queued=await Task.Run(()=>vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision),ct)
+            .ConfigureAwait(false);
+        if (queued is not { EventId.Length: > 0 }) return queued??new SendOutcome("",MessageDeliveryState.Failed,
+            "Couldn't send to this contact. Check their verification, then try again.");
+        stored?.Invoke();
+        return await RunAsync(async token=>
         {
-            long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            // The send ahead of this one may have taken it along.
+            if (vault.ReadSendOutcome(queued.EventId) is { State: not MessageDeliveryState.Queued } settled) return settled;
             try
             {
-                var (gid,own,peer)=await PrepareDirectSendAsync(peerId,expectedChatId,token).ConfigureAwait(false);
-                return await new MessagingEngine(vault,wire).EnqueueAndSendTextAsync(Convert.ToHexString(gid),gid,
-                    peerId,own.Chain,peer.Chain,own.Freshness,peer.Freshness,body,replyTo,now,token,
-                    draftRevision: draftRevision).ConfigureAwait(false);
+                RequireServiceSession();
+                var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
-                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException or SessionExpiredException))
-            {
-                // Fresh proofs need a witness round trip, so an offline or expired-session send stays an encrypted
-                // local intent and is sealed by the next online sync pass. Other failures surface.
-                if (vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision) is { } queued)
-                    return queued;
-                throw;
-            }
-        },ct);
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException or SessionExpiredException)) { }
+            return vault.ReadSendOutcome(queued.EventId)??queued;
+        },ct).ConfigureAwait(false);
     }
 
     public Task<SendOutcome> SendDirectReactionAsync(byte[] peerAccountId,string chatId,string messageId,string reaction,
@@ -220,6 +224,7 @@ public sealed partial class AccountLifecycle
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string gidHex=Convert.ToHexString(gid);
         bool sealedPending=false;
+        sealedPending|=vault.FailPendingSendsOutside(gidHex,peerId);
         foreach(var intent in vault.LoadPendingTextSends(chatId:gidHex,peerAccountId:peerId,includeFailed:false))
         {
             token.ThrowIfCancellationRequested();

@@ -492,10 +492,12 @@ internal sealed partial class ChatPane
         return new Border { Background = Palette.Canvas, Child = stack };
     }
 
+    // A swipe may start on a button, such as the play button on audio and video pages.
+    // The pager takes the pointer from it once the drag turns sideways.
     private static bool CanStartReviewSwipeFrom(Visual source)
     {
         foreach (var ancestor in source.GetSelfAndVisualAncestors())
-            if (ancestor is TextBox or Button or Slider or ScrollBar) return false;
+            if (ancestor is TextBox or Slider or ScrollBar) return false;
         return true;
     }
 

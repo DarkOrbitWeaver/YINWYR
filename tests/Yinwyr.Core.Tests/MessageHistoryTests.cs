@@ -207,4 +207,60 @@ public sealed class MessageHistoryTests
             CryptographicOperations.ZeroMemory(key);
             directory.Delete(true);
         }
-    }}
+    }
+
+    [Fact]
+    public void IncomingPreviewIsTheLatestMessageFromTheOtherPerson()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-preview-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), peer = RandomNumberGenerator.GetBytes(32);
+        byte[] group = RandomNumberGenerator.GetBytes(32);
+        string chat = Convert.ToHexString(group);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            vault.EnsureConversation(new StoredConversation(chat, peer, group, false, false, false, 1));
+            void Run(string sql) => vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$chat", chat);
+                cmd.Parameters.AddWithValue("$peer", peer);
+                cmd.Parameters.AddWithValue("$own", new byte[32]);
+                cmd.ExecuteNonQuery();
+            });
+            Run("""
+                INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                    service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                    wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                    is_retired,is_frozen)
+                VALUES(1,$own,'me','Me',X'',1,X'',X'',X'',X'',X'',X'',NULL,X'',1,1,0,0,0,0);
+                INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                    body_text,delivery_state,created_at) VALUES('in',$chat,$peer,X'',1,'text','hello',5,1),
+                    ('out',$chat,$own,X'',2,'text','hi',0,2);
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20)
+                INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                    body_text,delivery_state,created_at) SELECT 'receipt'||i,$chat,$own,X'',i,'receipt','',0,3 FROM n;
+                """);
+            Assert.Equal("hello", vault.ReadLatestIncomingPreview(chat));
+
+            Run("""
+                INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                    body_text,delivery_state,created_at) VALUES('file',$chat,$peer,X'',1,'attachment','notes.txt',5,4);
+                INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count)
+                    VALUES('file',zeroblob(32),X'01','notes.txt',5,42);
+                """);
+            Assert.Equal("notes.txt", vault.ReadLatestIncomingPreview(chat));
+            Run("UPDATE message_attachments SET caption='The notes' WHERE event_id='file';");
+            Assert.Equal("The notes", vault.ReadLatestIncomingPreview(chat));
+            Run("UPDATE events SET is_deleted_local=1 WHERE event_id='file';");
+            Assert.Equal("hello", vault.ReadLatestIncomingPreview(chat));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+}

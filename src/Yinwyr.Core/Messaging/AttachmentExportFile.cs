@@ -140,7 +140,24 @@ public static class AttachmentExportFile
                     string candidate = UniquePath(directory, name);
                     try
                     {
-                        File.Move(staging, candidate, overwrite: false);
+                        if (OperatingSystem.IsWindows())
+                        {
+                            // MoveFile without replace fails if the name is taken, in one step.
+                            File.Move(staging, candidate, overwrite: false);
+                        }
+                        else
+                        {
+                            // Unix rename replaces silently and File.Move only checks first, so
+                            // claim the name with CreateNew and replace the empty placeholder.
+                            using (new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                            try { File.Move(staging, candidate, overwrite: true); }
+                            catch
+                            {
+                                try { File.Delete(candidate); }
+                                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                                throw;
+                            }
+                        }
                         published = candidate;
                         return;
                     }

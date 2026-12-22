@@ -42,13 +42,6 @@ internal sealed partial class ChatPane
     private List<TouchAction> BuildConversationActions(ConversationEntry chat)
     {
         bool StillCurrent() => chat.Id == current?.Id && !workspaceBusy;
-        if (chat.IsSelfConversation)
-        {
-            var savedActions = new List<TouchAction>();
-            if (!string.IsNullOrEmpty(composerBox.Text))
-                savedActions.Add(new("Clear text", Icons.Close, () => composerBox.Text = "", StillCurrent, Destructive: true));
-            return savedActions;
-        }
         var actions = new List<TouchAction>
         {
             new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
@@ -62,8 +55,6 @@ internal sealed partial class ChatPane
             actions.Add(new("Check for messages", Icons.Clock, () => RefreshRequested?.Invoke(), StillCurrent));
         if (AccountAvailability.CanInviteContacts && IsMessagingEnabled() && chat.Trust == FriendTrustState.Verified && !chat.IsArchived)
             actions.Add(new("Conversation devices", Icons.Devices, () => ManageMembershipRequested?.Invoke(chat), StillCurrent));
-        if (!string.IsNullOrEmpty(composerBox.Text))
-            actions.Add(new("Clear text", Icons.Close, () => composerBox.Text = "", StillCurrent, Destructive: true));
         actions.Add(new("Delete chat", Icons.Trash, () => DeleteChatRequested?.Invoke(chat), StillCurrent, Destructive: true));
         return actions;
     }

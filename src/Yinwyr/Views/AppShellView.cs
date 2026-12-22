@@ -39,7 +39,6 @@ public sealed partial class AppShellView : UserControl
     private WorkspaceSnapshot snapshot = WorkspaceSnapshot.Empty;
     private readonly List<ConversationEntry> conversations = [];
     private readonly List<FriendEntry> friends = [];
-    private readonly List<FriendRequestEntry> requests = [];
     private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> draftRevisions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatPane.HistoryPosition> scrolls = new(StringComparer.Ordinal);
@@ -96,7 +95,8 @@ public sealed partial class AppShellView : UserControl
     private Control? sheetOpener;
 
     private readonly Button railLockButton;
-    private readonly Grid pages = new() { ClipToBounds = true };
+    // The background keeps touches on the pager while the incoming page ignores them.
+    private readonly Grid pages = new() { ClipToBounds = true, Background = Brushes.Transparent };
     private sealed record RootPage(Grid View, StackPanel Rows, TextBlock Heading, Button AddFriend, Button Lock,
         Grid SearchRow, TextBox Search, Button Clear)
     {
@@ -216,7 +216,9 @@ public sealed partial class AppShellView : UserControl
 
     public event Action? RefreshMessagesRequested;
     public event Action<string>? BlockContactRequested;
+    private bool serviceAvailable;
     private bool serviceAuthenticated;
+    private bool sessionExpired, signInNeeded;
     private bool workspaceBusy;
 
     // Synthetic preview hosts only; production hosts never call this.
@@ -227,14 +229,17 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetNotificationsAvailable(enabled || AccountAvailability.CanSendMessages);
     }
 
-    public void SetServiceAccess(bool available, bool authenticated)
+    public void SetServiceAccess(bool available, bool authenticated, bool signInNeeded = false)
     {
+        serviceAvailable=available;
         serviceAuthenticated=available && authenticated;
+        sessionExpired = available && !authenticated;
+        this.signInNeeded = signInNeeded;
         settingsPane.SetServiceAccess(available, authenticated);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
-        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy, AccountAvailability.CanSendAttachments,
-            available && !authenticated && AccountAvailability.CanSendMessages);
+        if (route == AppRoute.Friends) RefreshList();
+        UpdateMessagingAccess();
     }
 
     internal void SetConnectionState(bool connected)
@@ -249,7 +254,17 @@ public sealed partial class AppShellView : UserControl
     internal void SetWorkspaceBusy(bool busy)
     {
         workspaceBusy=busy;
-        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, busy, AccountAvailability.CanSendAttachments);
+        UpdateMessagingAccess();
+    }
+
+    // The session is renewed in the background. Until then a text or file waits, as it does when the connection drops.
+    // Once the service refuses this device only a sign-in can send, so the chat asks for one.
+    private bool CanMessage => serviceAvailable && AccountAvailability.CanSendMessages && !signInNeeded;
+
+    private void UpdateMessagingAccess()
+    {
+        chatPane.SetMessagingAccess(serviceAuthenticated && AccountAvailability.CanSendMessages, workspaceBusy,
+            AccountAvailability.CanSendAttachments, sessionExpired && signInNeeded, canQueue: CanMessage && sessionExpired);
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
@@ -275,13 +290,26 @@ public sealed partial class AppShellView : UserControl
     internal Task<bool> FlushDraftsAsync()=>draftSession?.FlushAsync()??Task.FromResult(false);
 
     private int workspaceRefreshGeneration;
+    private Task workspaceRefresh = Task.CompletedTask;
 
+    // A refresh that is overtaken changes nothing itself. It waits for the newer one, because its caller
+    // goes on to read the refreshed state.
     internal async Task RefreshLocalWorkspaceAsync()
+    {
+        int generation = ++workspaceRefreshGeneration;
+        await (workspaceRefresh = RefreshLocalWorkspaceAsync(generation));
+        while (generation != workspaceRefreshGeneration)
+        {
+            generation = workspaceRefreshGeneration;
+            await workspaceRefresh;
+        }
+    }
+
+    private async Task RefreshLocalWorkspaceAsync(int generation)
     {
         var session = draftSession;
         var vault = localVault;
         if (closed || session is null || vault is null) return;
-        int generation = ++workspaceRefreshGeneration;
         WorkspaceSnapshot next = WorkspaceSnapshot.Empty;
         MessageWindow? preservedRange = null;
         string? selectedBefore = null;
@@ -360,8 +388,6 @@ public sealed partial class AppShellView : UserControl
         }
         friends.Clear();
         friends.AddRange(next.Friends);
-        requests.Clear();
-        requests.AddRange(next.FriendRequests);
         drafts.Clear();
         draftRevisions.Clear();
         foreach (var chat in next.Conversations)
@@ -377,7 +403,12 @@ public sealed partial class AppShellView : UserControl
                 selectedConversationId = null;
                 chatPane.ClearPrivateText();
             }
-            else chatPane.LoadConversation(selected, selected.Draft, scrolls.GetValueOrDefault(selected.Id), Compact);
+            else
+            {
+                // The list may have kept scrolling while the vault was read.
+                scrolls[selected.Id] = chatPane.CaptureHistoryPosition();
+                chatPane.LoadConversation(selected, selected.Draft, scrolls[selected.Id], Compact);
+            }
         }
         if (selectedFriendId is not null && !friends.Any(f => f.Id == selectedFriendId)) selectedFriendId = null;
 
@@ -808,7 +839,7 @@ public sealed partial class AppShellView : UserControl
             IsVisible = false, Background = Palette.Scrim, Child = profileCard
         };
         profileScrim.PointerPressed += (_, _) => CloseProfile();
-        BindProfileSwipeDismissal();
+        if (OperatingSystem.IsAndroid()) BindProfileSwipeDismissal();
 
         sharedCard = new Border
         {
@@ -1001,8 +1032,6 @@ public sealed partial class AppShellView : UserControl
         conversations.AddRange(next.Conversations);
         friends.Clear();
         friends.AddRange(next.Friends);
-        requests.Clear();
-        requests.AddRange(next.FriendRequests);
 
         selectedConversationId = null;
         selectedFriendId = null;
@@ -1397,11 +1426,7 @@ public sealed partial class AppShellView : UserControl
     {
         if (!inspectorOpen) return;
         inspectorOpen = false;
-        if (OperatingSystem.IsAndroid())
-        {
-            profileSwipeMotion++;
-            profileCard.RenderTransform = null;
-        }
+        profileDismissal?.Reset();
         ProjectLayout();
         if (route != AppRoute.Friends) selectedFriendId = null;
         var opener = profileOpener;
@@ -1878,14 +1903,14 @@ public sealed partial class AppShellView : UserControl
         bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft, bool IsSelf);
 
     private sealed record ListState(AppRoute Route, string Term, double TextScale, bool Archived, string? Selected,
-        string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends, FriendRequestEntry[] Requests,
-        bool HasFriends)
+        string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends,
+        bool HasFriends, bool CanAddFriend)
     {
         public bool Matches(ListState other) =>
             Route == other.Route && Term == other.Term && TextScale == other.TextScale && Archived == other.Archived &&
             Selected == other.Selected && Account == other.Account && Notifications == other.Notifications &&
             HasFriends == other.HasFriends && Chats.SequenceEqual(other.Chats) &&
-            Friends.SequenceEqual(other.Friends) && Requests.SequenceEqual(other.Requests);
+            Friends.SequenceEqual(other.Friends) && CanAddFriend == other.CanAddFriend;
     }
 
     private ListState ReadListState(AppRoute route, string term)
@@ -1894,12 +1919,12 @@ public sealed partial class AppShellView : UserControl
         if (route == AppRoute.Settings)
         {
             return new ListState(route, term, textScale, false, desktop ? selectedSetting?.ToString() : null,
-                snapshot.AccountHandle, NotificationSettingsStatus(), [], [], [], false);
+                snapshot.AccountHandle, NotificationSettingsStatus(), [], [], false, false);
         }
         if (route == AppRoute.Friends)
         {
             return new ListState(route, term, textScale, false, desktop ? selectedFriendId : null,
-                null, null, [], [.. friends], [.. requests], friends.Count > 0);
+                null, null, [], [.. friends], friends.Count > 0, CanShowAddFriend);
         }
 
         var chats = new List<ChatListEntry>(conversations.Count);
@@ -1912,7 +1937,7 @@ public sealed partial class AppShellView : UserControl
                 chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation));
         }
         return new ListState(route, term, textScale, viewingArchived, desktop ? selectedConversationId : null,
-            null, null, [.. chats], term.Length > 0 ? [.. friends] : [], [], friends.Count > 0);
+            null, null, [.. chats], term.Length > 0 ? [.. friends] : [], friends.Count > 0, false);
     }
 
     private bool HasVisibleActivity(ConversationEntry chat) =>
@@ -2034,12 +2059,6 @@ public sealed partial class AppShellView : UserControl
         var names = new List<string>();
         bool searching = term.Length > 0;
 
-        if (!searching && requests.Count > 0)
-        {
-            target.Rows.Children.Add(GroupLabel($"Requests ({requests.Count})"));
-            foreach (var req in requests) target.Rows.Children.Add(CreateRequestRow(req));
-        }
-
         var filtered = friends
             .Where(f => !searching ||
                         f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
@@ -2056,13 +2075,12 @@ public sealed partial class AppShellView : UserControl
             }
             else
             {
-                target.Rows.Children.Add(ListEmptyMessage("No friends yet", null));
+                target.Rows.Children.Add(ListEmptyMessage("No friends yet",
+                    AccountAvailability.CanInviteContacts && !CanShowAddFriend ? "Adding friends needs a connection." : null));
             }
             target.Names = [];
             return;
         }
-
-        if (!searching && requests.Count > 0) target.Rows.Children.Add(GroupLabel("Contacts"));
 
         foreach (var f in filtered)
         {
@@ -2405,7 +2423,7 @@ public sealed partial class AppShellView : UserControl
             FriendTrustState.Verified => new Border { IsVisible = false },
             FriendTrustState.IdentityChanged => Icons.Stroke(Icons.ShieldAlert, 15, WarningText),
             FriendTrustState.Blocked => new TextBlock { Text = "Blocked", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center },
-            _ => new TextBlock { Text = "Pending", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center }
+            _ => new TextBlock { Text = "Not verified", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center }
         };
         Grid.SetColumn(statusGlyph, 3);
         grid.Children.Add(statusGlyph);
@@ -2423,37 +2441,6 @@ public sealed partial class AppShellView : UserControl
         AttachListRowKeyboard(btn);
 
         target.Buttons.Add((f.Id, btn));
-        return btn;
-    }
-
-    private Button CreateRequestRow(FriendRequestEntry req)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("38,*,Auto"), ColumnSpacing = 11, Margin = new Thickness(12, 9) };
-        var avatar = new Border
-        {
-            Width = 38, Height = 38, CornerRadius = new CornerRadius(19),
-            Background = RaisedBrush, BorderBrush = StrokeBrush, BorderThickness = new Thickness(1),
-            Child = new TextBlock { Text = req.Initial, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        };
-        grid.Children.Add(avatar);
-        var stack = new StackPanel
-        {
-            Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = req.DisplayName, FontSize = 14.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush },
-                new TextBlock { Text = $"{(req.IsIncoming ? "Incoming" : "Outgoing")} \u00B7 {req.StatusText}", FontSize = 12, Foreground = SecondaryBrush, TextTrimming = TextTrimming.CharacterEllipsis }
-            }
-        };
-        Grid.SetColumn(stack, 1);
-        grid.Children.Add(stack);
-        var reviewLabel = new TextBlock { Text = "Review", FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(reviewLabel, 2);
-        grid.Children.Add(reviewLabel);
-
-        var btn = new Button { Content = grid, MinHeight = 56, Margin = new Thickness(8, 2) };
-        btn.Classes.Add("list-row");
-        btn.Click += (_, _) => ShowRequestReviewSheet(req);
         return btn;
     }
 
@@ -3279,18 +3266,6 @@ public sealed partial class AppShellView : UserControl
         ShowSheet("Copy message?", body, cancel, copy);
     }
 
-    private void ShowRequestReviewSheet(FriendRequestEntry req)
-    {
-        var body = new TextBlock
-        {
-            Text = $"{req.DisplayName} (@{req.Handle}) \u2014 {req.StatusText}. Invitations are not available yet.",
-            FontSize = 13.5, LineHeight = 19, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
-        };
-        var close = new Button { Content = "Close" };
-        close.Classes.Add("primary");
-        close.Click += (_, _) => CloseSheet();
-        ShowSheet("Contact request", body, close);
-    }
 
     private void ConfirmRemoveFriend(string friendId)
     {

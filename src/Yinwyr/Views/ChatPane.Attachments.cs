@@ -114,7 +114,7 @@ internal sealed partial class ChatPane
     private bool CanShowAttachments => CanViewAttachments;
 
     private bool CanUseAttachmentsForDisplay => CanViewAttachments && current is { } chat &&
-        (chat.IsSelfConversation || messagingAccess && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
+        (chat.IsSelfConversation || (messagingAccess || canQueueMessages) && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
 
     private bool CanUseAttachments() => !workspaceBusy && CanUseAttachmentsForDisplay;
 
@@ -788,6 +788,7 @@ internal sealed partial class ChatPane
             catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or
                 Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
             {
+                System.Diagnostics.Trace.TraceWarning($"Cached audio preview failed ({ex.GetType().Name}).");
             }
         }
         owner.DetachedFromVisualTree += (_, _) => Stop();

@@ -143,14 +143,6 @@ public sealed record FriendEntry(
     string? LocalAlias = null,
     string? ProfileName = null);
 
-public sealed record FriendRequestEntry(
-    string Id,
-    string DisplayName,
-    string Handle,
-    string Initial,
-    bool IsIncoming,
-    string StatusText);
-
 public sealed record DeviceEntry(
     string Id,
     string Label,
@@ -167,7 +159,6 @@ public sealed record WorkspaceSnapshot(
     bool HasMissingProof,
     IReadOnlyList<ConversationEntry> Conversations,
     IReadOnlyList<FriendEntry> Friends,
-    IReadOnlyList<FriendRequestEntry> FriendRequests,
     IReadOnlyList<DeviceEntry> Devices,
     string? AccountId = null)
 {
@@ -178,6 +169,5 @@ public sealed record WorkspaceSnapshot(
         HasMissingProof: false,
         Conversations: [],
         Friends: [],
-        FriendRequests: [],
         Devices: []);
 }

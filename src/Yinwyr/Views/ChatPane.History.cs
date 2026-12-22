@@ -146,7 +146,7 @@ internal sealed partial class ChatPane
 
         historyScroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
-            if (pointer is not null || e.Pointer.Type != PointerType.Touch || historyScroll.Offset.Y > 0.5 ||
+            if (pulling || e.Pointer.Type != PointerType.Touch || historyScroll.Offset.Y > 0.5 ||
                 workspaceBusy || restorePending || historyPageLoading || selectedMessages.Count > 0 ||
                 reactionPicker is { IsOpen: true } || reactionDetails is { IsOpen: true }) return;
             pointer = e.Pointer;

@@ -121,6 +121,33 @@ public sealed class SessionExpiryQueueTests
     }
 
     [Fact]
+    public async Task TextIsStoredBeforeTheSendReportsProgress()
+    {
+        await using var fx = await CreateFixtureAsync();
+        string? stored = null;
+        var outcome = await fx.Lifecycle.SendDirectTextAsync(fx.Peer, "first", expectedChatId: fx.ChatId,
+            stored: () => stored = Assert.Single(fx.Vault.LoadPendingTextSends(fx.ChatId, fx.Peer)).EventId);
+        Assert.Equal(outcome.EventId, stored);
+    }
+
+    [Fact]
+    public async Task TextLeftInARetiredChatFailsInsteadOfWaitingForever()
+    {
+        await using var fx = await CreateFixtureAsync();
+        string current = new('A', 64);
+        fx.Vault.EnsureConversation(new StoredConversation(current, fx.Peer, RandomNumberGenerator.GetBytes(32), false, false, false, 1_700_000_000));
+        await fx.Lifecycle.SendDirectTextAsync(fx.Peer, "old chat", expectedChatId: fx.ChatId);
+        await fx.Lifecycle.SendDirectTextAsync(fx.Peer, "current chat", expectedChatId: current);
+
+        Assert.True(fx.Vault.FailPendingSendsOutside(current, fx.Peer));
+        Assert.False(fx.Vault.FailPendingSendsOutside(current, fx.Peer));
+        Assert.Equal("current chat", Assert.Single(fx.Vault.LoadPendingTextSends(includeFailed: false)).Body);
+        var failed = Assert.Single(fx.Vault.LoadPendingTextSends(fx.ChatId));
+        Assert.Equal(MessageDeliveryState.Failed, failed.Delivery);
+        Assert.False(string.IsNullOrEmpty(failed.Reason));
+    }
+
+    [Fact]
     public async Task AttachmentSendQueuesAndKeepsStagedDraftWhenSessionExpired()
     {
         await using var fx = await CreateFixtureAsync();

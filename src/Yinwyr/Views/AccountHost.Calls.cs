@@ -683,6 +683,14 @@ public sealed partial class AccountHost
 
     private void RequestHangUpCall()
     {
+        if (activeCall is null && callBusy)
+        {
+            // The service may already know this call. The setup runs on and leaves a call that is no longer its own.
+            callSetupCancellation = null;
+            callBusy = false;
+            shell?.HideCallUi();
+            return;
+        }
         if (activeCall is null) return;
         BeginCallShutdownAsync(notifyServer: true);
     }
