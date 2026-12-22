@@ -2427,6 +2427,7 @@ public sealed partial class AppShellView : UserControl
 
         var btn = new Button { Content = grid, MinHeight = 38, Margin = new Thickness(8, 2, 8, 4) };
         btn.Classes.Add("list-row");
+        AutomationProperties.SetName(btn, string.IsNullOrEmpty(badge) ? title : $"{title}, {badge}");
         btn.Click += (_, _) => onClick();
         return btn;
     }
