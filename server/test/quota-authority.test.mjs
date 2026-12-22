@@ -29,7 +29,7 @@ function open() {
 }
 
 const spent = db => db.prepare("SELECT day_utc, request_count FROM daily_quotas ORDER BY day_utc").all()
-  .map(row => ({ row: row.day_utc.endsWith(":unauthenticated") ? "unauthenticated" : "shared", count: row.request_count }));
+  .map(row => ({ row: row.day_utc.includes(":") ? row.day_utc.slice(row.day_utc.indexOf(":") + 1) : "shared", count: row.request_count }));
 
 const post = (path, headers) => new Request("https://api.invalid" + path,
   { method: "POST", headers: { "Content-Type": "application/cbor", ...headers }, body: new Uint8Array([0xa0]) });
@@ -38,7 +38,7 @@ it("failed critical authentication never spends the shared budget", async () => 
   const { db, env } = open();
   const response = await api.fetch(post("/v1/control", { Authorization: "Bearer " + "0".repeat(64) }), env);
   expect(response.status).toBe(401);
-  expect(spent(db)).toEqual([{ row: "unauthenticated", count: 1 }]);
+  expect(spent(db)).toEqual([{ row: "failed_critical", count: 1 }]);
 });
 
 it("an address over its auth-start limit stops spending the unauthenticated row", async () => {
@@ -47,5 +47,37 @@ it("an address over its auth-start limit stops spending the unauthenticated row"
   for (let attempt = 0; attempt < 34; attempt++)
     statuses.push((await api.fetch(post("/v1/auth/start", { "CF-Connecting-IP": "203.0.113.7" }), env)).status);
   expect(statuses.slice(30)).toEqual([429, 429, 429, 429]);
+  expect(spent(db)).toEqual([{ row: "unauthenticated", count: 30 }]);
+});
+
+it("lookup draws from the directory row instead of the sign-in row", async () => {
+  const { db, env } = open();
+  const response = await api.fetch(post("/v1/lookup"), env);
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(spent(db)).toEqual([{ row: "directory", count: 1 }]);
+});
+
+it("recovery draws from its own row", async () => {
+  const { db, env } = open();
+  const response = await api.fetch(post("/v1/recovery/reset"), env);
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(spent(db)).toEqual([{ row: "recovery", count: 1 }]);
+});
+
+it("one account's daily cap blocks only that account", async () => {
+  const { db, env } = open();
+  const limited = { ...env, YINWYR_MAX_DAILY_REQUESTS: "1000" };
+  const { checkAccountDailyBudget } = await import("../src/quota.js");
+  for (let i = 0; i < 250; i++) await checkAccountDailyBudget(limited, "a".repeat(64), 1700000000);
+  await expect(checkAccountDailyBudget(limited, "a".repeat(64), 1700000000)).rejects.toMatchObject({ status: 503 });
+  await checkAccountDailyBudget(limited, "b".repeat(64), 1700000000);
+});
+
+it("a busy unauthenticated route is rate limited per address", async () => {
+  const { db, env } = open();
+  const statuses = [];
+  for (let i = 0; i < 31; i++)
+    statuses.push((await api.fetch(post("/v1/auth/finish", { "CF-Connecting-IP": "203.0.113.9" }), env)).status);
+  expect(statuses[30]).toBe(429);
   expect(spent(db)).toEqual([{ row: "unauthenticated", count: 30 }]);
 });

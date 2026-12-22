@@ -14,7 +14,7 @@ import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute } from "./calls.js";
-import { checkAndIncrementDailyBudget, TrafficPriority } from "./quota.js";
+import { checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
@@ -99,6 +99,12 @@ export default {
       // a verified session or a validated capability. Unauthenticated endpoints
       // draw from their own small daily row instead.
       const charge = (p: TrafficPriority = priority) => checkAndIncrementDailyBudget(env, p, nowSec);
+      // Authorized work also spends a per-account daily row, so one signed-in account
+      // cannot drain the shared ordinary budget for everyone.
+      const chargeSession = async (accountId: string) => {
+        await checkAccountDailyBudget(env, accountId, nowSec);
+        await charge();
+      };
 
       let responseBytes: Uint8Array;
 
@@ -109,27 +115,33 @@ export default {
           responseBytes = await handleAuthStart(request, env, body, nowSec, () => charge("unauthenticated"));
           break;
         case "/v1/auth/finish":
+          await enforceRouteRateLimit(env, request, "auth", nowSec);
           await charge("unauthenticated");
           responseBytes = await handlePasswordSignIn(env, body, nowSec);
           break;
         case "/v1/auth/device":
+          await enforceRouteRateLimit(env, request, "auth", nowSec);
           await charge("unauthenticated");
           responseBytes = await handleDeviceSession(env, body, nowSec);
           break;
         case "/v1/auth/password/reset":
+          await enforceRouteRateLimit(env, request, "auth", nowSec);
           await charge("unauthenticated");
           responseBytes = await handlePasswordReset(env, body, nowSec);
           break;
         case "/v1/auth/logout":
+          await enforceRouteRateLimit(env, request, "auth", nowSec);
           await charge("unauthenticated");
           responseBytes = await handleAuthLogout(request, env, body, nowSec);
           break;
         case "/v1/recovery/reset":
-          await charge("unauthenticated");
+          await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
+          await charge("recovery");
           responseBytes = await completeEnrollment(env, body, nowSec, true);
           break;
         case "/v1/link/enroll":
-          await charge("unauthenticated");
+          await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
+          await charge("recovery");
           responseBytes = await completeLinkEnrollment(env, body, nowSec);
           break;
         case "/v1/accounts":
@@ -142,29 +154,31 @@ export default {
           break;
         }
         case "/v1/lookup":
-          await charge("unauthenticated");
+          await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
+          await charge("directory");
           responseBytes = await handleLookup(env, body);
           break;
         case "/v1/packages/upload": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await charge();
+          await chargeSession(session.accountId);
           responseBytes = await handlePackagesUpload(env, session, body, nowSec);
           break;
         }
         case "/v1/packages/claim": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await charge();
+          await chargeSession(session.accountId);
           responseBytes = await handlePackageClaim(env, session, body, nowSec);
           break;
         }
         case "/v1/groups/advance":
         case "/v1/groups/read":
-          await charge("unauthenticated");
+          await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
+          await charge("directory");
           responseBytes=await handleGroupOrder(env,body,nowSec,url.pathname==="/v1/groups/advance");
           break;
         case "/v1/inbox/capability": {
           const session=await requireSession(request,env,nowSec,true,body);
-          await charge();
+          await chargeSession(session.accountId);
           responseBytes=await updateMailboxCapability(env,session,body,nowSec);
           break;
         }
@@ -205,13 +219,13 @@ export default {
         }
         case "/v1/inbox/pull": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await charge();
+          await chargeSession(session.accountId);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body }));
         }
         case "/v1/inbox/ack": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await charge();
+          await chargeSession(session.accountId);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/ack", { method: "POST", body }));
         }
@@ -229,7 +243,7 @@ export default {
               AND source.is_revoked=0 AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?`)
             .bind(dest,session.deviceId,session.accountId,session.tokenHash??null,nowSec).first();
           if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
-          await charge();
+          await chargeSession(session.accountId);
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
           return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
             method:"POST", headers:{"X-Yinwyr-Priority":"control"}, body
@@ -238,7 +252,7 @@ export default {
         case "/v1/owner/pull":
         case "/v1/owner/ack": {
           const session=await requireSession(request,env,nowSec,true,body);
-          await charge();
+          await chargeSession(session.accountId);
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+session.deviceId));
           return stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body}));
         }
@@ -248,7 +262,7 @@ export default {
         case "/v1/attachments/read":
         case "/v1/attachments/cancel": {
           const session = await requireSession(request, env, nowSec, true, body);
-          await charge();
+          await chargeSession(session.accountId);
           const media = env.YINWYR_MEDIA!;
           const stub = media.get(media.idFromName("bounded-pilot-v1"));
           return stub.fetch(new Request("https://yinwyr-media/" + url.pathname.split("/").at(-1), {
@@ -267,13 +281,13 @@ export default {
           const session = url.pathname === "/v1/history/retire"
             ? await requireCriticalSession(request, env, nowSec, body)
             : await requireSession(request, env, nowSec, true, body);
-          if (url.pathname !== "/v1/history/retire") await charge();
+          if (url.pathname !== "/v1/history/retire") await chargeSession(session.accountId);
           return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
         }
         default:
           if (url.pathname.startsWith("/v1/calls/")) {
             const session = await requireSession(request, env, nowSec, true, body);
-            await charge();
+            await chargeSession(session.accountId);
             responseBytes = await handleCallRoute(env, session, url.pathname.slice("/v1/calls/".length), body, nowSec);
             break;
           }
@@ -305,15 +319,15 @@ export default {
 };
 
 // Only an authenticated session can spend the critical reserve. A failed attempt
-// proves nothing, so it spends the unauthenticated row: junk requests must not
-// use up the budget that authorized delivery depends on.
+// proves nothing, so it spends its own failed-critical row: junk requests must not
+// use up the budget that authorized delivery or sign-in depends on.
 async function requireCriticalSession(request: Request, env: Env, nowSec: number,
   body: Uint8Array): Promise<SessionContext> {
   let session: SessionContext;
   try {
     session = await requireSession(request, env, nowSec, true, body);
   } catch (error) {
-    await checkAndIncrementDailyBudget(env, "unauthenticated", nowSec);
+    await checkAndIncrementDailyBudget(env, "failed_critical", nowSec);
     throw error;
   }
   await checkAndIncrementDailyBudget(env, "critical_revocation", nowSec);

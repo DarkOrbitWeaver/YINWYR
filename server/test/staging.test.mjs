@@ -446,10 +446,10 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect(race.filter(r=>r.status===503)).toHaveLength(10);
     expect(await quotaUsed()).toBe(950);
     const controlBody = fields(bytes(32), bytes(48), bytes(32));
-    // A failed critical request proves nothing: it spends the unauthenticated row
-    // and leaves the shared budget for authorized work.
+    // A failed critical request proves nothing: it spends the failed-critical row
+    // and leaves the shared budget and the sign-in row for their own work.
     const failedRow = async () => (await db.prepare("SELECT request_count FROM daily_quotas WHERE day_utc=?")
-      .bind(day + ":unauthenticated").first())?.request_count ?? 0;
+      .bind(day + ":failed_critical").first())?.request_count ?? 0;
     const failedBefore = await failedRow();
     expect((await post("control", controlBody)).status).toBe(401);
     expect((await post("control", controlBody)).status).toBe(401);
