@@ -36,9 +36,6 @@ internal sealed class ContactInspectorView : UserControl
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
-    public event Action<string>? PinToggled;
-    public event Action<string>? MuteToggled;
-    public event Action<string>? ArchiveToggled;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? EditAliasRequested;
@@ -260,19 +257,12 @@ internal sealed class ContactInspectorView : UserControl
         if (friend.Trust != FriendTrustState.Verified)
             body.Children.Add(BuildTrustCard(friend));
 
-        if (chat is not null)
+        // Pin, mute and archive belong to the chat menu and long-press sheet; the profile
+        // only carries actions about this person or the media shared with them.
+        if (chat is not null && serviceAuthenticated && AccountAvailability.CanSendAttachments)
         {
-            var chatControls = new StackPanel { Spacing = 4 };
-            chatControls.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 0, 0, 4) });
-            chatControls.Children.Add(ActionRow(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin, () => PinToggled?.Invoke(chat.Id)));
-            chatControls.Children.Add(ActionRow(chat.IsMuted ? "Unmute notifications" : "Mute notifications", chat.IsMuted ? Icons.Bell : Icons.BellOff, () => MuteToggled?.Invoke(chat.Id)));
-            chatControls.Children.Add(ActionRow(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive, () => ArchiveToggled?.Invoke(chat.Id)));
-            body.Children.Add(chatControls);
-            if (serviceAuthenticated && AccountAvailability.CanSendAttachments)
-            {
-                body.Children.Add(new Border { Height = 1, Background = DividerBrush });
-                body.Children.Add(ActionRow("Shared items", Icons.Image, () => SharedItemsRequested?.Invoke(chat.Id)));
-            }
+            body.Children.Add(new Border { Height = 1, Background = DividerBrush });
+            body.Children.Add(ActionRow("Shared items", Icons.Image, () => SharedItemsRequested?.Invoke(chat.Id)));
         }
 
         bool canRemoveFriend = knownContact;

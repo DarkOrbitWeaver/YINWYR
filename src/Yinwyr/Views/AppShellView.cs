@@ -1006,9 +1006,6 @@ public sealed partial class AppShellView : UserControl
             CloseProfile();
             OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         };
-        inspectorPane.PinToggled += TogglePin;
-        inspectorPane.MuteToggled += ToggleMute;
-        inspectorPane.ArchiveToggled += ToggleArchive;
         inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
         inspectorPane.BlockRequested += ConfirmBlockContact;
         inspectorPane.EditAliasRequested += ShowContactAlias;
