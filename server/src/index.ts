@@ -148,8 +148,9 @@ export default {
           responseBytes = await completeLinkEnrollment(env, body, nowSec);
           break;
         case "/v1/accounts":
-          // Registration spends the shared row, so an address meets its own limit first.
-          await enforceRouteRateLimit(env, request, "registration", nowSec);
+          // Registration spends the shared row before the body is checked, so one address
+          // gets a small share of it first, the same burst limit as the recovery routes.
+          await enforceRouteRateLimit(env, request, "registration", nowSec, 20);
           await charge();
           responseBytes = await handleAccountGenesis(env, body, nowSec);
           break;

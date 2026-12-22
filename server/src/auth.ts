@@ -1,6 +1,6 @@
 import { decodeCborIntMap, encodeCbor } from "./cbor.js";
 import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyP256Signature } from "./crypto.js";
-import { enforceNetworkStartRateLimit } from "./quota.js";
+import { clientBucket, enforceNetworkStartRateLimit } from "./quota.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
@@ -9,8 +9,7 @@ const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover
 
 export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number,
   admit?: () => Promise<void>): Promise<Uint8Array> {
-  const ipBucket = request.headers.get("CF-Connecting-IP") ?? "local";
-  await enforceNetworkStartRateLimit(env, ipBucket, nowSec);
+  await enforceNetworkStartRateLimit(env, clientBucket(request), nowSec);
   await admit?.();
   // Runs at most once every 15 minutes across all isolates (claimed in D1). Expired rows
   // remain replay fences until a sweep removes them in bounded batches.

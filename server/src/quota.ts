@@ -11,8 +11,18 @@ export type TrafficPriority =
   | "directory"
   | "recovery";
 
-function clientBucket(request: Request): string {
-  return request.headers.get("CF-Connecting-IP") ?? "local";
+// One IPv6 customer usually holds a whole /64, so every address in it shares a
+// bucket. Counting each address alone would let a client pick a fresh one per request.
+export function clientBucket(request: Request): string {
+  const address = request.headers.get("CF-Connecting-IP") ?? "local";
+  if (!address.includes(":") || address.includes(".")) return address;
+  const [head, tail] = address.toLowerCase().split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const rest = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - rest.length)).fill("0"), ...rest);
+  }
+  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
 function utcDay(nowSec: number): string {

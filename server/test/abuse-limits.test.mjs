@@ -7,7 +7,7 @@ import { handleGroupOrder } from "../src/group-order.js";
 import { purgeStaleRows } from "../src/retention.js";
 import { encodeCbor } from "../src/cbor.js";
 import { sha256, sha384, toHex } from "../src/crypto.js";
-import { checkAndIncrementDailyBudget } from "../src/quota.js";
+import { checkAndIncrementDailyBudget, clientBucket, enforceRouteRateLimit } from "../src/quota.js";
 
 const bytes = n => crypto.getRandomValues(new Uint8Array(n));
 
@@ -160,16 +160,42 @@ it("retention removes yesterday's daily quota and claim-limit rows", async () =>
   expect(count("SELECT COUNT(*) AS n FROM key_package_claim_limits WHERE day_utc='2023-11-14'")).toBe(1);
 });
 
-it("one address cannot spend the shared daily budget through account creation", async () => {
+const from = address => new Request("https://yinwyr.test/v1/lookup", { headers: { "CF-Connecting-IP": address } });
+
+it("addresses in one IPv6 /64 map to the same bucket however they are written", () => {
+  expect(clientBucket(from("2001:db8:abcd:12:1:2:3:4"))).toBe("2001:db8:abcd:12::/64");
+  expect(clientBucket(from("2001:0DB8:abcd:0012::1"))).toBe("2001:db8:abcd:12::/64");
+  expect(clientBucket(from("2001:db8::"))).toBe("2001:db8:0:0::/64");
+  expect(clientBucket(from("::1"))).toBe("0:0:0:0::/64");
+  expect(clientBucket(from("2001:db8:abcd:13::1"))).toBe("2001:db8:abcd:13::/64");
+});
+
+it("IPv4 addresses and requests without an address keep their own bucket", () => {
+  expect(clientBucket(from("203.0.113.7"))).toBe("203.0.113.7");
+  expect(clientBucket(from("::ffff:203.0.113.7"))).toBe("::ffff:203.0.113.7");
+  expect(clientBucket(new Request("https://yinwyr.test/"))).toBe("local");
+});
+
+it("a client cannot dodge the per-address limit by changing address inside its /64", async () => {
+  const env = { YINWYR_ACCOUNTS: directory(open()), YINWYR_MAX_DAILY_REQUESTS: "1000" };
+  await enforceRouteRateLimit(env, from("2001:db8:1:2::1"), "directory", 1700000000, 2);
+  await enforceRouteRateLimit(env, from("2001:db8:1:2:ffff::9"), "directory", 1700000000, 2);
+  await expect(enforceRouteRateLimit(env, from("2001:db8:1:2:a:b:c:d"), "directory", 1700000000, 2))
+    .rejects.toMatchObject({ status: 429, code: "rate_limited" });
+  await enforceRouteRateLimit(env, from("2001:db8:1:3::1"), "directory", 1700000000, 2);
+});
+
+it("sign-up attempts from one address stop at its own limit, not at the shared budget", async () => {
   const db = open();
   const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_ENROLLMENT: "true" };
   const create = address => worker.fetch(new Request("https://yinwyr.test/v1/accounts", {
     method: "POST", headers: { "Content-Type": "application/cbor", "CF-Connecting-IP": address }, body: encodeCbor(new Map([[1, 1]])),
   }), env);
-  for (let i = 0; i < 30; i++) expect((await create("192.0.2.1")).status).toBe(400);
+  for (let i = 0; i < 20; i++) expect((await create("192.0.2.1")).status).toBe(400);
+  const refused = await create("192.0.2.1");
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get("Retry-After")).toBe("60");
   const shared = () => db.prepare("SELECT SUM(request_count) AS n FROM daily_quotas WHERE length(day_utc) = 10").get().n;
-  expect(shared()).toBe(30);
-  expect((await create("192.0.2.1")).status).toBe(429);
-  expect(shared()).toBe(30);
+  expect(shared()).toBe(20);
   expect((await create("192.0.2.2")).status).toBe(400);
 });
