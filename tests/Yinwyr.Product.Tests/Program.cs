@@ -5493,12 +5493,13 @@ internal static class Program
                     using var cmd = conn.CreateCommand();
                     cmd.Transaction = tx;
                     byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
                     cmd.CommandText = """
                         INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
                             service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
                             wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
                             is_retired,is_frozen)
-                        VALUES(1,$account,'me','Me',$device,1,$zero,$zero,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        VALUES(1,$account,'me','Me',$device,1,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
                         INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
                             inbox_write_capability,is_confirmed,stay_signed_in)
                         VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
@@ -5506,6 +5507,8 @@ internal static class Program
                     cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
                     cmd.Parameters.AddWithValue("$device", new byte[16]);
                     cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
                     cmd.Parameters.AddWithValue("$salt", RandomNumberGenerator.GetBytes(AccountPassword.SaltLength));
                     cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
                     cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));

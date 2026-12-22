@@ -487,11 +487,19 @@ public sealed partial class AccountHost
         if(stopped||stopping||locking is not null||shell is null||vault is null||lifecycle is null)return;
         byte[] peer=[];
         bool saved=vault.IsSavedConversation(chatId);
-        if(!saved&&(!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
+        if(!saved&&(signInNeeded||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
         // Until the composer clears, another tap on Send carries the same draft revision.
-        if(draftRevision>0&&sentDraft==(chatId,draftRevision))return;
-        sentDraft=(chatId,draftRevision);
+        if(draftRevision>0)
+        {
+            if(sentDrafts.TryGetValue(chatId,out long sent)&&sent==draftRevision)return;
+            sentDrafts[chatId]=draftRevision;
+        }
         _=SendTextAsync(shell,lifecycle,vault,saved?null:peer,chatId,body,replyId,draftRevision);
+    }
+
+    private void ForgetSentDraft(string chatId,long draftRevision)
+    {
+        if(draftRevision>0&&sentDrafts.TryGetValue(chatId,out long sent)&&sent==draftRevision) sentDrafts.Remove(chatId);
     }
 
     // Runs beside the operation slot, so an upload, an open photo or an earlier send can't swallow a text.
@@ -531,7 +539,7 @@ public sealed partial class AccountHost
             RefreshWorkspaceAfterBackgroundChange();
             if(result.EventId.Length==0)
             {
-                sentDraft=default;
+                ForgetSentDraft(chatId,draftRevision);
                 workspace.ShowOperationError(result.ErrorMessage??"Couldn’t save the message. Your draft is still here.");
             }
             else if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
@@ -544,7 +552,7 @@ public sealed partial class AccountHost
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
         {
             if(!Current())return;
-            sentDraft=default;
+            ForgetSentDraft(chatId,draftRevision);
             RefreshWorkspaceAfterBackgroundChange();
             workspace.ShowOperationError(DescribeWorkspaceFailure(ex));
         }

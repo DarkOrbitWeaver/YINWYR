@@ -2507,13 +2507,16 @@ internal sealed partial class ChatPane : UserControl
                 e.Pointer.Capture(row);
             }
             distance = Math.Max(0, delta.X);
+            shift.Transitions = null;
             shift.X = Math.Min(68, distance * 0.75);
             e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
         row.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
-            bool activate = horizontal && distance >= 56;
+            var releasedDelta = e.GetPosition(row) - start;
+            double released = Math.Max(0, releasedDelta.X);
+            bool activate = horizontal && released >= 56 && released >= Math.Abs(releasedDelta.Y);
             bool captured = horizontal;
             if (captured)
             {

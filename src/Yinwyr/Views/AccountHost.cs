@@ -78,7 +78,8 @@ public sealed partial class AccountHost : UserControl
     private CancellationTokenSource? pendingRetryCancellation;
     private Task? pendingRetryTask;
     private int pendingRetryDelayMs = 1500;
-    private (string ChatId, long Revision) sentDraft;
+    // The last draft revision sent per chat, so a second tap on Send before the composer clears does not queue twice.
+    private readonly Dictionary<string, long> sentDrafts = new(StringComparer.Ordinal);
     private Action? clearPrompt;
     private EncryptedVault? vault;
     private AccountLifecycle? lifecycle;
@@ -1009,8 +1010,9 @@ public sealed partial class AccountHost : UserControl
                             renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false);
                             signInNeeded = !renewed;
                         }
-                        catch (ServiceBusyException ex) { renewalRetryAfter = ex.RetryAfterSeconds; renewed = false; }
+                        catch (ServiceBusyException ex) { signInNeeded = false; renewalRetryAfter = ex.RetryAfterSeconds; renewed = false; }
                         catch (HttpRequestException ex) { signInNeeded = IsRefusal(ex); renewed = false; }
+                        catch (Exception ex) when (IsLocalRefusal(ex)) { signInNeeded = true; renewed = false; }
                         if (!renewed)
                         {
                             Dispatcher.UIThread.Post(UpdateServiceAccess);
@@ -1192,6 +1194,10 @@ public sealed partial class AccountHost : UserControl
         StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
     };
 
+    // A retired or frozen account, or a broken local identity, cannot renew by reconnecting.
+    private static bool IsLocalRefusal(Exception ex) =>
+        ex is CryptographicException or InvalidDataException or InvalidOperationException;
+
     // Opening local chats shouldn't wait on the network. Renew the short service
     // session after the shell is visible; offline leaves local history readable.
     private void StartSessionRenewal()
@@ -1212,7 +1218,7 @@ public sealed partial class AccountHost : UserControl
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or
             CryptographicException or InvalidDataException or InvalidOperationException)
         {
-            signInNeeded = IsRefusal(ex);
+            signInNeeded = IsRefusal(ex) || IsLocalRefusal(ex);
             Trace.TraceWarning($"Session renewal failed ({ex.GetType().Name}).");
         }
         if (!Dispatcher.UIThread.CheckAccess())
@@ -1235,7 +1241,7 @@ public sealed partial class AccountHost : UserControl
         if (lifecycle is null || shell is null) return;
         Begin(async ct =>
         {
-            await lifecycle.RenewSessionAsync(ct);
+            signInNeeded = !await lifecycle.RenewSessionAsync(ct);
             ct.ThrowIfCancellationRequested();
             UpdateServiceAccess();
             ShowShellContent();
@@ -1357,7 +1363,7 @@ public sealed partial class AccountHost : UserControl
         pinLockView = null;
         pendingChatAfterUnlock = null;
         lockMode = AppLockMode.Normal;
-        sentDraft = default;
+        sentDrafts.Clear();
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
         var closingSyncCancellation = inboxSyncCancellation;

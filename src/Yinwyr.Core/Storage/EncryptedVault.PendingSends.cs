@@ -98,6 +98,13 @@ public sealed partial class EncryptedVault
         byte[] peer = peerAccountId.ToArray();
         return RunWriteTransaction((conn, tx) =>
         {
+            using (var account = conn.CreateCommand())
+            {
+                account.Transaction = tx;
+                account.CommandText = "SELECT is_retired,is_frozen FROM account_meta WHERE id=1;";
+                using var rows = account.ExecuteReader();
+                if (!rows.Read() || rows.GetInt32(0) != 0 || rows.GetInt32(1) != 0) return null;
+            }
             string? resolvedChat = chatId;
             if (string.IsNullOrEmpty(resolvedChat))
             {
