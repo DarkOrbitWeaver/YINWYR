@@ -104,7 +104,17 @@ public sealed partial class AppShellView : UserControl
         public Dictionary<string, TextBlock> Drafts { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<string> Names { get; set; } = [];
         public ListState? State { get; set; }
+        // Built once per Messages data snapshot; typing in search only toggles these.
+        public Dictionary<string, Border> ArchivedTags { get; } = new(StringComparer.Ordinal);
+        public bool MessageBuilt { get; set; }
+        public List<MessageRow> MessageRows { get; } = [];
+        public List<TextBlock>? MessageLabels { get; set; }
+        public Control? MessageUtility { get; set; }
+        public Control? MessageEmpty { get; set; }
     }
+
+    private sealed record MessageRow(Button Button, string Id, string ContactId, string Name, bool IsChat, bool InView,
+        Border? ArchivedTag, string SearchText);
 
     private RootPage page;
     private TextBlock listHeading => page.Heading;
@@ -1883,13 +1893,28 @@ public sealed partial class AppShellView : UserControl
     private void PopulatePage(RootPage target, AppRoute destination, string term)
     {
         var listState = ReadListState(destination, term);
-        if (target.State is { } previous && listState.Matches(previous)) return;
+        if (target.State is { } previous)
+        {
+            if (listState.Matches(previous)) return;
+            if (destination == AppRoute.Messages && target.MessageBuilt && listState.SameData(previous))
+            {
+                target.State = listState;
+                ApplyMessageSearch(target, term);
+                return;
+            }
+        }
         target.State = listState;
         foreach (var (_, row) in target.Buttons) row.ContextMenu?.Close();
         target.Rows.Children.Clear();
         target.Buttons.Clear();
         target.Drafts.Clear();
+        target.ArchivedTags.Clear();
         target.Names = [];
+        target.MessageBuilt = false;
+        target.MessageRows.Clear();
+        target.MessageLabels = null;
+        target.MessageUtility = null;
+        target.MessageEmpty = null;
         if (destination == AppRoute.Settings) BuildSettingsList(target);
         else if (destination == AppRoute.Friends) BuildFriendsList(target, term);
         else BuildMessagesList(target, term);
@@ -1905,7 +1930,9 @@ public sealed partial class AppShellView : UserControl
         bool HasFriends, bool CanAddFriend)
     {
         public bool Matches(ListState other) =>
-            Route == other.Route && Term == other.Term && TextScale == other.TextScale && Archived == other.Archived &&
+            Term == other.Term && SameData(other);
+        public bool SameData(ListState other) =>
+            Route == other.Route && TextScale == other.TextScale && Archived == other.Archived &&
             Selected == other.Selected && Account == other.Account && Notifications == other.Notifications &&
             HasFriends == other.HasFriends && Chats.SequenceEqual(other.Chats) &&
             Friends.SequenceEqual(other.Friends) && CanAddFriend == other.CanAddFriend;
@@ -1935,7 +1962,7 @@ public sealed partial class AppShellView : UserControl
                 chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation));
         }
         return new ListState(route, term, textScale, viewingArchived, desktop ? selectedConversationId : null,
-            null, null, [.. chats], term.Length > 0 ? [.. friends] : [], friends.Count > 0, false);
+            null, null, [.. chats], [.. friends], friends.Count > 0, false);
     }
 
     private bool HasVisibleActivity(ConversationEntry chat) =>
@@ -1944,114 +1971,129 @@ public sealed partial class AppShellView : UserControl
 
     private void BuildMessagesList(RootPage target, string term)
     {
-        var names = new List<string>();
-        bool searching = term.Length > 0;
-
-        if (!searching)
+        int archivedCount = conversations.Count(c => c.IsArchived);
+        Control? utility = null;
+        if (viewingArchived)
         {
-            int archivedCount = conversations.Count(c => c.IsArchived);
-            if (viewingArchived)
+            utility = CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () =>
             {
-                target.Rows.Children.Add(CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () =>
-                {
-                    viewingArchived = false;
-                    listHeading.Text = "Messages";
-                    RefreshList();
-                }));
-            }
-            else if (archivedCount > 0)
+                viewingArchived = false;
+                listHeading.Text = "Messages";
+                RefreshList();
+            });
+        }
+        else if (archivedCount > 0)
+        {
+            utility = CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () =>
             {
-                target.Rows.Children.Add(CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () =>
-                {
-                    viewingArchived = true;
-                    listHeading.Text = "Archived";
-                    RefreshList();
-                }));
-            }
+                viewingArchived = true;
+                listHeading.Text = "Archived";
+                RefreshList();
+            });
+        }
+        if (utility is not null)
+        {
+            target.MessageUtility = utility;
+            target.Rows.Children.Add(utility);
         }
 
-        var matchedChats = conversations
-            .Where(c => searching || (c.IsArchived == viewingArchived && HasVisibleActivity(c)))
-            .Where(c => !searching ||
-                        c.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        c.ProfileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
-                        c.Handle.Contains(term, StringComparison.OrdinalIgnoreCase))
+        var chatsLabel = GroupLabel("Chats");
+        var friendsLabel = GroupLabel("Friends");
+        target.MessageLabels = [chatsLabel, friendsLabel];
+        target.Rows.Children.Add(chatsLabel);
+        target.Rows.Children.Add(friendsLabel);
+
+        var orderedChats = conversations
             .OrderByDescending(c => c.IsSelfConversation)
             .ThenByDescending(c => c.IsPinned)
             .ToList();
-
-        var chatIds = matchedChats.Select(c => c.ContactId).ToHashSet(StringComparer.Ordinal);
-        var matchedFriends = searching
-            ? friends
-                .Where(f => !chatIds.Contains(f.Id) &&
-                            f.Trust != FriendTrustState.Blocked &&
-                            (f.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                             f.ProfileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
-                             f.Handle.Contains(term, StringComparison.OrdinalIgnoreCase)))
-                .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ToList()
-            : [];
-
-        if (searching)
+        foreach (var c in orderedChats)
         {
-            if (matchedChats.Count == 0 && matchedFriends.Count == 0)
-            {
-                target.Rows.Children.Add(ListEmptyMessage(
-                    "No results", null));
-                target.Names = [];
-                return;
-            }
+            var btn = CreateChatRow(target, c, showArchivedTag: false);
+            target.Rows.Children.Add(btn);
+            bool inView = c.IsArchived == viewingArchived && HasVisibleActivity(c);
+            target.MessageRows.Add(new MessageRow(btn, c.Id, c.ContactId, c.DisplayName, IsChat: true, inView,
+                target.ArchivedTags.GetValueOrDefault(c.Id), SearchKey(c.DisplayName, c.ProfileName, c.Handle)));
+        }
+        foreach (var f in friends.OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase))
+        {
+            var btn = CreateFriendRow(target, f);
+            target.Rows.Children.Add(btn);
+            target.MessageRows.Add(new MessageRow(btn, f.Id, f.Id, f.DisplayName, IsChat: false, false, null,
+                SearchKey(f.DisplayName, f.ProfileName, f.Handle)));
+        }
+        target.MessageBuilt = true;
+        ApplyMessageSearch(target, term);
+    }
 
-            if (matchedChats.Count > 0)
-            {
-                target.Rows.Children.Add(GroupLabel("Chats"));
-                foreach (var c in matchedChats)
-                {
-                    target.Rows.Children.Add(CreateChatRow(target, c, showArchivedTag: c.IsArchived));
-                    names.Add(c.DisplayName);
-                }
-            }
+    private static string SearchKey(string name, string? profileName, string handle) =>
+        name + "\n" + (profileName ?? "") + "\n" + handle;
 
-            if (matchedFriends.Count > 0)
+    // Typing in search only toggles the rows built for the current data snapshot, so a
+    // keystroke no longer rebuilds every chat and friend control on the page.
+    private void ApplyMessageSearch(RootPage target, string term)
+    {
+        bool searching = term.Length > 0;
+        if (target.MessageEmpty is not null)
+        {
+            target.Rows.Children.Remove(target.MessageEmpty);
+            target.MessageEmpty = null;
+        }
+        if (target.MessageUtility is not null) target.MessageUtility.IsVisible = !searching;
+        bool ChatMatches(MessageRow row) => searching && row.SearchText.Contains(term, StringComparison.OrdinalIgnoreCase);
+        int visibleChats = 0, visibleFriends = 0;
+        foreach (var row in target.MessageRows)
+        {
+            if (row.IsChat)
             {
-                target.Rows.Children.Add(GroupLabel("Friends"));
-                foreach (var f in matchedFriends)
-                {
-                    target.Rows.Children.Add(CreateFriendRow(target, f));
-                    names.Add(f.DisplayName);
-                }
+                bool visible = searching ? ChatMatches(row) : row.InView;
+                row.Button.IsVisible = visible;
+                if (row.ArchivedTag is not null) row.ArchivedTag.IsVisible = searching && visible;
+                if (visible) visibleChats++;
+            }
+            else
+            {
+                bool visible = searching && ChatMatches(row) &&
+                    !target.MessageRows.Any(r => r.IsChat && r.ContactId == row.ContactId && ChatMatches(r));
+                row.Button.IsVisible = visible;
+                if (visible) visibleFriends++;
             }
         }
-        else if (matchedChats.Count == 0)
+        target.MessageLabels![0].IsVisible = searching && visibleChats > 0;
+        target.MessageLabels[1].IsVisible = searching && visibleFriends > 0;
+        target.Buttons.Clear();
+        var names = new List<string>();
+        foreach (var row in target.MessageRows)
         {
-            if (viewingArchived)
-            {
-                target.Rows.Children.Add(ListEmptyMessage("No archived chats", null));
-            }
-            else if (friends.Count > 0)
-            {
-                target.Rows.Children.Add(ListEmptyMessage("Start a conversation", null));
-            }
+            if (!row.Button.IsVisible) continue;
+            target.Buttons.Add((row.Id, row.Button));
+            names.Add(row.Name);
+        }
+        target.Names = names;
+
+        Control? empty = null;
+        if (searching && visibleChats == 0 && visibleFriends == 0)
+        {
+            empty = ListEmptyMessage("No results", null);
+        }
+        else if (!searching && visibleChats == 0)
+        {
+            if (viewingArchived) empty = ListEmptyMessage("No archived chats", null);
+            else if (friends.Count > 0) empty = ListEmptyMessage("Start a conversation", null);
             else
             {
                 var goFriends = new Button { Content = "Go to Friends", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
                 goFriends.Classes.Add("secondary");
                 goFriends.Click += (_, _) => Navigate(AppRoute.Friends);
-                target.Rows.Children.Add(ListEmptyMessage("No chats yet", null, goFriends));
+                empty = ListEmptyMessage("No chats yet", null, goFriends);
             }
         }
-        else
+        if (empty is not null)
         {
-            foreach (var c in matchedChats)
-            {
-                target.Rows.Children.Add(CreateChatRow(target, c, showArchivedTag: false));
-                names.Add(c.DisplayName);
-            }
+            target.MessageEmpty = empty;
+            target.Rows.Children.Add(empty);
         }
-
-        target.Names = names;
     }
-
     private void BuildFriendsList(RootPage target, string term)
     {
         var names = new List<string>();
@@ -2234,17 +2276,20 @@ public sealed partial class AppShellView : UserControl
 
         var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (c.IsPinned && !c.IsSelfConversation) topRight.Children.Add(Icons.Stroke(Icons.Pin, 15, SecondaryBrush));
-        if (showArchivedTag)
+        if (c.IsArchived)
         {
-            topRight.Children.Add(new Border
+            var archivedTag = new Border
             {
+                IsVisible = showArchivedTag,
                 Background = InsetBrush,
                 BorderBrush = StrokeBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(5, 1),
                 Child = new TextBlock { Text = "Archived", FontSize = 10.5, Foreground = SecondaryBrush }
-            });
+            };
+            topRight.Children.Add(archivedTag);
+            target.ArchivedTags[c.Id] = archivedTag;
         }
         if (!string.IsNullOrEmpty(c.LastTime))
         {

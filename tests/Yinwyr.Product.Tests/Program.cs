@@ -1203,6 +1203,9 @@ internal static class Program
                 case "attachment-previews":
                     await ExerciseAttachmentPreviewsAsync(window, captures);
                     return;
+                case "list-search":
+                    await ExerciseMessageSearchAsync(window);
+                    return;
                 case "viewer-state":
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
@@ -1234,6 +1237,7 @@ internal static class Program
         await ExerciseViewerStateAsync(window, captures);
         await ExerciseViewerTextFollowsItemAsync(window);
         await ExerciseViewerUncachedSwipeAsync(window);
+        await ExerciseMessageSearchAsync(window);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
@@ -3072,6 +3076,51 @@ internal static class Program
         Require(AccountHost.SignOutResultMessage(true, false).Contains("didn't confirm", StringComparison.Ordinal) &&
             AccountHost.SignOutResultMessage(true, true) == "Signed out.",
             "Sign-out copy distinguishes confirmed revocation from local-only completion.");
+    }
+    private static async Task ExerciseMessageSearchAsync(MainWindow window)
+    {
+        var mira = MakeChat("mira", "Mira", [new("m1", "Mira", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)]);
+        var ren = MakeChat("ren", "Ren", [new("r1", "Ren", "Later", "13:10", false, false, MessageDeliveryState.Delivered)]);
+        var zoeId = new string('e', 64);
+        var friends = new[]
+        {
+            new FriendEntry(mira.ContactId, "Mira", "mira", "M", FriendTrustState.Verified, "fp", null, true),
+            new FriendEntry(ren.ContactId, "Ren", "ren", "R", FriendTrustState.Verified, "fp", null, true),
+            new FriendEntry(zoeId, "Zoe", "zoe", "Z", FriendTrustState.Verified, "fp", null, false)
+        };
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            Conversations = [mira, ren],
+            Friends = friends
+        });
+        shell.SetPreviewMessagingAccess(true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(shell);
+        await SettleAsync(window);
+        bool HasVisible(string text) => shell.GetVisualDescendants().OfType<Button>()
+            .Any(b => b.IsEffectivelyVisible && (AutomationProperties.GetName(b) ?? "").StartsWith(text, StringComparison.Ordinal));
+        Button? FindRow(string text) => shell.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => AutomationProperties.GetName(b) == text);
+        Require(HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "The chat list shows chats before searching.");
+        var miraRow = FindRow("Mira");
+        var search = shell.GetVisualDescendants().OfType<TextBox>().Single(t => t.PlaceholderText == "Search chats and friends");
+        search.Text = "zoe";
+        await SettleAsync(window);
+        Require(!HasVisible("Mira") && !HasVisible("Ren") && HasVisible("Zoe"), "Searching shows the matching friend without a chat.");
+        search.Text = "ren";
+        await SettleAsync(window);
+        Require(!HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "Searching hides chats that do not match.");
+        Require(ReferenceEquals(FindRow("Mira"), miraRow), "Typing in search reuses the existing chat row controls.");
+        search.Text = "nothing-matches";
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "No results"),
+            "A search with no matches shows No results.");
+        search.Text = "";
+        await SettleAsync(window);
+        Require(HasVisible("Mira") && HasVisible("Ren") && !HasVisible("Zoe"), "Clearing the search restores the normal chat list.");
+        Require(ReferenceEquals(FindRow("Mira"), miraRow), "Clearing the search keeps the same row controls.");
     }
     private static async Task ExerciseViewerUncachedSwipeAsync(MainWindow window)
     {
