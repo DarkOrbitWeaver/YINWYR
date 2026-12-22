@@ -1639,6 +1639,9 @@ internal sealed partial class ChatPane : UserControl
 
         var menu = new ContextMenu();
         var touchActions = new List<TouchAction>();
+        // Icon visuals and the quick reaction row are built when the menu first opens, not for
+        // every row the timeline realizes.
+        var pendingIcons = new List<(MenuItem Item, string Icon, bool Destructive)>();
         void AddAction(string label, string icon, Action run, Func<bool>? available = null, bool destructive = false)
         {
             if (OperatingSystem.IsAndroid())
@@ -1646,9 +1649,9 @@ internal sealed partial class ChatPane : UserControl
                 touchActions.Add(new TouchAction(label, icon, run, available, destructive));
                 return;
             }
-            var iconBrush = destructive ? Palette.ErrorText : SecondaryBrush;
-            var item = new MenuItem { Header = label, Icon = Icons.Stroke(icon, 17, iconBrush) };
+            var item = new MenuItem { Header = label };
             if (destructive) item.Classes.Add("danger");
+            pendingIcons.Add((item, icon, destructive));
             item.Click += (_, _) => { if (available?.Invoke() != false) run(); };
             if (available is not null) menu.Opening += (_, _) => item.IsVisible = available();
             menu.Items.Add(item);
@@ -1666,42 +1669,7 @@ internal sealed partial class ChatPane : UserControl
         {
             if (!OperatingSystem.IsAndroid())
             {
-                var quickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                foreach (var (glyph, name) in QuickReactions)
-                {
-                    bool own = glyph == msg.OwnReaction;
-                    var react = new Button
-                    {
-                        Content = new TextBlock
-                        {
-                            Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 18,
-                            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                        },
-                        Width = 36, Height = 36, MinWidth = 36, MinHeight = 36, Padding = new Thickness(0),
-                        HorizontalContentAlignment = HorizontalAlignment.Center,
-                        VerticalContentAlignment = VerticalAlignment.Center
-                    };
-                    react.Classes.Add("picker-category");
-                    if (own) react.Classes.Add("active");
-                    AutomationProperties.SetName(react, own ? $"Remove {name} reaction" : name);
-                    react.Click += (_, _) =>
-                    {
-                        menu.Close();
-                        if (CanReact(msg) && current is { } chat)
-                            ReactionRequested?.Invoke(chat, msg.Id, own ? "" : glyph);
-                    };
-                    quickRow.Children.Add(react);
-                }
-                var moreReactions = IconActionButton(Icons.Plus, "More reactions", 16);
-                moreReactions.Width = moreReactions.Height = 36;
-                moreReactions.MinWidth = moreReactions.MinHeight = 36;
-                moreReactions.Click += (_, _) =>
-                {
-                    menu.Close();
-                    OpenReactionPicker(bubble, msg, fullCatalog: true);
-                };
-                quickRow.Children.Add(moreReactions);
-                var quickItem = new MenuItem { Header = quickRow, Focusable = false };
+                var quickItem = new MenuItem { Focusable = false };
                 quickItem.Classes.Add("quick-react-host");
                 var quickSeparator = new Separator();
                 menu.Opening += (_, _) =>
@@ -1709,6 +1677,43 @@ internal sealed partial class ChatPane : UserControl
                     bool canReact = CanReact(msg);
                     quickItem.IsVisible = canReact;
                     quickSeparator.IsVisible = canReact;
+                    if (!canReact || quickItem.Header is not null) return;
+                    var quickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                    foreach (var (glyph, name) in QuickReactions)
+                    {
+                        bool own = glyph == msg.OwnReaction;
+                        var react = new Button
+                        {
+                            Content = new TextBlock
+                            {
+                                Text = glyph, FontFamily = MediaPicker.EmojiFont, FontSize = 18,
+                                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                            },
+                            Width = 36, Height = 36, MinWidth = 36, MinHeight = 36, Padding = new Thickness(0),
+                            HorizontalContentAlignment = HorizontalAlignment.Center,
+                            VerticalContentAlignment = VerticalAlignment.Center
+                        };
+                        react.Classes.Add("picker-category");
+                        if (own) react.Classes.Add("active");
+                        AutomationProperties.SetName(react, own ? $"Remove {name} reaction" : name);
+                        react.Click += (_, _) =>
+                        {
+                            menu.Close();
+                            if (CanReact(msg) && current is { } chat)
+                                ReactionRequested?.Invoke(chat, msg.Id, own ? "" : glyph);
+                        };
+                        quickRow.Children.Add(react);
+                    }
+                    var moreReactions = IconActionButton(Icons.Plus, "More reactions", 16);
+                    moreReactions.Width = moreReactions.Height = 36;
+                    moreReactions.MinWidth = moreReactions.MinHeight = 36;
+                    moreReactions.Click += (_, _) =>
+                    {
+                        menu.Close();
+                        OpenReactionPicker(bubble, msg, fullCatalog: true);
+                    };
+                    quickRow.Children.Add(moreReactions);
+                    quickItem.Header = quickRow;
                 };
                 menu.Items.Add(quickItem);
                 menu.Items.Add(quickSeparator);
@@ -1762,6 +1767,12 @@ internal sealed partial class ChatPane : UserControl
                         () => CanChangeOwnMessage(msg), destructive: true);
             }
         }
+        if (!OperatingSystem.IsAndroid() && pendingIcons.Count > 0)
+            menu.Opening += (_, _) =>
+            {
+                foreach (var (item, icon, destructive) in pendingIcons)
+                    item.Icon ??= Icons.Stroke(icon, 17, destructive ? Palette.ErrorText : SecondaryBrush);
+            };
         if (OperatingSystem.IsAndroid()) BindTouchMessageActions(bubble, msg, touchActions);
         else
         {
