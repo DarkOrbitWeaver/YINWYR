@@ -214,6 +214,7 @@ public sealed class SavedMessageTests
                     cmd.CommandText = """
                         INSERT INTO saved_messages(event_id,saved_at) VALUES('legacy-file',21);
                         ALTER TABLE conversations DROP COLUMN conversation_kind;
+                        PRAGMA user_version = 1;
                         """;
                     cmd.ExecuteNonQuery();
                 });

@@ -20,7 +20,7 @@ public sealed class AppearancePreferencesTests
                 {
                     using var cmd = conn.CreateCommand();
                     cmd.Transaction = tx;
-                    cmd.CommandText = "DROP TABLE local_appearance;";
+                    cmd.CommandText = "DROP TABLE local_appearance; PRAGMA user_version = 1;";
                     cmd.ExecuteNonQuery();
                 });
             }

@@ -181,6 +181,7 @@ public sealed class AttachmentStagingTests
                     INSERT INTO single_draft_attachment SELECT chat_id,attachment_id FROM draft_attachments;
                     DROP TABLE draft_attachments;
                     ALTER TABLE single_draft_attachment RENAME TO draft_attachments;
+                    PRAGMA user_version = 1;
                     """);
             }
             using var reopened = EncryptedVault.OpenExisting(path, key);
@@ -242,6 +243,7 @@ public sealed class AttachmentStagingTests
                     DROP TABLE staged_attachments;
                     ALTER TABLE old_stage RENAME TO staged_attachments;
                     ALTER TABLE old_chunks RENAME TO staged_attachment_chunks;
+                    PRAGMA user_version = 1;
                     """);
             }
             using var reopened = EncryptedVault.OpenExisting(path, key);

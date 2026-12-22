@@ -567,4 +567,65 @@ public sealed class ProtectedVaultTests
             Assert.Equal(VaultPresence.Absent, store.Presence);
         }
         finally { if (Directory.Exists(missing)) Directory.Delete(missing, true); }
+    }
+
+    [Fact]
+    public void CurrentSchemaReopenRunsMaintenanceAndLegacyVaultIsMigrated()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                Assert.Equal(2, EncryptedVault.CurrentSchemaVersion);
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                vault.SaveDraft("chat", "zero revision", 1);
+                Assert.Equal("zero revision", vault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+            }
+            using (var vault = EncryptedVault.OpenExisting(path, key))
+            {
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE drafts SET revision=0;";
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            using (var vault = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Equal(0, vault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT COUNT(*) FROM drafts WHERE revision=0;";
+                    return Convert.ToInt32(cmd.ExecuteScalar());
+                }));
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "PRAGMA user_version = 1;";
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            using (var vault = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Equal(EncryptedVault.CurrentSchemaVersion, vault.RunRead(conn =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA user_version;";
+                    return Convert.ToInt32(cmd.ExecuteScalar());
+                }));
+                Assert.Equal("zero revision", vault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
+            if (File.Exists(path + "-journal")) File.Delete(path + "-journal");
+        }
     }}

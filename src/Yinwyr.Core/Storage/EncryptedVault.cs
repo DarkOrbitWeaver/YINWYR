@@ -8,7 +8,9 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
-    internal const int CurrentSchemaVersion = 1;
+    // 2 = the schema EnsureSchema produced before it became a fast-path check; older
+    // vaults stamped 1 run the full EnsureSchema migration once on open.
+    internal const int CurrentSchemaVersion = 2;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -110,9 +112,11 @@ public sealed partial class EncryptedVault : IDisposable
                 CryptographicOperations.ZeroMemory(keyLiteral);
             }
 
-            if (ReadSchemaVersion(conn) > CurrentSchemaVersion)
+            int schemaVersion = ReadSchemaVersion(conn);
+            if (schemaVersion > CurrentSchemaVersion)
                 throw new InvalidDataException("This vault was written by a newer YINWYR version.");
-            EnsureSchema(conn);
+            if (schemaVersion == CurrentSchemaVersion) RunOpenMaintenance(conn);
+            else EnsureSchema(conn);
             return new EncryptedVault(fullPath, lockStream, conn, raw256BitKey);
         }
         catch
@@ -907,6 +911,51 @@ public sealed partial class EncryptedVault : IDisposable
         }
     }
 
+    // A vault already at the current schema only needs the per-open hygiene that
+    // EnsureSchema also performs; skipping the DDL keeps a warm open quick.
+    private static void RunOpenMaintenance(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        try
+        {
+            using (var abandoned = conn.CreateCommand())
+            {
+                abandoned.Transaction = tx;
+                // The writer lock proves no forward from the previous process is still running.
+                abandoned.CommandText = "DELETE FROM staged_attachments WHERE is_forward=1;";
+                abandoned.ExecuteNonQuery();
+            }
+            using (var prune = conn.CreateCommand())
+            {
+                prune.Transaction = tx;
+                prune.CommandText = """
+                    DELETE FROM group_order_checkpoints AS checkpoint
+                    WHERE NOT EXISTS (SELECT 1 FROM mls_groups g WHERE g.group_id_hex = checkpoint.group_id_hex)
+                       OR EXISTS (
+                           SELECT 1 FROM group_order_checkpoints newer
+                           WHERE newer.group_id_hex = checkpoint.group_id_hex
+                             AND newer.parent_epoch > checkpoint.parent_epoch
+                       );
+                    """;
+                prune.ExecuteNonQuery();
+            }
+            using (var draftRevisions = conn.CreateCommand())
+            {
+                draftRevisions.Transaction = tx;
+                // Raw inserts and old rows start at revision 0; give them a durable revision.
+                draftRevisions.CommandText = "UPDATE drafts SET revision = (SELECT COALESCE(MAX(revision), 0) FROM drafts) + rowid WHERE revision = 0;";
+                draftRevisions.ExecuteNonQuery();
+            }
+            PruneDeliveryDedupInTx(conn, tx);
+            SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            tx.Commit();
+        }
+        catch
+        {
+            try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
+            throw;
+        }
+    }
     private static int ReadSchemaVersion(SqliteConnection conn)
     {
         using var cmd = conn.CreateCommand();
