@@ -62,7 +62,8 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
     `DELETE FROM route_rate_limits WHERE bucket_hash IN
        (SELECT bucket_hash FROM route_rate_limits WHERE window_start <= ? - ${NETWORK_START_WINDOW_SECONDS}
         LIMIT ${SWEEP_BATCH_LIMIT})`
-  ).bind(nowSec).run();  await db.prepare(
+  ).bind(nowSec).run();
+  await db.prepare(
     `DELETE FROM password_limits WHERE account_id IN
        (SELECT account_id FROM password_limits
         WHERE locked_until <= ? AND window_start <= ? - ${PASSWORD_LIMIT_WINDOW_SECONDS}
