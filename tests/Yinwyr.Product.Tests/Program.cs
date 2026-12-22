@@ -4479,6 +4479,8 @@ internal static class Program
         Require(pendingAttachment.ContextMenu!.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")) &&
                 pendingAttachment.ContextMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Cancel send")),
             "A failed pending attachment keeps retry and cancel actions.");
+        Require(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Created"),
+            "Message info does not give a sent time to a message that was not sent.");
         Capture(window, captures, "pending-sends.png");
         pane.ClearPrivateText();
     }

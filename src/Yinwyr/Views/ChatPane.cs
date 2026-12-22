@@ -2277,7 +2277,11 @@ internal sealed partial class ChatPane : UserControl
             bool withdrawn = info?.IsWithdrawn ?? msg.IsWithdrawn;
             if (ownMessage || withdrawn)
                 lines.Children.Add(InfoRow("Status", status, PrimaryBrush));
-            string timeRow = current?.IsSelfConversation == true ? "Saved" : msg.IsOwn ? "Sent" : "Received";
+            // A message that has not left this device has no sent time yet.
+            bool unsent = msg.Delivery is MessageDeliveryState.Draft or MessageDeliveryState.Queued or
+                MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending or MessageDeliveryState.Failed or
+                MessageDeliveryState.Cancelled or MessageDeliveryState.Expired;
+            string timeRow = current?.IsSelfConversation == true ? "Saved" : !msg.IsOwn ? "Received" : unsent ? "Created" : "Sent";
             lines.Children.Add(InfoRow(timeRow, time, PrimaryBrush));
             if (msg.IsPendingSend && !string.IsNullOrWhiteSpace(msg.DeliveryNote))
                 lines.Children.Add(InfoRow("Details", msg.DeliveryNote!, SecondaryBrush));
