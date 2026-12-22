@@ -1043,6 +1043,8 @@ public sealed partial class EncryptedVault
     private static long WriteDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
         string draftText, long nowUnixSeconds, long? explicitRevision, string? expectedText, long? expectedRevision)
     {
+        draftText = MessageText.Normalize(draftText);
+        if (expectedText is not null) expectedText = MessageText.Normalize(expectedText);
         using (var exists = conn.CreateCommand())
         {
             exists.Transaction = tx;
@@ -1186,7 +1188,7 @@ public sealed partial class EncryptedVault
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
                         messages,
                         peerKey,
-                        cr["draft_text"] as string ?? "", attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
+                        MessageText.Normalize(cr["draft_text"] as string), attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
                         window.HasOlder, window.HasNewer,
                         isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct,
                         Convert.ToInt64(cr["draft_revision"])));

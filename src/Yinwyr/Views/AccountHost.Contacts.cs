@@ -547,6 +547,8 @@ public sealed partial class AccountHost
     private void RequestSendText(string peerId,string chatId,string body,string? replyId,long draftRevision)
     {
         if(stopped||stopping||locking is not null||shell is null||vault is null||lifecycle is null)return;
+        body=MessageText.Normalize(body);
+        if(body.Length==0)return;
         byte[] peer=[];
         bool saved=vault.IsSavedConversation(chatId);
         if(!saved&&(signInNeeded||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
@@ -569,6 +571,8 @@ public sealed partial class AccountHost
     private async Task SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
         string chatId,string body,string? replyId,long draftRevision)
     {
+        body=MessageText.Normalize(body);
+        if(body.Length==0)return;
         Touch();
         long generation=fence.CurrentGeneration;
         bool Current()=>fence.IsStillValid(generation)&&ReferenceEquals(workspace,shell);

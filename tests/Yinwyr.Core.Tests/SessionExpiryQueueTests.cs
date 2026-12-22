@@ -131,6 +131,21 @@ public sealed class SessionExpiryQueueTests
     }
 
     [Fact]
+    public async Task QueuedTextIsNormalisedAndBlankTextIsNotQueued()
+    {
+        await using var fx = await CreateFixtureAsync();
+        long revision = fx.Vault.SaveDraftRevision(fx.ChatId, "  111\n\n\n\n\n333  ", 1_700_000_000);
+        var outcome = await fx.Lifecycle.SendDirectTextAsync(fx.Peer, "  111\n\n\n\n\n333  ",
+            expectedChatId: fx.ChatId, draftRevision: revision);
+        Assert.Equal(MessageDeliveryState.Queued, outcome.State);
+        var row = Assert.Single(fx.Vault.LoadPendingTextSends(fx.ChatId, fx.Peer, includeFailed: false));
+        Assert.Equal("111\n\n333", row.Body);
+        var conversation = fx.Vault.BuildWorkspaceSnapshot(false, false).Conversations.Single(c => c.Id == fx.ChatId);
+        Assert.True(string.IsNullOrEmpty(conversation.Draft));
+        Assert.Null(fx.Vault.QueuePendingTextSend(fx.Peer, fx.ChatId, " \n\n \t", null, 1_700_000_001));
+    }
+
+    [Fact]
     public async Task TextLeftInARetiredChatFailsInsteadOfWaitingForever()
     {
         await using var fx = await CreateFixtureAsync();

@@ -63,6 +63,7 @@ public sealed class MessagingEngine
         long? eventLogicalSequence = null,
         long draftRevision = 0)
     {
+        bodyText = MessageText.Normalize(bodyText);
         if (string.IsNullOrWhiteSpace(bodyText))
             throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
 
@@ -78,6 +79,7 @@ public sealed class MessagingEngine
         ControlChainState ownChain, ControlChainState peerChain, FreshnessDecision ownProof, FreshnessDecision peerProof,
         string sourceChatId, string sourceEventId, string body, long nowUnixSeconds, CancellationToken ct = default, bool queueOnly = false)
     {
+        body = MessageText.Normalize(body);
         if (string.IsNullOrWhiteSpace(body) || string.IsNullOrWhiteSpace(sourceChatId) || string.IsNullOrWhiteSpace(sourceEventId))
             throw new ArgumentException("A source message and its reviewed text are required.");
         return EnqueueAppEventAsync(chatId, groupId, peerAccountId, ownChain, peerChain, ownProof, peerProof,
@@ -100,6 +102,7 @@ public sealed class MessagingEngine
         bool queueOnly = false,
         MessageRevision? expectedRevision = null)
     {
+        newBodyText = MessageText.Normalize(newBodyText);
         if (string.IsNullOrWhiteSpace(targetEventId) || string.IsNullOrWhiteSpace(newBodyText))
             throw new ArgumentException("Target event and body are required.");
 

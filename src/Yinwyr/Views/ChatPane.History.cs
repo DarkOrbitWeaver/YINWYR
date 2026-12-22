@@ -128,7 +128,9 @@ internal sealed partial class ChatPane
                 if (!ReferenceEquals(timelineHost.RenderTransform, transform)) return;
                 started ??= now;
                 double t = Math.Clamp((now - started.Value) / duration, 0, 1);
-                transform.Y = from * (1 - Math.Pow(1 - t, 3));
+                // Cubic ease-out from where the finger let go to rest. Inverting this
+                // curve snaps the timeline to the top first and then replays the pull.
+                transform.Y = from * Math.Pow(1 - t, 3);
                 if (t < 1) { top.RequestAnimationFrame(Frame); return; }
                 timelineHost.RenderTransform = null;
             }

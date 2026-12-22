@@ -31,6 +31,8 @@ public sealed partial class AppShellView
     private void SubmitMessageEdit(ConversationEntry chat, MessageEntry message, string text, MessageRevision revision)
     {
         if (!CanChangeMessage(chat, message) || localVault is not { } vault || chat.PeerAccountId is null) return;
+        text = MessageText.Normalize(text);
+        if (text.Length == 0) return;
         try
         {
             vault.SaveMessageEditDraft(chat.Id, message.Id, text, revision);

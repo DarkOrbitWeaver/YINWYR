@@ -87,6 +87,7 @@ public sealed partial class EncryptedVault
     public string AppendSavedText(string chatId, string body, string? replyToId, long nowUnixSeconds,
         long draftRevision = 0)
     {
+        body = MessageText.Normalize(body);
         if (string.IsNullOrWhiteSpace(body) || SavedMessageUtf8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             throw new ArgumentException("Enter a message within the text limit.", nameof(body));
         string? reply = string.IsNullOrWhiteSpace(replyToId) ? null : replyToId;
@@ -228,6 +229,7 @@ public sealed partial class EncryptedVault
     public bool EditSavedMessage(string chatId, string eventId, string body, MessageRevision expectedRevision,
         long nowUnixSeconds)
     {
+        body = MessageText.Normalize(body);
         if (string.IsNullOrWhiteSpace(body) || SavedMessageUtf8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             throw new ArgumentException("Enter a message within the text limit.", nameof(body));
         if (expectedRevision.Order >= 253402300799) throw new InvalidOperationException("This message can’t be edited.");

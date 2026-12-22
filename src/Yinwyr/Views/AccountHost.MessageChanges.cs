@@ -35,6 +35,8 @@ public sealed partial class AccountHost
     private void RequestMessageEdit(string peerId, string chatId, string eventId, string body, MessageRevision revision)
     {
         if (!CanUseWorkspace()) return;
+        body = MessageText.Normalize(body);
+        if (body.Length == 0) return;
         if (vault!.IsSavedConversation(chatId))
         {
             BeginWorkspace(async ct =>

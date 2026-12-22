@@ -971,15 +971,18 @@ internal sealed partial class ChatPane : UserControl
 
         UpdateStatusBanner(entry);
 
-        bool draftChanged = !sameChat || !IsEditingMessage && !string.Equals(composerBox.Text ?? "", draft, StringComparison.Ordinal);
+        string restoredDraft = MessageText.Normalize(draft);
+        // Compare normal forms so a refresh does not strip a trailing space the user is typing.
+        bool draftChanged = !sameChat || !IsEditingMessage &&
+            !string.Equals(MessageText.Normalize(composerBox.Text), restoredDraft, StringComparison.Ordinal);
         if (draftChanged)
         {
             // Undo must never restore text from a different chat or an already committed send.
             updatingComposer = true;
             composerBox.IsUndoEnabled = false;
-            composerBox.Text = draft;
-            composerBox.CaretIndex = draft.Length;
-            composerBox.SelectionStart = composerBox.SelectionEnd = draft.Length;
+            composerBox.Text = restoredDraft;
+            composerBox.CaretIndex = restoredDraft.Length;
+            composerBox.SelectionStart = composerBox.SelectionEnd = restoredDraft.Length;
             composerBox.IsUndoEnabled = true;
             updatingComposer = false;
         }
@@ -1569,7 +1572,7 @@ internal sealed partial class ChatPane : UserControl
         {
             body = new TextBlock
             {
-                Text = "Message withdrawn", FontStyle = FontStyle.Italic,
+                Text = "Message deleted", FontStyle = FontStyle.Italic,
                 FontSize = 14, Foreground = SecondaryBrush,
                 TextWrapping = TextWrapping.Wrap
             };
@@ -1650,7 +1653,7 @@ internal sealed partial class ChatPane : UserControl
         if (largeEmoji) bubble.Classes.Add("emoji-only");
         if (inlineMedia) bubble.Classes.Add("inline-media");
 
-        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message withdrawn" : msg.Body)}");
+        AutomationProperties.SetName(bubble, $"{(msg.IsOwn ? "You" : msg.Author)}, {msg.Timestamp}: {(msg.IsWithdrawn ? "Message deleted" : msg.Body)}");
 
         var menu = new ContextMenu();
         var touchActions = new List<TouchAction>();
@@ -2386,6 +2389,7 @@ internal sealed partial class ChatPane : UserControl
         bool allowed = chat.IsSelfConversation ||
             IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
         if (current?.Id != chat.Id || workspaceBusy || !allowed || message.IsWithdrawn) return false;
+        body = MessageText.Normalize(body);
         if (editingMessage is not null) ResetEditState(restoreDraft: true);
         draftBeforeEdit = composerBox.Text ?? "";
         editingMessage = message;
@@ -2715,7 +2719,8 @@ internal sealed partial class ChatPane : UserControl
 
     private void UpdateSendButtonState()
     {
-        string text = composerBox.Text ?? "";
+        // Measure the text that would actually be sent.
+        string text = MessageText.Normalize(composerBox.Text);
         int byteCount = Encoding.UTF8.GetByteCount(text);
         UpdateByteCounter(text, byteCount);
         bool editing = editingMessage is not null;
@@ -3068,7 +3073,7 @@ internal sealed partial class ChatPane : UserControl
         if (!sendButton.IsEnabled || current is null) return;
         // A text is stored at once and needs no free operation slot. Edits and files do.
         if (workspaceBusy && (editingMessage is not null || current.StagedFiles.Count > 0)) return;
-        string text = composerBox.Text ?? "";
+        string text = MessageText.Normalize(composerBox.Text);
         if (editingMessage is { } editing && editingRevision is { } editRevision)
         {
             if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxUtf8Bytes) return;
@@ -3207,17 +3212,9 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
-    // A line break before any actual text only grows an empty draft, for example
-    // pressing Enter in an empty composer. Leave newlines after text alone.
-    private static string NormalizeComposerText(string text)
-    {
-        int first = 0;
-        while (first < text.Length && char.IsWhiteSpace(text[first])) first++;
-        if (first == text.Length)
-            return text.IndexOfAny(['\n', '\r']) >= 0 ? "" : text;
-        if (first == 0) return text;
-        return text.AsSpan(0, first).IndexOfAny('\n', '\r') >= 0 ? text[first..] : text;
-    }
+    // Typing follows the same line-ending and blank-line rule as sending, but keeps
+    // trailing spaces so the next word can be typed.
+    private static string NormalizeComposerText(string text) => MessageText.WhileTyping(text);
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {

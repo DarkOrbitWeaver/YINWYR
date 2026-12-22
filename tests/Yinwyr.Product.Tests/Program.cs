@@ -1435,8 +1435,8 @@ internal static class Program
         var stateText = pane.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
         Require(stateText.Contains("Edited · 12:32") && stateText.Contains("👍") && stateText.Contains("🤍") && stateText.Contains("3"),
             "Authoritative edited and reaction states render.");
-        Require(stateText.Contains("Message withdrawn") && !stateText.Contains("Must never be displayed"),
-            "Withdrawn body must not render.");
+        Require(stateText.Contains("Message deleted") && !stateText.Contains("Must never be displayed"),
+            "A withdrawn message shows the same wording as the chat list and does not render its body.");
         var withdrawn = pane.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Tag is MessageEntry m && m.Id == "withdrawn");
         Require(!(AutomationProperties.GetName(withdrawn) ?? "").Contains("Must never be displayed"), "Withdrawn content must not enter accessibility name.");
@@ -3103,7 +3103,8 @@ internal static class Program
     }
     private static async Task ExerciseComposerInputAsync(MainWindow window)
     {
-        var mira = MakeChat("mira", "Mira", [new("m1", "Mira", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)]);
+        var mira = MakeChat("mira", "Mira", [new("m1", "Mira", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)])
+            with { PeerAccountId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" };
         var shell = new AppShellView(WorkspaceSnapshot.Empty with
         {
             AccountHandle = "preview",
@@ -3131,6 +3132,36 @@ internal static class Program
         composer.Text = "line one\nline two";
         await SettleAsync(window);
         Require(composer.Text == "line one\nline two", "Newlines after typed text still stay in the draft.");
+        composer.Text = "line one\n\n\n\n\nline two";
+        await SettleAsync(window);
+        Require(composer.Text == "line one\n\nline two", "Typing keeps one blank line and collapses a longer run of blank lines.");
+        composer.Text = "line one\r\n\r\nline two";
+        await SettleAsync(window);
+        Require(composer.Text == "line one\n\nline two", "Pasted Windows line endings become line feeds.");
+        composer.Text = " \n\n  ";
+        await SettleAsync(window);
+        Require(composer.Text == "", "Whitespace and blank lines alone do not stay in the composer.");
+        composer.Text = "word ";
+        await SettleAsync(window);
+        Require(composer.Text == "word ", "A trailing space stays while typing so the next word can follow.");
+        shell.SelectConversation("mira");
+        await SettleAsync(window);
+        Require(composer.Text == "word ", "A refresh keeps the space the user is typing.");
+        var sent = new List<string>();
+        shell.SendTextRequested += (_, _, text, _, _) => sent.Add(text);
+        composer.Text = "   \n\n  padded  \n\n\n";
+        await SettleAsync(window);
+        var sendButton = shell.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send message");
+        Require(sendButton.IsEnabled, "Text with edge whitespace is still sendable.");
+        sendButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(sent.SequenceEqual(["padded"]), "Sending trims edge whitespace and blank lines before handing the message over.");
+        shell.WriteDraft("  first\n\n\n\n\nsecond  ");
+        await SettleAsync(window);
+        Require(composer.Text == "first\n\nsecond", "A stored draft is restored without edge whitespace or extra blank lines.");
+        shell.WriteDraft("   \n\n  ");
+        await SettleAsync(window);
+        Require(composer.Text == "", "A whitespace-only draft restores as an empty composer.");
         composer.Text = "";
         await SettleAsync(window);
     }
@@ -4066,7 +4097,15 @@ internal static class Program
             "Pulling down at the top translates the timeline for the overscroll cue.");
         Require(pullScroll.Offset.Y <= 0.5, "The overscroll pull keeps the timeline at its top offset.");
         TouchRelease(pullScroll, window, pointer, origin + new Vector(0, 70));
-        await Task.Delay(260);
+        var settle = new List<double>();
+        for (int i = 0; i < 10; i++)
+        {
+            await Task.Delay(12);
+            settle.Add((pullList.RenderTransform as TranslateTransform)?.Y ?? 0);
+        }
+        Require(settle.Zip(settle.Skip(1), (a, b) => b <= a + 0.001).All(step => step),
+            "The overscroll release eases back from where the pull stopped instead of snapping to the top first.");
+        await Task.Delay(200);
         window.UpdateLayout();
         Require(pullList.RenderTransform is not TranslateTransform { Y: > 1 },
             "Releasing the overscroll pull settles the timeline back.");

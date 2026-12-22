@@ -93,6 +93,7 @@ public sealed partial class EncryptedVault
         long nowUnixSeconds, long draftRevision = 0)
     {
         if (peerAccountId.Length != 32) return null;
+        bodyText = MessageText.Normalize(bodyText);
         if (string.IsNullOrEmpty(bodyText) || System.Text.Encoding.UTF8.GetByteCount(bodyText) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             return null;
         byte[] peer = peerAccountId.ToArray();

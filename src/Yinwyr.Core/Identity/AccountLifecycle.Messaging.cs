@@ -45,6 +45,7 @@ public sealed partial class AccountLifecycle
         CancellationToken ct=default,string? expectedChatId=null,long draftRevision=0,Action? stored=null)
     {
         byte[] peerId=peerAccountId.ToArray();
+        body=MessageText.Normalize(body);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var queued=await Task.Run(()=>vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision),ct)
             .ConfigureAwait(false);
@@ -84,6 +85,7 @@ public sealed partial class AccountLifecycle
         string body, MessageRevision revision, CancellationToken ct = default)
     {
         byte[] peerId = peerAccountId.ToArray();
+        body = MessageText.Normalize(body);
         return RunAsync(async token =>
         {
             var (gid, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);

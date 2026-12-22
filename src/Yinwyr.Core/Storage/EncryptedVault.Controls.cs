@@ -34,6 +34,7 @@ public sealed partial class EncryptedVault
 
     public void SaveMessageEditDraft(string chatId, string eventId, string body, MessageRevision revision)
     {
+        body = MessageText.Normalize(body);
         if (string.IsNullOrWhiteSpace(body) || TextEncoding.UTF8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             throw new ArgumentException("Enter a message within the text limit.", nameof(body));
         RunWriteTransaction((conn, tx) =>

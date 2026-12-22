@@ -552,6 +552,7 @@ public sealed partial class AppShellView : UserControl
 
     private async void SaveDraft(string id, string text)
     {
+        text = MessageText.Normalize(text);
         if (closed || drafts.GetValueOrDefault(id, "") == text && draftRevisions.ContainsKey(id)) return;
         drafts[id] = text;
         UpdateDraftPreview(id, text);
@@ -1330,6 +1331,7 @@ public sealed partial class AppShellView : UserControl
     public void WriteDraft(string text)
     {
         if (selectedConversationId is null) return;
+        text = MessageText.Normalize(text);
         SaveDraft(selectedConversationId, text);
         var current = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
         if (current is not null)
