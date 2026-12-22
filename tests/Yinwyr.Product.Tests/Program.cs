@@ -735,6 +735,19 @@ internal static class Program
         TouchRelease(host, window, flickPointer, start + new Vector(44, 0), timestamp: 105);
         for (int i = 0; i < 40 && committed is null; i++) await Task.Delay(20);
         Require(committed == -1, "A fast short flick commits using release velocity.");
+        committed = null;
+        currentOffset.X = 0;
+        var catchPointer = new Pointer(405, PointerType.Touch, true);
+        TouchPress(host, window, catchPointer, start);
+        TouchMove(host, window, catchPointer, start - new Vector(140, 0));
+        TouchMove(host, window, catchPointer, start - new Vector(18, 0));
+        TouchRelease(host, window, catchPointer, start - new Vector(18, 0));
+        var tapPointer = new Pointer(406, PointerType.Touch, true);
+        TouchPress(host, window, tapPointer, start);
+        TouchRelease(host, window, tapPointer, start);
+        await Task.Delay(260);
+        Require(committed is null && Math.Abs(currentOffset.X) < 0.5 && !pager.IsInteracting,
+            "A tap that catches a settle-back returns the page home instead of stranding it off-centre.");
 
         var reducedHost = new Grid { Width = 360, Height = 480, Background = Brushes.Black };
         var reducedPage = new Border { Background = Brushes.DarkSlateBlue };
@@ -820,6 +833,8 @@ internal static class Program
         Require(((ISolidColorBrush)avatar.Background!).Color == stableColor &&
                 inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "RP"),
             "Avatar colour stays tied to account identity across display-name changes and updates initials.");
+        Require(AvatarVisual.Initials("😀 Mira", null) == "😀M" && AvatarVisual.Initials("e\u0301clair", null) == "E\u0301",
+            "Avatar initials keep whole text elements for emoji and combining marks.");
 
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);

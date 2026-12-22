@@ -9,9 +9,11 @@ using Avalonia.VisualTree;
 
 namespace Yinwyr.Views;
 
-// Avalonia's Android scroller follows the finger but this build does not apply a
-// fling after touch release. Watch the scroll gesture's actual offset motion and
-// hand off to a short, bounded inertia motion on the same ScrollViewer.
+// Avalonia 12.2.1's scroll recognizer can apply inertia of its own after touch
+// release. This kernel watches the gesture's actual offset motion and runs a
+// short, bounded fling on the same ScrollViewer; inertia-starting is marked
+// handled, but the recognizer does not consult that flag, so the two inertia
+// owners can overlap. Touch-down cancels ours and forgets the previous gesture.
 public static class ScrollMomentum
 {
     private static readonly ConditionalWeakTable<InputElement, object> attached = new();
@@ -41,6 +43,11 @@ public static class ScrollMomentum
         {
             if (e.Pointer.Type != PointerType.Touch) return;
             CancelFling();
+            // A new touch owns the list. Forget the previous gesture so an ended
+            // event raised during this press, or a quick second flick, cannot
+            // start a fling from stale samples.
+            target = null;
+            velocityX = velocityY = 0;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
         root.AddHandler(InputElement.ScrollGestureEvent, (_, e) =>

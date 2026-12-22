@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Media;
@@ -32,9 +33,14 @@ internal static class AvatarVisual
         string source = !string.IsNullOrWhiteSpace(displayName) ? displayName : handle ?? "";
         var parts = source.Split([' ', '_', '-', '.'], StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length >= 2)
-            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
-        return source.Length > 0 ? char.ToUpperInvariant(source[0]).ToString() : "?";
+            return FirstTextElement(parts[0]) + FirstTextElement(parts[1]);
+        return source.Length > 0 ? FirstTextElement(source) : "?";
     }
+
+    // A char can be half of a surrogate pair, or a base letter without its
+    // combining marks. Take the whole first text element instead.
+    private static string FirstTextElement(string part) =>
+        StringInfo.GetNextTextElement(part).ToUpperInvariant();
 
     private static int ColorIndex(string? identity)
     {

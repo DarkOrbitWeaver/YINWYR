@@ -139,9 +139,7 @@ internal sealed class HorizontalSwipePager
         {
             if (Math.Abs(delta.Y) > 10 && Math.Abs(delta.Y) >= Math.Abs(delta.X))
             {
-                pointer = null;
-                ResetPeek();
-                onSettled?.Invoke();
+                Cancel(settle: true);
                 return;
             }
             if (Math.Abs(delta.X) < 8 || Math.Abs(delta.X) <= Math.Abs(delta.Y) * 1.2) return;
@@ -199,8 +197,9 @@ internal sealed class HorizontalSwipePager
         horizontal = false;
         if (!wasHorizontal)
         {
-            ResetPeek();
-            onSettled?.Invoke();
+            // A press can catch a page mid-settle. Finish the settle instead of
+            // leaving the page where it was caught.
+            Cancel(settle: true);
             return;
         }
         onActivity?.Invoke();

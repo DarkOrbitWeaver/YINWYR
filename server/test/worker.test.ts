@@ -164,6 +164,16 @@ describe("Control parsing and admission quota shedding", () => {
     });
     const pqHealth = await worker.fetch(pqReq, pqEnv);
     expect(pqHealth.status).toBe(200);
+    const failingEnv = {
+      ...mockEnv,
+      YINWYR_ACCOUNTS: { prepare: () => { throw new Error("storage offline"); } } as unknown as D1Database,
+    } satisfies Env;
+    const failed = await worker.fetch(new Request("https://api.yinwyr.example/v1/auth/start", {
+      method: "POST", headers: { "Content-Type": "application/cbor" }, body: encodeCbor(new Map([[1, 1]])),
+    }), failingEnv);
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get("Cache-Control")).toBe("no-store");
+    expect(await failed.json()).toEqual({ error: "internal_error" });
     expect(await pqHealth.json()).toEqual({
       status: "ok",
       historyEnabled: false,
