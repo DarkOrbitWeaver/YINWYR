@@ -40,7 +40,7 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     const db = await worker.getD1Database("YINWYR_ACCOUNTS", "yw-enroll");
     for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
       "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-      "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql"]) {
+      "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql"]) {
       const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
       for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
     }

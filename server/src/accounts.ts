@@ -1,5 +1,5 @@
 import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
-import { constantTimeEqual, sha384, toHex } from "./crypto.js";
+import { constantTimeEqual, sha256, sha384, toHex } from "./crypto.js";
 import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
 import { completeEnrollment } from "./enrollment.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
@@ -195,7 +195,7 @@ export async function handlePackagesUpload(
 // POST /v1/packages/claim - atomic single-use conditional KeyPackage claim with idempotency.
 export async function handlePackageClaim(
   env: Env,
-  _session: SessionContext,
+  session: SessionContext,
   body: Uint8Array,
   nowSec: number
 ): Promise<Uint8Array> {
@@ -223,6 +223,22 @@ export async function handlePackageClaim(
     return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(prior.package_bytes)]]));
   }
 
+  // One account must not be able to drain another device's KeyPackages: each claimer
+  // gets a small daily allowance per target device and a wider daily total.
+  const claimerHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-package-claim-v1:${session.accountId}`)));
+  const dayUtc = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  const admitClaim = async (targetKey: string, limit: number) => {
+    const result = await env.YINWYR_ACCOUNTS.prepare(
+      `INSERT INTO key_package_claim_limits(claimer_hash, target_device_id, day_utc, claim_count)
+       VALUES(?, ?, ?, 1)
+       ON CONFLICT(claimer_hash, target_device_id, day_utc) DO UPDATE SET claim_count = claim_count + 1
+       WHERE key_package_claim_limits.claim_count < ?`
+    ).bind(claimerHash, targetKey, dayUtc, limit).run();
+    if ((result.meta?.changes ?? 0) !== 1)
+      throw new ApiError(429, "claim_limit", "Too many KeyPackage claims today; try again tomorrow.", 3600);
+  };
+  await admitClaim("*", 200);
+  await admitClaim(targetDevHex, 8);
   const candidate = await env.YINWYR_ACCOUNTS.prepare(
     `SELECT k.package_ref, k.package_bytes
      FROM key_packages k

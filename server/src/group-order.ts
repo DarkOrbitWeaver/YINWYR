@@ -3,6 +3,8 @@ import { constantTimeEqual, sha256, sha384, toHex } from "./crypto.js";
 import { ApiError, type Env } from "./types.js";
 
 const maxCommitBytes = 128 * 1024;
+const maxStoredSlots = 5000;
+const maxStoredBytes = 64 * 1024 * 1024;
 const ttl = 7 * 24 * 3600;
 
 type Slot = { capability_hash:string; parent_digest:string; request_id:string;
@@ -36,6 +38,14 @@ export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, adv
     if(!(payload instanceof Uint8Array)||payload.length<1||payload.length>maxCommitBytes ||
         !constantTimeEqual(await sha384(payload),digest))
       throw new ApiError(400,"invalid_group_order","Invalid transition digest or length.");
+    // Bound the anonymous storage before the flag can be opened: drop expired slots,
+    // then refuse new ones when the table reaches its slot or byte ceiling.
+    await db.prepare("DELETE FROM group_order_slots WHERE expires_at <= ? AND slot_id <> ?").bind(now, slotHex).run();
+    const usage = await db.prepare(
+      "SELECT COUNT(*) AS slots, COALESCE(SUM(length(payload)),0) AS bytes FROM group_order_slots"
+    ).first<{ slots: number; bytes: number }>();
+    if ((usage?.slots ?? 0) >= maxStoredSlots || (usage?.bytes ?? 0) + payload.length > maxStoredBytes)
+      throw new ApiError(503, "group_order_full", "Group ordering storage is full; try again later.", 300);
     // Unique slot, one winner. A lost response is resolved by reading the same
     // exact slot. Expired slots are never reopened by retrying INSERT.
     await db.prepare(`INSERT INTO group_order_slots(slot_id,capability_hash,parent_digest,request_id,transition_digest,payload,created_at,expires_at)

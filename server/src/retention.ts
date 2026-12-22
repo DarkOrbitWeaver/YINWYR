@@ -49,6 +49,11 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
     `DELETE FROM key_packages WHERE package_ref IN
        (SELECT package_ref FROM key_packages WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(nowSec).run();
+  const claimDayCutoff = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  await db.prepare(
+    `DELETE FROM key_package_claim_limits WHERE rowid IN
+       (SELECT rowid FROM key_package_claim_limits WHERE day_utc < ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(claimDayCutoff).run();
   await db.prepare(
     `DELETE FROM password_limits WHERE account_id IN
        (SELECT account_id FROM password_limits
