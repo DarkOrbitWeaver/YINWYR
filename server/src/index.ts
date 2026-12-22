@@ -148,6 +148,8 @@ export default {
           responseBytes = await completeLinkEnrollment(env, body, nowSec);
           break;
         case "/v1/accounts":
+          // Registration spends the shared row, so an address meets its own limit first.
+          await enforceRouteRateLimit(env, request, "registration", nowSec);
           await charge();
           responseBytes = await handleAccountGenesis(env, body, nowSec);
           break;

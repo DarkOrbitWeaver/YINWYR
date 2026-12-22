@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import worker from "../src/index.js";
 import { handlePackageClaim } from "../src/accounts.js";
 import { handleGroupOrder } from "../src/group-order.js";
 import { purgeStaleRows } from "../src/retention.js";
@@ -157,4 +158,18 @@ it("retention removes yesterday's daily quota and claim-limit rows", async () =>
   expect(count("SELECT COUNT(*) AS n FROM daily_quotas WHERE day_utc LIKE '2023-11-14%'")).toBe(1);
   expect(count("SELECT COUNT(*) AS n FROM key_package_claim_limits WHERE day_utc='2023-11-13'")).toBe(0);
   expect(count("SELECT COUNT(*) AS n FROM key_package_claim_limits WHERE day_utc='2023-11-14'")).toBe(1);
+});
+
+it("one address cannot spend the shared daily budget through account creation", async () => {
+  const db = open();
+  const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_ENABLE_ENROLLMENT: "true" };
+  const create = address => worker.fetch(new Request("https://yinwyr.test/v1/accounts", {
+    method: "POST", headers: { "Content-Type": "application/cbor", "CF-Connecting-IP": address }, body: encodeCbor(new Map([[1, 1]])),
+  }), env);
+  for (let i = 0; i < 30; i++) expect((await create("192.0.2.1")).status).toBe(400);
+  const shared = () => db.prepare("SELECT SUM(request_count) AS n FROM daily_quotas WHERE length(day_utc) = 10").get().n;
+  expect(shared()).toBe(30);
+  expect((await create("192.0.2.1")).status).toBe(429);
+  expect(shared()).toBe(30);
+  expect((await create("192.0.2.2")).status).toBe(400);
 });
