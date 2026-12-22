@@ -98,14 +98,14 @@ public sealed class AttachmentExportFileTests
         var active = new AttachmentExportGate();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        var commit = Task.Run(() => active.TryCommit(() => true, () =>
+        var commit = Task.Factory.StartNew(() => active.TryCommit(() => true, () =>
         {
             entered.Set();
             release.Wait();
             commits++;
-        }));
+        }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Assert.True(entered.Wait(1000));
-        var cancel = Task.Run(active.Cancel);
+        var cancel = Task.Factory.StartNew(active.Cancel, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _ = await Task.WhenAny(cancel, Task.Delay(50));
         Assert.False(cancel.IsCompleted);
         release.Set();

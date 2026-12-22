@@ -267,9 +267,9 @@ public sealed partial class EncryptedVault
                 using var rows = draft.ExecuteReader();
                 if (!rows.Read()) throw new InvalidOperationException("The attachment draft changed.");
                 int kind = rows.IsDBNull(1) ? -1 : rows.GetInt32(1);
-                bool regular = !rows.IsDBNull(0) && !rows.GetBoolean(2) && kind is 0 or 1 or 2 or 3 or 5;
+                bool regular = !rows.IsDBNull(0) && !rows.GetBoolean(2) && kind is >= 0 and <= 6;
                 rows.Close();
-                if (!regular) throw new InvalidOperationException("Only file attachments can wait for a connection.");
+                if (!regular) throw new InvalidOperationException("This draft cannot wait for a connection.");
             }
             long nextSeq;
             using (var seq = conn.CreateCommand())

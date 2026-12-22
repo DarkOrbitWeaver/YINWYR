@@ -172,7 +172,7 @@ public sealed partial class AccountLifecycle
                 // Keep the staged ciphertext and a stable event ID; reconnect uploads and seals it once.
                 if (pending is not null && !vault.HasAttachmentDraft(chatId, group, id))
                     return new SendOutcome(pending.EventId, pending.Delivery, pending.Reason);
-                if (draft is null || !draft.IsRegularFile || !vault.HasAttachmentDraft(chatId, group, id)) throw;
+                if (draft is null || !draft.CanQueueOffline || !vault.HasAttachmentDraft(chatId, group, id)) throw;
                 return vault.QueuePendingAttachmentSend(peer, chatId, group, id,
                     DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             }

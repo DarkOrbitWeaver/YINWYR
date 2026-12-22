@@ -198,4 +198,32 @@ public sealed class SessionExpiryQueueTests
         Assert.Empty(fx.Vault.LoadPendingTextSends(fx.ChatId, fx.Peer, includeFailed: true));
         Assert.Equal(0, fx.Handler.Requests);
     }
+
+    [Fact]
+    public async Task VoiceNoteAndStickerDraftsQueueOfflineWhilePastedTextStaysRejected()
+    {
+        await using var fx = await CreateFixtureAsync();
+        using var capture = new VoiceNoteCaptureBuffer();
+        capture.Append([100, -200, 300]);
+        using var note = capture.Finish();
+        Guid voice = fx.Vault.StageVoiceAttachment(fx.Group, fx.ChatId, note, default);
+        Assert.Equal(MessageDeliveryState.Queued,
+            (await fx.Lifecycle.SendDirectAttachmentAsync(fx.Peer, fx.ChatId, voice, null)).State);
+
+        Guid stickerId = fx.Vault.SaveLocalSticker("Red", Convert.FromHexString(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489" +
+            "00000010494441547801010500faff00ff0000ff050001fffa5c88d10000000049454e44ae426082"));
+        Guid sticker = fx.Vault.StageLocalSticker(fx.Group, fx.ChatId, stickerId, default);
+        Assert.Equal(MessageDeliveryState.Queued,
+            (await fx.Lifecycle.SendDirectAttachmentAsync(fx.Peer, fx.ChatId, sticker, null)).State);
+
+        Guid pasted = fx.Vault.StagePastedTextAttachment(fx.Group, fx.ChatId, "pasted words", default);
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => fx.Lifecycle.SendDirectAttachmentAsync(fx.Peer, fx.ChatId, pasted, null));
+        Assert.True(fx.Vault.HasAttachmentDraft(fx.ChatId, fx.Group, pasted));
+        var pending = fx.Vault.LoadPendingAttachmentSends(fx.ChatId, fx.Peer, includeFailed: false);
+        Assert.Equal(2, pending.Count);
+        Assert.DoesNotContain(pending, p => p.AttachmentId == pasted);
+        Assert.Equal(0, fx.Handler.Requests);
+    }
 }

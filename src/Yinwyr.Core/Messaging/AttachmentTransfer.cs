@@ -11,6 +11,9 @@ public sealed record AttachmentDraft(Guid Id, AttachmentInfo Info, bool IsTextDr
     public const int MaxFileBytes = 8 * 1024 * 1024;
     public const int MaxCaptionBytes = 512;
     public bool IsRegularFile => !IsTextDraft && Info.Kind is not (AttachmentKind.Voice or AttachmentKind.Sticker);
+    // Voice notes, stickers and media drafts can wait in the pending queue like files;
+    // text drafts and pasted text carry special presentation that a replay would lose.
+    public bool CanQueueOffline => !IsTextDraft && !IsPastedText;
 }
 
 public interface IEncryptedAttachmentTransport

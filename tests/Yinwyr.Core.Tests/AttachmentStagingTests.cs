@@ -539,7 +539,7 @@ public sealed class AttachmentStagingTests
                 Guid pasted = reopened.StagePastedTextAttachment(group, chatId, "Pasted offline", default);
                 var invalid = Assert.Throws<InvalidOperationException>(() =>
                     reopened.QueuePendingAttachmentSend(peer, chatId, group, pasted, 103));
-                Assert.Contains("file attachments", invalid.Message);
+                Assert.Contains("cannot wait for a connection", invalid.Message);
             }
         }
         finally
