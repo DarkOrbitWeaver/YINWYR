@@ -93,7 +93,7 @@ internal sealed partial class ChatPane
 
     private static Border CreateHistoryIndicator(string label)
     {
-        var bar = new ProgressBar { IsIndeterminate = true, Width = 34, Height = 2,
+        var bar = new ProgressBar { IsIndeterminate = true, Width = 34, MinWidth = 0, Height = 2,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         var text = new TextBlock { Text = label, FontSize = 11.5, Foreground = Palette.Secondary,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };

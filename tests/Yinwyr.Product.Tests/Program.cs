@@ -1568,6 +1568,11 @@ internal static class Program
             label.StartsWith("Load ", StringComparison.Ordinal)), "History paging has no manual load buttons.");
         Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading earlier messages"),
             "History paging shows an inline loading indicator.");
+        var loadingPill = pane.GetVisualDescendants().OfType<Border>().Last(b => b.IsEffectivelyVisible && !b.IsHitTestVisible &&
+            b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Loading earlier messages"));
+        var pageLayers = ((Panel)loadingPill.Parent!).Children;
+        Require(pageLayers.IndexOf(loadingPill) > pageLayers.IndexOf(pageLayers.OfType<ScrollViewer>().Single()),
+            "The loading indicator is drawn above the messages it covers.");
         Capture(window, captures, "history-loading-indicator.png");
         pane.LoadConversation(historyChat with { HasOlderMessages = false }, "", null, false);
         pane.CompleteHistoryPage(historyChat.Id);

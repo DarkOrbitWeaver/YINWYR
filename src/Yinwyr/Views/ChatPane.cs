@@ -580,8 +580,8 @@ internal sealed partial class ChatPane : UserControl
         olderHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
         newerHistoryIndicator.VerticalAlignment = VerticalAlignment.Bottom;
         newerHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
-        historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(historyScroll);
+        historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(newerHistoryIndicator);
         emptyHistoryState.VerticalAlignment = VerticalAlignment.Stretch;
         historyArea.Children.Add(emptyHistoryState);
