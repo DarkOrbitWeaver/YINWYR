@@ -71,6 +71,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Border thumbnailStripHost;
     private readonly Grid topBar;
     private readonly TranslateTransform swipeTransform = new();
+    private int swipeSlideGeneration;
+    private bool swipeSlidePending;
     private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(1100) };
     private readonly DispatcherTimer downloadStatusTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly Border downloadStatusBar;
@@ -226,6 +228,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (e.Pointer.Type != PointerType.Touch || !fit || !imageReady || pinchStart.HasValue) return;
+            CancelSlideOut();
             if (swipePointer is not null)
             {
                 swipePointer = null;
@@ -846,6 +849,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 }
                 ReplaceBitmap(next, decoded.Width, decoded.Height);
             }
+            CancelSlideOut();
             index = loadIndex;
             scroll.Opacity = 1;
             loadingPanel.IsVisible = false;
@@ -967,6 +971,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void ShowError(string message)
     {
         // The previous picture stays on screen, so its own text comes back with it.
+        CancelSlideOut();
         if (itemTextPending) ShowItemText(pending: false);
         loadingText.Text = message;
         loadingBar.IsVisible = false;
@@ -986,6 +991,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             target < 0 || target >= items.Count || target == lastRequestedIndex)
             return;
 
+        CancelSlideOut();
         zoomGeneration++;
         activeVideo?.PauseForBackground();
         counterText.Text = $"{target + 1} of {items.Count}";
@@ -1012,6 +1018,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                 swipeTransform.X = fromSwipe
                     ? Math.Clamp(swipeTransform.X + direction * pageWidth, -pageWidth, pageWidth)
                     : direction * pageWidth;
+            }
+            else if (!reduceMotion && fromSwipe && image.IsVisible && scroll.Bounds.Width > 0)
+            {
+                // No cached frame to land on: slide the old photo out and show the loading
+                // page instead of letting it spring back under the new counter.
+                BeginSlideOutForLoad(target > lastRequestedIndex ? 1 : -1, scroll.Bounds.Width);
             }
             ShowItemText(pending: true);
             TrackFrame(LoadCurrentAsync(target));
@@ -1248,6 +1260,70 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         SetControlsVisible(true);
         SettleSwipeDrag();
     }
+    // A committed swipe to an item with no cached frame slides the old photo out and
+    // lands on the loading page instead of sliding the old photo back to the centre.
+    private void BeginSlideOutForLoad(int direction, double pageWidth)
+    {
+        StopSwipeTransition();
+        swipeSlidePending = true;
+        int generation = ++swipeSlideGeneration;
+        TimeSpan duration = MotionPrefs.GalleryIn(false);
+        swipeTransform.Transitions = new Transitions
+        {
+            new DoubleTransition
+            {
+                Property = TranslateTransform.XProperty,
+                Duration = duration,
+                Easing = new CubicEaseOut()
+            }
+        };
+        swipeTransform.X = -direction * pageWidth;
+        if (TopLevel.GetTopLevel(this) is not { } top)
+        {
+            FinishSlideOut(generation);
+            return;
+        }
+        TimeSpan? started = null;
+        void Frame(TimeSpan now)
+        {
+            if (generation != swipeSlideGeneration || disposed) return;
+            started ??= now;
+            if (now - started.Value < duration)
+            {
+                top.RequestAnimationFrame(Frame);
+                return;
+            }
+            FinishSlideOut(generation);
+        }
+        top.RequestAnimationFrame(Frame);
+    }
+
+    private void FinishSlideOut(int generation)
+    {
+        if (generation != swipeSlideGeneration || disposed || !swipeSlidePending) return;
+        swipeSlidePending = false;
+        swipeTransform.Transitions = null;
+        swipeTransform.X = swipeTransform.Y = 0;
+        if (loadCancellation is not null)
+        {
+            // The next frame has not arrived yet: show the loading page.
+            image.IsVisible = false;
+            imageReady = false;
+            scroll.Opacity = 1;
+            loadingText.Text = "Loading photoâ€¦";
+            loadingPanel.IsVisible = true;
+        }
+    }
+
+    private void CancelSlideOut()
+    {
+        if (!swipeSlidePending) return;
+        swipeSlidePending = false;
+        swipeSlideGeneration++;
+        swipeTransform.Transitions = null;
+        swipeTransform.X = swipeTransform.Y = 0;
+    }
+
     private void StopSwipeTransition()
     {
         if (reduceMotion) return;
@@ -1262,6 +1338,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
 
     private void SettleSwipeDrag()
     {
+        if (swipeSlidePending) return;
         if (reduceMotion || disposed || close.Task.IsCompleted)
         {
             adjacentClearGeneration++;

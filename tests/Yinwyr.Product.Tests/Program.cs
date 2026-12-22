@@ -1206,6 +1206,7 @@ internal static class Program
                 case "viewer-state":
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
+                    await ExerciseViewerUncachedSwipeAsync(window);
                     return;
                 case "mobile-audio-review":
                     await ExerciseMobileAudioReviewAsync(window, captures);
@@ -1232,6 +1233,7 @@ internal static class Program
         await ExerciseMixedMediaViewerAsync(window, captures);
         await ExerciseViewerStateAsync(window, captures);
         await ExerciseViewerTextFollowsItemAsync(window);
+        await ExerciseViewerUncachedSwipeAsync(window);
         await ExerciseMobileAudioReviewAsync(window, captures);
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
@@ -3070,6 +3072,53 @@ internal static class Program
         Require(AccountHost.SignOutResultMessage(true, false).Contains("didn't confirm", StringComparison.Ordinal) &&
             AccountHost.SignOutResultMessage(true, true) == "Signed out.",
             "Sign-out copy distinguishes confirmed revocation from local-only completion.");
+    }
+    private static async Task ExerciseViewerUncachedSwipeAsync(MainWindow window)
+    {
+        using var bitmap = new SKBitmap(320, 240);
+        using (var canvas = new SKCanvas(bitmap)) canvas.Clear(new SKColor(0x2B, 0x3D, 0x52));
+        using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+        var second = new TaskCompletionSource<DecodedAttachmentImage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var viewer = new AttachmentImageView(
+            [new AttachmentGalleryItem("a", "First photo", null), new AttachmentGalleryItem("b", "Second photo", null)], 0,
+            (index, progress, ct) => index == 0
+                ? Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct))
+                : second.Task.WaitAsync(ct));
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(viewer);
+        await SettleAsync(window);
+        for (int i = 0; i < 50 && !viewer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "First photo"); i++)
+            await Task.Delay(20);
+        var scroll = viewer.GetVisualDescendants().OfType<ScrollViewer>().First();
+        var start = scroll.TranslatePoint(new Point(700, 370), window)!.Value;
+        var pointer = new Pointer(917, PointerType.Touch, true);
+        TouchPress(scroll, window, pointer, start);
+        TouchMove(scroll, window, pointer, start - new Vector(120, 0));
+        TouchMove(scroll, window, pointer, start - new Vector(260, 0));
+        TouchRelease(scroll, window, pointer, start - new Vector(260, 0));
+        Require(scroll.RenderTransform is TranslateTransform, "A committed swipe moves the visible photo.");
+        await Task.Delay(260);
+        await SettleAsync(window);
+        Require(!viewer.GetVisualDescendants().OfType<Image>().Any(im => im.Source is not null && im.IsEffectivelyVisible),
+            "Swiping to a photo that is not cached slides the old photo out instead of back under the new counter.");
+        Require(viewer.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.IsEffectivelyVisible && t.Text == "Loading photoâ€¦"),
+            "A loading page shows while the swiped-to photo downloads.");
+        second.SetResult(AttachmentImageDecoder.Decode(png, default));
+        for (int i = 0; i < 50 && !viewer.GetVisualDescendants().OfType<Image>().Any(im =>
+                 im.Source is not null && im.IsEffectivelyVisible); i++)
+            await Task.Delay(20);
+        Require(viewer.GetVisualDescendants().OfType<Image>().Any(im => im.Source is not null && im.IsEffectivelyVisible),
+            "The swiped-to photo appears when it finishes loading.");
+        Require(!viewer.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Loading photoâ€¦"),
+            "The loading page clears once the swiped-to photo is shown.");
+        Require(scroll.RenderTransform is TranslateTransform { X: 0, Y: 0 },
+            "The viewer returns the photo to its resting position after loading.");
+        var closed = viewer.WaitForCloseAsync(default);
+        viewer.Close();
+        await closed.WaitAsync(TimeSpan.FromSeconds(1));
     }
     private static async Task ExerciseViewerStateAsync(MainWindow window, string? captures)
     {
