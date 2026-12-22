@@ -117,6 +117,21 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         }
     }
 
+    public Task DestroyAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var store = KeyStore.GetInstance(AndroidKeyStore)!;
+            store.Load(null);
+            if (store.ContainsAlias(KeyAlias)) store.DeleteEntry(KeyAlias);
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            throw new CryptographicException("Android convenience key could not be removed.", ex);
+        }
+        return Task.CompletedTask;
+    }
     private static IKey? GetOrCreateKey(out KeyProtectionKind level, bool create)
     {
         level = KeyProtectionKind.Unsupported;

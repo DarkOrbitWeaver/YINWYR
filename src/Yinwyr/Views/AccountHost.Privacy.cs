@@ -315,7 +315,7 @@ public sealed partial class AccountHost
         }
 
         activeVault.ResetPinFailures();
-        RequestSignOutCore("Too many PIN attempts. Sign in with your password.");
+        RequestSignOutCore("Too many PIN attempts. You were signed out and this device's local data was cleared. Sign in with your password.", destroyLocalVault: true);
     }
 
     private void UsePasswordFromPinGate()

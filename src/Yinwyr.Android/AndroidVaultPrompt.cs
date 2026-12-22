@@ -45,6 +45,12 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
         catch (Java.Lang.Exception ex) { throw new CryptographicException("Hardware key authorization failed.", ex); }
     }
 
+    public Task DestroyAsync(CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        protector.DestroyKey();
+        return Task.CompletedTask;
+    }
     private async Task AuthorizeAsync(Cipher cipher, string title, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();

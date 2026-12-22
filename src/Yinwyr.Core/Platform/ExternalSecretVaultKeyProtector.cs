@@ -16,6 +16,9 @@ public sealed class ExternalSecretVaultKeyProtector(
     private const int HeaderLength = 5 + SaltLength + NonceLength;
     private const int MaxInnerLength = 4096;
 
+    public Task DestroyAsync(CancellationToken ct = default) =>
+        hardwareProtector?.DestroyAsync(ct) ?? Task.CompletedTask;
+
     private byte Mode => hardwareProtector is null ? (byte)1 : (byte)2;
 
     public static byte[] GenerateUnlockSecret() => RandomNumberGenerator.GetBytes(KeyLength);

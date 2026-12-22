@@ -319,6 +319,30 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         }
     }
 
+    // Irreversibly removes this device's vault: destroys key material where the platform
+    // allows revocation (Android Keystore), then deletes the descriptors and database
+    // files. A folder copy taken before this call cannot be opened once the hardware key is gone.
+    public async Task DestroyAsync(CancellationToken ct = default)
+    {
+        if (!Directory.Exists(root)) return;
+        using var guard = AcquireLifecycleLock();
+        if (deviceKeyProtector is not null) await deviceKeyProtector.DestroyAsync(ct).ConfigureAwait(false);
+        await protector.DestroyAsync(ct).ConfigureAwait(false);
+        bool failed = false;
+        foreach (string path in Directory.EnumerateFiles(root))
+        {
+            string name = Path.GetFileName(path);
+            bool vaultArtifact = name.Equals("vault.key", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("vault.key.", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("vault.device", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("vault.device.", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains(".vault", StringComparison.OrdinalIgnoreCase);
+            if (!vaultArtifact) continue;
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
+        }
+        if (failed) throw new IOException("Local vault files could not all be removed.");
+    }
     public void DisableDeviceUnlock()
     {
         if (!Directory.Exists(root)) return;

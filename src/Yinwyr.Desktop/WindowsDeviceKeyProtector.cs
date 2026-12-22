@@ -23,6 +23,14 @@ internal sealed partial class WindowsDeviceKeyProtector : IVaultKeyProtector
         "Windows DPAPI current-user convenience key.",
         IsDeviceLocalProtectionQualified: OperatingSystem.IsWindows());
 
+    // DPAPI wraps under the signed-in Windows user's master key, which the app cannot
+    // revoke; a copy of the vault files can still be opened by that same user.
+    public Task DestroyAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.CompletedTask;
+    }
+
     public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

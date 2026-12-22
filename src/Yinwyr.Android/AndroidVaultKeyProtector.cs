@@ -138,6 +138,19 @@ public sealed class AndroidVaultKeyProtector
         throw new CryptographicException("Android vault unwrap requires an authenticated BiometricPrompt CryptoObject.");
     }
 
+    public void DestroyKey()
+    {
+        try
+        {
+            using var ks = KeyStore.GetInstance(AndroidKeyStore)!;
+            ks.Load(null);
+            if (ks.ContainsAlias(keyAlias)) ks.DeleteEntry(keyAlias);
+        }
+        catch (Java.Lang.Exception ex)
+        {
+            throw new CryptographicException("Android vault key could not be removed.", ex);
+        }
+    }
     private IKey? GetOrCreateKey(out KeyProtectionKind level, bool create = true)
     {
         level = KeyProtectionKind.Unsupported;

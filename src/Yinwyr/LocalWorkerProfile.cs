@@ -108,6 +108,12 @@ internal sealed class LocalWorkerProfile(string directory, Uri endpoint, byte[] 
             finally { CryptographicOperations.ZeroMemory(kek); }
         }
 
+        public Task DestroyAsync(CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (File.Exists(keyPath)) File.Delete(keyPath);
+            return Task.CompletedTask;
+        }
         private byte[] ReadKey()
         {
             byte[] bytes = Convert.FromBase64String(File.ReadAllText(keyPath).Trim());

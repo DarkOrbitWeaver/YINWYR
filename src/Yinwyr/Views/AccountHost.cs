@@ -1255,7 +1255,7 @@ public sealed partial class AccountHost : UserControl
 
     private void RequestSignOut() => RequestSignOutCore(null);
 
-    private void RequestSignOutCore(string? message)
+    private void RequestSignOutCore(string? message, bool destroyLocalVault = false)
     {
         if (stopped || operation is not null || locking is not null || vault is null) return;
         suppressAutoOpen = true;
@@ -1275,8 +1275,21 @@ public sealed partial class AccountHost : UserControl
             ct.ThrowIfCancellationRequested();
             bool saved = await DisposeWorkspaceAsync();
             ct.ThrowIfCancellationRequested();
+            // A PIN lockout also destroys the local vault and its hardware key, so a copy
+            // of the app data taken earlier cannot be reopened to guess the PIN again.
+            bool cleared = true;
+            if (destroyLocalVault)
+            {
+                try { await Store().DestroyAsync(ct); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+                {
+                    cleared = false;
+                    Trace.TraceWarning($"Local vault cleanup after sign-out failed ({ex.GetType().Name}).");
+                }
+            }
             Store().SetSignedOut(true);
-            ShowEntry(message ?? SignOutResultMessage(saved, remoteConfirmed), allowAutoOpen: false);
+            ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)
+                : "Signed out. Local data could not be fully cleared; clear this app's storage before signing in again.", allowAutoOpen: false);
         });
     }
 

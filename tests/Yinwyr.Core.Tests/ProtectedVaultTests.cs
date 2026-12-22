@@ -47,6 +47,13 @@ public sealed class ProtectedVaultTests
             }
         }
 
+        public Task DestroyAsync(CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            CryptographicOperations.ZeroMemory(key);
+            return Task.CompletedTask;
+        }
+
         public void Dispose() => CryptographicOperations.ZeroMemory(key);
     }
 
@@ -466,4 +473,61 @@ public sealed class ProtectedVaultTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
-}
+    [Fact]
+    public async Task PinLockoutDestroyLeavesRestoredVaultCopiesUnopenable()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string copy = root + "-copy";
+        using var primary = new Protector { FailWrap = true };
+        using var device = new Protector { Level = KeyProtectionKind.DeviceLocalKey };
+        try
+        {
+            var store = new ProtectedVault(root, primary, device);
+            using (var vault = await store.CreateAsync(enableDeviceUnlock: true))
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            Directory.CreateDirectory(copy);
+            foreach (string file in Directory.GetFiles(root))
+                File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+
+            await store.DestroyAsync();
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+            Assert.Empty(Directory.GetFiles(root, "*.vault"));
+            Assert.False(File.Exists(Path.Combine(root, "vault.device")));
+
+            // Restoring the folder copied before the lockout must not reopen the vault:
+            // the hardware-bound key was destroyed with it.
+            foreach (string file in Directory.GetFiles(copy))
+                File.Copy(file, Path.Combine(root, Path.GetFileName(file)), overwrite: true);
+            Assert.Equal(VaultPresence.Present, store.Presence);
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenDeviceAsync());
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => new ProtectedVault(root, primary, device).OpenDeviceAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(copy)) Directory.Delete(copy, true);
+        }
+
+        string root2 = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string copy2 = root2 + "-copy";
+        using var only = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root2, only);
+            using (var vault = await store.CreateAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+            Directory.CreateDirectory(copy2);
+            foreach (string file in Directory.GetFiles(root2))
+                File.Copy(file, Path.Combine(copy2, Path.GetFileName(file)));
+            await store.DestroyAsync();
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+            foreach (string file in Directory.GetFiles(copy2))
+                File.Copy(file, Path.Combine(root2, Path.GetFileName(file)), overwrite: true);
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => store.OpenAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(root2)) Directory.Delete(root2, true);
+            if (Directory.Exists(copy2)) Directory.Delete(copy2, true);
+        }
+    }}

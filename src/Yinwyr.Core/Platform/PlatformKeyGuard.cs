@@ -39,6 +39,10 @@ public interface IVaultKeyProtector
     PlatformQualificationReport ProbeQualification();
     Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct);
     Task<byte[]> UnwrapAsync(byte[] wrappedBlob, byte[] purposeContext, CancellationToken ct);
+    // Destroys key material this protector owns so envelopes it wrapped cannot be opened
+    // again (used when a PIN lockout signs the account out). Protectors whose key is the
+    // OS user's own master key cannot revoke copies and leave this as a no-op.
+    Task DestroyAsync(CancellationToken ct = default) => Task.CompletedTask;
 }
 
 // Tracks active unlock generation so any async dialog/picker/network callback from before lock is rejected.
