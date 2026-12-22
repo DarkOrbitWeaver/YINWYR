@@ -1143,6 +1143,17 @@ internal static class Program
             "Avatar colour stays tied to account identity across display-name changes and updates initials.");
         Require(AvatarVisual.Initials("😀 Mira", null) == "😀M" && AvatarVisual.Initials("e\u0301clair", null) == "E\u0301",
             "Avatar initials keep whole text elements for emoji and combining marks.");
+        string? unblockedContact = null;
+        inspector.UnblockRequested += id => unblockedContact = id;
+        inspector.ShowContact(friend with { Trust = FriendTrustState.Blocked }, profileChat with { Trust = FriendTrustState.Blocked });
+        var unblockButton = inspector.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Unblock");
+        Require(unblockButton.IsEnabled &&
+                !inspector.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Block"),
+            "A blocked contact profile offers an enabled Unblock action instead of a dead Block row.");
+        unblockButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(unblockedContact == peerId, "Unblock raises the unblock request for that contact.");
+        inspector.ShowContact(friend, profileChat);
 
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);

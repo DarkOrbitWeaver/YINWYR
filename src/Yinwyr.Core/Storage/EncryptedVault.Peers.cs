@@ -18,7 +18,7 @@ public sealed partial class EncryptedVault
     });
 
     internal bool SaveWitnessedPeerDirectory(byte[] expectedFingerprint,IReadOnlyList<byte[]> log,
-        FreshnessDecision proof,long now,bool allowNewPin)
+        FreshnessDecision proof,long now,bool allowNewPin,bool allowBlockedRefresh=false)
     {
         if (expectedFingerprint.Length!=32 || log.Count is <1 or >MaxControlRecords ||
             log.Any(r=>r.Length is <1 or >MaxControlRecordBytes) || log.Sum(r=>(long)r.Length)>MaxControlLogBytes)
@@ -50,7 +50,8 @@ public sealed partial class EncryptedVault
             bool existing=row.Read();
             var trust=existing?(FriendTrustState)row.GetInt64(1):FriendTrustState.Verified;
             if(existing && (!((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey) ||
-                (trust!=FriendTrustState.Verified && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged))))
+                (trust!=FriendTrustState.Verified && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
+                    !(allowBlockedRefresh && trust==FriendTrustState.Blocked))))
                 throw new CryptographicException("Contact requires explicit identity resolution.");
             if(!existing && chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
             if(!existing && !allowNewPin) throw new InvalidOperationException("Contact has not been independently verified.");

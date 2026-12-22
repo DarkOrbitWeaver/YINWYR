@@ -418,6 +418,18 @@ public sealed partial class AccountHost
             devices.Children.Add(finish);
             controls.Add(new Expander { Header = "Other devices", Content = devices });
         }
+        var importGrant = new Button { Content = "Enter a new code from @" + handle };
+        importGrant.Classes.Add("secondary");
+        importGrant.Click += (_, _) => ShowImportContactRecord(peerId, "New code from @" + handle, GrantPrefix, 4096,
+            "Paste the new code they sent you after unblocking. It replaces the old mailbox code for this device.",
+            async (record, ct) =>
+            {
+                await lifecycle!.AcceptMailboxGrantAsync(peerId, record, ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                ReturnToWorkspace();
+            });
+        controls.Add(importGrant);
         var back = Link("Back");
         back.Click += (_, _) => ReturnToWorkspace();
         Content = Page("Conversation with " + displayName, "", [.. controls, back]);
@@ -640,6 +652,42 @@ public sealed partial class AccountHost
         });
         cancel.Click+=(_,_)=>ReturnToWorkspace();
         Content=Page("Block "+contact.DisplayName+"?","Blocks new messages on this device. Other devices and existing copies are not affected.",confirm,cancel);
+        Touch();
+    }
+
+    private void ShowUnblockContact(string peerId)
+    {
+        if(!CanUseWorkspace()||!AccountAvailability.CanInviteContacts||!TryHex(peerId,32,out var id))return;
+        var contact=vault!.FindContact(id);
+        if(contact is null||contact.Trust!=FriendTrustState.Blocked)return;
+        var confirm=Primary("Unblock");
+        var cancel=Link("Cancel");
+        confirm.Click+=(_,_)=>BeginWorkspace(async ct=>
+        {
+            byte[] grant=await lifecycle!.UnblockContactAsync(id,ct);
+            ct.ThrowIfCancellationRequested();
+            await shell!.RefreshLocalWorkspaceAsync();
+            ShowUnblockGrantPage(contact.DisplayName,contact.Handle,grant);
+        });
+        cancel.Click+=(_,_)=>ReturnToWorkspace();
+        Content=Page("Unblock "+contact.DisplayName+"?",
+            "Messages can resume after the pinned identity is checked again. Existing chats stay here.",confirm,cancel);
+        Touch();
+    }
+
+    private void ShowUnblockGrantPage(string displayName,string handle,byte[] grant)
+    {
+        ClearLinkPage();
+        string code=GrantPrefix+Convert.ToBase64String(grant);
+        CryptographicOperations.ZeroMemory(grant);
+        var field=TransferField("Code for @"+handle,code,true,16_000);
+        var done=Primary("Done");
+        var back=Link("Back");
+        clearLinkPage=()=>field.Text="";
+        done.Click+=(_,_)=>{ClearLinkPage();ReturnToWorkspace();};
+        back.Click+=(_,_)=>{ClearLinkPage();ReturnToWorkspace();};
+        Content=Page("Send this code to @"+handle,
+            "You unblocked "+displayName+" on this device. Send this code to @"+handle+" so they can message you again.",field,done,back);
         Touch();
     }
 

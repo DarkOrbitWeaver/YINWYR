@@ -804,6 +804,7 @@ public sealed partial class AccountHost : UserControl
         shell.RetryPendingSendRequested += RequestRetryPendingSend;
         shell.SendReactionRequested += RequestSendReaction;
         shell.BlockContactRequested += ShowBlockContact;
+        shell.UnblockContactRequested += ShowUnblockContact;
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
@@ -1474,6 +1475,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.RetryPendingSendRequested -= RequestRetryPendingSend;
                 closingShell.SendReactionRequested -= RequestSendReaction;
                     closingShell.BlockContactRequested -= ShowBlockContact;
+                    closingShell.UnblockContactRequested -= ShowUnblockContact;
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;

@@ -38,6 +38,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? OpenMessageRequested;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
+    public event Action<string>? UnblockRequested;
     public event Action<string>? EditAliasRequested;
     public event Action<string>? CallRequested;
     public event Action<string>? VideoCallRequested;
@@ -272,12 +273,10 @@ internal sealed class ContactInspectorView : UserControl
             var safetyActions = new StackPanel { Spacing = 4 };
             safetyActions.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 0, 0, 4) });
             if (canRemoveFriend) safetyActions.Children.Add(ActionRow("Remove friend", Icons.UserMinus, () => RemoveFriendRequested?.Invoke(friend.Id)));
-            if (canBlockContact) safetyActions.Children.Add(ActionRow(
-                friend.Trust == FriendTrustState.Blocked ? "Blocked on this device" : "Block",
-                Icons.ShieldAlert,
-                () => BlockRequested?.Invoke(friend.Id),
-                enabled: friend.Trust != FriendTrustState.Blocked,
-                destructive: friend.Trust != FriendTrustState.Blocked));
+            if (canBlockContact && friend.Trust == FriendTrustState.Blocked)
+                safetyActions.Children.Add(ActionRow("Unblock", Icons.ShieldCheck, () => UnblockRequested?.Invoke(friend.Id)));
+            else if (canBlockContact)
+                safetyActions.Children.Add(ActionRow("Block", Icons.ShieldAlert, () => BlockRequested?.Invoke(friend.Id), destructive: true));
             body.Children.Add(safetyActions);
         }
         UiTextScale.Apply(this, UiTextScale.Current);

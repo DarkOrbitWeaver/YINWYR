@@ -225,6 +225,7 @@ public sealed partial class AppShellView : UserControl
     }
 
     public event Action<string>? BlockContactRequested;
+    public event Action<string>? UnblockContactRequested;
     private bool serviceAvailable;
     private bool serviceAuthenticated;
     private bool sessionExpired, signInNeeded;
@@ -1008,6 +1009,7 @@ public sealed partial class AppShellView : UserControl
         };
         inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
         inspectorPane.BlockRequested += ConfirmBlockContact;
+        inspectorPane.UnblockRequested += ConfirmUnblockContact;
         inspectorPane.EditAliasRequested += ShowContactAlias;
 
         settingsPane.BackRequested += () => Back();
@@ -3408,6 +3410,30 @@ public sealed partial class AppShellView : UserControl
         };
         ShowSheet($"Block {friend.DisplayName}?", body, cancel, block);
         cancel.Focus();
+    }
+
+    private void ConfirmUnblockContact(string friendId)
+    {
+        if (localVault is not null && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        {
+            UnblockContactRequested?.Invoke(friendId); return;
+        }
+        if (localVault is not null)
+        {
+            ShowLocalError("This action is not available yet.");
+            return;
+        }
+        int fi = friends.FindIndex(f => f.Id == friendId);
+        if (fi < 0) return;
+        friends[fi] = friends[fi] with { Trust = FriendTrustState.Verified };
+        int ci = conversations.FindIndex(c => c.ContactId == friendId);
+        if (ci >= 0) conversations[ci] = conversations[ci] with { Trust = FriendTrustState.Verified };
+        RefreshList();
+        if (ci >= 0 && selectedConversationId == conversations[ci].Id)
+        {
+            chatPane.LoadConversation(conversations[ci], drafts.GetValueOrDefault(conversations[ci].Id, ""), chatPane.CaptureHistoryPosition(), Compact);
+        }
+        if (ci >= 0) RefreshInspectorIfOpen(conversations[ci].Id);
     }
 
     private void ShowTouchActions(Control body)

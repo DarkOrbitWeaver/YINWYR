@@ -31,7 +31,8 @@ public sealed partial class AccountLifecycle
             .ConfigureAwait(false);
     }
 
-    private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct)
+    private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct,
+        bool allowBlockedRefresh=false)
     {
         if(peerId.Length!=32||fingerprint.Length!=32)throw new ArgumentException("Full account ID and fingerprint required.");
         var verifier=witness??throw new InvalidOperationException("Independent directory witness unavailable.");
@@ -48,7 +49,7 @@ public sealed partial class AccountLifecycle
             checkpoint?.WitnessTimestamp??0,checkpoint?.DeletionFloor??0);
         if(!proof.ConfirmsControlHead(chain,now))throw new CryptographicException(proof.Reason);
         ct.ThrowIfCancellationRequested();
-        bool active=vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin);
+        bool active=vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin,allowBlockedRefresh);
         if(chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
         if(!active)
             throw new CryptographicException("Contact recovered their identity. Compare the full fingerprint again before reconnecting.");
@@ -57,36 +58,57 @@ public sealed partial class AccountLifecycle
 
     // The returned signed record contains a write secret. Transfer it only over
     // an independently authenticated private channel or an authorized MLS group.
-    public Task<byte[]> IssueMailboxGrantAsync(byte[] peerAccountId,bool rotate=false,CancellationToken ct=default)
+    public Task<byte[]> IssueMailboxGrantAsync(byte[] peerAccountId,bool rotate=false,bool reauthorize=false,CancellationToken ct=default)
     {
         byte[] peerId=peerAccountId.ToArray();
-        return RunAsync(async token=>
+        return RunAsync(token=>IssueMailboxGrantBodyAsync(peerId,rotate,reauthorize,token),ct);
+    }
+
+    // Runs inside the caller gate so UnblockContactAsync can reuse it without nesting RunAsync.
+    private async Task<byte[]> IssueMailboxGrantBodyAsync(byte[] peerId,bool rotate,bool reauthorize,CancellationToken token)
+    {
+        RequireServiceSession();
+        var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+        WitnessedContact peer;
+        if(reauthorize)
         {
-            RequireServiceSession();
-            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
-            EnsureContactProofs(own,peer);
-            using var prior=vault.LoadIssuedCapability(peerId);
-            if(prior is {Active:false})throw new InvalidOperationException("Revoked relationship requires explicit reauthorization.");
-            bool changed=prior is not null && prior.PeerRecoveryGeneration!=peer.Chain.RecoveryGeneration;
-            if(changed && !prior!.Confirmed) await ConfirmCapabilityAsync(peerId,prior,token).ConfigureAwait(false);
-            bool create=prior is null || changed || (prior.Confirmed && rotate);
-            using var next=create?new IssuedMailboxCapability(prior?.Id??RandomNumberGenerator.GetBytes(16),
-                prior is null?1:checked(prior.Generation+1),RandomNumberGenerator.GetBytes(32),true,false,peer.Chain.RecoveryGeneration):null;
-            var chosen=next??prior??throw new InvalidOperationException("Capability unavailable.");
-            if(next is not null)vault.StageIssuedCapability(peerId,prior is null?null:prior with {Confirmed=true},next);
-            if(!chosen.Confirmed)await ConfirmCapabilityAsync(peerId,chosen,token).ConfigureAwait(false);
-            EnsureContactProofs(own,peer);
-            var account=vault.LoadAccountState()??throw new InvalidOperationException("Account not initialized.");
-            try
-            {
-                if(!own.Chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey,account.OwnDeviceId))
-                    throw new CryptographicException("Device signing authority unavailable.");
-                return MailboxCapabilityGrant.Sign(account.MlsSigningPrivateSeed,new MailboxCapabilityGrant(
-                    account.AccountId,account.OwnDeviceId,peerId,chosen.Id,chosen.Generation,own.Chain.RecoveryGeneration,chosen.Secret,peer.Chain.RecoveryGeneration));
-            }
-            finally{ClearAccountSecrets(account);}
-        },ct);
+            var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
+            if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Blocked))
+                throw new CryptographicException("Contact is not independently verified.");
+            peer=await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),
+                false,token,allowBlockedRefresh:true).ConfigureAwait(false);
+        }
+        else
+        {
+            peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
+        }
+        EnsureContactProofs(own,peer);
+        using var prior=vault.LoadIssuedCapability(peerId);
+        if(prior is {Active:false} && !reauthorize)
+            throw new InvalidOperationException("Revoked relationship requires explicit reauthorization.");
+        bool changed=prior is not null && prior.PeerRecoveryGeneration!=peer.Chain.RecoveryGeneration;
+        // A staged generation must be confirmed before the row can move to the next one.
+        if(prior is not null && !prior.Confirmed)
+            await ConfirmCapabilityAsync(peerId,prior,token).ConfigureAwait(false);
+        bool create=prior is null || changed || !prior.Active || rotate;
+        using var next=create?new IssuedMailboxCapability(prior?.Id??RandomNumberGenerator.GetBytes(16),
+            prior is null?1:checked(prior.Generation+1),RandomNumberGenerator.GetBytes(32),true,false,peer.Chain.RecoveryGeneration):null;
+        var chosen=next??prior??throw new InvalidOperationException("Capability unavailable.");
+        if(next is not null)
+        {
+            vault.StageIssuedCapability(peerId,prior is null?null:prior with {Confirmed=true},next);
+            await ConfirmCapabilityAsync(peerId,next,token).ConfigureAwait(false);
+        }
+        EnsureContactProofs(own,peer);
+        var account=vault.LoadAccountState()??throw new InvalidOperationException("Account not initialized.");
+        try
+        {
+            if(!own.Chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey,account.OwnDeviceId))
+                throw new CryptographicException("Device signing authority unavailable.");
+            return MailboxCapabilityGrant.Sign(account.MlsSigningPrivateSeed,new MailboxCapabilityGrant(
+                account.AccountId,account.OwnDeviceId,peerId,chosen.Id,chosen.Generation,own.Chain.RecoveryGeneration,chosen.Secret,peer.Chain.RecoveryGeneration));
+        }
+        finally{ClearAccountSecrets(account);}
     }
 
     public Task<bool> AcceptMailboxGrantAsync(byte[] peerAccountId,byte[] signedGrant,CancellationToken ct=default)
@@ -126,6 +148,33 @@ public sealed partial class AccountLifecycle
             vault.StageIssuedCapability(peerId,prior with {Confirmed=true},revoked);
             await ConfirmCapabilityAsync(peerId,revoked,token).ConfigureAwait(false);
             return true;
+        },ct);
+    }
+
+    // Lifting a block re-proves the pinned identity and issues the next active mailbox
+    // capability generation while the contact is still blocked, so a failed check or
+    // update leaves the block in place for a retry. Returns the grant the peer must import.
+    public Task<byte[]> UnblockContactAsync(byte[] peerAccountId,CancellationToken ct=default)
+    {
+        byte[] peerId=peerAccountId.ToArray();
+        return RunAsync(async token=>
+        {
+            RequireServiceSession();
+            var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
+            if(contact.Trust!=FriendTrustState.Blocked)throw new InvalidOperationException("Contact is not blocked.");
+            byte[] grant=await IssueMailboxGrantBodyAsync(peerId,rotate:false,reauthorize:true,token).ConfigureAwait(false);
+            // A recovery reset during the directory refresh flips trust to IdentityChanged; never overwrite that.
+            if(vault.FindContact(peerId)?.Trust!=FriendTrustState.Blocked)
+            {
+                CryptographicOperations.ZeroMemory(grant);
+                throw new CryptographicException("Contact requires explicit identity resolution.");
+            }
+            if(!vault.SetContactTrust(peerId,FriendTrustState.Verified,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            {
+                CryptographicOperations.ZeroMemory(grant);
+                throw new InvalidOperationException("Unknown contact.");
+            }
+            return grant;
         },ct);
     }
 
