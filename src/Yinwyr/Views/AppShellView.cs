@@ -2377,15 +2377,23 @@ public sealed partial class AppShellView : UserControl
         }
 
         var menu = new ContextMenu();
-        var pinItem = new MenuItem { Header = c.IsPinned ? "Unpin chat" : "Pin chat", Icon = Icons.Stroke(c.IsPinned ? Icons.Unpin : Icons.Pin, 17, SecondaryBrush) };
+        // Icons are built the first time the menu opens, not for every row in the list.
+        var pendingIcons = new List<(MenuItem Item, string Icon)>();
+        MenuItem ActionItem(string header, string icon)
+        {
+            var item = new MenuItem { Header = header };
+            pendingIcons.Add((item, icon));
+            return item;
+        }
+        var pinItem = ActionItem(c.IsPinned ? "Unpin chat" : "Pin chat", c.IsPinned ? Icons.Unpin : Icons.Pin);
         pinItem.Click += (_, _) => TogglePin(c.Id);
-        var muteItem = new MenuItem { Header = c.IsMuted ? "Unmute notifications" : "Mute notifications", Icon = Icons.Stroke(c.IsMuted ? Icons.Bell : Icons.BellOff, 17, SecondaryBrush) };
+        var muteItem = ActionItem(c.IsMuted ? "Unmute notifications" : "Mute notifications", c.IsMuted ? Icons.Bell : Icons.BellOff);
         muteItem.Click += (_, _) => ToggleMute(c.Id);
-        var archiveItem = new MenuItem { Header = c.IsArchived ? "Unarchive chat" : "Archive chat", Icon = Icons.Stroke(c.IsArchived ? Icons.Unarchive : Icons.Archive, 17, SecondaryBrush) };
+        var archiveItem = ActionItem(c.IsArchived ? "Unarchive chat" : "Archive chat", c.IsArchived ? Icons.Unarchive : Icons.Archive);
         archiveItem.Click += (_, _) => ToggleArchive(c.Id);
-        var detailsItem = new MenuItem { Header = "Contact details", Icon = Icons.Stroke(Icons.User, 17, SecondaryBrush) };
+        var detailsItem = ActionItem("Contact details", Icons.User);
         detailsItem.Click += (_, _) => OpenConversationProfile(c.Id);
-        var deleteItem = new MenuItem { Header = "Delete chat", Icon = Icons.Stroke(Icons.Trash, 17, SecondaryBrush) };
+        var deleteItem = ActionItem("Delete chat", Icons.Trash);
         deleteItem.Classes.Add("danger");
         deleteItem.Click += (_, _) => ConfirmDeleteChat(c);
 
@@ -2393,7 +2401,7 @@ public sealed partial class AppShellView : UserControl
         menu.Items.Add(muteItem);
         if (c.UnreadCount > 0)
         {
-            var readItem = new MenuItem { Header = "Mark as read", Icon = Icons.Stroke(Icons.CheckDouble, 17, SecondaryBrush) };
+            var readItem = ActionItem("Mark as read", Icons.CheckDouble);
             readItem.Click += (_, _) => MarkChatRead(c.Id);
             menu.Items.Add(readItem);
         }
@@ -2401,6 +2409,11 @@ public sealed partial class AppShellView : UserControl
         menu.Items.Add(detailsItem);
         menu.Items.Add(new Separator());
         menu.Items.Add(deleteItem);
+        menu.Opening += (_, _) =>
+        {
+            foreach (var (item, icon) in pendingIcons)
+                item.Icon ??= Icons.Stroke(icon, 17, SecondaryBrush);
+        };
         btn.ContextMenu = menu;
 
         target.Buttons.Add((c.Id, btn));
