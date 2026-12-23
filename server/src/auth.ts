@@ -73,12 +73,7 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
 
   const accountHex = toHex(accountId);
   const deviceHex = toHex(deviceId);
-  const lock = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT failure_count, window_start, locked_until FROM password_limits WHERE account_id = ?"
-  ).bind(accountHex).first<{ failure_count: number; window_start: number; locked_until: number }>();
-  if (lock && lock.locked_until > nowSec) {
-    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", lock.locked_until - nowSec);
-  }
+  await refuseIfLocked(env, accountHex, nowSec);
 
   const nonce = await consumeChallenge(env, challengeId, "login", accountHex, nowSec);
   const credential = await env.YINWYR_ACCOUNTS.prepare(
@@ -102,16 +97,22 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
       !await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
 
-  const supplied = await passwordVerifier(new Uint8Array(credential.salt), credential.iterations, passwordKey);
-  if (!constantTimeEqual(supplied, new Uint8Array(credential.verifier))) {
-    await recordPasswordFailure(env, accountHex, nowSec);
-    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+  // Count the attempt before checking the password. Otherwise parallel guesses all
+  // pass the lock check above before any of their failures is recorded.
+  const attempt = await reservePasswordAttempt(env, accountHex, nowSec);
+  if (!attempt) {
+    await refuseIfLocked(env, accountHex, nowSec);
+    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", 30);
   }
 
-  // Clear only the failures observed before this successful verification.
+  const supplied = await passwordVerifier(new Uint8Array(credential.salt), credential.iterations, passwordKey);
+  if (!constantTimeEqual(supplied, new Uint8Array(credential.verifier)))
+    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+
+  // Clear only the attempts counted up to this one, not failures recorded since.
   await env.YINWYR_ACCOUNTS.prepare(
     "DELETE FROM password_limits WHERE account_id = ? AND failure_count = ? AND window_start = ?"
-  ).bind(accountHex, lock?.failure_count ?? 0, lock?.window_start ?? 0).run();
+  ).bind(accountHex, attempt.failure_count, attempt.window_start).run();
   return issueSession(env, accountHex, deviceHex, nowSec);
 }
 
@@ -395,9 +396,17 @@ function decodeBase64Url(input: string): Uint8Array {
   return out;
 }
 
-async function recordPasswordFailure(env: Env, accountHex: string, nowSec: number): Promise<void> {
-  // One SQLite upsert serializes concurrent failures for the same account.
-  // Reading the old count in a separate statement lets concurrent failures overwrite each other.
+async function refuseIfLocked(env: Env, accountHex: string, nowSec: number): Promise<void> {
+  const lock = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT locked_until FROM password_limits WHERE account_id = ?"
+  ).bind(accountHex).first<{ locked_until: number }>();
+  if (lock && lock.locked_until > nowSec)
+    throw new ApiError(429, "auth_locked", "Too many failed attempts; wait before retrying.", lock.locked_until - nowSec);
+}
+
+// One SQLite upsert serializes concurrent attempts for the same account.
+// Reading the old count in a separate statement lets concurrent attempts overwrite each other.
+function passwordAttemptSql(): string {
   const nextCount =
     "CASE WHEN ?2 - password_limits.window_start < 900 THEN password_limits.failure_count + 1 ELSE 1 END";
   const lockDelay = `CASE
@@ -408,15 +417,27 @@ async function recordPasswordFailure(env: Env, accountHex: string, nowSec: numbe
     WHEN (${nextCount}) >= 6 THEN 60
     WHEN (${nextCount}) >= 5 THEN 30
     ELSE 0 END`;
-  await env.YINWYR_ACCOUNTS.prepare(
-    `INSERT INTO password_limits(account_id, failure_count, window_start, locked_until)
+  return `INSERT INTO password_limits(account_id, failure_count, window_start, locked_until)
      VALUES(?1, 1, ?2, 0)
      ON CONFLICT(account_id) DO UPDATE SET
        failure_count = ${nextCount},
        window_start = CASE WHEN ?2 - password_limits.window_start < 900
                            THEN password_limits.window_start ELSE ?2 END,
-       locked_until = CASE WHEN (${lockDelay}) > 0 THEN ?2 + (${lockDelay}) ELSE 0 END`
-  ).bind(accountHex, nowSec).run();
+       locked_until = CASE WHEN (${lockDelay}) > 0 THEN ?2 + (${lockDelay}) ELSE 0 END`;
+}
+
+async function recordPasswordFailure(env: Env, accountHex: string, nowSec: number): Promise<void> {
+  await env.YINWYR_ACCOUNTS.prepare(passwordAttemptSql()).bind(accountHex, nowSec).run();
+}
+
+// Counts an attempt unless the account is locked. Null means it was refused.
+async function reservePasswordAttempt(env: Env, accountHex: string, nowSec: number):
+  Promise<{ failure_count: number; window_start: number } | null> {
+  return env.YINWYR_ACCOUNTS.prepare(
+    `${passwordAttemptSql()}
+     WHERE password_limits.locked_until <= ?2
+     RETURNING failure_count, window_start`
+  ).bind(accountHex, nowSec).first<{ failure_count: number; window_start: number }>();
 }
 
 export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {

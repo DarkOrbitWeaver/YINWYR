@@ -329,3 +329,46 @@ it("keeps concurrent KeyPackage uploads within the device cap and expires claim 
     db.close();
   }
 });
+
+async function seedAccount(db, handle, account, device, servicePub, now) {
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+    toHex(account), handle, new Uint8Array(32), new Uint8Array(32), now
+  );
+  db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
+    toHex(device), toHex(account), servicePub, new Uint8Array(32), new Uint8Array(32), now
+  );
+}
+
+it("parallel guesses stop at the lock instead of all being checked", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    loadDirectory(db);
+    const now = 1700000000;
+    const random = n => crypto.getRandomValues(new Uint8Array(n));
+    const account = random(32), device = random(16), salt = random(PASSWORD_SALT_BYTES), passwordKey = random(32);
+    const service = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    await seedAccount(db, "alice", account, device,
+      new Uint8Array(await crypto.subtle.exportKey("raw", service.publicKey)), now);
+    db.prepare("INSERT INTO password_credentials VALUES (?, ?, ?, ?, ?)").run(
+      toHex(account), salt, PASSWORD_ITERATIONS, await passwordVerifier(salt, PASSWORD_ITERATIONS, passwordKey), now
+    );
+    const env = { YINWYR_ACCOUNTS: directory(db) };
+    const attempt = async (key, at) => {
+      const start = decodeCborIntMap(await handleAuthStart(new Request("https://yinwyr.test"), env,
+        encodeCbor(new Map([[1, "login"], [2, account]])), at));
+      const transcript = encodeCbor(["yinwyr-password-login-v1", start.get(2), account, device, start.get(1)]);
+      const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, service.privateKey, transcript));
+      return encodeCbor(new Map([[1, start.get(1)], [2, account], [3, device], [4, key], [5, signature]]));
+    };
+    const bodies = [];
+    for (let i = 0; i < 12; i++) bodies.push(await attempt(random(32), now));
+    const statuses = (await Promise.allSettled(bodies.map(body => handlePasswordSignIn(env, body, now))))
+      .map(result => result.status === "rejected" ? result.reason.status : 200);
+    expect(statuses.filter(status => status === 401)).toHaveLength(5);
+    expect(statuses.filter(status => status === 429)).toHaveLength(7);
+    await expect(handlePasswordSignIn(env, await attempt(passwordKey, now + 31), now + 31)).resolves.toBeInstanceOf(Uint8Array);
+    expect(db.prepare("SELECT count(*) AS n FROM password_limits").get().n).toBe(0);
+  } finally {
+    db.close();
+  }
+});
