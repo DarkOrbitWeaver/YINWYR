@@ -2997,7 +2997,7 @@ internal static partial class Program
             },
             cachedFrameLoader: (index, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
             videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
-                new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true)));
+                new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true)));
         window.Width = 1120;
         window.Height = 740;
         window.SetView(gallery);
@@ -3065,7 +3065,7 @@ internal static partial class Program
             {
                 lateStarted.TrySetResult();
                 await lateGate.Task.WaitAsync(ct);
-                return new VideoPlayerView("late.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true);
+                return new VideoPlayerView("late.mp4", host, [1, 2, 3], ct, playOnOpen: true);
             });
         window.SetView(lateViewer);
         await SettleAsync(window);
@@ -3080,7 +3080,7 @@ internal static partial class Program
         await lateClosed.WaitAsync(TimeSpan.FromSeconds(1));
         Require(host.Sessions[2].Disposed, "Closing a backgrounded late video disposes its session.");
         await using (var suppressed = new VideoPlayerView("background.mp4", host, [1, 2, 3], default,
-            playOnOpen: true, embedded: true, canAutoplay: () => false))
+            playOnOpen: true, canAutoplay: () => false))
         {
             await Task.Delay(40);
             Require(host.Sessions.Count == 4 && !host.Sessions[3].IsPlaying,
@@ -3531,7 +3531,7 @@ internal static partial class Program
                 ? Task.FromResult<DecodedAttachmentImage?>(null)
                 : Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)),
             videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
-                index == 1 ? new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true, embedded: true) : null));
+                index == 1 ? new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true) : null));
         videoGallery.EnableDownloads();
         window.SetView(videoGallery);
         await SettleAsync(window);
@@ -5310,7 +5310,7 @@ internal static partial class Program
                 [new AttachmentGalleryItem("clip", "clip.mp4", null, AttachmentKind.Video)], 0,
                 (_, _, _) => Task.FromResult<DecodedAttachmentImage?>(null),
                 videoLoader: (index, progress, ct) => Task.FromResult<VideoPlayerView?>(
-                    new VideoPlayerView("clip.mp4", videoHost, [1, 2, 3], ct, playOnOpen: true, embedded: true)));
+                    new VideoPlayerView("clip.mp4", videoHost, [1, 2, 3], ct, playOnOpen: true)));
             window.Width = 1120;
             window.Height = 740;
             window.SetView(videoView);

@@ -622,7 +622,7 @@ public sealed partial class AccountHost
                                 bool playOnOpen = isForeground?.Invoke() ?? true;
                                 return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                                     new VideoPlayerView(draft.Info.Name, host, video, token, playOnOpen: playOnOpen,
-                                        embedded: true, canAutoplay: () => isForeground?.Invoke() ?? true));
+                                        canAutoplay: () => isForeground?.Invoke() ?? true));
                             }
                             finally { CryptographicOperations.ZeroMemory(video); }
                         });
@@ -782,7 +782,7 @@ public sealed partial class AccountHost
                         bool playOnOpen = isForeground?.Invoke() ?? true;
                         return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
                             () => new VideoPlayerView(item.Name, host, videoBytes, token, playOnOpen: playOnOpen,
-                                embedded: true, canAutoplay: () => isForeground?.Invoke() ?? true));
+                                canAutoplay: () => isForeground?.Invoke() ?? true));
                     }
                     finally { CryptographicOperations.ZeroMemory(videoBytes); }
                 }

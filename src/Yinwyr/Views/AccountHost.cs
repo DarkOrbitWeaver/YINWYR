@@ -1199,8 +1199,7 @@ public sealed partial class AccountHost : UserControl
                 StopVoiceForNavigation();
                 return true;
             }
-            if (shell?.ActiveViewer is VideoPlayerView video) video.RequestClose();
-            else if (shell?.ActiveViewer is AttachmentImageView image) image.Close();
+            if (shell?.ActiveViewer is AttachmentImageView image) image.Close();
             else if (voiceSessionActive || attachmentPreviewActive) operationCancellation?.Cancel();
             else _ = LockAsync();
             return true;

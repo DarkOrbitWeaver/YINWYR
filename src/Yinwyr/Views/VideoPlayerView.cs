@@ -59,7 +59,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     private static readonly IBrush ViewerMuted = Palette.Secondary;
 
     private readonly IVideoPlaybackSession session;
-    private readonly bool embedded;
     private readonly Func<bool>? canAutoplay;
     private readonly AspectRatioPanel stage = new() { AspectRatio = 16d / 9d };
     private readonly Border stageFrame;
@@ -74,7 +73,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         IsIndeterminate = true, Height = 2, Width = 120, Foreground = ViewerInk, Background = Palette.Divider,
         HorizontalAlignment = HorizontalAlignment.Center, IsVisible = true
     };
-    private readonly Button closeButton;
     private readonly Button transportPlayButton;
     private readonly Button centerPlayButton;
     private readonly Border transport;
@@ -108,13 +106,11 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 30
     };
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    private readonly TaskCompletionSource close = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IPointer? seekPointer;
     private bool draggingSeek;
-    private bool closeRequested;
     private bool playWhenReady;
     private bool disposed;
-    private bool embeddedChromeVisible = true;
+    private bool chromeVisible = true;
     private string? playbackError;
     private double displayedRatio;
 
@@ -128,13 +124,12 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     internal bool IsReadyState => !disposed && session.IsReady && (session.Error ?? playbackError) is null;
 
     public VideoPlayerView(string name, IVideoPlaybackHost host, byte[] bytes, CancellationToken ct, bool playOnOpen,
-        bool embedded = false, Func<bool>? canAutoplay = null)
+        Func<bool>? canAutoplay = null)
     {
-        this.embedded = embedded;
         this.canAutoplay = canAutoplay;
         playWhenReady = playOnOpen;
         session = host.Open(bytes, name, ct);
-        Background = embedded ? Brushes.Transparent : Palette.MediaBackdrop;
+        Background = Brushes.Transparent;
         Focusable = true;
         ClipToBounds = true;
         AutomationProperties.SetName(this, "Video player");
@@ -142,8 +137,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         stage.Children.Add(session.View);
         stageFrame = new Border
         {
-            Background = embedded ? Brushes.Transparent : Palette.MediaBackdrop, ClipToBounds = true,
-            Margin = embedded ? new Thickness(0, 64, 0, 84) : new Thickness(0, 58, 0, 68), Child = stage
+            Background = Brushes.Transparent, ClipToBounds = true, Margin = new Thickness(0, 64, 0, 84), Child = stage
         };
 
         loadingPanel = new Border
@@ -154,12 +148,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
             Child = new StackPanel { Spacing = 9, Children = { loadingText, loadingProgress } }
         };
         loadingText.Text = "Opening video…";
-
-        closeButton = ViewerButton(
-            OperatingSystem.IsAndroid() ? Icons.ChevronLeft : Icons.Close,
-            OperatingSystem.IsAndroid() ? "Back" : "Close video",
-            OperatingSystem.IsAndroid() ? 48 : 40, true);
-        closeButton.Click += (_, _) => RequestClose();
 
         double playSize = OperatingSystem.IsAndroid() ? 72 : 64;
         centerPlayButton = new Button
@@ -178,7 +166,13 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         centerPlayButton.Click += (_, _) => _ = TogglePlaybackAsync();
 
         double transportSize = OperatingSystem.IsAndroid() ? 48 : 40;
-        transportPlayButton = ViewerButton(Icons.Play, "Play video", transportSize, true);
+        transportPlayButton = new Button
+        {
+            Width = transportSize, Height = transportSize, MinWidth = transportSize, MinHeight = transportSize,
+            Padding = new Thickness(0), CornerRadius = new CornerRadius(transportSize / 2),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Background = Palette.Primary, BorderBrush = Palette.Primary, BorderThickness = new Thickness(1)
+        };
         transportPlayButton.Click += (_, _) => _ = TogglePlaybackAsync();
 
         if (session is not IVideoGestureSource) session.ToggleRequested += OnToggleRequested;
@@ -266,41 +260,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         layout.Children.Add(stageFrame);
         layout.Children.Add(loadingPanel);
         layout.Children.Add(centerPlayButton);
-        if (!embedded)
-        {
-            var title = new TextBlock
-            {
-                Text = name, FontSize = 13.5, Foreground = ViewerInk, MaxLines = 1,
-                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
-            };
-            var titlePill = new Border
-            {
-                Background = OverlaySurface, BorderBrush = OverlayBorder, BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 5), MaxWidth = 320,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Child = title
-            };
-            var topBar = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10,
-                Margin = new Thickness(14, 12, 14, 0), VerticalAlignment = VerticalAlignment.Top,
-                Children = { closeButton, titlePill, new Border { Width = closeButton.Width, Height = closeButton.Height } }
-            };
-            Grid.SetColumn(titlePill, 1);
-            Grid.SetColumn(topBar.Children[2], 2);
-            layout.Children.Add(topBar);
-
-            AddHandler(InputElement.KeyDownEvent, (_, e) =>
-            {
-                if (e.Key == Key.Escape) { RequestClose(); e.Handled = true; }
-                else if (e.Key == Key.Space) { _ = TogglePlaybackAsync(); e.Handled = true; }
-                else if (e.Key is Key.Left or Key.Right && CanSeek())
-                {
-                    _ = SeekRelativeAsync(e.Key == Key.Left ? -5 : 5);
-                    e.Handled = true;
-                }
-            }, RoutingStrategies.Tunnel);
-        }
         layout.Children.Add(transport);
         Content = layout;
 
@@ -315,11 +274,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
             gestures.DragEnded += OnGestureDragEnded;
             gestures.Tapped += OnGestureTapped;
         }
-        AttachedToVisualTree += (_, _) =>
-        {
-            if (!embedded) Dispatcher.UIThread.Post(() => Focus());
-            UpdateState();
-        };
+        AttachedToVisualTree += (_, _) => UpdateState();
         DetachedFromVisualTree += (_, _) => progressTimer.Stop();
         UpdateState();
     }
@@ -327,28 +282,25 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     public void PauseForBackground()
     {
         playWhenReady = false;
-        if (!closeRequested) session.Pause();
+        session.Pause();
     }
 
-    internal void SetEmbeddedChromeVisible(bool visible)
+    internal void SetChromeVisible(bool visible)
     {
-        if (!embedded) return;
-        embeddedChromeVisible = visible;
+        chromeVisible = visible;
         ApplyChromeVisibility();
     }
 
-    internal void SetEmbeddedBottomMargin(double bottom)
+    internal void SetBottomMargin(double bottom)
     {
-        if (!embedded) return;
         var margin = transport.Margin;
         double next = Math.Max(0, bottom);
         if (Math.Abs(margin.Bottom - next) > 0.1)
             transport.Margin = new Thickness(margin.Left, margin.Top, margin.Right, next);
     }
 
-    internal void SetEmbeddedStageMargins(double top, double bottom)
+    internal void SetStageMargins(double top, double bottom)
     {
-        if (!embedded) return;
         var margin = stageFrame.Margin;
         top = Math.Max(0, top);
         bottom = Math.Max(0, bottom);
@@ -384,16 +336,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         return SeekToAsync(TimeSpan.FromSeconds(target));
     }
 
-    public async Task WaitForCloseAsync(CancellationToken ct)
-    {
-        try { await close.Task.WaitAsync(ct); }
-        finally
-        {
-            RequestClose();
-            await DisposeAsync();
-        }
-    }
-
     private void OnSessionStateChanged()
     {
         if (disposed) return;
@@ -407,11 +349,6 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     private void OnGestureTapped(double x, double y)
     {
         if (disposed) return;
-        if (!embedded)
-        {
-            _ = TogglePlaybackCoreAsync();
-            return;
-        }
         if (IsReadyState && !session.IsPlaying)
         {
             _ = TogglePlaybackCoreAsync();
@@ -424,8 +361,8 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
     {
         bool ready = IsReadyState;
         bool playing = ready && session.IsPlaying;
-        transport.IsVisible = !embedded || embeddedChromeVisible;
-        centerPlayButton.IsVisible = ready && !playing && (!embedded || embeddedChromeVisible);
+        transport.IsVisible = chromeVisible;
+        centerPlayButton.IsVisible = ready && !playing && chromeVisible;
     }
 
     private void UpdateState()
@@ -451,7 +388,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         }
         if (session.VideoWidth > 0 && session.VideoHeight > 0)
             stage.AspectRatio = (double)session.VideoWidth / session.VideoHeight;
-        if (ready && playWhenReady && !closeRequested)
+        if (ready && playWhenReady)
         {
             playWhenReady = false;
             if (canAutoplay?.Invoke() != false)
@@ -460,7 +397,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
                 return;
             }
         }
-        progressTimer.IsEnabled = ready && session.IsPlaying && !closeRequested;
+        progressTimer.IsEnabled = ready && session.IsPlaying;
         session.View.IsVisible = error is null;
         bool playing = ready && session.IsPlaying;
         transportPlayButton.Content = Icons.Stroke(playing ? Icons.Pause : Icons.Play,
@@ -514,11 +451,7 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         seekThumbOffset.X = Math.Clamp(width * ratio - 7, 0, Math.Max(0, width - 14));
     }
 
-    private void OnToggleRequested()
-    {
-        if (embedded) SurfaceTapped?.Invoke();
-        else _ = TogglePlaybackCoreAsync();
-    }
+    private void OnToggleRequested() => SurfaceTapped?.Invoke();
 
     private async Task SeekToAsync(TimeSpan position)
     {
@@ -535,38 +468,12 @@ internal sealed class VideoPlayerView : UserControl, IAsyncDisposable
         UpdateState();
     }
 
-    internal void RequestClose()
-    {
-        if (closeRequested) return;
-        closeRequested = true;
-        progressTimer.Stop();
-        session.Pause();
-        close.TrySetResult();
-    }
-
     private static string FormatTime(TimeSpan value)
     {
         if (value < TimeSpan.Zero) value = TimeSpan.Zero;
         return value.TotalHours >= 1
             ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
             : $"{value.Minutes}:{value.Seconds:00}";
-    }
-
-    private static Button ViewerButton(string icon, string name, double size, bool strong = false)
-    {
-        var button = new Button
-        {
-            Content = Icons.Stroke(icon, size >= 44 ? 22 : 18, strong ? Palette.Canvas : ViewerInk),
-            Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(size / 2), HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Background = strong ? Palette.Primary : OverlaySurface,
-            BorderBrush = strong ? Palette.Primary : OverlayBorder, BorderThickness = new Thickness(1)
-        };
-        if (!strong) button.Classes.Add("icon-btn");
-        AutomationProperties.SetName(button, name);
-        ToolTip.SetTip(button, name);
-        return button;
     }
 
     public async ValueTask DisposeAsync()

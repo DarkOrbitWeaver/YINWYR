@@ -660,7 +660,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         thumbnailStripHost.IsVisible = showStrip;
         if (stripOpening) Dispatcher.UIThread.Post(CenterThumbnail, DispatcherPriority.Loaded);
         captionBar.IsVisible = controlsVisible && hasCaption && !itemTextPending;
-        activeVideo?.SetEmbeddedChromeVisible(controlsVisible);
+        activeVideo?.SetChromeVisible(controlsVisible);
     }
 
     private void CenterThumbnail()
@@ -1104,8 +1104,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void UpdateVideoOverlayMargins()
     {
         if (activeVideo is not { } video) return;
-        video.SetEmbeddedBottomMargin(items.Count > 1 ? 70 : 16);
-        video.SetEmbeddedStageMargins(64, items.Count > 1 ? 138 : activeVideo is not null && !string.IsNullOrWhiteSpace(items[index].Caption) ? 136 : 84);
+        video.SetBottomMargin(items.Count > 1 ? 70 : 16);
+        video.SetStageMargins(64, items.Count > 1 ? 138 : activeVideo is not null && !string.IsNullOrWhiteSpace(items[index].Caption) ? 136 : 84);
     }
 
     private void OnActiveVideoStateChanged()
