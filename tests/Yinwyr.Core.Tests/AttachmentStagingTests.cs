@@ -259,7 +259,7 @@ public sealed class AttachmentStagingTests
             try { Assert.Equal(file, opened); }
             finally { CryptographicOperations.ZeroMemory(opened); }
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                reopened.StageFileAttachmentAsync(group, "../photo.png", new MemoryStream(file), default));
+                reopened.StageFileAttachmentAsync(group, "photo.png", new MemoryStream(file), default, caption: new string('é', 300)));
             await Assert.ThrowsAsync<InvalidDataException>(() =>
                 reopened.StageFileAttachmentAsync(group, "empty.txt", new MemoryStream(), default));
         }
@@ -267,6 +267,37 @@ public sealed class AttachmentStagingTests
         {
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(file);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    // Phones allow names that a PC doesn't, and an emoji can hold an invisible joiner.
+    [Fact]
+    public async Task FilesNamedOnAPhoneCanBeSent()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-names-");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
+            async Task<AttachmentInfo> Stage(string name, string? caption = null)
+            {
+                Guid id = await vault.StageFileAttachmentAsync(group, name, new MemoryStream([1]), default, caption: caption);
+                using var staged = vault.ReadStagedAttachmentForTransfer(group, id);
+                return AttachmentManifest.Describe(staged.Manifest, group).Info;
+            }
+
+            Assert.Equal("Lunch 12_30_.jpg", (await Stage("Lunch 12:30?.jpg")).Name);
+            Assert.Equal("photo.png", (await Stage("../photo.png")).Name);
+            Assert.Equal("invoicegpj.exe", (await Stage("invoice\u202Egpj.exe")).Name);
+            string longName = (await Stage(new string('ص', 200) + ".pdf")).Name;
+            Assert.StartsWith("صصص", longName);
+            Assert.EndsWith("ص.pdf", longName);
+            Assert.Equal("👨\u200D👩\u200D👧 at the lake", (await Stage("photo.png", "👨\u200D👩\u200D👧\r\nat the\u202E lake")).Caption);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
             directory.Delete(recursive: true);
         }
     }

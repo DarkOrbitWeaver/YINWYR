@@ -606,7 +606,14 @@ public sealed class CallMediaSession : ICallMedia
         _ = Task.Run(async () =>
         {
             CallVideoReceiver? current = Interlocked.Exchange(ref remoteVideo, null);
-            if (current is not null) await current.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                if (current is not null) await current.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                Trace.TraceWarning($"Video stop failed ({ex.GetType().Name}).");
+            }
             if (activeRemoteVideoKind is not null)
             {
                 activeRemoteVideoKind = null;

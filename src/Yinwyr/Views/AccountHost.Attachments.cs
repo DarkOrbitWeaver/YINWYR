@@ -196,11 +196,14 @@ public sealed partial class AccountHost
 
     private static string AttachmentFailureMessage(Exception ex, string fallback) => ex switch
     {
-        InvalidDataException or ArgumentException or InvalidOperationException when !string.IsNullOrWhiteSpace(ex.Message) => ex.Message,
+        InvalidDataException or InvalidOperationException => ex.Message,
         CryptographicException => "Couldn't check this contact with the service. Your draft is kept; try again in a moment.",
         HttpRequestException or System.Net.WebSockets.WebSocketException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
-        IOException when ex.Message.Length > 0 => ex.Message,
-        UnauthorizedAccessException => "Android couldn't open the selected item. Choose it from Files instead.",
+        HttpIOException => "The connection was lost. Your draft is kept; try again when you're online.",
+        IOException => "Couldn't read that file. Close it in other apps, then try again.",
+        UnauthorizedAccessException => OperatingSystem.IsAndroid()
+            ? "Android couldn't open the selected item. Choose it from Files instead."
+            : "Windows didn't let YINWYR open that file.",
         _ => fallback
     };
 
@@ -931,9 +934,14 @@ public sealed partial class AccountHost
         {
             verified = await VerifyExportUnlockAsync(ExportDestination(infos), ct);
         }
-        catch (Exception ex) when (ex is DeviceVerificationUnavailableException or IOException)
+        catch (DeviceVerificationUnavailableException ex)
         {
             Fail(ex.Message);
+            return;
+        }
+        catch (IOException)
+        {
+            Fail("Couldn't read this vault's unlock file. Nothing was saved.");
             return;
         }
         catch (CryptographicException)
@@ -1025,13 +1033,13 @@ public sealed partial class AccountHost
         HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } or
             HttpRequestException { StatusCode: not null } => DescribeWorkspaceFailure(ex),
         // The wire client's own timeout arrives as a cancellation.
-        HttpRequestException or OperationCanceledException or TimeoutException =>
+        HttpRequestException or HttpIOException or OperationCanceledException or TimeoutException =>
             "Couldn't reach the service. Check your connection and try again.",
-        CryptographicException => "This file didn't pass its integrity check, so it wasn't saved.",
+        CryptographicException or InvalidDataException => "This file didn't pass its integrity check, so it wasn't saved.",
         Microsoft.Data.Sqlite.SqliteException => "Couldn't read this file from your vault. Try again.",
         // Offline starts have no session yet, and the wire client refuses the download with this.
         InvalidOperationException => "Couldn't download this file. Check that you're online and signed in, then try again.",
-        _ => ex.Message
+        _ => "Couldn't save this file. Check that there is enough space, then try again."
     };
 
     private void ShowDownloadError(string message)

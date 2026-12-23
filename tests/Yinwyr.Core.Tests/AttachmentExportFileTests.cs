@@ -11,7 +11,11 @@ public sealed class AttachmentExportFileTests
         Assert.Equal("passwd", AttachmentExportFile.SafeFileName("../../etc/passwd"));
         Assert.Equal("a_b_.txt", AttachmentExportFile.SafeFileName("a|b?.txt"));
         Assert.Equal("file", AttachmentExportFile.SafeFileName("  ...  "));
+        Assert.Equal("a", AttachmentExportFile.SafeFileName("a ."));
         Assert.Equal("_CON.txt", AttachmentExportFile.SafeFileName("CON.txt"));
+        Assert.Equal(new string('x', 146) + ".txt", AttachmentExportFile.SafeFileName(new string('x', 300) + ".txt"));
+        Assert.Equal(string.Concat(Enumerable.Repeat("😀", 59)) + ".txt",
+            AttachmentExportFile.SafeFileName(string.Concat(Enumerable.Repeat("😀", 100)) + ".txt"));
     }
 
     [Fact]

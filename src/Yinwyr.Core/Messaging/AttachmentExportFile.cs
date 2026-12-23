@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace Yinwyr.Core.Messaging;
 
 // Serializes the final publication decision against cancellation/lock. A commit
@@ -27,8 +30,13 @@ public sealed class AttachmentExportGate
 
 // Exported attachments are written outside the encrypted vault, so names from
 // the wire are treated as untrusted input and reduced to one safe file name.
+// A file picked for sending gets the same treatment: phones allow names that a
+// PC, and so the recipient, would refuse.
 public static class AttachmentExportFile
 {
+    private const int MaxNameLength = 150;
+    // Android's limit is 255 bytes; this leaves room for " (1)".
+    private const int MaxNameBytes = 240;
     private static readonly char[] InvalidChars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     private static readonly string[] ReservedNames =
     [
@@ -40,21 +48,35 @@ public static class AttachmentExportFile
     public static string SafeFileName(string? name)
     {
         string file = Path.GetFileName(name ?? "");
-        var builder = new System.Text.StringBuilder(file.Length);
-        foreach (char c in file)
-            builder.Append(char.IsControl(c) || Array.IndexOf(InvalidChars, c) >= 0 ? '_' : c);
-        string cleaned = builder.ToString().Trim().TrimEnd('.');
-        if (cleaned.Length == 0) cleaned = "file";
-        if (cleaned.Length > 150)
+        var builder = new StringBuilder(file.Length);
+        foreach (Rune rune in file.EnumerateRunes())
         {
-            string extension = Path.GetExtension(cleaned);
-            if (extension.Length > 20) extension = "";
-            cleaned = cleaned[..(150 - extension.Length)].TrimEnd('.', ' ') + extension;
+            // Invisible characters can make a name read backwards and hide its real extension.
+            if (Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format) continue;
+            bool invalid = Rune.IsControl(rune) || rune.IsBmp && Array.IndexOf(InvalidChars, (char)rune.Value) >= 0;
+            builder.Append(invalid ? "_" : rune.ToString());
         }
+        string cleaned = builder.ToString().TrimStart().TrimEnd('.', ' ');
+        if (cleaned.Length == 0) cleaned = "file";
+        if (cleaned.Length > MaxNameLength || System.Text.Encoding.UTF8.GetByteCount(cleaned) > MaxNameBytes) cleaned = Shorten(cleaned);
         string stem = Path.GetFileNameWithoutExtension(cleaned);
         if (Array.Exists(ReservedNames, reserved => string.Equals(reserved, stem, StringComparison.OrdinalIgnoreCase)))
             cleaned = "_" + cleaned;
         return cleaned;
+    }
+
+    private static string Shorten(string name)
+    {
+        string extension = Path.GetExtension(name);
+        if (extension.Length > 20) extension = "";
+        int length = 0, bytes = System.Text.Encoding.UTF8.GetByteCount(extension);
+        foreach (Rune rune in name.AsSpan(0, name.Length - extension.Length).EnumerateRunes())
+        {
+            bytes += rune.Utf8SequenceLength;
+            if (length + rune.Utf16SequenceLength + extension.Length > MaxNameLength || bytes > MaxNameBytes) break;
+            length += rune.Utf16SequenceLength;
+        }
+        return name[..length].TrimEnd('.', ' ') + extension;
     }
 
     public static string UniquePath(string directory, string? name)

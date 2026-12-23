@@ -196,6 +196,18 @@ internal static class AttachmentManifest
             throw new InvalidDataException("Only photos and videos can belong to an album.");
     }
 
+    // Emoji and several scripts are written with the two joiners. The other
+    // invisible characters can reorder or hide text.
+    private static bool IsHiddenFormat(char c) =>
+        c is not ('\u200C' or '\u200D') && char.GetUnicodeCategory(c) == UnicodeCategory.Format;
+
+    internal static string? NormalizeCaption(string? caption)
+    {
+        if (caption is null) return null;
+        string shown = new([.. caption.ReplaceLineEndings(" ").Where(c => !IsHiddenFormat(c)).Select(c => char.IsControl(c) ? ' ' : c)]);
+        return string.IsNullOrWhiteSpace(shown) ? null : shown.Trim();
+    }
+
     internal static void ValidateInfo(AttachmentInfo info)
     {
         if (!Enum.IsDefined(info.Kind) || info.Size is < 1 or > MaxBytes ||
@@ -204,7 +216,7 @@ internal static class AttachmentManifest
             info.Name is "." or ".." || info.Name.EndsWith(' ') || info.Name.EndsWith('.') ||
             info.Caption is not null && (info.Kind is AttachmentKind.Voice or AttachmentKind.Text or AttachmentKind.Sticker ||
                 string.IsNullOrWhiteSpace(info.Caption) || System.Text.Encoding.UTF8.GetByteCount(info.Caption) > MaxCaptionBytes ||
-                info.Caption.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)) ||
+                info.Caption.Any(c => char.IsControl(c) || IsHiddenFormat(c))) ||
             info.Name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format ||
                 "<>:\"/\\|?*".Contains(c)))
             throw new InvalidDataException("Invalid attachment name or type.");

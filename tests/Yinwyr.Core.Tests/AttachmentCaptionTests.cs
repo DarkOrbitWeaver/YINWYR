@@ -60,6 +60,8 @@ public sealed class AttachmentCaptionTests
         Assert.Throws<InvalidDataException>(() =>
             AttachmentManifest.ValidateInfo(new AttachmentInfo("photo.png", AttachmentKind.Image, 10, "bad\ncaption")));
         Assert.Throws<InvalidDataException>(() =>
+            AttachmentManifest.ValidateInfo(new AttachmentInfo("photo.png", AttachmentKind.Image, 10, "bad\u202Ecaption")));
+        Assert.Throws<InvalidDataException>(() =>
             AttachmentManifest.ValidateInfo(new AttachmentInfo("photo.png", AttachmentKind.Image, 10, "   ")));
     }
 }

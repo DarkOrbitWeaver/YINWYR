@@ -57,7 +57,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the edit. Check the saved message before retrying.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the edit. Check the message before trying again.");
             else
                 shell.CompleteMessageEdit(chatId, eventId);
         });
@@ -85,7 +85,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the withdrawal. Check the message before retrying.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm that the message was deleted. Check it before trying again.");
         });
     }
 }

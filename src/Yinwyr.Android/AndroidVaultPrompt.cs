@@ -19,7 +19,7 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
         try
         {
             using var cipher = await Task.Run(protector.CreateWrapCipher, cancellation);
-            await AuthorizeAsync(cipher, "Protect the vault key", cancellation);
+            await AuthorizeAsync(cipher, "Protect your messages", cancellation);
             cancellation.ThrowIfCancellationRequested();
             return protector.WrapWithAuthorizedCipher(cipher, key, context);
         }
@@ -32,7 +32,7 @@ internal sealed class AndroidVaultPrompt(Activity activity, AndroidVaultKeyProte
         try
         {
             using var cipher = await Task.Run(() => protector.CreateAuthorizedUnwrapCipher(blob), cancellation);
-            await AuthorizeAsync(cipher, "Unlock the vault key", cancellation);
+            await AuthorizeAsync(cipher, "Confirm it's you", cancellation);
             cancellation.ThrowIfCancellationRequested();
             byte[] opened = protector.UnwrapWithAuthorizedCipher(cipher, blob, context);
             if (cancellation.IsCancellationRequested)

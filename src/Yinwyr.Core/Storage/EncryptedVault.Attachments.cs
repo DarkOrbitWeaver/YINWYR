@@ -12,6 +12,9 @@ public sealed partial class EncryptedVault
 {
     private const int MaxStagedAttachmentBytes = 16 * 1024 * 1024;
     private const int MaxStagedAttachments = 32;
+    private const string EmptyFile = "That file is empty.";
+    private const string FileTooLarge = "That file is over 8 MB.";
+    private const string FileChanged = "That file changed while it was being read. Try again.";
     private static readonly UTF8Encoding AttachmentUtf8 = new(false, true);
 
     internal Guid StageTextAttachment(ReadOnlySpan<byte> groupId, string text, CancellationToken ct = default, string? chatId = null)
@@ -47,11 +50,12 @@ public sealed partial class EncryptedVault
         string? chatId = null, string? caption = null)
     {
         ValidateAttachmentTarget(group);
+        name = AttachmentExportFile.SafeFileName(name);
         var kind = FileKind(name);
         AttachmentManifest.ValidateInfo(new AttachmentInfo(name, kind, 1, NormalizeCaption(caption)));
         long available = source.CanSeek ? source.Length - source.Position : MaxBytes;
-        if (available is < 1 or > MaxBytes)
-            throw new InvalidDataException("Choose a nonempty file up to 8 MiB.");
+        if (available < 1) throw new InvalidDataException(EmptyFile);
+        if (available > MaxBytes) throw new InvalidDataException(FileTooLarge);
         int limit = (int)available;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(limit);
         try
@@ -67,11 +71,11 @@ public sealed partial class EncryptedVault
             try
             {
                 if (size == limit && await source.ReadAsync(extra, ct).ConfigureAwait(false) != 0)
-                    throw new InvalidDataException("The file changed or exceeds 8 MiB.");
+                    throw new InvalidDataException(source.CanSeek ? FileChanged : FileTooLarge);
             }
             finally { CryptographicOperations.ZeroMemory(extra); }
-            if (size == 0 || source.CanSeek && size != limit)
-                throw new InvalidDataException("The file changed while reading.");
+            if (source.CanSeek && size != limit) throw new InvalidDataException(FileChanged);
+            if (size == 0) throw new InvalidDataException(EmptyFile);
             var info = new AttachmentInfo(name, kind, size, NormalizeCaption(caption));
             return await Task.Run(() => StageAttachment(group, buffer, size, info, ct, chatId), ct).ConfigureAwait(false);
         }
@@ -80,12 +84,6 @@ public sealed partial class EncryptedVault
             CryptographicOperations.ZeroMemory(buffer);
             ArrayPool<byte>.Shared.Return(buffer);
         }
-    }
-
-    private static string? NormalizeCaption(string? caption)
-    {
-        string? trimmed = caption?.Trim();
-        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
     private static AttachmentKind FileKind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
