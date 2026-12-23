@@ -177,6 +177,7 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
     internal event Action<ConversationEntry, MessageEntry>? DeleteUploadRequested;
 
+    internal string? CurrentConversationId => current?.Id;
     public string CurrentDraft => editingMessage is not null ? draftBeforeEdit ?? "" : composerBox.Text ?? "";
     internal bool IsEditingMessage => editingMessage is not null;
     internal sealed record HistoryPosition(string? MessageId, double Top, bool FollowLatest, Vector Offset);

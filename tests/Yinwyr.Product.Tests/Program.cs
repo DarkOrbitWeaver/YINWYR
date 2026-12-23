@@ -1233,6 +1233,9 @@ internal static partial class Program
                     await ExerciseViewerTextFollowsItemAsync(window);
                     await ExerciseViewerUncachedSwipeAsync(window);
                     return;
+                case "attachment-export":
+                    await ExerciseHostLockExportAsync(window, captures);
+                    return;
                 case "mobile-audio-review":
                     await ExerciseMobileAudioReviewAsync(window, captures);
                     return;
@@ -6011,6 +6014,20 @@ internal static partial class Program
             for (int i = 0; i < 40 && composer.Text != ""; i++) await SettleAsync(window);
             Require(composer.Text == "" && host.DebugShell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "second"),
                 "A sent text moves from the composer into the chat before any answer from the service.");
+            string typed = "";
+            for (int round = 0; round < 5; round++)
+            {
+                Task refresh = host.DebugShell.RefreshLocalWorkspaceAsync();
+                while (!refresh.IsCompleted)
+                {
+                    composer.Text = typed += "k";
+                    await Task.Delay(1);
+                }
+                await refresh;
+                Require(composer.Text == typed, "Typing through a refresh keeps every letter.");
+            }
+            composer.Text = "";
+            await SettleAsync(window);
             host.HandleAppBackground();
             await SettleAsync(window);
             Require(File.Exists(savedPath) && File.Exists(siblingPath) &&

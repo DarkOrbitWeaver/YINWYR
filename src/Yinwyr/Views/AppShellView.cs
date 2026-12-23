@@ -339,6 +339,7 @@ public sealed partial class AppShellView : UserControl
             string chatAtStart = selectedBefore ?? "";
             bool online = serviceAuthenticated;
             bool preserveRange = oldestCursor is not null && newestCursor is not null;
+            long nextDraftRevision = session.NextRevision;
             var built = await Task.Run(() =>
             {
                 var snapshot = vault.BuildWorkspaceSnapshot(online, hasMissingProof: true,
@@ -356,16 +357,28 @@ public sealed partial class AppShellView : UserControl
             });
             if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
                 !ReferenceEquals(vault, localVault)) return;
-            if (selectedConversationId != selectedBefore) continue;
-            if (!session.Reconcile(built.snapshot)) continue;
-            next = built.snapshot;
-            preservedRange = built.range;
-            reconciled = true;
-            break;
+            // Text typed since the read began is stored first, then replaces the older draft in the snapshot.
+            while (selectedConversationId == selectedBefore)
+            {
+                // The composer reports a keystroke a moment later, so ask for what it shows now.
+                if (selectedBefore is not null && chatPane.CurrentConversationId == selectedBefore)
+                    SaveDraft(selectedBefore, chatPane.CurrentDraft);
+                if (session.Reconcile(built.snapshot, nextDraftRevision) is { } merged)
+                {
+                    next = merged;
+                    preservedRange = built.range;
+                    reconciled = true;
+                    break;
+                }
+                if (!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
+                if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
+                    !ReferenceEquals(vault, localVault)) return;
+            }
+            if (reconciled) break;
         }
         if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
             !ReferenceEquals(vault, localVault)) return;
-        if (!reconciled) throw new IOException("Could not reconcile durable drafts.");
+        if (!reconciled) throw new IOException("The open chat kept changing during the refresh.");
 
         inactiveTabs.Clear();
         snapshot = next;

@@ -601,6 +601,45 @@ public sealed class EncryptedVaultAndMessagingTests
     }
 
     [Fact]
+    public async Task TextTypedWhileTheWorkspaceIsReadStaysInTheDraft()
+    {
+        string dir = Directory.CreateTempSubdirectory("yinwyr-draft-").FullName;
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(dir, "state.db"), key);
+            vault.EnsureConversation(new StoredConversation("one", RandomNumberGenerator.GetBytes(32),
+                RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+            var (session, _) = DraftSession.Open(vault);
+            async Task TypeAsync(string text)
+            {
+                Assert.True(session.Queue("one", text));
+                Assert.True(await session.FlushAsync());
+            }
+            string Draft(WorkspaceSnapshot? state) => Assert.Single(Assert.IsType<WorkspaceSnapshot>(state).Conversations).Draft;
+
+            await TypeAsync("hel");
+            long before = session.NextRevision;
+            var read = vault.BuildWorkspaceSnapshot(false, true);
+            await TypeAsync("hello");
+            Assert.Equal("hello", Draft(session.Reconcile(read, before)));
+
+            // A draft that was sent or removed before the read is not brought back.
+            before = session.NextRevision;
+            vault.SaveDraft("one", "", 2);
+            Assert.Equal("", Draft(session.Reconcile(vault.BuildWorkspaceSnapshot(false, true), before)));
+            await TypeAsync("next");
+            Assert.Equal("next", Assert.Single(vault.BuildWorkspaceSnapshot(false, true).Conversations).Draft);
+            await session.DisposeAsync();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void NativeKeyBindingReadsExistingVaultAndRejectsAlteredFirstPage()
     {
         string dir = Directory.CreateTempSubdirectory("yinwyr-format-").FullName;

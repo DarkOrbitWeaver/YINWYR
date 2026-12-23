@@ -29,13 +29,22 @@ public sealed class DraftSession : IAsyncDisposable
         return (new DraftSession(vault, snapshot), snapshot);
     }
 
+    // Read this before a snapshot: an edit with this revision or a later one may be missing from it.
+    public long NextRevision { get { lock (gate) return nextRevision; } }
+
     // Called on the workspace dispatcher after flushing outstanding edits and
-    // reading the transactionally updated draft state from the vault.
-    public bool Reconcile(WorkspaceSnapshot snapshot)
+    // reading the transactionally updated draft state from the vault. Text typed
+    // while the vault was read is newer than the snapshot, so the returned one
+    // keeps it. Null means an edit is still being written.
+    public WorkspaceSnapshot? Reconcile(WorkspaceSnapshot snapshot, long nextRevisionBefore)
     {
         lock (gate)
         {
-            if (closed || failed || writer is not null || pending.Count != 0) return false;
+            if (closed || failed || writer is not null || pending.Count != 0) return null;
+            snapshot = snapshot with { Conversations = [.. snapshot.Conversations.Select(chat =>
+                committedRevisions.TryGetValue(chat.Id, out long revision) && revision >= nextRevisionBefore && revision > chat.DraftRevision
+                    ? chat with { Draft = committed[chat.Id], DraftRevision = revision }
+                    : chat)] };
             committed.Clear();
             committedRevisions.Clear();
             foreach (var chat in snapshot.Conversations)
@@ -44,7 +53,7 @@ public sealed class DraftSession : IAsyncDisposable
                 committedRevisions[chat.Id] = chat.DraftRevision;
                 nextRevision = Math.Max(nextRevision, chat.DraftRevision + 1);
             }
-            return true;
+            return snapshot;
         }
     }
 
