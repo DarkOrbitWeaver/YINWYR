@@ -372,3 +372,31 @@ it("parallel guesses stop at the lock instead of all being checked", async () =>
     db.close();
   }
 });
+
+it("a KeyPackage claim retry belongs to the account that made it", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    loadDirectory(db);
+    const now = 1700000000;
+    const random = n => crypto.getRandomValues(new Uint8Array(n));
+    const session = async handle => {
+      const account = random(32), device = random(16);
+      await seedAccount(db, handle, account, device, random(65), now);
+      return { device, session: { accountId: toHex(account), deviceId: toHex(device), scope: "linked", expiresAt: now + 3600 } };
+    };
+    const alice = await session("alice"), bob = await session("bob"), mallory = await session("mallory");
+    const env = { YINWYR_ACCOUNTS: directory(db) };
+    const packageBytes = random(64), requestId = random(16);
+    await handlePackagesUpload(env, bob.session,
+      encodeCbor(new Map([[1, [new Map([[1, random(32)], [2, packageBytes], [3, now + 600]])]]])), now);
+    const body = encodeCbor(new Map([[1, bob.device], [2, requestId]]));
+    expect(decodeCborIntMap(await handlePackageClaim(env, alice.session, body, now)).get(1)).toEqual(packageBytes);
+    expect(decodeCborIntMap(await handlePackageClaim(env, alice.session, body, now + 1)).get(1)).toEqual(packageBytes);
+    await expect(handlePackageClaim(env, mallory.session, body, now + 1))
+      .rejects.toMatchObject({ status: 404, code: "no_packages" });
+    await expect(handlePackageClaim(env, alice.session, encodeCbor(new Map([[1, bob.device], [2, random(8)]])), now + 1))
+      .rejects.toMatchObject({ status: 400 });
+  } finally {
+    db.close();
+  }
+});

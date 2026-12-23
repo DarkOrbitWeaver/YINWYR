@@ -202,12 +202,15 @@ export async function handlePackageClaim(
   const fields = decodeCborIntMap(body);
   const targetDeviceBytes = fields.get(1);
   const requestIdBytes = fields.get(2);
-  if (!(targetDeviceBytes instanceof Uint8Array) || targetDeviceBytes.length !== 16 || !(requestIdBytes instanceof Uint8Array)) {
+  if (!(targetDeviceBytes instanceof Uint8Array) || targetDeviceBytes.length !== 16 ||
+      !(requestIdBytes instanceof Uint8Array) || requestIdBytes.length < 16 || requestIdBytes.length > 64) {
     throw new ApiError(400, "invalid_claim", "Missing target_device_id or request_id.");
   }
 
   const targetDevHex = toHex(targetDeviceBytes);
-  const reqHex = toHex(requestIdBytes);
+  // A request ID is only a retry key for the account that made it. Without the claimer
+  // in it, another account reusing the ID would get the same single-use package.
+  const reqHex = toHex(await sha256(encodeCbor(["yinwyr-claim-request-v1", session.accountId, requestIdBytes])));
 
   // A retry replays the same package only while it is still valid and its device is active.
   const prior = await env.YINWYR_ACCOUNTS.prepare(
