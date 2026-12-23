@@ -28,8 +28,15 @@ export class IntroductionMailbox extends DurableObject<Env> {
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS introduction_sender ON introductions(sender_id, sender_device);
+      CREATE INDEX IF NOT EXISTS introduction_sender ON introductions(sender_id);
     `);
+    // Mailboxes made by an earlier deploy don't know the device yet.
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM pragma_table_info('introductions')")
+      .toArray();
+    if (!columns.some(column => column.name === "sender_device")) {
+      this.ctx.storage.sql.exec("ALTER TABLE introductions ADD COLUMN sender_device TEXT NOT NULL DEFAULT ''");
+    }
     this.schemaReady = true;
   }
 
