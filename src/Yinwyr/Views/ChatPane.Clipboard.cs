@@ -58,14 +58,14 @@ internal sealed partial class ChatPane
             {
                 if (!CanAddFiles(data.GetItems(DataFormat.File).Take(AttachmentDraft.MaxFiles + 1).Count()))
                 {
-                    AttachmentError?.Invoke("There isn’t room to add these files to the tray.");
+                    AttachmentError?.Invoke("There isn't room to add these files to the tray.");
                     return;
                 }
                 var items = await data.TryGetFilesAsync() ?? [];
                 if (items.Length == 0 || items.Any(item => item is not IStorageFile))
                 {
                     foreach (var item in items) item.Dispose();
-                    AttachmentError?.Invoke("Copy files to attach them. Folders can’t be attached.");
+                    AttachmentError?.Invoke("Copy files to attach them. Folders can't be attached.");
                     return;
                 }
                 var owned = data;
@@ -76,9 +76,9 @@ internal sealed partial class ChatPane
 
             if (data.Contains(DataFormat.Bitmap))
             {
-                if (!CanAddFiles()) { AttachmentError?.Invoke("There isn’t room to add an image to the tray."); return; }
+                if (!CanAddFiles()) { AttachmentError?.Invoke("There isn't room to add an image to the tray."); return; }
                 var bitmap = await data.TryGetBitmapAsync();
-                if (bitmap is null) { AttachmentError?.Invoke("Couldn’t read the copied image."); return; }
+                if (bitmap is null) { AttachmentError?.Invoke("Couldn't read the copied image."); return; }
                 if (current?.Id == chat.Id && CanAddFiles() && ClipboardImageSelected is { } selected)
                     selected(chat, bitmap);
                 else bitmap.Dispose();
@@ -120,7 +120,7 @@ internal sealed partial class ChatPane
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
             NotSupportedException or ExternalException)
         {
-            if (current?.Id == chat.Id && !workspaceBusy) AttachmentError?.Invoke("Couldn’t read the clipboard.");
+            if (current?.Id == chat.Id && !workspaceBusy) AttachmentError?.Invoke("Couldn't read the clipboard.");
         }
         finally
         {

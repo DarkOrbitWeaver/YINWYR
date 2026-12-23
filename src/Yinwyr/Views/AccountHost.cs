@@ -282,7 +282,7 @@ public sealed partial class AccountHost : UserControl
                 message ?? (presence switch
                 {
                     VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
-                    VaultPresence.Unavailable => "Can’t access your saved data. Check storage access.",
+                    VaultPresence.Unavailable => "Can't access your saved data. Check storage access.",
                     _ => canSignIn ? "Sign in to continue." : "Account access is unavailable."
                 }), false, false);
             Content = login;
@@ -989,7 +989,7 @@ public sealed partial class AccountHost : UserControl
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
             Trace.TraceWarning($"Background workspace refresh failed ({ex.GetType().Name}).");
-            if (ReferenceEquals(workspace, shell)) workspace.ShowOperationError("Couldn’t show the latest messages. Reopen the app if this continues.");
+            if (ReferenceEquals(workspace, shell)) workspace.ShowOperationError("Couldn't show the latest messages. Reopen the app if this continues.");
         }
     }
 

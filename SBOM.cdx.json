@@ -1,0 +1,245 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:91b9af1b-84ba-e446-01a1-1349b4b0ef97",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-23T08:55:45+00:00",
+    "tools": [
+      {
+        "vendor": "YINWYR audit B-2",
+        "name": "direct-dependency SBOM generator",
+        "version": "1"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "name": "yinwyr",
+      "properties": [
+        {
+          "name": "yinwyr:sbom-scope",
+          "value": "Direct dependencies only (NuGet central versions from Directory.Packages.props; Worker npm entries pinned by server/package-lock.json). Transitive NuGet closure requires packages.lock.json files (owner: dotnet restore --use-lock-file)."
+        },
+        {
+          "name": "yinwyr:base-commit",
+          "value": "3315b244b492e04770a6ecc2590e8f35d84c6f0b"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "NuGet:Avalonia",
+      "version": "12.2.1",
+      "purl": "pkg:nuget/avalonia@12.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:Avalonia.Android",
+      "version": "12.2.1",
+      "purl": "pkg:nuget/avalonia.android@12.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:Avalonia.Desktop",
+      "version": "12.2.1",
+      "purl": "pkg:nuget/avalonia.desktop@12.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:Avalonia.Themes.Fluent",
+      "version": "12.2.1",
+      "purl": "pkg:nuget/avalonia.themes.fluent@12.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:BouncyCastle.Cryptography",
+      "version": "2.7.0",
+      "purl": "pkg:nuget/bouncycastle.cryptography@2.7.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:Microsoft.Data.Sqlite.Core",
+      "version": "10.0.15",
+      "purl": "pkg:nuget/microsoft.data.sqlite.core@10.0.15",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:Microsoft.NET.Test.Sdk",
+      "version": "18.11.1",
+      "purl": "pkg:nuget/microsoft.net.test.sdk@18.11.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:SIPSorcery",
+      "version": "10.0.23",
+      "purl": "pkg:nuget/sipsorcery@10.0.23"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:SIPSorcery.VP8",
+      "version": "10.0.23",
+      "purl": "pkg:nuget/sipsorcery.vp8@10.0.23"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:SIPSorceryMedia.Abstractions",
+      "version": "10.0.23",
+      "purl": "pkg:nuget/sipsorcerymedia.abstractions@10.0.23"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:SQLite3MC.PCLRaw.bundle",
+      "version": "2.7.1",
+      "purl": "pkg:nuget/sqlite3mc.pclraw.bundle@2.7.1"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:SkiaSharp",
+      "version": "3.119.4",
+      "purl": "pkg:nuget/skiasharp@3.119.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "NuGet:xunit",
+      "version": "2.9.3",
+      "purl": "pkg:nuget/xunit@2.9.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "NuGet:xunit.runner.visualstudio",
+      "version": "3.1.5",
+      "purl": "pkg:nuget/xunit.runner.visualstudio@3.1.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "npm:@cloudflare/workers-types",
+      "version": "5.20261214.1",
+      "purl": "pkg:npm/@cloudflare/workers-types@5.20261214.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "npm:typescript",
+      "version": "5.7.3",
+      "purl": "pkg:npm/typescript@5.7.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "npm:vitest",
+      "version": "5.1.2",
+      "purl": "pkg:npm/vitest@5.1.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "scope": "optional"
+    },
+    {
+      "type": "library",
+      "name": "npm:wrangler",
+      "version": "4.173.1",
+      "purl": "pkg:npm/wrangler@4.173.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "scope": "optional"
+    }
+  ]
+}

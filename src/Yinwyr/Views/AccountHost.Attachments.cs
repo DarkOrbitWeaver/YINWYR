@@ -38,7 +38,7 @@ public sealed partial class AccountHost
                     ct.ThrowIfCancellationRequested();
                     if (await storage.TryGetFileFromPathAsync(uri) is not { } file)
                     {
-                        shell.ShowOperationError("Android couldn’t open a copied file. Choose it from Files instead.");
+                        shell.ShowOperationError("Android couldn't open a copied file. Choose it from Files instead.");
                         return;
                     }
                     files.Add(file);
@@ -154,7 +154,7 @@ public sealed partial class AccountHost
                     await storage.TryGetFileFromPathAsync(uri) is not { } file)
                 {
                     results.Add(new MediaLibraryStagedItem(item.Item.Id, null));
-                    return (results, "Android couldn’t open one of the selected items. Choose it from Files instead.");
+                    return (results, "Android couldn't open one of the selected items. Choose it from Files instead.");
                 }
                 try
                 {
@@ -183,7 +183,7 @@ public sealed partial class AccountHost
         CryptographicException => "Couldn't verify this contact or account. Check the contact's verification before trying again.",
         HttpRequestException or System.Net.WebSockets.WebSocketException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
         IOException when ex.Message.Length > 0 => ex.Message,
-        UnauthorizedAccessException => "Android couldn’t open the selected item. Choose it from Files instead.",
+        UnauthorizedAccessException => "Android couldn't open the selected item. Choose it from Files instead.",
         _ => fallback
     };
 
@@ -220,8 +220,8 @@ public sealed partial class AccountHost
         catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or InvalidOperationException or UnauthorizedAccessException)
         {
             ct.ThrowIfCancellationRequested();
-            failure = staged.Count == 0 ? "Couldn’t add the selected files. Check their size and available draft space."
-                : $"Added {staged.Count} of {files.Count} files. The rest couldn’t be added.";
+            failure = staged.Count == 0 ? "Couldn't add the selected files. Check their size and available draft space."
+                : $"Added {staged.Count} of {files.Count} files. The rest couldn't be added.";
         }
         await shell.RefreshLocalWorkspaceAsync();
         if (failure is not null) shell.ShowOperationError(failure);
@@ -292,7 +292,7 @@ public sealed partial class AccountHost
         if (OperatingSystem.IsAndroid())
         {
             if (!uri.IsAbsoluteUri || uri.Scheme != "content")
-                throw new InvalidDataException("Choose a file through Android’s document provider.");
+                throw new InvalidDataException("Choose a file through Android's document provider.");
         }
         else
         {
@@ -486,7 +486,7 @@ public sealed partial class AccountHost
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (result.EventId.Length == 0)
                 {
-                    shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the file. Unsent drafts remain local.");
+                    shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the file. Unsent drafts remain local.");
                     break;
                 }
                 accepted.Add(draft.Id);
@@ -509,7 +509,7 @@ public sealed partial class AccountHost
             {
                 ct.ThrowIfCancellationRequested();
                 shell!.ShowOperationError(AttachmentFailureMessage(ex,
-                    "Couldn’t confirm the file. Unsent drafts remain local."));
+                    "Couldn't confirm the file. Unsent drafts remain local."));
                 break;
             }
         }
@@ -921,7 +921,7 @@ public sealed partial class AccountHost
         }
         catch (CryptographicException)
         {
-            Fail("That unlock key doesn’t match this vault. Nothing was saved.");
+            Fail("That unlock key doesn't match this vault. Nothing was saved.");
             return;
         }
         catch (OperationCanceledException)
@@ -981,7 +981,7 @@ public sealed partial class AccountHost
         bool failed;
         if (saved.Count == 0)
         {
-            result = failure ?? "Couldn’t save this attachment.";
+            result = failure ?? "Couldn't save this attachment.";
             failed = true;
         }
         else if (failure is null && saved.Count == eventIds.Count)
@@ -1009,11 +1009,11 @@ public sealed partial class AccountHost
             HttpRequestException { StatusCode: not null } => DescribeWorkspaceFailure(ex),
         // The wire client's own timeout arrives as a cancellation.
         HttpRequestException or OperationCanceledException or TimeoutException =>
-            "Couldn’t reach the service. Check your connection and try again.",
-        CryptographicException => "This file didn’t pass its integrity check, so it wasn’t saved.",
-        Microsoft.Data.Sqlite.SqliteException => "Couldn’t read this file from your vault. Try again.",
+            "Couldn't reach the service. Check your connection and try again.",
+        CryptographicException => "This file didn't pass its integrity check, so it wasn't saved.",
+        Microsoft.Data.Sqlite.SqliteException => "Couldn't read this file from your vault. Try again.",
         // Offline starts have no session yet, and the wire client refuses the download with this.
-        InvalidOperationException => "Couldn’t download this file. Check that you’re online and signed in, then try again.",
+        InvalidOperationException => "Couldn't download this file. Check that you're online and signed in, then try again.",
         _ => ex.Message
     };
 
@@ -1068,9 +1068,9 @@ public sealed partial class AccountHost
     {
         if (OperatingSystem.IsAndroid())
         {
-            if (androidGallerySave is null) throw new NotSupportedException("Saving to the gallery isn’t available on this device.");
+            if (androidGallerySave is null) throw new NotSupportedException("Saving to the gallery isn't available on this device.");
             string? saved = await Task.Run(() => androidGallerySave(info.Name, info.Kind, bytes, ct, stillAuthorized, commitGate), ct);
-            if (string.IsNullOrWhiteSpace(saved)) throw new IOException("Couldn’t save the file to the gallery.");
+            if (string.IsNullOrWhiteSpace(saved)) throw new IOException("Couldn't save the file to the gallery.");
             return saved;
         }
         string folder = WindowsDownloadFolder();

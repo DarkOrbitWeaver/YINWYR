@@ -99,7 +99,7 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            ShowDocumentPickerNotice("Couldn’t open the system file picker.");
+            ShowDocumentPickerNotice("Couldn't open the system file picker.");
         }
         finally
         {

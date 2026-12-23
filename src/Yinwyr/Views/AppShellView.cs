@@ -1104,7 +1104,7 @@ public sealed partial class AppShellView : UserControl
             appearanceWrite = null;
             write.TrySetResult(saved);
         }
-        if (!saved && !closed) ShowLocalError("Couldn’t save Appearance settings.");
+        if (!saved && !closed) ShowLocalError("Couldn't save Appearance settings.");
     }
 
     internal void SetPrivacyState(PrivacyPreferences privacy, bool configurable, bool downloadVerificationAvailable)
@@ -1489,7 +1489,7 @@ public sealed partial class AppShellView : UserControl
         close.Click += (_, _) => CloseSheet();
         ShowSheet("Add friend", new TextBlock
         {
-            Text = "Invitations aren’t available in this preview.",
+            Text = "Invitations aren't available in this preview.",
             FontSize = 13.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         }, close);
     }
@@ -1657,7 +1657,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError("Couldn’t reopen the local conversation.");
+                if (!closed) ShowLocalError("Couldn't reopen the local conversation.");
                 return;
             }
             finally { reopeningChat = false; }
@@ -2501,7 +2501,7 @@ public sealed partial class AppShellView : UserControl
             if (closed || !ReferenceEquals(localVault, vault)) return false;
             if (!saved)
             {
-                ShowLocalError("Couldn’t save chat settings. Reopen the workspace to check the current settings.");
+                ShowLocalError("Couldn't save chat settings. Reopen the workspace to check the current settings.");
                 return false;
             }
             idx = conversations.FindIndex(c => c.Id == id);
@@ -2656,7 +2656,7 @@ public sealed partial class AppShellView : UserControl
                 }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    if (!closed) ShowLocalError("Couldn’t confirm local chat deletion. Check the workspace before retrying.");
+                    if (!closed) ShowLocalError("Couldn't confirm local chat deletion. Check the workspace before retrying.");
                 }
                 finally { confirm.IsEnabled = true; cancel.IsEnabled = true; }
                 return;
@@ -2694,7 +2694,7 @@ public sealed partial class AppShellView : UserControl
         LocalStorageUsage usage;
         try { usage = vault.ReadLocalStorageUsage(); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        { ShowLocalError("Couldn’t read download usage."); return; }
+        { ShowLocalError("Couldn't read download usage."); return; }
         if (usage.DownloadCount == 0) { RefreshStorageUsage(); return; }
         var body = new TextBlock
         {
@@ -2720,7 +2720,7 @@ public sealed partial class AppShellView : UserControl
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
                 RefreshStorageUsage();
-                if (!closed) ShowLocalError("Couldn’t clear downloads. Review the current list and try again.");
+                if (!closed) ShowLocalError("Couldn't clear downloads. Review the current list and try again.");
             }
         };
         ShowSheet("Clear downloads?", body, cancel, clear);
@@ -3073,7 +3073,7 @@ public sealed partial class AppShellView : UserControl
             catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception) { }
             if (closed || !sheetBody.Children.Contains(body)) return;
             if (launched) CloseSheet();
-            else ShowLocalError("Couldn’t open this link in your browser.");
+            else ShowLocalError("Couldn't open this link in your browser.");
         };
         ShowSheet("Review link", body, cancel, open);
         cancel.Focus();
@@ -3090,7 +3090,7 @@ public sealed partial class AppShellView : UserControl
         AutomationProperties.SetName(input, "Private nickname");
         var help = new TextBlock
         {
-            Text = "Only this device sees this nickname. It does not change the contact’s identity or verification.",
+            Text = "Only this device sees this nickname. It does not change the contact's identity or verification.",
             Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var body = new StackPanel { Spacing = 8, Children = { input, help } };
@@ -3114,13 +3114,13 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError(saved ? "Nickname saved. Reopen the workspace to refresh it." : "Couldn’t save the private nickname.");
+                if (!closed) ShowLocalError(saved ? "Nickname saved. Reopen the workspace to refresh it." : "Couldn't save the private nickname.");
             }
         }
         input.TextChanged += (_, _) =>
         {
             save.IsEnabled = EncryptedVault.TryNormalizeContactAlias(input.Text, out _);
-            help.Text = save.IsEnabled ? "Only this device sees this nickname. It does not change the contact’s identity or verification."
+            help.Text = save.IsEnabled ? "Only this device sees this nickname. It does not change the contact's identity or verification."
                 : "Use up to 64 characters without control characters.";
         };
         save.Click += async (_, _) => await SaveAlias(input.Text);
@@ -3159,7 +3159,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError("Couldn’t confirm deletion of the selected messages. Refresh the chat before retrying.");
+                if (!closed) ShowLocalError("Couldn't confirm deletion of the selected messages. Refresh the chat before retrying.");
             }
         };
         ShowSheet(saved ? "Delete saved messages?" : "Delete selected messages?", body, cancel, confirm);
@@ -3196,7 +3196,7 @@ public sealed partial class AppShellView : UserControl
                 }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    if (!closed) ShowLocalError("Couldn’t remove this message from the local vault.");
+                    if (!closed) ShowLocalError("Couldn't remove this message from the local vault.");
                 }
                 return;
             }
@@ -3286,7 +3286,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldn’t remove this friend.");
+                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldn't remove this friend.");
             }
         };
         ShowSheet($"Remove {friend.DisplayName}?", body, cancel, remove);

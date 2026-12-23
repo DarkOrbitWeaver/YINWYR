@@ -193,8 +193,8 @@ public sealed partial class AppShellView
         }
         catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
-            if (visible is null) ShowLocalError("Couldn’t mark this chat as read.");
-            else System.Diagnostics.Trace.TraceWarning("Couldn’t update local unread state.");
+            if (visible is null) ShowLocalError("Couldn't mark this chat as read.");
+            else System.Diagnostics.Trace.TraceWarning("Couldn't update local unread state.");
             return;
         }
         if (closed || !ReferenceEquals(localVault, vault)) return;
@@ -326,6 +326,6 @@ public sealed partial class AppShellView
             chatPane.RevealMessage(cursor.EventId);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        { ShowLocalError("Couldn’t load this message."); }
+        { ShowLocalError("Couldn't load this message."); }
     }
 }

@@ -2135,7 +2135,7 @@ internal sealed partial class ChatPane
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            AttachmentError?.Invoke("Couldn’t open the file picker.");
+            AttachmentError?.Invoke("Couldn't open the file picker.");
         }
     }
 
@@ -2192,7 +2192,7 @@ internal sealed partial class ChatPane
             if (files.Any(item => item is not IStorageFile))
             {
                 foreach (var item in files) item.Dispose();
-                AttachmentError?.Invoke("Drop files to attach them. Folders can’t be attached.");
+                AttachmentError?.Invoke("Drop files to attach them. Folders can't be attached.");
                 return;
             }
             e.Handled = true;

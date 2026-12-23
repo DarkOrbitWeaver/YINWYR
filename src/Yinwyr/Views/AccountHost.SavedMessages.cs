@@ -25,7 +25,7 @@ public sealed partial class AccountHost
             }
             catch (InvalidOperationException)
             {
-                shell?.ShowOperationError("Couldn’t save this message. It may no longer be available.");
+                shell?.ShowOperationError("Couldn't save this message. It may no longer be available.");
                 return;
             }
             ct.ThrowIfCancellationRequested();

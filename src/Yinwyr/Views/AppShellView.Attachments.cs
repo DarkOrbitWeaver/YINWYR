@@ -110,7 +110,7 @@ public sealed partial class AppShellView
                 try { album = vault.ReadSharedAttachmentAlbum(chatId, message.Id); }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    ShowOperationError("Couldn’t open this media.");
+                    ShowOperationError("Couldn't open this media.");
                     return;
                 }
                 if (album is { Items.Count: > 0 })

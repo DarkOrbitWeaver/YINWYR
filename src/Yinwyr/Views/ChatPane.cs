@@ -551,9 +551,9 @@ internal sealed partial class ChatPane : UserControl
         BindHistoryOverscroll();
 
         olderHistoryIndicator = CreateHistoryIndicator("Loading earlier messages");
-        olderHistoryIndicator.Margin = new Thickness(0, 6, 0, 2);
+        olderHistoryIndicator.Margin = new Thickness(0, 26, 0, 2);
         newerHistoryIndicator = CreateHistoryIndicator("Loading newer messages");
-        newerHistoryIndicator.Margin = new Thickness(0, 2, 0, 6);
+        newerHistoryIndicator.Margin = new Thickness(0, 2, 0, 26);
         emptyHistoryState = new Border
         {
             IsVisible = false, IsHitTestVisible = false, Background = CanvasBrush,
@@ -1173,7 +1173,7 @@ internal sealed partial class ChatPane : UserControl
             statusBanner.Background = PanelBrush;
             statusBanner.BorderBrush = DividerBrush;
             statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "Confirm this contact’s identity before sending.";
+            statusBannerText.Text = "Confirm this contact's identity before sending.";
             statusBanner.IsVisible = true;
         }
         else if (entry.Trust == FriendTrustState.Pinned && entry.IsNewPerson)
@@ -2252,7 +2252,7 @@ internal sealed partial class ChatPane : UserControl
         {
             lines.Children.Add(new TextBlock
             {
-                Text = "Couldn’t verify this message.",
+                Text = "Couldn't verify this message.",
                 FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
             });
         }
@@ -3206,7 +3206,7 @@ internal sealed partial class ChatPane : UserControl
         if (persistentDrafts == false)
         {
             composerHintText.IsVisible = true;
-            composerHintText.Text = "Couldn’t save the draft. Keep this window open.";
+            composerHintText.Text = "Couldn't save the draft. Keep this window open.";
         }
         else if (messagingSessionExpired && current is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null })
         {

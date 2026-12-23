@@ -15,7 +15,7 @@ internal static class StickerImageEncoder
         using var original = new SKBitmap(info);
         try
         {
-            if (original.GetPixels() == 0) throw new IOException("Couldn’t allocate the sticker image.");
+            if (original.GetPixels() == 0) throw new IOException("Couldn't allocate the sticker image.");
             for (int y = 0; y < decoded.Height; y++)
                 Marshal.Copy(decoded.Pixels, y * decoded.Width * 4, IntPtr.Add(original.GetPixels(), y * original.RowBytes), decoded.Width * 4);
             float scale = Math.Min(1, (float)LocalSticker.MaxDimension / Math.Max(decoded.Width, decoded.Height));
@@ -23,13 +23,13 @@ internal static class StickerImageEncoder
             int height = Math.Max(1, (int)Math.Round(decoded.Height * scale));
             var targetInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
             using var resized = original.Resize(targetInfo, new SKSamplingOptions(SKFilterMode.Linear))
-                ?? throw new IOException("Couldn’t resize the sticker image.");
+                ?? throw new IOException("Couldn't resize the sticker image.");
             try
             {
                 ct.ThrowIfCancellationRequested();
                 byte[] encoded;
                 using (var image = SKImage.FromBitmap(resized))
-                using (var data = image.Encode(SKEncodedImageFormat.Png, 100) ?? throw new IOException("Couldn’t encode the sticker image."))
+                using (var data = image.Encode(SKEncodedImageFormat.Png, 100) ?? throw new IOException("Couldn't encode the sticker image."))
                     encoded = data.ToArray();
                 try
                 {

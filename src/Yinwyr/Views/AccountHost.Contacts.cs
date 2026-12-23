@@ -41,6 +41,8 @@ public sealed partial class AccountHost
     private static string DescribeWorkspaceFailure(Exception ex) => ex switch
     {
         OperationCanceledException => "Cancelled.",
+        Yinwyr.Core.Transport.ServiceClockException => "Check this device's date and time, then try again.",
+        SessionExpiredException => "Your sign-in expired. Sign in again to continue.",
         HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } =>
             "Couldn't make a secure connection to the service. Don't retry on a network you don't trust.",
         HttpRequestException { StatusCode: not null } =>
@@ -446,11 +448,27 @@ public sealed partial class AccountHost
         bool hasInvite = pending is { ReplyReady: false };
         var page = new List<Control>();
         TextBox? codeField = null;
+        var createDiscoveryInvite = Link("Create a new invite code");
+        createDiscoveryInvite.Click += (_, _) => BeginWorkspace(async ct =>
+        {
+            string code = await lifecycle!.CreateInviteCodeAsync(7, 1, ct);
+            ct.ThrowIfCancellationRequested();
+            ClearLinkPage();
+            var field = TransferField("New invite code", code, true, 200);
+            var done = Primary("Done");
+            done.Click += (_, _) => ReturnToWorkspace();
+            Content = Page("New invite code",
+                "Send this code to someone. It expires in 7 days and can be used once. They can find you with it even if "
+                + "your username is set to invite-only.",
+                field, done);
+            Touch();
+        });
         if (pending is not null)
         {
             page.Add(Note(replyReady ? "Your reply code" : "Your invite code"));
             codeField = TransferField(replyReady ? "Reply code" : "Invite code", pending.Code, true, 200_000);
             page.Add(codeField);
+            page.Add(createDiscoveryInvite);
         }
         else if (!acceptor)
         {
@@ -467,6 +485,7 @@ public sealed partial class AccountHost
                 ShowConnect(peerId, displayName, handle);
             });
             page.Add(create);
+            page.Add(createDiscoveryInvite);
             var createBack = Link("Back");
             createBack.Click += (_, _) => { ClearLinkPage(); ReturnToWorkspace(); };
             page.Add(createBack);
@@ -478,6 +497,7 @@ public sealed partial class AccountHost
         else
         {
             page.Add(Note("Paste their invite code below. Your reply code will appear here."));
+            page.Add(createDiscoveryInvite);
         }
         var back = Link("Back");
         if (replyReady)
@@ -777,10 +797,10 @@ public sealed partial class AccountHost
             }
             else if(result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered) workspace.SetConnectionState(true);
             RefreshWorkspaceAfterBackgroundChange();
-            if(result.EventId.Length==0)
+            if(result.EventId.Length==0 && result.State is MessageDeliveryState.Failed)
             {
                 ForgetSentDraft(chatId,draftRevision);
-                workspace.ShowOperationError(result.ErrorMessage??"Couldn’t save the message. Your draft is still here.");
+                workspace.ShowOperationError(result.ErrorMessage??"Couldn't save the message. Your draft is still here.");
             }
             else if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 workspace.ShowOperationError(result.State==MessageDeliveryState.Uncertain
@@ -812,7 +832,7 @@ public sealed partial class AccountHost
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
             await shell!.RefreshLocalWorkspaceAsync();
             if(result.EventId.Length==0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage??"Couldn’t confirm the reaction.");
+                shell.ShowOperationError(result.ErrorMessage??"Couldn't confirm the reaction.");
         });
     }
 

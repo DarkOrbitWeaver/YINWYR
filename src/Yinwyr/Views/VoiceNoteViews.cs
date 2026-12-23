@@ -269,7 +269,7 @@ internal sealed class VoiceNoteRecordingView : UserControl, IDisposable
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex) when (ex is IOException or InvalidOperationException)
             {
-                elapsed.Text = "Can’t play";
+                elapsed.Text = "Can't play";
             }
             finally
             {

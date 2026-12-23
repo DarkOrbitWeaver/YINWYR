@@ -551,3 +551,17 @@ License: Apache-2.0
 ## xunit.runner.visualstudio 3.1.5
 
 License: Apache-2.0
+
+## Supply-chain status
+
+SBOM.cdx.json lists the direct dependencies of this tree (NuGet central
+versions from Directory.Packages.props and the Worker npm entries pinned by
+server/package-lock.json). The transitive NuGet closure is pinned once lock
+files are generated with the SDK (`dotnet restore Yinwyr.slnx --use-lock-file`,
+then commit the packages.lock.json files); until then the SBOM is
+direct-only and says so in its metadata.
+
+Legal review still needed before sign-off: the SIPSorcery Additional Use
+Restriction recorded above and what it means for distribution regions, and
+build provenance/signing for pilot releases. No legal conclusion is drawn
+here.

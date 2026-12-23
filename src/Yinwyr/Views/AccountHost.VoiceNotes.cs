@@ -114,7 +114,7 @@ public sealed partial class AccountHost
                     ct.ThrowIfCancellationRequested();
                     await shell.RefreshLocalWorkspaceAsync();
                     if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                        shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the voice note. It remains an unsent draft.");
+                        shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the voice note. It remains an unsent draft.");
                 }
                 finally { CryptographicOperations.ZeroMemory(peer); }
             }

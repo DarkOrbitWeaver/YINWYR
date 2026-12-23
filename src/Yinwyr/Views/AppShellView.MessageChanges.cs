@@ -40,7 +40,7 @@ public sealed partial class AppShellView
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
-            if (!closed) ShowLocalError("Couldn’t save this edit. Check the text and the latest message version.");
+            if (!closed) ShowLocalError("Couldn't save this edit. Check the text and the latest message version.");
         }
     }
 

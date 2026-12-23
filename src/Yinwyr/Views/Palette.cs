@@ -35,7 +35,8 @@ internal static class Palette
     public static readonly SolidColorBrush StrongBorder = Brush("#484848");
     public static readonly SolidColorBrush FocusBorder = Brush("#4A4A4A");
     public static readonly SolidColorBrush WarningBorder = Brush("#594A2E");
-    public static readonly SolidColorBrush Muted = Brush("#909090");
+    // Keep in sync with UiTheme's MutedBrush (and DisabledTextBrush in Obsidian).
+    public static readonly SolidColorBrush Muted = Brush("#8A8A8A");
     public static readonly SolidColorBrush Meta = Brush("#969696");
     public static readonly SolidColorBrush SubtleText = Brush("#A8A8A8");
     public static readonly SolidColorBrush Secondary = Brush("#AAAAAA");
@@ -91,7 +92,7 @@ internal static class Palette
         Set(StrongBorder, snow ? "#9C9C96" : "#484848");
         Set(FocusBorder, snow ? "#777772" : "#4A4A4A");
         Set(WarningBorder, snow ? "#D8B469" : "#594A2E");
-        Set(Muted, snow ? "#646460" : "#909090");
+        Set(Muted, snow ? "#6E6E6A" : "#8A8A8A");
         Set(Meta, snow ? "#666662" : "#969696");
         Set(SubtleText, snow ? "#5C5C58" : "#A8A8A8");
         Set(Secondary, snow ? "#575752" : "#AAAAAA");

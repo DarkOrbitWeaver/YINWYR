@@ -86,7 +86,14 @@ public sealed partial class AppShellView
     {
         if (index < 0 || index >= page.Items.Count) return false;
         page.Rows.ScrollIntoView(index);
-        return RowButton(page, index)?.Focus() == true;
+        if (RowButton(page, index)?.Focus() == true) return true;
+        // ScrollIntoView only realizes the container on the next layout pass;
+        // retry there instead of dropping keyboard focus on the floor.
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (index < page.Items.Count) RowButton(page, index)?.Focus();
+        });
+        return true;
     }
 
     private bool FocusFirstRow() => FocusRow(NextRow(-1, 1));

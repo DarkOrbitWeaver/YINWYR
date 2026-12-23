@@ -16,11 +16,13 @@ internal sealed class PasswordInput : Grid
     private readonly TextBox box;
     private readonly Button reveal;
     private readonly string revealNoun;
+    private string placeholderText;
 
     public PasswordInput(string placeholder, int maxLength, string fieldName, string revealNoun,
         double fontSize = 15, double minHeight = 46, bool centered = false)
     {
         this.revealNoun = revealNoun;
+        placeholderText = placeholder;
         box = new TextBox
         {
             PlaceholderText = placeholder,
@@ -44,6 +46,10 @@ internal sealed class PasswordInput : Grid
         AutomationProperties.SetName(box, fieldName);
 
         box.LostFocus += (_, _) => box.RevealPassword = false;
+        // The caret sits where the placeholder starts while the box is focused
+        // and empty, striking through it. Hide the placeholder while focused.
+        box.GotFocus += (_, _) => box.PlaceholderText = null;
+        box.LostFocus += (_, _) => box.PlaceholderText = placeholderText;
         reveal = new Button
         {
             Focusable = false,
@@ -68,8 +74,12 @@ internal sealed class PasswordInput : Grid
 
     public string Placeholder
     {
-        get => box.PlaceholderText ?? "";
-        set => box.PlaceholderText = value;
+        get => placeholderText;
+        set
+        {
+            placeholderText = value;
+            if (!box.IsFocused) box.PlaceholderText = value;
+        }
     }
 
     public string Text

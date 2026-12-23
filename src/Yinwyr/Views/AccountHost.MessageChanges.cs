@@ -15,7 +15,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the forwarded attachment. Check the destination chat.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the forwarded attachment. Check the destination chat.");
         });
     }
 
@@ -28,7 +28,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the forwarded message. Check the destination chat.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the forwarded message. Check the destination chat.");
         });
     }
 
@@ -57,7 +57,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the edit. Check the saved message before retrying.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the edit. Check the saved message before retrying.");
             else
                 shell.CompleteMessageEdit(chatId, eventId);
         });
@@ -85,7 +85,7 @@ public sealed partial class AccountHost
             ct.ThrowIfCancellationRequested();
             await shell!.RefreshLocalWorkspaceAsync();
             if (result.EventId.Length == 0 || result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
-                shell.ShowOperationError(result.ErrorMessage ?? "Couldn’t confirm the withdrawal. Check the message before retrying.");
+                shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the withdrawal. Check the message before retrying.");
         });
     }
 }
