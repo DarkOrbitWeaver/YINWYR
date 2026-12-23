@@ -23,6 +23,14 @@ public sealed class ServiceBusyException(string message, HttpStatusCode status, 
     public long? RetryAfterSeconds { get; } = retryAfterSeconds;
 }
 
+// The service rejected the device proof as stale: this device's clock is
+// probably wrong, which also fails witness freshness checks. The session
+// itself is still fine, so callers must not drop it for this.
+public sealed class ServiceClockException()
+    : HttpRequestException("Check this device's date and time, then try again.", null, HttpStatusCode.Unauthorized)
+{
+}
+
 // Typed deterministic-CBOR HTTP/WebSocket client for yinwyr-api.
 // Enforces TLS 1.3, optional SPKI pinning, header-only credentials + device PoP,
 // optional RFC 9458 OHTTP relay routing for sender-anonymous calls, and bounded reads.
@@ -282,6 +290,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(resp);
+        await ThrowIfAuthFailureAsync(resp, ct);
         resp.EnsureSuccessStatusCode();
 
         byte[] body = await ReadBoundedBytesAsync(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
@@ -335,6 +344,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         using var req = BuildCborPost(route, w.ToArray(), includeSession: true);
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(resp);
+        await ThrowIfAuthFailureAsync(resp, ct);
         resp.EnsureSuccessStatusCode();
     }
 
@@ -361,6 +371,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         if (resp.StatusCode == HttpStatusCode.Conflict)
             return (false, null);
         ThrowIfServiceBusy(resp);
+        await ThrowIfAuthFailureAsync(resp, ct);
         resp.EnsureSuccessStatusCode();
         byte[] response = await ReadBoundedBytesAsync(resp.Content, 64, ct).ConfigureAwait(false);
         var reader = new CborCanonicalReader(response);
@@ -393,6 +404,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
         ThrowIfServiceBusy(resp);
+        await ThrowIfAuthFailureAsync(resp, ct);
         resp.EnsureSuccessStatusCode();
         var commit = ArchiveManifestCommit.Decode(await ReadBoundedBytesAsync(resp.Content, 8192, ct).ConfigureAwait(false));
         if (!commit.AccountId.AsSpan().SequenceEqual(accountId))
@@ -522,6 +534,22 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         if (headers.RetryAfter?.Date is DateTimeOffset date)
             return Math.Max(0, (long)Math.Ceiling((date - DateTimeOffset.UtcNow).TotalSeconds));
         return null;
+    }
+
+    // Maps a 401 on an authenticated route to the failure it actually is:
+    // stale_pop means this device's clock is off (session still fine);
+    // session codes mean the sign-in is gone and must be dropped now, not
+    // at local expiry. Anything else falls through to the generic error.
+    private async Task ThrowIfAuthFailureAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.StatusCode != HttpStatusCode.Unauthorized) return;
+        string? code = null;
+        try { code = ReadServiceErrorCode(await ReadBoundedBytesAsync(response.Content, 8192, ct).ConfigureAwait(false)); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException) { }
+        if (code == "stale_pop")
+            throw new ServiceClockException();
+        if (code is "session_expired" or "invalid_token" or "invalid_device_session" or "missing_auth")
+            throw new SessionExpiredException();
     }
 
     private static void ThrowIfServiceBusy(HttpResponseMessage response)

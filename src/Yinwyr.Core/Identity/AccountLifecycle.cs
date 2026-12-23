@@ -10,7 +10,7 @@ namespace Yinwyr.Core.Identity;
 // The service session is missing or expired. Callers that can queue work
 // locally (pending sends) treat this like a network outage; the message for
 // UI surfaces that cannot queue stays the sign-in prompt.
-internal sealed class SessionExpiredException : InvalidOperationException
+public sealed class SessionExpiredException : InvalidOperationException
 {
     public SessionExpiredException() : base("Sign in before using the service.") { }
 }
@@ -335,6 +335,13 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             // Serialized lifecycle work includes vault reads, signing and MLS updates. Run
             // it off the caller's UI thread so a send or sync cannot stall rendering.
             return await Task.Run(() => action(linked.Token), linked.Token).ConfigureAwait(false);
+        }
+        catch (SessionExpiredException)
+        {
+            // The service says the sign-in is gone; drop it now instead of
+            // failing every operation until the local expiry time.
+            ClearSession();
+            throw;
         }
         finally { gate.Release(); }
     }

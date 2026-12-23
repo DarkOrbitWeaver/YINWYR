@@ -46,6 +46,28 @@ public sealed partial class AccountLifecycle
     {
         byte[] peerId=peerAccountId.ToArray();
         body=MessageText.Normalize(body);
+        // No conversation yet (new Pinned person, or a verified friend whose
+        // setup never finished): the first text goes out as an introduction
+        // instead of queueing behind a handshake that may never happen.
+        // Replies and later texts (an introduction is already queued) keep
+        // the normal pending-send path below.
+        if (replyTo is null &&
+            (expectedChatId is null || string.Equals(expectedChatId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase)))
+        {
+            using var setup = vault.LoadDirectSetup(peerId);
+            var contact = vault.FindContact(peerId);
+            if ((setup is null || !setup.Completed) && contact is not null &&
+                contact.Trust is FriendTrustState.Verified or FriendTrustState.Pinned &&
+                vault.LoadIntroductionOutbox(peerId) is null)
+            {
+                byte[]? fingerprint = null;
+                try { fingerprint = Convert.FromHexString(contact.VerificationFingerprint); }
+                catch (FormatException) { }
+                var introduced = await IntroduceToAsync(peerId, fingerprint, body, ct).ConfigureAwait(false);
+                stored?.Invoke();
+                return introduced;
+            }
+        }
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var queued=await Task.Run(()=>vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision),ct)
             .ConfigureAwait(false);
@@ -63,8 +85,18 @@ public sealed partial class AccountLifecycle
                 await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
                 await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             }
+            catch (SessionExpiredException)
+            {
+                ClearSession();
+            }
+            catch (ServiceClockException)
+            {
+                // Thrown after the text is already queued above, so the user
+                // sees the clock message now and the send retries later.
+                throw;
+            }
             catch (Exception ex) when (!token.IsCancellationRequested &&
-                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException or SessionExpiredException)) { }
+                (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException)) { }
             return vault.ReadSendOutcome(queued.EventId)??queued;
         },ct).ConfigureAwait(false);
     }
@@ -213,6 +245,11 @@ public sealed partial class AccountLifecycle
                 }
                 if (pending > 0 || sealedPending) changed = true;
             }
+            catch (SessionExpiredException)
+            {
+                ClearSession();
+                throw;
+            }
             catch (ServiceBusyException ex)
             {
                 // A busy service will answer the same way for the next peer.
@@ -264,7 +301,7 @@ public sealed partial class AccountLifecycle
             {
                 // Fail closed on a permanent authority or membership rejection; retry after review.
                 vault.UpdatePendingTextSendState(intent.ChatId,intent.EventId,MessageDeliveryState.Failed,
-                    outcome.ErrorMessage??"Couldn’t send.");
+                    outcome.ErrorMessage??"Couldn't send.");
                 sealedPending=true;
             }
         }

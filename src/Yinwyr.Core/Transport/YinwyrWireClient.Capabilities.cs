@@ -21,6 +21,7 @@ public sealed partial class YinwyrWireClient
         using var req=BuildCborPost("/v1/inbox/capability",w.ToArray(),includeSession:true);
         using var response=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if(response.Content.Headers.ContentType?.MediaType!="application/cbor")
             throw new InvalidDataException("Invalid capability acknowledgement.");

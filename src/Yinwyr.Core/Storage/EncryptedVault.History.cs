@@ -95,7 +95,7 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$ls", last.LogicalSequence);
             cmd.Parameters.AddWithValue("$li", last.EventId);
             using var reader = cmd.ExecuteReader();
-            if (!reader.Read()) throw new InvalidOperationException("Couldn’t read message history.");
+            if (!reader.Read()) throw new InvalidOperationException("Couldn't read message history.");
             hasOlder = reader.GetBoolean(0);
             hasNewer = reader.GetBoolean(1);
         }

@@ -39,6 +39,11 @@ public sealed partial class YinwyrWireClient : IEncryptedAttachmentTransport
     public Task CancelAttachmentAsync(byte[] id, CancellationToken ct) =>
         AttachmentCommandAsync("cancel", AttachmentRequest(id), ct);
 
+    // Owner delete: removes a completed object this device uploaded. Local
+    // copies stay readable; the service keeps a short tombstone.
+    public Task DeleteAttachmentAsync(byte[] id, CancellationToken ct) =>
+        AttachmentCommandAsync("delete", AttachmentRequest(id), ct);
+
     public Task<byte[]> ReadAttachmentChunkAsync(byte[] id, int index, CancellationToken ct) =>
         SendAttachmentRequestAsync("read", AttachmentRequest(id, index), AttachmentManifest.ChunkBytes + AttachmentManifest.TagBytes, ct);
 
@@ -72,6 +77,7 @@ public sealed partial class YinwyrWireClient : IEncryptedAttachmentTransport
         using var request = BuildCborPost("/v1/attachments/" + action, body, includeSession: true);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         return await ReadBoundedBytesAsync(response.Content, maxResponse, ct).ConfigureAwait(false);
     }

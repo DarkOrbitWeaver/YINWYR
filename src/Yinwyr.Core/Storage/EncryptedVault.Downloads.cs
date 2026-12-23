@@ -14,7 +14,7 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(DISTINCT c.event_id),COALESCE(SUM(length(c.ciphertext)),0) " + IncomingDownloadQuery;
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidOperationException("Couldn’t read download usage.");
+        if (!reader.Read()) throw new InvalidOperationException("Couldn't read download usage.");
         int count = reader.GetInt32(0);
         long bytes = reader.GetInt64(1);
         reader.Close();

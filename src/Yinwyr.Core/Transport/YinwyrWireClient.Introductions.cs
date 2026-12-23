@@ -30,6 +30,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/introductions/put", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid introduction acknowledgement.");
@@ -45,6 +46,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/introductions/list", Array.Empty<byte>(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid introduction list.");
@@ -86,6 +88,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/introductions/ack", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid introduction acknowledgement.");
@@ -115,6 +118,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/packages/upload", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid KeyPackage upload acknowledgement.");
@@ -136,6 +140,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/invites/create", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid invite response.");
@@ -163,6 +168,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/invites/revoke", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid invite response.");
@@ -211,6 +217,7 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost("/v1/packages/claim", w.ToArray(), includeSession: true);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        await ThrowIfAuthFailureAsync(response, ct);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw new InvalidDataException("Invalid KeyPackage claim response.");

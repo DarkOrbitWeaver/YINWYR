@@ -529,7 +529,7 @@ public sealed class MessagingEngine
                 editRevision = vault.ReadEditRevision(chatId, targetEventId, account.AccountId);
                 if (editRevision is not { } prior || prior.Order >= 253402300799 ||
                     expectedRevision.HasValue && expectedRevision.Value != prior)
-                    return new SendOutcome("", MessageDeliveryState.Failed, "This message can’t be edited.");
+                    return new SendOutcome("", MessageDeliveryState.Failed, "This message can't be edited.");
                 logicalSeq = Math.Max(nowUnixSeconds, prior.Order + 1);
             }
             if (kind == ApplicationEventKind.Reaction && targetEventId is not null)

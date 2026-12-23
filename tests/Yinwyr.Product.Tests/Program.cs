@@ -1637,7 +1637,7 @@ internal static class Program
         {
             await File.WriteAllTextAsync(clipboardPath, "Clipboard test file");
             var clipboardFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(clipboardPath))
-                ?? throw new InvalidOperationException("Couldn’t open the clipboard fixture.");
+                ?? throw new InvalidOperationException("Couldn't open the clipboard fixture.");
             string? pastedName = null;
             void AcceptFiles(ConversationEntry chat, IReadOnlyList<Avalonia.Platform.Storage.IStorageFile> files, IDisposable? transfer)
             {
@@ -1834,7 +1834,7 @@ internal static class Program
 
         var sample = chat with { Messages = messages.Take(16).Select((m, i) => m with
         {
-            Body = i % 3 == 0 ? "The notes are ready. I’ll send the rest tomorrow." : "That works for me.",
+            Body = i % 3 == 0 ? "The notes are ready. I'll send the rest tomorrow." : "That works for me.",
             Timestamp = $"12:{30 + i:D2}"
         }).ToArray(), LastPreview = "That works for me.", LastTime = "12:45", PeerAccountId = new string('a', 64) };
         var snapshot = WorkspaceSnapshot.Empty with
@@ -4105,6 +4105,8 @@ internal static class Program
         }
         Require(settle.Zip(settle.Skip(1), (a, b) => b <= a + 0.001).All(step => step),
             "The overscroll release eases back from where the pull stopped instead of snapping to the top first.");
+        Require(settle.Distinct().Count() >= 2 && settle[^1] < settle[0] - 1,
+            "The overscroll settle actually animates (frames pump and the offset eases down); a frozen transform must not pass.");
         await Task.Delay(200);
         window.UpdateLayout();
         Require(pullList.RenderTransform is not TranslateTransform { Y: > 1 },
@@ -6029,7 +6031,7 @@ internal static class Program
                 await Task.Delay(50);
                 await SettleAsync(window);
             }
-            Require(ViewerStatus(viewer) == "Couldn’t download this file. Check that you’re online and signed in, then try again.",
+            Require(ViewerStatus(viewer) == "Couldn't download this file. Check that you're online and signed in, then try again.",
                 "A download that fails offline says so in the viewer. Viewer status: " + ViewerStatus(viewer));
             await host.StopAsync();
             host = null;

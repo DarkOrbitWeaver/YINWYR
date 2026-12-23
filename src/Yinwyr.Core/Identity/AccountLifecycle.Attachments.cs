@@ -124,6 +124,20 @@ public sealed partial class AccountLifecycle
             return Task.FromResult(vault.DiscardAttachmentDraft(chatId, DirectAttachmentGroup(chatId), id));
         }, ct);
 
+    // Removes a completed object this device uploaded from the service.
+    // Local copies stay readable; the service keeps a short tombstone so a
+    // delayed retry cannot recreate the same ID.
+    public Task DeleteOwnedAttachmentAsync(byte[] objectId, CancellationToken ct = default)
+    {
+        byte[] id = objectId.ToArray();
+        return RunAsync(async token =>
+        {
+            RequireServiceSession();
+            if (id.Length != 16) throw new ArgumentException("Invalid attachment ID.", nameof(objectId));
+            await wire.DeleteAttachmentAsync(id, token).ConfigureAwait(false);
+        }, ct);
+    }
+
     public Task BindDirectDraftAlbumAsync(string chatId, IReadOnlyList<Guid> selected, CancellationToken ct = default)
     {
         Guid[] ids = selected.ToArray();

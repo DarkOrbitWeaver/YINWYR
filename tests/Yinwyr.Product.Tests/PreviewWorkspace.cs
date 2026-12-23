@@ -66,8 +66,8 @@ internal static class PreviewWorkspace
             MakeChat("mira", "Mira", [
                 new("m1", "Mira", "Hey! Did you get a chance to look at the new designs?", "14:21", false, false, MessageDeliveryState.Delivered),
                 new("m2", "You", "Yes, the monochrome direction looks great.", "14:22", true, false, MessageDeliveryState.Delivered),
-                new("m3", "Mira", "I’ll send the remaining notes tomorrow.", "14:23", false, false, MessageDeliveryState.Delivered, Reactions: ["🤍", "🤍"]),
-                new("m4", "You", "Perfect. Let’s keep the interface simple and quick.", "14:24", true, false, MessageDeliveryState.Delivered, IsEdited: true),
+                new("m3", "Mira", "I'll send the remaining notes tomorrow.", "14:23", false, false, MessageDeliveryState.Delivered, Reactions: ["🤍", "🤍"]),
+                new("m4", "You", "Perfect. Let's keep the interface simple and quick.", "14:24", true, false, MessageDeliveryState.Delivered, IsEdited: true),
                 new("m5", "Mira", "Agreed! 🌙", "14:25", false, false, MessageDeliveryState.Delivered)]),
             MakeChat("ren", "Ren", [new("r1", "Ren", "Are you free later?", "13:10", false, true, MessageDeliveryState.Delivered)]),
             MakeChat("aya", "Aya", [new("a1", "You", "Thanks for the feedback!", "11:42", true, false, MessageDeliveryState.Sent)]),

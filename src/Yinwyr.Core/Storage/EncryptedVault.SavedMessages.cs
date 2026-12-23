@@ -232,7 +232,7 @@ public sealed partial class EncryptedVault
         body = MessageText.Normalize(body);
         if (string.IsNullOrWhiteSpace(body) || SavedMessageUtf8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
             throw new ArgumentException("Enter a message within the text limit.", nameof(body));
-        if (expectedRevision.Order >= 253402300799) throw new InvalidOperationException("This message can’t be edited.");
+        if (expectedRevision.Order >= 253402300799) throw new InvalidOperationException("This message can't be edited.");
         return RunWriteTransaction((conn, tx) =>
         {
             var owner = RequireSavedConversationInTx(conn, tx, chatId);

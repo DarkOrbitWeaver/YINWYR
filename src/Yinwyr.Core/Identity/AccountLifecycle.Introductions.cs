@@ -21,8 +21,14 @@ public sealed partial class AccountLifecycle
         byte[] peerId = peerAccountId.ToArray();
         byte[]? fingerprint = verifiedFingerprint?.ToArray();
         string body = MessageText.Normalize(bodyText);
-        return RunAsync(async token =>
-        {
+        return RunAsync(token => IntroduceCoreAsync(token, peerId, fingerprint, body), ct);
+    }
+
+    // Runs inside the caller's lifecycle gate. Callers that already hold the
+    // gate (for example a direct send) use this directly; everyone else goes
+    // through IntroduceToAsync above so operations stay serialized.
+    private async Task<SendOutcome> IntroduceCoreAsync(CancellationToken token, byte[] peerId, byte[]? fingerprint, string body)
+    {
             if (peerId.Length != 32)
                 throw new ArgumentException("Invalid peer account.", nameof(peerAccountId));
             if (body.Length == 0)
@@ -72,7 +78,6 @@ public sealed partial class AccountLifecycle
                 finally { ClearAccountSecrets(account); }
             }
             finally { CryptographicOperations.ZeroMemory(grant); }
-        }, ct);
     }
 
     private async Task<SendOutcome> IntroduceCanonicalAsync(byte[] peerId, string body, WitnessedDirectory own, WitnessedContact peer,
