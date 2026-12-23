@@ -72,8 +72,8 @@ public sealed partial class AppShellView
     private static Button? RowButton(RootPage target, int index) =>
         (target.Rows.ContainerFromIndex(index) as ContentPresenter)?.Child as Button;
 
-    private static IEnumerable<Button> RealizedRowButtons(RootPage target) =>
-        target.Rows.GetRealizedContainers().OfType<ContentPresenter>().Select(row => row.Child).OfType<Button>();
+    private static IEnumerable<Button> RealizedRowButtons(ItemsControl rows) =>
+        rows.GetRealizedContainers().OfType<ContentPresenter>().Select(row => row.Child).OfType<Button>();
 
     private static string? FocusedRowId(RootPage target)
     {

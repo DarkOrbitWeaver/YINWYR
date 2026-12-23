@@ -1871,7 +1871,7 @@ public sealed partial class AppShellView : UserControl
         var previous = target.State;
         if (previous is not null && listState.Matches(previous)) return;
         target.State = listState;
-        foreach (var row in RealizedRowButtons(target)) row.ContextMenu?.Close();
+        foreach (var row in RealizedRowButtons(target.Rows)) row.ContextMenu?.Close();
         string? focused = FocusedRowId(target);
 
         var rows = destination switch
@@ -2717,7 +2717,7 @@ public sealed partial class AppShellView : UserControl
         var targets = conversations.Where(c => c.Id != source.Id && c.Kind == ConversationKind.Direct &&
                 (c.Trust is FriendTrustState.Verified or FriendTrustState.Pinned) && c.PeerAccountId is not null)
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (targets.Length == 0 && !canSave) { ShowLocalError("No other verified chat is available."); return; }
+        if (targets.Length == 0 && !canSave) { ShowLocalError("There is no other chat to forward to."); return; }
 
         const string savedDestinationId = "__saved_messages";
         bool android = OperatingSystem.IsAndroid();
@@ -2761,77 +2761,65 @@ public sealed partial class AppShellView : UserControl
         content.Children.Add(preview);
 
         string? selectedDestinationId = null;
-        var destinationRows = new List<(Button Button, Control Check, string DestinationId)>();
+        var destinations = new AvaloniaList<ListRow>();
+        var destinationList = CreateRowList(destinations);
+        destinationList.Margin = new Thickness(0);
         var send = new Button { Content = "Forward", IsEnabled = false };
         send.Classes.Add("primary");
-        void UpdateSelection()
+        void ShowSelection(Button row)
         {
-            bool exists = selectedDestinationId == savedDestinationId
-                ? canSave
-                : selectedDestinationId is not null && targets.Any(destination => destination.Id == selectedDestinationId);
-            if (!exists) selectedDestinationId = null;
-            foreach (var row in destinationRows)
+            bool active = row.Tag is string id && id == selectedDestinationId;
+            row.Classes.Set("active", active);
+            if (row.Content is Grid { Children: [.., { } check] }) check.IsVisible = active;
+        }
+        void Select(string destinationId)
+        {
+            if (workspaceBusy) return;
+            selectedDestinationId = destinationId;
+            foreach (var row in RealizedRowButtons(destinationList)) ShowSelection(row);
+            send.IsEnabled = true;
+            if (destinationId == savedDestinationId)
             {
-                bool active = row.DestinationId == selectedDestinationId;
-                row.Button.Classes.Set("active", active);
-                row.Check.IsVisible = active;
-            }
-            send.IsEnabled = selectedDestinationId is not null;
-            if (selectedDestinationId == savedDestinationId)
                 send.Content = "Save to Saved messages";
-            else if (selectedDestinationId is { } selectedContact)
-            {
-                string name = targets.First(destination => destination.Id == selectedContact).DisplayName;
-                // Keep the destination named action on one line even for long display names.
-                string shown = name.Length <= 24 ? name : string.Concat(name.AsSpan(0, 23), "…");
-                send.Content = "Forward to " + shown;
+                return;
             }
-            else
-                send.Content = "Forward";
+            // Keep the destination named action on one line even for long display names.
+            string name = targets.First(destination => destination.Id == destinationId).DisplayName;
+            send.Content = "Forward to " + (name.Length <= 24 ? name : string.Concat(name.AsSpan(0, 23), "…"));
         }
-        void AddDestinationRow(StackPanel parent, Control avatar, string name, string subtitle, string destinationId,
-            string automationName)
-        {
-            var details = new StackPanel
+        ListRow DestinationRow(string destinationId, string name, string subtitle, string automationName, Func<Control> createAvatar) =>
+            new(destinationId, name, (name, subtitle), () =>
             {
-                Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
-                Children =
+                var details = new StackPanel
                 {
-                    new TextBlock { Text = name, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
-                        TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 },
-                    new TextBlock { Text = subtitle, FontSize = 13, Foreground = SecondaryBrush,
-                        TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 }
-                }
-            };
-            var check = Icons.Stroke(Icons.Check, 18, PrimaryBrush);
-            check.IsVisible = false;
-            var row = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12,
-                Margin = new Thickness(12, 10)
-            };
-            row.Children.Add(avatar);
-            Grid.SetColumn(details, 1);
-            row.Children.Add(details);
-            Grid.SetColumn(check, 2);
-            row.Children.Add(check);
-            var button = new Button
-            {
-                Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                MinHeight = android ? 68 : 60
-            };
-            button.Classes.Add("list-row");
-            AutomationProperties.SetName(button, automationName);
-            button.Click += (_, _) =>
-            {
-                if (workspaceBusy) return;
-                selectedDestinationId = destinationId;
-                UpdateSelection();
-            };
-            parent.Children.Add(button);
-            destinationRows.Add((button, check, destinationId));
-        }
+                    Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = name, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 },
+                        new TextBlock { Text = subtitle, FontSize = 13, Foreground = SecondaryBrush,
+                            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 }
+                    }
+                };
+                var check = Icons.Stroke(Icons.Check, 18, PrimaryBrush);
+                Grid.SetColumn(details, 1);
+                Grid.SetColumn(check, 2);
+                var button = new Button
+                {
+                    Tag = destinationId, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch, MinHeight = android ? 68 : 60,
+                    Content = new Grid
+                    {
+                        ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12,
+                        Margin = new Thickness(12, 10), Children = { createAvatar(), details, check }
+                    }
+                };
+                button.Classes.Add("list-row");
+                AutomationProperties.SetName(button, automationName);
+                button.Click += (_, _) => Select(destinationId);
+                ShowSelection(button);
+                return button;
+            });
 
         bool showSearch = targets.Length + (canSave ? 1 : 0) > 4;
         TextBox? filter = null;
@@ -2869,63 +2857,42 @@ public sealed partial class AppShellView : UserControl
             });
         }
 
-        var savedHost = new StackPanel();
-        var contactsLabel = GroupLabel("Send to");
-        var contactRows = new StackPanel { Spacing = 2 };
-        var separator = new Border { Height = 1, Background = Palette.Divider, Margin = new Thickness(0, 4, 0, 2) };
-        content.Children.Add(savedHost);
-        content.Children.Add(separator);
-        content.Children.Add(contactsLabel);
-        content.Children.Add(contactRows);
+        content.Children.Add(destinationList);
 
         void RebuildDestinations()
         {
-            destinationRows.Clear();
-            savedHost.Children.Clear();
-            contactRows.Children.Clear();
             string term = filter?.Text?.Trim() ?? "";
-            bool showSaved = canSave && (term.Length == 0 || "Saved messages".Contains(term, StringComparison.OrdinalIgnoreCase));
-            if (showSaved)
-            {
-                var savedAvatar = new Border
+            bool Matches(string text) => text.Contains(term, StringComparison.OrdinalIgnoreCase);
+            var rows = new List<ListRow>();
+            if (canSave && Matches("Saved messages"))
+                rows.Add(DestinationRow(savedDestinationId, "Saved messages", "Private conversation", "Saved messages destination", () => new Border
                 {
                     Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
                     Background = Palette.Inset, BorderBrush = Palette.Stroke, BorderThickness = new Thickness(1),
                     Child = Icons.Stroke(Icons.Bookmark, 18, PrimaryBrush)
-                };
-                AddDestinationRow(savedHost, savedAvatar, "Saved messages", "Private conversation",
-                    savedDestinationId, "Saved messages destination");
-            }
-            var visibleContacts = targets.Where(destination => term.Length == 0 ||
-                destination.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                destination.Handle.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
-            foreach (var destination in visibleContacts)
-            {
-                var avatar = new Border
+                }));
+            var contacts = targets.Where(destination => Matches(destination.DisplayName) || Matches(destination.Handle)).ToArray();
+            if (rows.Count > 0 && contacts.Length > 0)
+                rows.Add(new("separator", null, "", () => new Border { Height = 1, Background = Palette.Divider, Margin = new Thickness(0, 4, 0, 2) }));
+            if (targets.Length > 0) rows.Add(new("label", null, "", () => GroupLabel("Send to")));
+            foreach (var destination in contacts)
+                rows.Add(DestinationRow(destination.Id, destination.DisplayName, $"@{destination.Handle}", $"Forward to {destination.DisplayName}", () => new Border
                 {
-                    Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
-                    Background = Palette.Avatar, BorderBrush = Palette.AvatarBorder, BorderThickness = new Thickness(1),
+                    Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Background = AvatarVisual.Background(destination.ContactId),
                     Child = new TextBlock
                     {
-                        Text = destination.Initial, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                        Text = destination.Initial, FontSize = 14, FontWeight = FontWeight.SemiBold,
+                        Foreground = AvatarVisual.Foreground(destination.ContactId),
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
                     }
-                };
-                AddDestinationRow(contactRows, avatar, destination.DisplayName, $"@{destination.Handle}",
-                    destination.Id, $"Forward to {destination.DisplayName}");
-            }
-            if (targets.Length > 0 && visibleContacts.Length == 0 && term.Length > 0)
-            {
-                contactRows.Children.Add(new TextBlock
+                }));
+            if (targets.Length > 0 && contacts.Length == 0)
+                rows.Add(new("empty", null, "", () => new TextBlock
                 {
-                    Text = "No contacts match this search.", FontSize = 13, Foreground = SecondaryBrush,
-                    Margin = new Thickness(12, 12)
-                });
-            }
-            separator.IsVisible = showSaved && visibleContacts.Length > 0;
-            contactsLabel.IsVisible = targets.Length > 0;
+                    Text = "No contacts match this search.", FontSize = 13, Foreground = SecondaryBrush, Margin = new Thickness(12, 12)
+                }));
+            SyncRows(destinations, rows);
             if (clearFilter is not null) clearFilter.IsVisible = term.Length > 0;
-            UpdateSelection();
         }
         if (filter is not null) filter.TextChanged += (_, _) => RebuildDestinations();
         RebuildDestinations();

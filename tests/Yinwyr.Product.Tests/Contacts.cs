@@ -32,6 +32,7 @@ internal static partial class Program
             await ExerciseAddFriendSheetAsync(window, shell, captures);
             await ExerciseNewPersonAsync(window, shell, vault, captures);
             await ExerciseDeleteUploadAsync(window, shell, vault, captures);
+            await ExerciseForwardToManyAsync(window, shell, vault);
         }
         finally
         {
@@ -264,6 +265,44 @@ internal static partial class Program
         await SettleAsync(window);
         Require(!shell.SheetVisible && Shows("Uploaded file") && Shows("Deleted") && VisibleButton(shell, "Delete uploaded file") is null,
             "Message info shows the upload as deleted.");
+    }
+
+    private static async Task ExerciseForwardToManyAsync(MainWindow window, AppShellView shell, EncryptedVault vault)
+    {
+        const int count = 400;
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<$count-1)
+                INSERT INTO contacts(account_id,recovery_pub,handle,display_name,trust_state,fingerprint,is_friend,is_new_person,updated_at)
+                    SELECT CAST(printf('contact-%024d',i) AS BLOB),zeroblob(32),printf('person%d',i),printf('Person %03d',i),$pinned,'fp',1,0,1 FROM n;
+                INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity)
+                    SELECT handle||'-chat',account_id,hex(account_id),0,0,0,1 FROM contacts WHERE handle LIKE 'person%';
+                """;
+            cmd.Parameters.AddWithValue("$count", count);
+            cmd.Parameters.AddWithValue("$pinned", (int)FriendTrustState.Pinned);
+            cmd.ExecuteNonQuery();
+        });
+        await shell.RefreshLocalWorkspaceAsync();
+        shell.SelectConversation("jonas-chat");
+        await SettleAsync(window);
+        shell.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is MessageEntry { Id: "jonas-1" }).ContextMenu!.Items.OfType<MenuItem>()
+            .Single(m => Equals(m.Header, "Forward")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        List<Button> Rows() => shell.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b)?.StartsWith("Forward to ", StringComparison.Ordinal) == true).ToList();
+        Require(Rows().Count is > 3 and < 40, $"Forwarding only creates the rows near the viewport ({Rows().Count} of {count}).");
+        shell.GetVisualDescendants().OfType<TextBox>().Single(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Search contacts").Text = "Person 395";
+        await SettleAsync(window);
+        Require(Rows().Count == 1, "Searching reaches someone far down the forward list.");
+        Click(Rows().Single());
+        await SettleAsync(window);
+        Require(Rows().Count(r => r.Classes.Contains("active")) == 1 &&
+            shell.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.IsEnabled && Equals(b.Content, "Forward to Person 395")),
+            "One destination is selected and named on the button.");
+        shell.CloseSheet();
     }
 
     private static byte[] Bytes(byte value) => Enumerable.Repeat(value, 32).ToArray();

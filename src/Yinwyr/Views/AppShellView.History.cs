@@ -170,7 +170,7 @@ public sealed partial class AppShellView
             readCheckQueued = false;
             if (closed || route != AppRoute.Messages || !ChatVisible || SheetVisible || inspectorOpen ||
                 sharedScrim.IsVisible || TopLevel.GetTopLevel(this) is not { } top ||
-                top is Window { IsActive: false } || RealizedRowButtons(page).Any(row => row.ContextMenu?.IsOpen == true) ||
+                top is Window { IsActive: false } || RealizedRowButtons(page.Rows).Any(row => row.ContextMenu?.IsOpen == true) ||
                 conversations.Find(chat => chat.Id == selectedConversationId) is not { UnreadCount: > 0 } selected)
                 return;
 
