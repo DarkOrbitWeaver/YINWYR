@@ -27,17 +27,13 @@ public sealed partial class AccountLifecycle
             return true;
         }, ct);
 
-    // Spends one use and returns the account ID with the fingerprint carried
-    // by the code; the caller pins that fingerprint (never the account ID).
-    // An invalid, expired or exhausted invite fails like an unknown account.
-    public Task<(byte[] AccountId, byte[] RecoveryFingerprint)> ResolveInviteCodeAsync(string codeText, CancellationToken ct = default) =>
+    // Spends one use and returns the account ID, or null for an expired or used-up
+    // invite. The caller pins the fingerprint carried by the code, never this ID.
+    public Task<byte[]?> ResolveInviteCodeAsync(string codeText, CancellationToken ct = default) =>
         RunAsync(async token =>
         {
-            if (!InviteCodeCodec.TryDecode(codeText, out byte[] code, out byte[] fingerprint))
+            if (!InviteCodeCodec.TryDecode(codeText, out byte[] code, out _))
                 throw new ArgumentException("Invalid invite code.", nameof(codeText));
-            byte[]? accountId = await wire.ResolveInviteAsync(code, token).ConfigureAwait(false);
-            if (accountId is null)
-                throw new InvalidDataException("Invite is invalid, expired or out of uses.");
-            return (accountId, fingerprint);
+            return await wire.ResolveInviteAsync(code, token).ConfigureAwait(false);
         }, ct);
 }

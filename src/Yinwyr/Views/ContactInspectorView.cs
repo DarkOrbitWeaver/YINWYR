@@ -37,6 +37,7 @@ internal sealed class ContactInspectorView : UserControl
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
     public event Action<string>? AddFriendRequested;
+    public event Action<string>? CompareCodesRequested;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? UnblockRequested;
@@ -220,10 +221,9 @@ internal sealed class ContactInspectorView : UserControl
                 Text = $"Profile name · {profileName}", Foreground = SecondaryBrush,
                 HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
             });
-        if (!fromChat && (!localWorkspace || chat is not null ||
-            serviceAuthenticated && AccountAvailability.CanInviteContacts && (friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned)))
+        if (!fromChat && (!localWorkspace || chat is not null || friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned))
             body.Children.Add(messageBtn);
-        if (friend.IsNewPerson && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        if (!knownContact && (friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned))
         {
             var addFriendBtn = new Button
             {
@@ -236,7 +236,7 @@ internal sealed class ContactInspectorView : UserControl
             addFriendBtn.Click += (_, _) => AddFriendRequested?.Invoke(friend.Id);
             body.Children.Add(addFriendBtn);
         }
-        if (callAccess && friend.Trust == FriendTrustState.Verified && chat is not null)
+        if (callAccess && chat is { CanCall: true })
         {
             var callActions = new StackPanel
             {
@@ -255,8 +255,8 @@ internal sealed class ContactInspectorView : UserControl
         {
             body.Children.Add(new Border { Background = WarningFill, BorderBrush = WarningBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12),
                 Child = new StackPanel { Spacing = 6, Children = {
-                    new TextBlock { Text = "Not in your contacts", Foreground = WarningText, FontWeight = FontWeight.SemiBold },
-                    new TextBlock { Text = "Names, usernames and avatars can change. Check the account identity before trusting a new contact.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
+                    new TextBlock { Text = "Not in your friends", Foreground = WarningText, FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = "Names and usernames can change. Make sure you know who this is before you share anything private.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
         }
         if (knownContact && localWorkspace)
         {
@@ -265,6 +265,8 @@ internal sealed class ContactInspectorView : UserControl
         }
         if (friend.Trust is FriendTrustState.IdentityChanged or FriendTrustState.Blocked)
             body.Children.Add(BuildTrustCard(friend));
+        if (friend.Trust == FriendTrustState.IdentityChanged && serviceAuthenticated)
+            body.Children.Add(ActionRow("Compare safety codes", Icons.ShieldCheck, () => CompareCodesRequested?.Invoke(friend.Id)));
 
         // Pin, mute and archive belong to the chat menu and long-press sheet; the profile
         // only carries actions about this person or the media shared with them.
@@ -275,7 +277,7 @@ internal sealed class ContactInspectorView : UserControl
         }
 
         bool canRemoveFriend = knownContact;
-        bool canBlockContact = !localWorkspace || serviceAuthenticated && AccountAvailability.CanInviteContacts;
+        bool canBlockContact = !localWorkspace || AccountAvailability.CanInviteContacts;
         if (canRemoveFriend || canBlockContact)
         {
             var safetyActions = new StackPanel { Spacing = 4 };

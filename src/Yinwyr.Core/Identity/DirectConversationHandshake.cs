@@ -10,6 +10,10 @@ internal static class DirectConversationHandshake
 {
     internal const int MaxRecordBytes = 128 * 1024;
     internal const long RequestLifetimeSeconds = 24 * 3600;
+    // Two devices that both pass the witness clock check can still be this far apart.
+    internal const long ClockAllowanceSeconds = 2 * FreshnessEvaluator.ChallengeWindowSeconds;
+    // The receiver refuses a longer lifetime than the limit, so leave room for a clock behind ours.
+    internal const long NewRequestLifetimeSeconds = RequestLifetimeSeconds - ClockAllowanceSeconds;
     internal sealed record Request(byte[] Id, byte[] Package, long Expires);
     internal sealed record Response(byte[] Welcome);
 
@@ -25,8 +29,23 @@ internal static class DirectConversationHandshake
         return Sign(writer, signingSeed);
     }
 
+    internal static bool IsRequest(byte[] encoded) => encoded.AsSpan().StartsWith("YINWYR-DIRECT-REQUEST-V1"u8);
+
+    internal static bool IsCurrentRequest(byte[] encoded, string origin, ControlChainState sender, ControlChainState recipient, long now)
+    {
+        try
+        {
+            VerifyRequest(encoded, origin, sender, recipient, now);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
     internal static Request VerifyRequest(byte[] encoded, string origin, ControlChainState sender,
-        ControlChainState recipient, long now)
+        ControlChainState recipient, long now, bool answered = false)
     {
         if (encoded.Length > MaxRecordBytes || sender.ActiveDevices.Count != 1 ||
             recipient.ActiveDevices.Count != 1 || !PairingCeremony.ShouldCreateCanonicalGroup(recipient.AccountId, sender.AccountId))
@@ -39,7 +58,7 @@ internal static class DirectConversationHandshake
         long expires = checked((long)reader.ReadUint64());
         byte[] package = reader.ReadVector(65_536).ToArray();
         VerifySignature(ref reader, encoded, device.MlsSigningMlDsa44PublicKey);
-        if (now < 0 || expires <= now || expires - now > RequestLifetimeSeconds)
+        if (now < 0 || !answered && (expires <= now || expires - now > RequestLifetimeSeconds))
             throw new InvalidDataException("Direct request expired or invalid.");
         var kp = MlsKeyPackage.DecodeMlsMessage(package);
         if (!kp.Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now)) ||

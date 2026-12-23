@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
-using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
@@ -8,470 +7,310 @@ using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 
+// How two people who have never talked get a private group. The canonical creator claims one of the other
+// person's KeyPackages and sends a Welcome; the other side sends a request and gets the Welcome in reply.
+// Messages wait in the ordinary pending-send queue until that is done.
 public sealed partial class AccountLifecycle
 {
-    private const long IntroductionTtlSeconds = 7 * 24 * 3600;
+    private const long IntroductionLifetimeSeconds = 7 * 24 * 3600;
+    private const long PackageLifetimeSeconds = 29 * 24 * 3600;
+    private const long PackageStockCheckSeconds = 24 * 3600;
+    private const int PackageBatch = 8;
 
-    // Message-first introduction: pin the peer from their witnessed directory
-    // (without friending them), then either create the canonical conversation
-    // and seal the first message (canonical side), or send a signed handshake
-    // request with the queued first message sealed only after the Welcome
-    // returns (non-canonical side). Retries reuse the queued introduction.
-    public Task<SendOutcome> IntroduceToAsync(byte[] peerAccountId, byte[]? verifiedFingerprint, string bodyText, CancellationToken ct = default)
+    // Pins someone found by username or invite and opens their chat, which sends nothing yet.
+    // They are not a friend until the user adds them.
+    public Task<string> OpenChatWithAsync(byte[] peerAccountId, byte[] verifiedFingerprint, CancellationToken ct = default)
     {
-        byte[] peerId = peerAccountId.ToArray();
-        byte[]? fingerprint = verifiedFingerprint?.ToArray();
-        string body = MessageText.Normalize(bodyText);
-        return RunAsync(token => IntroduceCoreAsync(token, peerId, fingerprint, body), ct);
-    }
-
-    // Runs inside the caller's lifecycle gate. Callers that already hold the
-    // gate (for example a direct send) use this directly; everyone else goes
-    // through IntroduceToAsync above so operations stay serialized.
-    private async Task<SendOutcome> IntroduceCoreAsync(CancellationToken token, byte[] peerId, byte[]? fingerprint, string body)
-    {
-            if (peerId.Length != 32)
-                throw new ArgumentException("Invalid peer account.", nameof(peerId));
-            if (body.Length == 0)
-                throw new ArgumentException("Message is empty.", nameof(body));
-            RequireServiceSession();
-            var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            if (!own.OwnDeviceActive)
-                throw new CryptographicException("Own device authority unavailable.");
-            var contact = vault.FindContact(peerId);
-            WitnessedContact peer;
-            if (contact is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned })
-                peer = await RefreshPeerDirectoryAsync(peerId, token).ConfigureAwait(false);
-            else if (contact is { Trust: FriendTrustState.Blocked })
-                throw new InvalidOperationException("Contact is blocked.");
-            else if (contact is { Trust: FriendTrustState.IdentityChanged })
-                throw new CryptographicException("Contact identity root changed; re-verification required.");
-            else
-            {
-                byte[] expected = fingerprint ??
-                    (contact is null
-                        ? throw new ArgumentException("A verified fingerprint is required for a new contact.", nameof(fingerprint))
-                        : RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey));
-                peer = await FetchPeerDirectoryAsync(peerId, expected, false, token, newPersonPin: true).ConfigureAwait(false);
-            }
-            EnsureContactProofs(own, peer);
-            RequireDirectSetupRoster(own.Chain, peer.Chain);
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-            var queued = vault.LoadIntroductionOutbox(peerId);
-            using (var priorSetup = vault.LoadDirectSetup(peerId))
-            {
-                if (priorSetup?.Completed == true && queued?.WelcomeBytes is null)
-                    throw new InvalidOperationException("Conversation already established.");
-            }
-
-            byte[] grant = queued?.GrantBytes?.ToArray()
-                ?? await IssueMailboxGrantBodyAsync(peerId, false, true, token).ConfigureAwait(false);
-            try
-            {
-                var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-                try
-                {
-                    if (PairingCeremony.ShouldCreateCanonicalGroup(own.Chain.AccountId, peerId))
-                        return await IntroduceCanonicalAsync(peerId, body, own, peer, queued, grant, account, now, token).ConfigureAwait(false);
-                    return await IntroduceRequesterAsync(peerId, body, own, peer, queued, grant, account, now, token).ConfigureAwait(false);
-                }
-                finally { ClearAccountSecrets(account); }
-            }
-            finally { CryptographicOperations.ZeroMemory(grant); }
-    }
-
-    private async Task<SendOutcome> IntroduceCanonicalAsync(byte[] peerId, string body, WitnessedDirectory own, WitnessedContact peer,
-        IntroductionOutboxRow? queued, byte[] grant, StoredAccountState account, long now, CancellationToken token)
-    {
-        byte[] deliveryId = queued?.DeliveryId ?? RandomNumberGenerator.GetBytes(16);
-        byte[] welcomeBytes;
-        byte[] packageBytes;
-        if (queued?.WelcomeBytes is { } storedWelcome && queued.PackageBytes is { } storedPackage)
-        {
-            welcomeBytes = storedWelcome;
-            packageBytes = storedPackage;
-        }
-        else
-        {
-            string effectiveBody = queued?.BodyText.Length > 0 ? queued.BodyText : body;
-            packageBytes = await wire.ClaimKeyPackageAsync(peer.Chain.ActiveDevices.Single().DeviceId, deliveryId, token).ConfigureAwait(false);
-            var claimed = MlsKeyPackage.DecodeMlsMessage(packageBytes);
-            if (!claimed.Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now)) ||
-                !peer.Chain.IsAuthorizedMlsLeaf(claimed.LeafNode.SignatureKey, claimed.LeafNode.Credential.Identity))
-                throw new CryptographicException("Claimed KeyPackage is not authorized for the contact.");
-            byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(account.AccountId, peerId,
-                own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-            using var session = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupId,
-                MlsCredential.Basic(account.OwnDeviceId), account.MlsSigningPrivateSeed, account.MlsSigningPublicKey);
-            using var commit = session.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: claimed)], forcePath: true,
-                nowUnixSeconds: checked((ulong)now),
-                rosterValidator: (leaf, _) => own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                    peer.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity));
-            welcomeBytes = commit.WelcomeBytes ?? throw new CryptographicException("MLS Welcome missing.");
-            EnsureContactProofs(own, peer);
-            token.ThrowIfCancellationRequested();
-            vault.CommitDirectSetup(own.Chain, peer.Chain, packageBytes, welcomeBytes,
-                claimed.Reference(MlsCipherSuite.PqHybrid0x0020), commit.NextSession, true, now);
-            vault.UpsertIntroductionOutbox(peerId, effectiveBody, deliveryId, welcomeBytes, packageBytes, grant, now);
-        }
-
-        SendOutcome outcome = new("", MessageDeliveryState.Queued);
-        var current = vault.LoadIntroductionOutbox(peerId);
-        if (current is { BodyText.Length: > 0 })
-        {
-            byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(account.AccountId, peerId,
-                own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-            outcome = await new MessagingEngine(vault, wire).SealIntroductionFirstMessageAsync(groupId, peerId, current.BodyText,
-                own.Chain, peer.Chain, own.Freshness, peer.Freshness, now, token, clearQueuedIntroduction: false).ConfigureAwait(false);
-            if (outcome.State == MessageDeliveryState.Failed)
-                return outcome;
-        }
-
-        byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Welcome, own.Chain, peerId,
-            account.OwnDeviceId, account.MlsSigningPrivateSeed, packageBytes, welcomeBytes, grant);
-        await wire.PutIntroductionAsync(peerId, deliveryId, record, checked(now + IntroductionTtlSeconds), token).ConfigureAwait(false);
-        return new SendOutcome(outcome.EventId, MessageDeliveryState.Queued);
-    }
-
-    private async Task<SendOutcome> IntroduceRequesterAsync(byte[] peerId, string body, WitnessedDirectory own, WitnessedContact peer,
-        IntroductionOutboxRow? queued, byte[] grant, StoredAccountState account, long now, CancellationToken token)
-    {
-        byte[]? request = null;
-        using (var prior = vault.LoadDirectSetup(peerId))
-        {
-            if (prior is not null)
-            {
-                if (prior.Completed)
-                    throw new InvalidOperationException("Conversation already established.");
-                DirectConversationHandshake.VerifyRequest(prior.Request, serviceOrigin, own.Chain, peer.Chain, now);
-                request = prior.Request;
-            }
-        }
-        if (request is null)
-        {
-            long expiry = checked(now + DirectConversationHandshake.RequestLifetimeSeconds);
-            using var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
-                MlsCredential.Basic(account.OwnDeviceId), account.MlsSigningPrivateSeed, account.MlsSigningPublicKey,
-                checked((ulong)now), checked((ulong)expiry));
-            request = DirectConversationHandshake.CreateRequest(serviceOrigin, own.Chain, peer.Chain,
-                account.OwnDeviceId, account.MlsSigningPrivateSeed, package, expiry);
-            vault.StageDirectRequest(peerId, request, package);
-        }
-        byte[] deliveryId = queued?.DeliveryId ?? RandomNumberGenerator.GetBytes(16);
-        string storedBody = queued?.BodyText.Length > 0 ? queued.BodyText : body;
-        vault.UpsertIntroductionOutbox(peerId, storedBody, deliveryId, null, null, grant, now);
-        byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Request, own.Chain, peerId,
-            account.OwnDeviceId, account.MlsSigningPrivateSeed, request, grant);
-        await wire.PutIntroductionAsync(peerId, deliveryId, record, checked(now + IntroductionTtlSeconds), token).ConfigureAwait(false);
-        return new SendOutcome("", MessageDeliveryState.Queued);
-    }
-
-    // Polls the introduction mailbox once, completing handshakes, importing
-    // mailbox grants and sealing queued first messages. Returns the number of
-    // records processed and acknowledged; unprocessable records stay pending.
-    public Task<int> ProcessIntroductionsAsync(CancellationToken ct = default) =>
-        RunAsync(async token =>
+        byte[] peerId = peerAccountId.ToArray(), fingerprint = verifiedFingerprint.ToArray();
+        return RunAsync(async token =>
         {
             RequireServiceSession();
-            var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            if (!own.OwnDeviceActive)
-                throw new CryptographicException("Own device authority unavailable.");
-            return await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
+            switch (vault.FindContact(peerId)?.Trust)
+            {
+                case FriendTrustState.Blocked: throw new InvalidOperationException("Contact is blocked.");
+                case FriendTrustState.IdentityChanged: throw new CryptographicException("Contact identity root changed; re-verification required.");
+                case FriendTrustState.Verified or FriendTrustState.Pinned: break;
+                default:
+                    await FetchPeerDirectoryAsync(peerId, fingerprint, false, token, newPersonPin: true).ConfigureAwait(false);
+                    break;
+            }
+            return vault.OpenDirectChat(peerId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         }, ct);
-
-    // One mailbox poll inside an operation that already refreshed our own
-    // directory; the public entry above refreshes first.
-    private async Task<int> ProcessIntroductionsCoreAsync(WitnessedDirectory own, CancellationToken token)
-    {
-            var items = await wire.ListIntroductionsAsync(token).ConfigureAwait(false);
-            var ackIds = new List<byte[]>();
-            int processed = 0;
-            foreach (var item in items)
-            {
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    if (!SHA384.HashData(item.Record).AsSpan().SequenceEqual(item.Digest))
-                        continue;
-                    if (item.SenderId.Length != 32 || item.SenderId.AsSpan().SequenceEqual(own.Chain.AccountId))
-                    {
-                        ackIds.Add(item.DeliveryId);
-                        continue;
-                    }
-                    var contact = vault.FindContact(item.SenderId);
-                    if (contact is { Trust: FriendTrustState.Blocked or FriendTrustState.IdentityChanged })
-                    {
-                        ackIds.Add(item.DeliveryId);
-                        continue;
-                    }
-                    WitnessedContact peer;
-                    if (contact is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned })
-                        peer = await RefreshPeerDirectoryAsync(item.SenderId, token).ConfigureAwait(false);
-                    else
-                    {
-                        byte[] expected;
-                        if (contact is not null)
-                            expected = RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey);
-                        else
-                        {
-                            var log = await wire.LookupControlLogAsync(item.SenderId, null, token).ConfigureAwait(false);
-                            var chain0 = ControlChainState.ReplayLog(log);
-                            if (!chain0.AccountId.AsSpan().SequenceEqual(item.SenderId))
-                                continue;
-                            expected = RecoveryKeyCodec.ComputeRootFingerprint(chain0.RecoveryPublicKey);
-                        }
-                        peer = await FetchPeerDirectoryAsync(item.SenderId, expected, false, token, newPersonPin: true).ConfigureAwait(false);
-                    }
-                    var record = DirectIntroductionRecordCodec.ParseAndVerify(item.Record, own.Chain.AccountId, peer.Chain);
-                    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    EnsureContactProofs(own, peer);
-                    bool canonicalOwn = PairingCeremony.ShouldCreateCanonicalGroup(own.Chain.AccountId, item.SenderId);
-                    switch (record.Kind)
-                    {
-                        case IntroductionKind.Request when canonicalOwn:
-                            await AcceptIntroductionRequestAsync(item.SenderId, record.Payloads[0], own, peer, now, token).ConfigureAwait(false);
-                            vault.ApplyVerifiedMailboxGrant(record.Payloads[1], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
-                            break;
-                        case IntroductionKind.Response when !canonicalOwn:
-                            await CompleteIntroductionResponseAsync(item.SenderId, record.Payloads[0], own, peer, now, token).ConfigureAwait(false);
-                            vault.ApplyVerifiedMailboxGrant(record.Payloads[1], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
-                            await SealQueuedIntroductionBodyAsync(item.SenderId, own, peer, now, token).ConfigureAwait(false);
-                            break;
-                        case IntroductionKind.Welcome when !canonicalOwn:
-                            await JoinIntroductionWelcomeAsync(item.SenderId, record.Payloads[0], record.Payloads[1], own, peer, now, token).ConfigureAwait(false);
-                            vault.ApplyVerifiedMailboxGrant(record.Payloads[2], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
-                            await SealQueuedIntroductionBodyAsync(item.SenderId, own, peer, now, token).ConfigureAwait(false);
-                            await SendIntroductionGrantAsync(item.SenderId, own, now, token).ConfigureAwait(false);
-                            break;
-                        case IntroductionKind.Grant when canonicalOwn:
-                            vault.ApplyVerifiedMailboxGrant(record.Payloads[0], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
-                            vault.DeleteIntroductionOutbox(item.SenderId);
-                            await new MessagingEngine(vault, wire).RetryPendingOutboxAsync(own.Chain, peer.Chain,
-                                own.Freshness, peer.Freshness, now, token).ConfigureAwait(false);
-                            break;
-                        default:
-                            continue;
-                    }
-                    ackIds.Add(item.DeliveryId);
-                    processed++;
-                }
-                catch (Exception ex) when (ex is InvalidDataException or CryptographicException or InvalidOperationException)
-                {
-                    // Leave the record for a later poll; the server expires it after 7 days.
-                    continue;
-                }
-            }
-            if (ackIds.Count > 0)
-                await wire.AckIntroductionsAsync(ackIds, token).ConfigureAwait(false);
-            return processed;
     }
 
-    private async Task AcceptIntroductionRequestAsync(byte[] peerId, byte[] requestBytes, WitnessedDirectory own, WitnessedContact peer, long now, CancellationToken token)
+    // Sends whatever record this person still needs from us: a first contact, or our answer to theirs.
+    private async Task SendIntroductionAsync(byte[] peerId, byte[] groupId, WitnessedDirectory own, WitnessedContact peer, CancellationToken token)
     {
-        RequireDirectSetupRoster(own.Chain, peer.Chain);
-        byte[]? storedResponse = null;
-        using (var priorSetup = vault.LoadDirectSetup(peerId))
-        {
-            if (priorSetup is not null)
-            {
-                if (!priorSetup.Completed)
-                    throw new InvalidOperationException("A different conversation setup already exists.");
-                if (!priorSetup.Request.AsSpan().SequenceEqual(requestBytes))
-                    return; // Conversation was established by our own Welcome introduction; the peer joins that way.
-                storedResponse = priorSetup.Response;
-            }
-        }
-        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-        try
-        {
-            byte[] responseBytes;
-            if (storedResponse is not null)
-            {
-                DirectConversationHandshake.VerifyResponse(storedResponse, serviceOrigin, own.Chain, peer.Chain, requestBytes);
-                responseBytes = storedResponse;
-            }
-            else
-            {
-                var verified = DirectConversationHandshake.VerifyRequest(requestBytes, serviceOrigin, peer.Chain, own.Chain, now);
-                var package = MlsKeyPackage.DecodeMlsMessage(verified.Package);
-                byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(account.AccountId, peerId,
-                    own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-                using var session = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, groupId,
-                    MlsCredential.Basic(account.OwnDeviceId), account.MlsSigningPrivateSeed, account.MlsSigningPublicKey);
-                using var commit = session.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: package)], forcePath: true,
-                    nowUnixSeconds: checked((ulong)now),
-                    rosterValidator: (leaf, _) => own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                        peer.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity));
-                responseBytes = DirectConversationHandshake.CreateResponse(serviceOrigin, own.Chain, peer.Chain,
-                    account.OwnDeviceId, account.MlsSigningPrivateSeed, requestBytes,
-                    commit.WelcomeBytes ?? throw new CryptographicException("MLS Welcome missing."));
-                EnsureContactProofs(own, peer);
-                token.ThrowIfCancellationRequested();
-                vault.CommitDirectSetup(own.Chain, peer.Chain, requestBytes, responseBytes,
-                    package.Reference(MlsCipherSuite.PqHybrid0x0020), commit.NextSession, true, now);
-            }
-            byte[] grant = await IssueMailboxGrantBodyAsync(peerId, false, true, token).ConfigureAwait(false);
-            try
-            {
-                byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Response, own.Chain, peerId,
-                    account.OwnDeviceId, account.MlsSigningPrivateSeed, responseBytes, grant);
-                await wire.PutIntroductionAsync(peerId,
-                    IntroductionReplyDeliveryId(IntroductionKind.Response, own.Chain.AccountId, peerId),
-                    record, checked(now + IntroductionTtlSeconds), token).ConfigureAwait(false);
-            }
-            finally { CryptographicOperations.ZeroMemory(grant); }
-        }
-        finally { ClearAccountSecrets(account); }
-    }
+        string chatId = Convert.ToHexString(groupId);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        bool joined = vault.HasMlsGroupSession(groupId);
+        if (vault.LoadOutgoingIntroduction(peerId) is null && (joined || !vault.HasPendingSends(chatId))) return;
 
-    private async Task CompleteIntroductionResponseAsync(byte[] peerId, byte[] responseBytes, WitnessedDirectory own, WitnessedContact peer, long now, CancellationToken token)
-    {
-        RequireDirectSetupRoster(own.Chain, peer.Chain);
-        using var pending = vault.LoadDirectSetup(peerId) ?? throw new InvalidOperationException("No pending direct request.");
-        if (pending.Completed)
+        bool creator = PairingCeremony.ShouldCreateCanonicalGroup(own.Chain.AccountId, peerId);
+        if (!joined)
         {
-            if (pending.Response is null || !pending.Response.AsSpan().SequenceEqual(responseBytes))
-                throw new CryptographicException("Direct setup response changed.");
-            return;
-        }
-        var verifiedRequest = DirectConversationHandshake.VerifyRequest(pending.Request, serviceOrigin, own.Chain, peer.Chain, now);
-        var verifiedResponse = DirectConversationHandshake.VerifyResponse(responseBytes, serviceOrigin, peer.Chain, own.Chain, pending.Request);
-        var kp = MlsKeyPackage.DecodeMlsMessage(verifiedRequest.Package);
-        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-        try
-        {
-            using var bundle = new MlsKeyPackageBundle(kp, kp.Reference(MlsCipherSuite.PqHybrid0x0020),
-                pending.InitPrivate?.ToArray() ?? throw new InvalidDataException("Missing pending init key."),
-                pending.LeafPrivate?.ToArray() ?? throw new InvalidDataException("Missing pending leaf key."),
-                account.MlsSigningPrivateSeed.ToArray());
-            using var session = MlsGroupSession.JoinFromWelcome(verifiedResponse.Welcome, bundle,
-                nowUnixSeconds: checked((ulong)now),
-                rosterValidator: (leaf, _) => own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                    peer.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity));
-            EnsureContactProofs(own, peer);
-            token.ThrowIfCancellationRequested();
-            vault.CommitDirectSetup(own.Chain, peer.Chain, pending.Request, responseBytes, bundle.Reference, session, false, now);
-        }
-        finally { ClearAccountSecrets(account); }
-    }
-
-    private async Task SealQueuedIntroductionBodyAsync(byte[] peerId, WitnessedDirectory own, WitnessedContact peer, long now, CancellationToken token)
-    {
-        var queued = vault.LoadIntroductionOutbox(peerId);
-        if (queued is null || queued.BodyText.Length == 0)
-            return;
-        byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId, peerId,
-            own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-        SendOutcome outcome = await new MessagingEngine(vault, wire).SealIntroductionFirstMessageAsync(groupId, peerId, queued.BodyText,
-            own.Chain, peer.Chain, own.Freshness, peer.Freshness, now, token, clearQueuedIntroduction: true).ConfigureAwait(false);
-        if (outcome.State is MessageDeliveryState.Failed or MessageDeliveryState.WaitingProof)
-            throw new InvalidOperationException("Introduction first message could not be sealed yet.");
-    }
-
-    private async Task JoinIntroductionWelcomeAsync(byte[] peerId, byte[] packageBytes, byte[] welcomeBytes,
-        WitnessedDirectory own, WitnessedContact peer, long now, CancellationToken token)
-    {
-        RequireDirectSetupRoster(own.Chain, peer.Chain);
-        using (var priorSetup = vault.LoadDirectSetup(peerId))
-        {
-            if (priorSetup?.Completed == true)
+            if (own.Chain.ActiveDevices.Count != 1 || peer.Chain.ActiveDevices.Count != 1)
+            {
+                vault.FailPendingSends(chatId, "A new chat can only start while you both use YINWYR on one device.");
+                vault.DeleteOutgoingIntroduction(peerId);
                 return;
-            if (priorSetup is not null)
-                vault.DeleteDirectSetup(peerId); // Both sides sent first: the canonical Welcome wins.
+            }
+            if (!creator) StageDirectRequest(peerId, own.Chain, peer.Chain, now);
         }
-        var kp = MlsKeyPackage.DecodeMlsMessage(packageBytes);
-        if (!kp.Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now)) ||
-            !own.Chain.IsAuthorizedMlsLeaf(kp.LeafNode.SignatureKey, kp.LeafNode.Credential.Identity))
-            throw new CryptographicException("Welcome KeyPackage is not authorized for this device.");
-        byte[] reference = kp.Reference(MlsCipherSuite.PqHybrid0x0020);
-        var material = vault.LoadUploadedPackage(reference) ?? throw new InvalidOperationException("Unknown KeyPackage.");
+        var outgoing = vault.LoadOutgoingIntroduction(peerId) ?? NewIntroduction(now);
+        if (outgoing.RetryAtUnixSeconds > now) return;
+        vault.SaveOutgoingIntroduction(peerId, outgoing);
+        try
+        {
+            if (!joined && creator) await CreateWelcomeAsync(peerId, groupId, outgoing.DeliveryId, own, peer, token).ConfigureAwait(false);
+            if (outgoing.Record is null)
+            {
+                outgoing = outgoing with { Record = await BuildIntroductionAsync(peerId, own, creator, token).ConfigureAwait(false) };
+                vault.SaveOutgoingIntroduction(peerId, outgoing);
+            }
+            await wire.PutIntroductionAsync(peerId, outgoing.DeliveryId, outgoing.Record, now + IntroductionLifetimeSeconds, token).ConfigureAwait(false);
+        }
+        catch (ServiceBusyException ex)
+        {
+            vault.SaveOutgoingIntroduction(peerId, outgoing with { RetryAtUnixSeconds = now + (ex.RetryAfterSeconds ?? 60) });
+            throw;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is not null && ex is not ServiceClockException)
+        {
+            // The service refused this person's record, for example because they have no KeyPackage left. The chat itself still syncs.
+            vault.SaveOutgoingIntroduction(peerId, outgoing with { RetryAtUnixSeconds = now + 300 });
+            System.Diagnostics.Trace.TraceWarning($"Introduction refused ({ex.StatusCode}).");
+            return;
+        }
+        // An unanswered first contact is sent again once the service has dropped it.
+        if (DirectIntroductionRecordCodec.ReadKind(outgoing.Record) is IntroductionKind.Request or IntroductionKind.Welcome)
+            vault.SaveOutgoingIntroduction(peerId, outgoing with { RetryAtUnixSeconds = now + IntroductionLifetimeSeconds });
+        else
+            vault.DeleteOutgoingIntroduction(peerId);
+    }
+
+    private static OutgoingIntroduction NewIntroduction(long now) => new(RandomNumberGenerator.GetBytes(16), null, now);
+
+    private async Task CreateWelcomeAsync(byte[] peerId, byte[] groupId, byte[] claimId, WitnessedDirectory own, WitnessedContact peer, CancellationToken token)
+    {
+        // The claim ID was saved first, so asking again returns the same package instead of using up another.
+        byte[] packageBytes = await wire.ClaimKeyPackageAsync(peer.Chain.ActiveDevices.Single().DeviceId, claimId, token).ConfigureAwait(false);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var package = MlsKeyPackage.DecodeMlsMessage(packageBytes);
+        if (!package.Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now)) ||
+            !peer.Chain.IsAuthorizedMlsLeaf(package.LeafNode.SignatureKey, package.LeafNode.Credential.Identity))
+            throw new CryptographicException("Claimed KeyPackage is not authorized for the contact.");
+        using var group = CreateDirectGroup(groupId, package, own.Chain, peer.Chain, now);
+        EnsureContactProofs(own, peer);
+        vault.CommitDirectSetup(own.Chain, peer.Chain, packageBytes, group.WelcomeBytes!,
+            package.Reference(MlsCipherSuite.PqHybrid0x0020), group.NextSession, true, now);
+    }
+
+    // Blocking revoked the grant this person had. A first contact still on its way is signed again with the new one.
+    private void QueueNewGrant(byte[] peerId, byte[] grant)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (vault.LoadOutgoingIntroduction(peerId) is not null)
+        {
+            vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now));
+            return;
+        }
+        using (var setup = vault.LoadDirectSetup(peerId))
+            if (setup?.Completed != true) return;
         var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
         try
         {
-            using var bundle = new MlsKeyPackageBundle(kp, reference, material.InitPrivate, material.LeafPrivate,
-                account.MlsSigningPrivateSeed.ToArray());
-            using var session = MlsGroupSession.JoinFromWelcome(welcomeBytes, bundle,
-                nowUnixSeconds: checked((ulong)now),
-                rosterValidator: (leaf, _) => own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                    peer.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity));
-            byte[] expectedGroupId = PairingCeremony.DeriveCanonicalDirectGroupId(account.AccountId, peerId,
-                own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-            if (!session.GroupContext.GroupId.AsSpan().SequenceEqual(expectedGroupId))
-                throw new CryptographicException("Welcome group does not match the canonical direct group.");
-            EnsureContactProofs(own, peer);
-            token.ThrowIfCancellationRequested();
-            vault.CommitDirectSetup(own.Chain, peer.Chain, packageBytes, welcomeBytes, reference, session, false, now);
+            var own = ControlChainState.ReplayLog(vault.LoadControlLog());
+            byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Grant, own, peerId, account.OwnDeviceId, account.MlsSigningPrivateSeed, grant);
+            vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now) with { Record = record });
+        }
+        finally { ClearAccountSecrets(account); }
+    }
+
+    // Every record carries our mailbox grant, so the other person can write back as soon as they have it.
+    private async Task<byte[]> BuildIntroductionAsync(byte[] peerId, WitnessedDirectory own, bool creator, CancellationToken token)
+    {
+        byte[] grant = await IssueMailboxGrantBodyAsync(peerId, false, true, token).ConfigureAwait(false);
+        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+        try
+        {
+            using var setup = vault.LoadDirectSetup(peerId) ?? throw new InvalidOperationException("No conversation setup for this contact.");
+            var (kind, payloads) = (creator, setup.Completed) switch
+            {
+                (true, _) when DirectConversationHandshake.IsRequest(setup.Request) => (IntroductionKind.Response, new[] { setup.Response!, grant }),
+                (true, _) => (IntroductionKind.Welcome, [setup.Request, setup.Response!, grant]),
+                (false, true) => (IntroductionKind.Grant, [grant]),
+                (false, false) => (IntroductionKind.Request, [setup.Request, grant])
+            };
+            return DirectIntroductionRecordCodec.Create(kind, own.Chain, peerId, account.OwnDeviceId, account.MlsSigningPrivateSeed, payloads);
         }
         finally
         {
             ClearAccountSecrets(account);
+            CryptographicOperations.ZeroMemory(grant);
+        }
+    }
+
+    // Reads the introduction mailbox once and returns how many records were finished with.
+    private async Task<int> ReadIntroductionsAsync(WitnessedDirectory own, CancellationToken token)
+    {
+        var finished = new List<byte[]>();
+        foreach (var item in await wire.ListIntroductionsAsync(token).ConfigureAwait(false))
+        {
+            token.ThrowIfCancellationRequested();
+            if (await ReadIntroductionAsync(item, own, token).ConfigureAwait(false)) finished.Add(item.DeliveryId);
+        }
+        if (finished.Count > 0) await wire.AckIntroductionsAsync(finished, token).ConfigureAwait(false);
+        return finished.Count;
+    }
+
+    // False keeps the record for the next pass, because its sender can't be checked right now.
+    // Everything after that check is local, so a record that fails there would fail every time and is dropped.
+    private async Task<bool> ReadIntroductionAsync(IntroductionListItem item, WitnessedDirectory own, CancellationToken token)
+    {
+        if (!SHA384.HashData(item.Record).AsSpan().SequenceEqual(item.Digest)) return true;
+        var contact = vault.FindContact(item.SenderId);
+        if (contact?.Trust is FriendTrustState.Blocked or FriendTrustState.IdentityChanged) return true;
+        WitnessedContact peer;
+        try
+        {
+            if (contact?.Trust is FriendTrustState.Verified or FriendTrustState.Pinned)
+                peer = await RefreshPeerDirectoryAsync(item.SenderId, token).ConfigureAwait(false);
+            else
+            {
+                var claimed = ControlChainState.ReplayLog(await wire.LookupControlLogAsync(item.SenderId, null, token).ConfigureAwait(false));
+                // A stranger gets a contact entry here only for a record they really signed for this account.
+                if (!DirectIntroductionRecordCodec.IsFrom(item.Record, own.Chain.AccountId, claimed)) return true;
+                byte[] fingerprint = RecoveryKeyCodec.ComputeRootFingerprint(contact?.RecoveryPublicKey ?? claimed.RecoveryPublicKey);
+                peer = await FetchPeerDirectoryAsync(item.SenderId, fingerprint, false, token, newPersonPin: true).ConfigureAwait(false);
+            }
+            EnsureContactProofs(own, peer);
+        }
+        catch (Exception ex) when (ex is HttpRequestException and not ServiceBusyException or IOException or InvalidDataException or CryptographicException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Introduction kept for later ({ex.GetType().Name}).");
+            return false;
+        }
+        try
+        {
+            ApplyIntroduction(item.Record, own, peer);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Introduction dropped ({ex.GetType().Name}).");
+        }
+        return true;
+    }
+
+    private void ApplyIntroduction(byte[] encoded, WitnessedDirectory own, WitnessedContact peer)
+    {
+        var record = DirectIntroductionRecordCodec.ParseAndVerify(encoded, own.Chain.AccountId, peer.Chain);
+        byte[] peerId = peer.Chain.AccountId;
+        bool creator = PairingCeremony.ShouldCreateCanonicalGroup(own.Chain.AccountId, peerId);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        switch (record.Kind)
+        {
+            case IntroductionKind.Request when creator:
+                if (AcceptIntroductionRequest(record.Payloads[0], own, peer, now))
+                    vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now));
+                break;
+            case IntroductionKind.Response when !creator:
+                CompleteDirectRequest(record.Payloads[0], own, peer, now);
+                vault.DeleteOutgoingIntroduction(peerId);
+                break;
+            case IntroductionKind.Welcome when !creator:
+                JoinIntroductionWelcome(record.Payloads[0], record.Payloads[1], own, peer, now);
+                // The answer is our grant, or a request of our own when the Welcome came too late to open.
+                vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now));
+                break;
+            case IntroductionKind.Grant:
+                // They sign a bare grant only after joining, so a Welcome of ours has been answered.
+                if (creator) vault.DeleteOutgoingIntroduction(peerId);
+                break;
+            default:
+                throw new InvalidDataException("Introduction does not fit this account's role.");
+        }
+        vault.ApplyVerifiedMailboxGrant(record.Payloads[^1], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
+    }
+
+    // Returns false when the group we already have is the one that counts.
+    private bool AcceptIntroductionRequest(byte[] request, WitnessedDirectory own, WitnessedContact peer, long now)
+    {
+        byte[] peerId = peer.Chain.AccountId;
+        byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId, peerId,
+            own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
+        using var prior = vault.LoadDirectSetup(peerId);
+        if (prior is not null)
+        {
+            if (prior.Request.AsSpan().SequenceEqual(request)) return true;
+            // Someone who joined never asks again. So a new request means our last answer never reached them, unless
+            // both of us wrote first: then our Welcome is still on its way and wins for as long as they can open it.
+            bool joined = DirectConversationHandshake.IsRequest(prior.Request)
+                ? vault.HasMessageFrom(peerId, Convert.ToHexString(groupId))
+                : vault.LoadOutgoingIntroduction(peerId) is null ||
+                    MlsKeyPackage.DecodeMlsMessage(prior.Request).Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now));
+            if (joined) return false;
+        }
+        vault.AddHiddenConversation(peerId, groupId, now);
+        AnswerDirectRequest(request, own, peer, now, replace: prior is not null);
+        return true;
+    }
+
+    private void JoinIntroductionWelcome(byte[] packageBytes, byte[] welcomeBytes, WitnessedDirectory own, WitnessedContact peer, long now)
+    {
+        byte[] peerId = peer.Chain.AccountId;
+        using (var prior = vault.LoadDirectSetup(peerId))
+            if (prior?.Completed == true) return;
+        var package = MlsKeyPackage.DecodeMlsMessage(packageBytes);
+        if (!package.Verify(MlsCipherSuite.PqHybrid0x0020, checked((ulong)now))) return;
+        byte[] reference = package.Reference(MlsCipherSuite.PqHybrid0x0020);
+        var material = vault.LoadUploadedPackage(reference) ?? throw new InvalidOperationException("Unknown KeyPackage.");
+        try
+        {
+            using var session = JoinDirectGroup(welcomeBytes, package, material.InitPrivate, material.LeafPrivate, own.Chain, peer.Chain, now);
+            EnsureContactProofs(own, peer);
+            vault.AddHiddenConversation(peerId, session.GroupContext.GroupId, now);
+            vault.CommitDirectSetup(own.Chain, peer.Chain, packageBytes, welcomeBytes, reference, session, false, now);
+        }
+        finally
+        {
             CryptographicOperations.ZeroMemory(material.InitPrivate);
             CryptographicOperations.ZeroMemory(material.LeafPrivate);
         }
         vault.DeleteUploadedPackage(reference);
+        vault.SetKeyPackageStockChecked(0);
     }
 
-    private async Task SendIntroductionGrantAsync(byte[] peerId, WitnessedDirectory own, long now, CancellationToken token)
+    // Someone who writes to us first needs one of our one-use KeyPackages from the service. It never says how many
+    // are left, so once a day, and after each one used, we offer a fresh batch. It refuses while it still has plenty.
+    private async Task TopUpKeyPackagesAsync(CancellationToken token)
     {
-        byte[] grant = await IssueMailboxGrantBodyAsync(peerId, false, true, token).ConfigureAwait(false);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (vault.KeyPackageStockCheckedSince(now - PackageStockCheckSeconds)) return;
+        vault.DeletePackagesCreatedBefore(now - PackageLifetimeSeconds);
+        var batch = new List<(byte[] Reference, byte[] PackageBytes, long ExpiresAtUnixSeconds)>(PackageBatch);
+        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
         try
         {
-            var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-            try
+            for (int i = 0; i < PackageBatch; i++)
             {
-                byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Grant, own.Chain, peerId,
-                    account.OwnDeviceId, account.MlsSigningPrivateSeed, grant);
-                await wire.PutIntroductionAsync(peerId,
-                    IntroductionReplyDeliveryId(IntroductionKind.Grant, own.Chain.AccountId, peerId),
-                    record, checked(now + IntroductionTtlSeconds), token).ConfigureAwait(false);
+                using var package = CreateDirectPackage(account, now, now + PackageLifetimeSeconds);
+                byte[] init = package.InitPrivateKey.ToArray(), leaf = package.EncryptionPrivateKey.ToArray();
+                vault.StoreUploadedPackage(package.Reference, init, leaf, now);
+                CryptographicOperations.ZeroMemory(init);
+                CryptographicOperations.ZeroMemory(leaf);
+                batch.Add((package.Reference, package.KeyPackage.EncodeMlsMessage(), now + PackageLifetimeSeconds));
             }
-            finally { ClearAccountSecrets(account); }
         }
-        finally { CryptographicOperations.ZeroMemory(grant); }
-    }
-
-    private static byte[] IntroductionReplyDeliveryId(IntroductionKind kind, byte[] senderAccountId, byte[] recipientAccountId)
-    {
-        using var writer = new TlsWriter(128);
-        writer.WriteBytes("YINWYR-INTRODUCTION-REPLY-V1"u8);
-        writer.WriteUint8((byte)kind);
-        writer.WriteBytes(senderAccountId);
-        writer.WriteBytes(recipientAccountId);
-        return SHA384.HashData(writer.WrittenSpan)[..16];
-    }
-
-    // Keeps a small stock of one-time KeyPackages uploaded so a canonical
-    // creator can claim one and open a conversation with a new contact.
-    public Task<int> ReplenishKeyPackagesAsync(CancellationToken ct = default) =>
-        RunAsync(async token =>
+        finally { ClearAccountSecrets(account); }
+        try
         {
-            RequireServiceSession();
-            var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            if (!own.OwnDeviceActive)
-                throw new CryptographicException("Own device authority unavailable.");
-            const int target = 8;
-            int have = vault.CountUploadedPackages();
-            if (have >= target)
-                return 0;
-            var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-            try
-            {
-                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                long expiry = checked(now + 29 * 24 * 3600);
-                var items = new List<(byte[] Reference, byte[] PackageBytes, long ExpiresAtUnixSeconds)>(target - have);
-                for (int i = have; i < target; i++)
-                {
-                    using var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
-                        MlsCredential.Basic(account.OwnDeviceId), account.MlsSigningPrivateSeed, account.MlsSigningPublicKey,
-                        checked((ulong)now), checked((ulong)expiry));
-                    byte[] reference = package.Reference;
-                    vault.StoreUploadedPackage(reference, package.InitPrivateKey.ToArray(), package.EncryptionPrivateKey.ToArray(), now);
-                    items.Add((reference, package.KeyPackage.EncodeMlsMessage(), expiry));
-                }
-                await wire.UploadKeyPackagesAsync(items, token).ConfigureAwait(false);
-                return items.Count;
-            }
-            finally { ClearAccountSecrets(account); }
-        }, ct);
+            await wire.UploadKeyPackagesAsync(batch, token).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            foreach (var (reference, _, _) in batch) vault.DeleteUploadedPackage(reference);
+        }
+        vault.SetKeyPackageStockChecked(now);
+    }
 }

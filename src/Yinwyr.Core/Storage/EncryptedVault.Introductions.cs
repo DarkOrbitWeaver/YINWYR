@@ -1,133 +1,192 @@
 using Microsoft.Data.Sqlite;
+using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Storage;
 
 internal sealed record UploadedPackageMaterial(byte[] InitPrivate, byte[] LeafPrivate);
 
-internal sealed record IntroductionOutboxRow(byte[] PeerAccountId, string BodyText, byte[] DeliveryId,
-    byte[]? WelcomeBytes, byte[]? PackageBytes, byte[]? GrantBytes, long CreatedAtUnixSeconds);
+// The next introduction record one person needs from us. Record is null until it can be signed;
+// after that every retry sends the same bytes under the same delivery ID.
+internal sealed record OutgoingIntroduction(byte[] DeliveryId, byte[]? Record, long RetryAtUnixSeconds);
 
 public sealed partial class EncryptedVault
 {
-    internal void StoreUploadedPackage(byte[] reference, byte[] initPrivate, byte[] leafPrivate, long now)
-    {
-        string refHex = Convert.ToHexString(reference);
-        RunWriteTransaction((conn, tx) =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO uploaded_key_packages VALUES($ref,$init,$leaf,$now)
-                ON CONFLICT(ref_hex) DO NOTHING;
-                """;
-            cmd.Parameters.AddWithValue("$ref", refHex);
-            cmd.Parameters.AddWithValue("$init", initPrivate);
-            cmd.Parameters.AddWithValue("$leaf", leafPrivate);
-            cmd.Parameters.AddWithValue("$now", now);
-            cmd.ExecuteNonQuery();
-        });
-    }
-
-    internal UploadedPackageMaterial? LoadUploadedPackage(byte[] reference)
-    {
-        string refHex = Convert.ToHexString(reference);
-        return RunRead(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT init_private,leaf_private FROM uploaded_key_packages WHERE ref_hex=$ref;";
-            cmd.Parameters.AddWithValue("$ref", refHex);
-            using var r = cmd.ExecuteReader();
-            return r.Read() ? new UploadedPackageMaterial((byte[])r[0], (byte[])r[1]) : null;
-        });
-    }
-
-    internal void DeleteUploadedPackage(byte[] reference)
-    {
-        string refHex = Convert.ToHexString(reference);
-        RunWriteTransaction((conn, tx) =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "DELETE FROM uploaded_key_packages WHERE ref_hex=$ref;";
-            cmd.Parameters.AddWithValue("$ref", refHex);
-            cmd.ExecuteNonQuery();
-        });
-    }
-
-    internal int CountUploadedPackages() => RunRead(conn =>
+    // Stored before the upload, so a Welcome made for the package can always be opened.
+    internal void StoreUploadedPackage(byte[] reference, byte[] initPrivate, byte[] leafPrivate, long now) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM uploaded_key_packages;";
-        return Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO uploaded_key_packages(ref_hex,init_private,leaf_private,created_at) VALUES($ref,$init,$leaf,$now);";
+        cmd.Parameters.AddWithValue("$ref", Convert.ToHexString(reference));
+        cmd.Parameters.AddWithValue("$init", initPrivate);
+        cmd.Parameters.AddWithValue("$leaf", leafPrivate);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.ExecuteNonQuery();
     });
 
-    internal void UpsertIntroductionOutbox(byte[] peerId, string bodyText, byte[] deliveryId,
-        byte[]? welcomeBytes, byte[]? packageBytes, byte[]? grantBytes, long now)
+    internal UploadedPackageMaterial? LoadUploadedPackage(byte[] reference) => RunRead(conn =>
     {
-        RunWriteTransaction((conn, tx) =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO introduction_outbox VALUES($peer,$body,$delivery,$welcome,$package,$grant,$now)
-                ON CONFLICT(peer_account_id) DO UPDATE SET
-                    body_text=excluded.body_text,
-                    delivery_id=excluded.delivery_id,
-                    welcome_bytes=excluded.welcome_bytes,
-                    package_bytes=excluded.package_bytes,
-                    grant_bytes=excluded.grant_bytes,
-                    created_at=excluded.created_at;
-                """;
-            cmd.Parameters.AddWithValue("$peer", peerId);
-            cmd.Parameters.AddWithValue("$body", bodyText);
-            cmd.Parameters.AddWithValue("$delivery", deliveryId);
-            cmd.Parameters.AddWithValue("$welcome", (object?)welcomeBytes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$package", (object?)packageBytes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$grant", (object?)grantBytes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$now", now);
-            cmd.ExecuteNonQuery();
-        });
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT init_private,leaf_private FROM uploaded_key_packages WHERE ref_hex=$ref;";
+        cmd.Parameters.AddWithValue("$ref", Convert.ToHexString(reference));
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? new UploadedPackageMaterial((byte[])r[0], (byte[])r[1]) : null;
+    });
+
+    internal void DeleteUploadedPackage(byte[] reference) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM uploaded_key_packages WHERE ref_hex=$ref;";
+        cmd.Parameters.AddWithValue("$ref", Convert.ToHexString(reference));
+        cmd.ExecuteNonQuery();
+    });
+
+    internal bool KeyPackageStockCheckedSince(long time) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM uploaded_key_packages WHERE checked_at>=$time);";
+        cmd.Parameters.AddWithValue("$time", time);
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+    });
+
+    internal void SetKeyPackageStockChecked(long time) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE uploaded_key_packages SET checked_at=$time;";
+        cmd.Parameters.AddWithValue("$time", time);
+        cmd.ExecuteNonQuery();
+    });
+
+    internal void DeletePackagesCreatedBefore(long time) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM uploaded_key_packages WHERE created_at<$time;";
+        cmd.Parameters.AddWithValue("$time", time);
+        cmd.ExecuteNonQuery();
+    });
+
+    internal void SaveOutgoingIntroduction(byte[] peerId, OutgoingIntroduction outgoing) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO outgoing_introductions(peer_account_id,delivery_id,record,retry_at) VALUES($peer,$delivery,$record,$retry)
+            ON CONFLICT(peer_account_id) DO UPDATE SET
+                delivery_id=excluded.delivery_id,record=excluded.record,retry_at=excluded.retry_at;
+            """;
+        cmd.Parameters.AddWithValue("$peer", peerId);
+        cmd.Parameters.AddWithValue("$delivery", outgoing.DeliveryId);
+        cmd.Parameters.AddWithValue("$record", (object?)outgoing.Record ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$retry", outgoing.RetryAtUnixSeconds);
+        cmd.ExecuteNonQuery();
+    });
+
+    internal OutgoingIntroduction? LoadOutgoingIntroduction(byte[] peerId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT delivery_id,record,retry_at FROM outgoing_introductions WHERE peer_account_id=$peer;";
+        cmd.Parameters.AddWithValue("$peer", peerId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? new OutgoingIntroduction((byte[])r[0], r.IsDBNull(1) ? null : (byte[])r[1], r.GetInt64(2)) : null;
+    });
+
+    internal void DeleteOutgoingIntroduction(byte[] peerId) => RunWriteTransaction((conn, tx) =>
+        DeleteOutgoingIntroductionInTx(conn, tx, peerId));
+
+    private static void DeleteOutgoingIntroductionInTx(SqliteConnection conn, SqliteTransaction tx, byte[] peerId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM outgoing_introductions WHERE peer_account_id=$peer;";
+        cmd.Parameters.AddWithValue("$peer", peerId);
+        cmd.ExecuteNonQuery();
     }
 
-    internal IntroductionOutboxRow? LoadIntroductionOutbox(byte[] peerId) => RunRead(conn =>
+    // Opens the local chat with a pinned contact, before there may be a group to send in. Works offline.
+    public string OpenDirectChat(byte[] peerId, long now)
+    {
+        if (FindContact(peerId)?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
+            throw new InvalidOperationException("This contact can't be messaged.");
+        var own = ControlChainState.ReplayLog(LoadControlLog());
+        var peer = ControlChainState.ReplayLog(LoadPeerControlLog(peerId));
+        byte[] groupId = PairingCeremony.DeriveCanonicalDirectGroupId(own.AccountId, peer.AccountId, own.RecoveryGeneration, peer.RecoveryGeneration);
+        string chatId = Convert.ToHexString(groupId);
+        RunWriteTransaction((conn, tx) =>
+        {
+            EnsureConversationInternal(conn, tx, new StoredConversation(chatId, peer.AccountId, groupId, false, false, false, now));
+            RevealConversationInTx(conn, tx, chatId);
+        });
+        return chatId;
+    }
+
+    // A chat someone else started stays out of the list until their first message can be read.
+    internal void AddHiddenConversation(byte[] peerId, byte[] groupId, long now) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity,is_hidden_local)
+            VALUES($chat,$peer,$chat,0,0,0,$now,1) ON CONFLICT DO NOTHING;
+            """;
+        cmd.Parameters.AddWithValue("$chat", Convert.ToHexString(groupId));
+        cmd.Parameters.AddWithValue("$peer", peerId);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.ExecuteNonQuery();
+    });
+
+    internal bool HasPendingSends(string chatId) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT peer_account_id,body_text,delivery_id,welcome_bytes,package_bytes,grant_bytes,created_at
-            FROM introduction_outbox WHERE peer_account_id=$peer;
+            SELECT EXISTS(SELECT 1 FROM pending_text_sends WHERE chat_id=$chat AND delivery_state<>$failed)
+                OR EXISTS(SELECT 1 FROM pending_attachment_sends WHERE chat_id=$chat AND delivery_state<>$failed);
             """;
-        cmd.Parameters.AddWithValue("$peer", peerId);
-        using var r = cmd.ExecuteReader();
-        return r.Read() ? new IntroductionOutboxRow(
-            (byte[])r[0],
-            (string)r[1],
-            (byte[])r[2],
-            r.IsDBNull(3) ? null : (byte[])r[3],
-            r.IsDBNull(4) ? null : (byte[])r[4],
-            r.IsDBNull(5) ? null : (byte[])r[5],
-            Convert.ToInt64(r[6])) : null;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
     });
 
-    internal void DeleteIntroductionOutbox(byte[] peerId) => RunWriteTransaction((conn, tx) =>
-        DeleteIntroductionOutboxInTx(conn, tx, peerId));
-
-    internal static void DeleteIntroductionOutboxInTx(SqliteConnection conn, SqliteTransaction tx, byte[] peerId)
+    internal bool FailPendingSends(string chatId, string reason) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "DELETE FROM introduction_outbox WHERE peer_account_id=$peer;";
-        cmd.Parameters.AddWithValue("$peer", peerId);
-        cmd.ExecuteNonQuery();
-    }
+        cmd.CommandText = """
+            UPDATE pending_text_sends SET delivery_state=$failed,reason=$reason WHERE chat_id=$chat AND delivery_state<>$failed;
+            UPDATE pending_attachment_sends SET delivery_state=$failed,reason=$reason WHERE chat_id=$chat AND delivery_state<>$failed;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$reason", reason);
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        return cmd.ExecuteNonQuery() > 0;
+    });
 
-    // Marks the queued first message as sealed while keeping the row (and its
-    // stored Welcome) so a canonical introduction can be retried idempotently.
-    internal static void MarkIntroductionBodySealedInTx(SqliteConnection conn, SqliteTransaction tx, byte[] peerId)
+    // True once a message from this person has been opened, which proves they joined the group.
+    internal bool HasMessageFrom(byte[] peerId, string chatId) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "UPDATE introduction_outbox SET body_text='' WHERE peer_account_id=$peer;";
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM events WHERE chat_id=$chat AND author_account_id=$peer);";
+        cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$peer", peerId);
-        cmd.ExecuteNonQuery();
-    }
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+    });
+
+    // Contacts to receive from. A chat the user deleted here stays in the list, so a new message can bring it back.
+    internal IReadOnlyList<byte[]> LoadDirectPeerIds() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.account_id FROM contacts p WHERE p.trust_state IN ($verified,$pinned) AND EXISTS
+                (SELECT 1 FROM conversations c WHERE c.peer_account_id=p.account_id AND c.conversation_kind=0)
+            ORDER BY p.account_id;
+            """;
+        cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);
+        cmd.Parameters.AddWithValue("$pinned", (int)FriendTrustState.Pinned);
+        var peers = new List<byte[]>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) peers.Add((byte[])r[0]);
+        return peers;
+    });
 }

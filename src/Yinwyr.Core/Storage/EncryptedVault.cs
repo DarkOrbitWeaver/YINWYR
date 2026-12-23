@@ -8,11 +8,12 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
-    // 4 = message-first introductions (contacts.is_new_person, uploaded KeyPackage
-    // material, queued first messages). 3 = pending contact links (2 was the
-    // baseline EnsureSchema fast-path schema); older vaults run the full
-    // EnsureSchema migration once on open.
-    internal const int CurrentSchemaVersion = 4;
+    // 5 = first messages wait in pending_text_sends, outgoing_introductions
+    // replaces introduction_outbox and pending contact links are gone.
+    // 4 = message-first introductions (contacts.is_new_person, uploaded
+    // KeyPackage material). Older vaults run the full EnsureSchema migration
+    // once on open.
+    internal const int CurrentSchemaVersion = 5;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -380,17 +381,15 @@ public sealed partial class EncryptedVault : IDisposable
                 ref_hex TEXT PRIMARY KEY NOT NULL,
                 init_private BLOB NOT NULL,
                 leaf_private BLOB NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                checked_at INTEGER NOT NULL DEFAULT 0
             );
 
-            CREATE TABLE IF NOT EXISTS introduction_outbox (
+            CREATE TABLE IF NOT EXISTS outgoing_introductions (
                 peer_account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
-                body_text TEXT NOT NULL,
                 delivery_id BLOB NOT NULL,
-                welcome_bytes BLOB,
-                package_bytes BLOB,
-                grant_bytes BLOB,
-                created_at INTEGER NOT NULL
+                record BLOB NULL,
+                retry_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS contact_aliases (
@@ -678,13 +677,6 @@ public sealed partial class EncryptedVault : IDisposable
                 uploaded INTEGER NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS pending_contact_links (
-                peer_account_id BLOB PRIMARY KEY NOT NULL CHECK(length(peer_account_id) = 32),
-                reply_ready INTEGER NOT NULL DEFAULT 0 CHECK(reply_ready IN (0, 1)),
-                code TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS drafts (
                 chat_id TEXT PRIMARY KEY,
                 draft_text TEXT NOT NULL,
@@ -828,11 +820,16 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");
-            using (var dropLegacyAuth = conn.CreateCommand())
+            using (var dropLegacyTables = conn.CreateCommand())
             {
-                dropLegacyAuth.Transaction = tx;
-                dropLegacyAuth.CommandText = "DROP TABLE IF EXISTS enrollment_creation; DROP TABLE IF EXISTS pending_link_creation;";
-                dropLegacyAuth.ExecuteNonQuery();
+                dropLegacyTables.Transaction = tx;
+                dropLegacyTables.CommandText = """
+                    DROP TABLE IF EXISTS enrollment_creation;
+                    DROP TABLE IF EXISTS pending_link_creation;
+                    DROP TABLE IF EXISTS introduction_outbox;
+                    DROP TABLE IF EXISTS pending_contact_links;
+                    """;
+                dropLegacyTables.ExecuteNonQuery();
             }
             EnsureColumn(conn, tx, "delivery_dedup", "digest", "BLOB NULL");
             EnsureColumn(conn, tx, "delivery_dedup", "status", "TEXT NOT NULL DEFAULT 'processed'");
@@ -859,6 +856,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "contacts", "is_new_person", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "uploaded_key_packages", "checked_at", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "conversation_kind",
                 "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))");

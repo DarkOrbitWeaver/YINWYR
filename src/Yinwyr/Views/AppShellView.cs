@@ -157,9 +157,8 @@ public sealed partial class AppShellView : UserControl
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
-    public event Action? ConnectContactRequested;
-    public event Action<string>? SetupContactRequested;
-    public event Action<string>? AddFriendRequested;
+    public event Action<string>? ChatDevicesRequested;
+    public event Action<string>? CompareCodesRequested;
     public event Action<string,string,string,string?,long>? SendTextRequested;
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
@@ -953,8 +952,9 @@ public sealed partial class AppShellView : UserControl
         chatPane.ManageMembershipRequested += c =>
         {
             if(serviceAuthenticated && AccountAvailability.CanInviteContacts && c.PeerAccountId is not null)
-                SetupContactRequested?.Invoke(c.PeerAccountId);
+                ChatDevicesRequested?.Invoke(c.PeerAccountId);
         };
+        chatPane.AddFriendRequested += c => AddFriend(c.ContactId);
         chatPane.PinToggled += c => TogglePin(c.Id);
         chatPane.MuteToggled += c => ToggleMute(c.Id);
         chatPane.ArchiveToggled += c => ToggleArchive(c.Id);
@@ -999,7 +999,8 @@ public sealed partial class AppShellView : UserControl
             OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         };
         inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
-        inspectorPane.AddFriendRequested += friendId => AddFriendRequested?.Invoke(friendId);
+        inspectorPane.AddFriendRequested += AddFriend;
+        inspectorPane.CompareCodesRequested += friendId => CompareCodesRequested?.Invoke(friendId);
         inspectorPane.BlockRequested += ConfirmBlockContact;
         inspectorPane.UnblockRequested += ConfirmUnblockContact;
         inspectorPane.EditAliasRequested += ShowContactAlias;
@@ -1345,7 +1346,7 @@ public sealed partial class AppShellView : UserControl
 
     public void Select(string nameOrId) => SelectConversation(nameOrId);
 
-    public void SelectConversation(string nameOrId)
+    public void SelectConversation(string nameOrId, bool focusComposer = false)
     {
         var match = conversations.FirstOrDefault(c =>
             string.Equals(c.Id, nameOrId, StringComparison.OrdinalIgnoreCase) ||
@@ -1353,7 +1354,7 @@ public sealed partial class AppShellView : UserControl
 
         if (match is not null)
         {
-            OpenConversation(match.Id, focusComposer: false);
+            OpenConversation(match.Id, focusComposer);
             return;
         }
 
@@ -1474,24 +1475,6 @@ public sealed partial class AppShellView : UserControl
 
         if (route != AppRoute.Messages) { Navigate(AppRoute.Messages); return true; }
         return false;
-    }
-
-    public void ShowAddFriendSheet()
-    {
-        if (localVault is not null)
-        {
-            if (serviceAuthenticated && AccountAvailability.CanInviteContacts)
-                ConnectContactRequested?.Invoke();
-            return;
-        }
-        var close = new Button { Content = "Close" };
-        close.Classes.Add("primary");
-        close.Click += (_, _) => CloseSheet();
-        ShowSheet("Add friend", new TextBlock
-        {
-            Text = "Invitations aren't available in this preview.",
-            FontSize = 13.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
-        }, close);
     }
 
     public void CloseSheet()
@@ -1648,29 +1631,22 @@ public sealed partial class AppShellView : UserControl
             reopeningChat = true;
             try
             {
-                if (vault.ReopenLocalConversationForPeer(Convert.FromHexString(friend.Id)))
-                {
-                    await RefreshLocalWorkspaceAsync();
-                    if (closed) return;
-                    existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
-                }
+                byte[] peer = Convert.FromHexString(friend.Id);
+                if (!vault.ReopenLocalConversationForPeer(peer)) vault.OpenDirectChat(peer, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                await RefreshLocalWorkspaceAsync();
+                if (closed) return;
+                existing = conversations.FirstOrDefault(c => c.ContactId == friend.Id && !c.IsArchived);
             }
             catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError("Couldn't reopen the local conversation.");
+                if (!closed) ShowLocalError("Couldn't open this chat.");
                 return;
             }
             finally { reopeningChat = false; }
+            if (existing is null) return;
         }
         if (existing is null)
         {
-            if(localVault is not null)
-            {
-                if(serviceAuthenticated && AccountAvailability.CanInviteContacts && (friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned))
-                    SetupContactRequested?.Invoke(friend.Id);
-                else ShowLocalError("Conversation setup is not available for this contact.");
-                return;
-            }
             existing = new ConversationEntry(
                 friend.Id, friend.DisplayName, friend.Handle, friend.Initial,
                 "", "", 0, false, false, false, friend.Trust, null, [], PeerAccountId: friend.Id, IsNewPerson: friend.IsNewPerson);
@@ -2984,50 +2960,7 @@ public sealed partial class AppShellView : UserControl
             return;
         }
 
-        var backButton = new Button
-        {
-            Width = 48, Height = 48, Padding = new Thickness(0),
-            Content = Icons.Stroke(Icons.ChevronLeft, 20, SecondaryBrush)
-        };
-        backButton.Classes.Add("icon-btn");
-        AutomationProperties.SetName(backButton, "Back");
-        ToolTip.SetTip(backButton, "Back");
-        backButton.Click += (_, _) => CloseSheet();
-        var headerTitle = new TextBlock
-        {
-            Text = title, FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var header = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8,
-            Height = 56, Margin = new Thickness(6, 4, 16, 4),
-            Children = { backButton, headerTitle }
-        };
-        Grid.SetColumn(headerTitle, 1);
-        ShowSheet("", content, send);
-        sheetLayout.RowDefinitions = new RowDefinitions("Auto,*,Auto");
-        Grid.SetRow(header, 0);
-        sheetLayout.Children.Add(header);
-        sheetHeader = header;
-        sheetScrim.Background = Palette.Canvas;
-        sheetCard.Background = Palette.Canvas;
-        sheetCard.BorderThickness = new Thickness(0);
-        sheetCard.CornerRadius = new CornerRadius(0);
-        sheetCard.Margin = new Thickness(0);
-        sheetCard.Padding = new Thickness(0);
-        sheetCard.MaxWidth = double.PositiveInfinity;
-        sheetCard.MaxHeight = double.PositiveInfinity;
-        sheetCard.Width = double.NaN;
-        sheetCard.HorizontalAlignment = HorizontalAlignment.Stretch;
-        sheetCard.VerticalAlignment = VerticalAlignment.Stretch;
-        sheetActions.Orientation = Orientation.Vertical;
-        sheetActions.HorizontalAlignment = HorizontalAlignment.Stretch;
-        sheetActions.Margin = new Thickness(16, 8, 16, 16);
-        send.HorizontalAlignment = HorizontalAlignment.Stretch;
-        send.HorizontalContentAlignment = HorizontalAlignment.Center;
-        send.MinHeight = 52;
-        backButton.Focus();
+        ShowFullSheet(title, content, send);
     }
 
     private void RemoveSheetHeader()
@@ -3036,6 +2969,7 @@ public sealed partial class AppShellView : UserControl
         sheetLayout.Children.Remove(sheetHeader);
         sheetHeader = null;
     }
+
     private void ShowLinkReview(IReadOnlyList<Uri> links)
     {
         if (links.Count is < 1 or > 8) return;
@@ -3293,9 +3227,26 @@ public sealed partial class AppShellView : UserControl
         cancel.Focus();
     }
 
+    // Adding someone only changes the Friends list on this device, so it works offline and asks nothing.
+    private async void AddFriend(string contactId)
+    {
+        if (closed || workspaceBusy || localVault is not { } vault) return;
+        try
+        {
+            if (!vault.SetContactFriend(Convert.FromHexString(contactId), true, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new InvalidOperationException();
+            await RefreshLocalWorkspaceAsync();
+            if (conversations.FirstOrDefault(c => c.ContactId == contactId) is { } chat) RefreshInspectorIfOpen(chat.Id);
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!closed) ShowLocalError("Couldn't add this friend.");
+        }
+    }
+
     private void ConfirmBlockContact(string friendId)
     {
-        if(localVault is not null && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        if(localVault is not null && AccountAvailability.CanInviteContacts)
         {
             BlockContactRequested?.Invoke(friendId);return;
         }
@@ -3650,11 +3601,4 @@ public sealed partial class AppShellView : UserControl
 
     private void SetSheetHeight(bool bottom) =>
         sheetCard.MaxHeight = Bounds.Height > 0 ? Math.Max(0, Bounds.Height - (bottom ? 24 : 40)) : 550;
-
 }
-
-
-
-
-
-

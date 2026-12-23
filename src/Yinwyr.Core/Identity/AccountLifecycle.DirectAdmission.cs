@@ -37,10 +37,8 @@ public sealed partial class AccountLifecycle
                         throw new CryptographicException("An existing request names a different device.");
                     return prior.Request;
                 }
-                long expiry=checked(now+DirectConversationHandshake.RequestLifetimeSeconds);
-                using var package=MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
-                    MlsCredential.Basic(account.OwnDeviceId),account.MlsSigningPrivateSeed,account.MlsSigningPublicKey,
-                    checked((ulong)now),checked((ulong)expiry));
+                long expiry=checked(now+DirectConversationHandshake.NewRequestLifetimeSeconds);
+                using var package=CreateDirectPackage(account,now,expiry);
                 byte[] request=DirectConversationHandshake.CreateDeviceRequest(serviceOrigin,own.Chain,peer.Chain,
                     account.OwnDeviceId,committer,account.MlsSigningPrivateSeed,package,expiry);
                 DirectConversationHandshake.VerifyDeviceRequest(request,serviceOrigin,own.Chain,peer.Chain,now);

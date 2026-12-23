@@ -51,7 +51,8 @@ internal sealed partial class ChatPane
             new(chat.IsArchived ? "Unarchive chat" : "Archive chat", chat.IsArchived ? Icons.Unarchive : Icons.Archive,
                 () => ArchiveToggled?.Invoke(chat), StillCurrent)
         };
-        if (AccountAvailability.CanInviteContacts && IsMessagingEnabled() && chat.Trust == FriendTrustState.Verified && !chat.IsArchived)
+        if (AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !chat.IsArchived &&
+            chat.Trust is FriendTrustState.Verified or FriendTrustState.Pinned)
             actions.Add(new("Your devices in this chat", Icons.Devices, () => ManageMembershipRequested?.Invoke(chat), StillCurrent));
         actions.Add(new("Delete chat", Icons.Trash, () => DeleteChatRequested?.Invoke(chat), StillCurrent, Destructive: true));
         return actions;

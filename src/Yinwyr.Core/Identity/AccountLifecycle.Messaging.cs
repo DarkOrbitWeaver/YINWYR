@@ -7,6 +7,8 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
+    private const string MessageTooLong = "This message is too long. Shorten it and try again.";
+
     public async Task ListenForInboxWakeAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
     {
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime);
@@ -46,33 +48,13 @@ public sealed partial class AccountLifecycle
     {
         byte[] peerId=peerAccountId.ToArray();
         body=MessageText.Normalize(body);
-        // No conversation yet (new Pinned person, or a verified friend whose
-        // setup never finished): the first text goes out as an introduction
-        // instead of queueing behind a handshake that may never happen.
-        // Replies and later texts (an introduction is already queued) keep
-        // the normal pending-send path below.
-        if (replyTo is null &&
-            (expectedChatId is null || string.Equals(expectedChatId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase)))
-        {
-            using var setup = vault.LoadDirectSetup(peerId);
-            var contact = vault.FindContact(peerId);
-            if ((setup is null || !setup.Completed) && contact is not null &&
-                contact.Trust is FriendTrustState.Verified or FriendTrustState.Pinned &&
-                vault.LoadIntroductionOutbox(peerId) is null)
-            {
-                byte[]? fingerprint = null;
-                try { fingerprint = Convert.FromHexString(contact.VerificationFingerprint); }
-                catch (FormatException) { }
-                var introduced = await IntroduceToAsync(peerId, fingerprint, body, ct).ConfigureAwait(false);
-                stored?.Invoke();
-                return introduced;
-            }
-        }
+        if (System.Text.Encoding.UTF8.GetByteCount(body) > AuthenticatedAppEvent.MaxBodyUtf8Bytes)
+            return new SendOutcome("", MessageDeliveryState.Failed, MessageTooLong);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var queued=await Task.Run(()=>vault.QueuePendingTextSend(peerId,expectedChatId,body,replyTo,now,draftRevision),ct)
             .ConfigureAwait(false);
         if (queued is not { EventId.Length: > 0 }) return queued??new SendOutcome("",MessageDeliveryState.Failed,
-            "Couldn't send to this contact. Check their verification, then try again.");
+            "Couldn't send to this contact.");
         stored?.Invoke();
         return await RunAsync(async token=>
         {
@@ -82,7 +64,7 @@ public sealed partial class AccountLifecycle
             {
                 RequireServiceSession();
                 var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
+                if (vault.LoadOutgoingIntroduction(peerId) is not null) await ReadIntroductionsAsync(own, token).ConfigureAwait(false);
                 await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             }
             catch (SessionExpiredException)
@@ -188,62 +170,18 @@ public sealed partial class AccountLifecycle
     private async Task<InboxSyncResult> SyncDirectPeersCoreAsync(IReadOnlyList<byte[]>? requestedPeers,
         CancellationToken token)
     {
-        var summaries = vault.BuildWorkspaceSnapshot(false, false, summariesOnly: true).Conversations
-            .Where(c => c.Kind == ConversationKind.Direct && (c.Trust is FriendTrustState.Verified or FriendTrustState.Pinned) &&
-                c.PeerAccountId is not null)
-            .ToArray();
-        byte[][] peers;
-        if (requestedPeers is null)
-        {
-            peers = summaries.Select(c => Convert.FromHexString(c.PeerAccountId!))
-                .DistinctBy(Convert.ToHexString).ToArray();
-        }
-        else
-        {
-            var verified = summaries.Select(c => c.PeerAccountId!).ToHashSet(StringComparer.Ordinal);
-            peers = requestedPeers
-                .Select(Convert.ToHexString)
-                .Where(verified.Contains)
-                .Distinct(StringComparer.Ordinal)
-                .Select(Convert.FromHexString)
-                .ToArray();
-        }
         var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
         bool changed = false;
         long? busyRetryAfterSeconds = null;
         var receivedChats = new List<InboxSyncChat>();
-        try
-        {
-            int introduced = await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
-            if (introduced > 0) changed = true;
-        }
-        catch (ServiceBusyException ex)
-        {
-            if (ex.RetryAfterSeconds is long retryAfter)
-                busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
-            System.Diagnostics.Trace.TraceWarning($"Introduction poll skipped ({ex.GetType().Name}).");
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or
-            System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Introduction poll skipped ({ex.GetType().Name}).");
-        }
-        if (peers.Length == 0) return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
-        foreach (var peer in peers)
+
+        // One unhealthy conversation must not block the others in this pass.
+        async Task TryStepAsync(string step, Func<Task> action)
         {
             token.ThrowIfCancellationRequested();
             try
             {
-                var (received, pending, sealedPending, chatId) =
-                    await ReceiveFromPeerCoreAsync(own, peer, token).ConfigureAwait(false);
-                if (received > 0)
-                {
-                    changed = true;
-                    var summary = summaries.FirstOrDefault(c => c.Id == chatId);
-                    string preview = vault.ReadLatestIncomingPreview(chatId) ?? "";
-                    receivedChats.Add(new InboxSyncChat(chatId, received, summary?.IsMuted == true, preview));
-                }
-                if (pending > 0 || sealedPending) changed = true;
+                await action().ConfigureAwait(false);
             }
             catch (SessionExpiredException)
             {
@@ -256,15 +194,37 @@ public sealed partial class AccountLifecycle
                 // Finish this pass, then carry the wait back to the caller.
                 if (ex.RetryAfterSeconds is long retryAfter)
                     busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
-                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
+                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or
                 System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
             {
-                // One unhealthy conversation must not block the other chats in this pass.
-                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped one conversation ({ex.GetType().Name}).");
+                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
             }
         }
+
+        await TryStepAsync("introductions", async () => changed |= await ReadIntroductionsAsync(own, token).ConfigureAwait(false) > 0)
+            .ConfigureAwait(false);
+        // Read after the introductions, so a chat they just opened is received in this pass.
+        var peers = vault.LoadDirectPeerIds();
+        if (requestedPeers is not null)
+        {
+            var requested = requestedPeers.Select(Convert.ToHexString).ToHashSet(StringComparer.Ordinal);
+            peers = [.. peers.Where(p => requested.Contains(Convert.ToHexString(p)))];
+        }
+        foreach (var peer in peers)
+        {
+            await TryStepAsync("one conversation", async () =>
+            {
+                var (received, pending, sealedPending, chatId) =
+                    await ReceiveFromPeerCoreAsync(own, peer, token).ConfigureAwait(false);
+                if (received > 0)
+                    receivedChats.Add(new InboxSyncChat(chatId, received, vault.LoadConversation(chatId)?.IsMuted == true,
+                        vault.ReadLatestIncomingPreview(chatId) ?? ""));
+                changed |= received > 0 || pending > 0 || sealedPending;
+            }).ConfigureAwait(false);
+        }
+        if (requestedPeers is null) await TryStepAsync("KeyPackages", () => TopUpKeyPackagesAsync(token)).ConfigureAwait(false);
         return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
     }
 
@@ -273,14 +233,15 @@ public sealed partial class AccountLifecycle
         var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
         EnsureContactProofs(own,peer);
         byte[] gid=PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId,peerId,own.Chain.RecoveryGeneration,peer.Chain.RecoveryGeneration);
+        string gidHex=Convert.ToHexString(gid);
+        bool sealedPending=vault.FailPendingSendsOutside(gidHex,peerId);
+        await SendIntroductionAsync(peerId,gid,own,peer,token).ConfigureAwait(false);
+        if(!vault.HasMlsGroupSession(gid))return (0,0,sealedPending,gidHex);
         int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
         var engine=new MessagingEngine(vault,wire);
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
         EnsureContactProofs(own,peer);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        string gidHex=Convert.ToHexString(gid);
-        bool sealedPending=false;
-        sealedPending|=vault.FailPendingSendsOutside(gidHex,peerId);
         foreach(var intent in vault.LoadPendingTextSends(chatId:gidHex,peerAccountId:peerId,includeFailed:false))
         {
             token.ThrowIfCancellationRequested();

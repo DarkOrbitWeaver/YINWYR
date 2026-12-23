@@ -769,9 +769,9 @@ public sealed partial class AccountHost : UserControl
         shell.LinkDeviceRequested += ShowApproveDeviceLink;
         shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
         shell.RevokeDeviceRequested += ShowRevokeDevice;
-        shell.ConnectContactRequested += ShowConnectContact;
-        shell.SetupContactRequested += ShowContactSetup;
-        shell.AddFriendRequested += AddFriendFromInspector;
+        shell.AddFriendActions = AddFriendActions;
+        shell.ChatDevicesRequested += ShowChatDevices;
+        shell.CompareCodesRequested += ShowSafetyCodes;
         shell.SendTextRequested += RequestSendText;
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
@@ -1449,8 +1449,9 @@ public sealed partial class AccountHost : UserControl
                 closingShell.LinkDeviceRequested -= ShowApproveDeviceLink;
                 closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
                 closingShell.RevokeDeviceRequested -= ShowRevokeDevice;
-                closingShell.ConnectContactRequested -= ShowConnectContact;
-                closingShell.SetupContactRequested -= ShowContactSetup;
+                closingShell.AddFriendActions = null;
+                closingShell.ChatDevicesRequested -= ShowChatDevices;
+                closingShell.CompareCodesRequested -= ShowSafetyCodes;
                 closingShell.SendTextRequested -= RequestSendText;
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;

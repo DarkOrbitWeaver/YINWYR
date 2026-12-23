@@ -109,21 +109,19 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "UPDATE contacts SET is_friend = $friend, updated_at = $ts WHERE account_id = $aid;";
+            // Adding someone is a local choice about the Friends list. It never changes how far their identity was checked.
+            cmd.CommandText = """
+                UPDATE contacts SET is_friend = $friend, updated_at = $ts,
+                    is_new_person = CASE WHEN $friend = 1 THEN 0 ELSE is_new_person END
+                WHERE account_id = $aid;
+                """;
             cmd.Parameters.AddWithValue("$friend", isFriend ? 1 : 0);
             cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
             cmd.Parameters.AddWithValue("$aid", aid);
-            if (cmd.ExecuteNonQuery() != 1) return false;
-            if (isFriend) return true;
-            // A removed friend connects from the start if added again, so the half-finished code goes too.
-            using var link = conn.CreateCommand();
-            link.Transaction = tx;
-            link.CommandText = "DELETE FROM pending_contact_links WHERE peer_account_id = $aid;";
-            link.Parameters.AddWithValue("$aid", aid);
-            link.ExecuteNonQuery();
-            return true;
+            return cmd.ExecuteNonQuery() == 1;
         });
     }
+
     public StoredContact? FindContact(ReadOnlySpan<byte> accountId)
     {
         byte[] aid = accountId.ToArray();
@@ -1149,6 +1147,7 @@ public sealed partial class EncryptedVault
 
             var conversations = new List<ConversationEntry>();
             var attachmentDrafts = ReadAttachmentDraftRows(conn).ToLookup(row => row.ChatId, row => row.Draft);
+            var awaitingContact = ReadChatsAwaitingContact(conn);
             using (var convCmd = conn.CreateCommand())
             {
                 convCmd.CommandText = """
@@ -1194,7 +1193,8 @@ public sealed partial class EncryptedVault
                         window.HasOlder, window.HasNewer,
                         isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct,
                         Convert.ToInt64(cr["draft_revision"]),
-                        peer?.IsNewPerson ?? false));
+                        peer?.IsNewPerson ?? false,
+                        awaitingContact.Contains(chatId)));
                 }
             }
 
@@ -1233,6 +1233,23 @@ public sealed partial class EncryptedVault
                 devices,
                 ownAccountId is null ? null : Convert.ToHexString(ownAccountId));
         });
+    }
+
+    // Chats with something to send to a person whose device hasn't answered us yet.
+    private static HashSet<string> ReadChatsAwaitingContact(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT chat_id FROM (
+                SELECT chat_id,peer_account_id FROM pending_text_sends WHERE delivery_state<>$failed
+                UNION SELECT chat_id,peer_account_id FROM pending_attachment_sends WHERE delivery_state<>$failed
+            ) WHERE peer_account_id NOT IN (SELECT peer_account_id FROM received_mailbox_capabilities);
+            """;
+        cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
+        var chats = new HashSet<string>(StringComparer.Ordinal);
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) chats.Add(r.GetString(0));
+        return chats;
     }
 
     private static List<MessageEntry> LoadMessagesForChat(

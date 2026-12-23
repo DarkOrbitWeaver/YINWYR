@@ -1,0 +1,442 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Identity;
+using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Mls;
+using Yinwyr.Core.Transport;
+using Xunit;
+using TestAccount = Yinwyr.Core.Tests.ContactServiceFixture.TestAccount;
+
+namespace Yinwyr.Core.Tests;
+
+// Two real clients meeting for the first time through the service fixture.
+public sealed class FirstConversationTests
+{
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task EitherPersonCanWriteFirst(bool creatorWrites, bool groupOrdering)
+    {
+        using var service = new ContactServiceFixture { GroupOrdering = groupOrdering };
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (from, to) = creatorWrites ? (creator, requester) : (requester, creator);
+        await SyncAsync(to);
+
+        var sent = await IntroduceAsync(from, to, "hello");
+        Assert.Equal(MessageDeliveryState.Queued, sent.State);
+        var waiting = from.ChatWith(to)!;
+        Assert.True(waiting.AwaitsFirstContact);
+        Assert.True(Assert.Single(waiting.Messages).IsPendingSend);
+        await from.Lifecycle.SendDirectTextAsync(to.Id, "are you there?");
+
+        await SyncOnceAsync(to);
+        // Nothing to read yet, so the other person's list stays as it was.
+        Assert.Null(to.ChatWith(from));
+        await SyncAsync(to, from);
+        await to.Lifecycle.SendDirectTextAsync(from.Id, "hi back");
+        await SyncAsync(from, to);
+
+        AssertTexts(from, to, "hello", "are you there?", "hi back");
+        AssertTexts(to, from, "hello", "are you there?", "hi back");
+        Assert.False(from.ChatWith(to)!.AwaitsFirstContact);
+        Assert.All(from.ChatWith(to)!.Messages.Where(m => m.IsOwn), m => Assert.Equal(MessageDeliveryState.Delivered, m.Delivery));
+        // Writing to someone pins them but never makes anyone a friend.
+        Assert.True(from.Vault.FindContact(to.Id)!.IsNewPerson);
+        Assert.True(to.Vault.FindContact(from.Id)!.IsNewPerson);
+        Assert.Empty(from.Vault.BuildWorkspaceSnapshot(true, false).Friends);
+        Assert.Empty(to.Vault.BuildWorkspaceSnapshot(true, false).Friends);
+        Assert.Null(from.Vault.GetEarliestPendingRetryUnixSeconds(Now));
+        Assert.Null(to.Vault.GetEarliestPendingRetryUnixSeconds(Now));
+    }
+
+    [Fact]
+    public async Task BothPeopleWritingAtOnceShareOneChat()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await SyncAsync(creator, requester);
+
+        await IntroduceAsync(requester, creator, "from requester");
+        await IntroduceAsync(creator, requester, "from creator");
+        await SyncAsync(creator, requester);
+
+        foreach (var (me, other) in new[] { (creator, requester), (requester, creator) })
+            Assert.Equal(["from creator", "from requester"], me.ChatWith(other)!.Messages.Select(m => m.Body).Order());
+    }
+
+    [Fact]
+    public async Task FirstMessageWaitsUntilTheOtherPersonHasPublishedKeys()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+
+        await IntroduceAsync(creator, requester, "hello");
+        Assert.Equal(MessageDeliveryState.Queued, Assert.Single(creator.ChatWith(requester)!.Messages).Delivery);
+        Assert.True(creator.Vault.GetEarliestPendingRetryUnixSeconds(Now) > Now);
+
+        await SyncAsync(requester);
+        MakeDue(creator, requester);
+        await SyncAsync(creator, requester);
+        AssertTexts(requester, creator, "hello");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALostConnectionResendsTheSameRecord(bool creatorWrites)
+    {
+        using var service = new ContactServiceFixture { FailPath = "/v1/introductions/put", FailAfterStore = true };
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (from, to) = creatorWrites ? (creator, requester) : (requester, creator);
+        await SyncAsync(to);
+
+        var sent = await IntroduceAsync(from, to, "hello");
+        Assert.Equal(MessageDeliveryState.Queued, sent.State);
+        var stored = Assert.Single(service.Waiting(to.Id));
+        Assert.True(from.Vault.GetEarliestPendingRetryUnixSeconds(Now) <= Now);
+
+        service.FailPath = null;
+        await from.Lifecycle.SyncPendingDirectInboxesAsync();
+        var again = Assert.Single(service.Waiting(to.Id));
+        Assert.Equal(stored.DeliveryId, again.DeliveryId);
+        Assert.Equal(stored.Record, again.Record);
+        await SyncAsync(to, from);
+        AssertTexts(to, from, "hello");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALostAnswerIsSentAgain(bool creatorWrites)
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (from, to) = creatorWrites ? (creator, requester) : (requester, creator);
+        await SyncAsync(to);
+        await IntroduceAsync(from, to, "hello");
+
+        service.FailPath = "/v1/introductions/put";
+        await to.Lifecycle.SyncDirectInboxesAsync();
+        Assert.Empty(service.Waiting(to.Id));
+        Assert.Empty(service.Waiting(from.Id));
+        Assert.NotNull(to.Vault.GetEarliestPendingRetryUnixSeconds(Now));
+
+        service.FailPath = null;
+        await to.Lifecycle.SyncPendingDirectInboxesAsync();
+        await SyncAsync(from, to);
+        AssertTexts(to, from, "hello");
+    }
+
+    [Fact]
+    public async Task ARequestThatLapsedIsReplaced()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        var lapsed = Assert.Single(service.Waiting(creator.Id));
+        StageRequest(requester, creator, expires: Now - 1);
+
+        await SyncAsync(requester);
+        Assert.NotEqual(lapsed.DeliveryId, Assert.Single(service.Waiting(creator.Id)).DeliveryId);
+        await SyncAsync(creator, requester);
+        AssertTexts(creator, requester, "hello");
+    }
+
+    [Fact]
+    public async Task AnAnswerThatArrivesAfterTheRequestLapsedStillWorks()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        StageRequest(requester, creator, expires: Now + 3);
+        MakeDue(requester, creator);
+        await SyncOnceAsync(requester);
+        await SyncOnceAsync(creator);
+        Assert.Single(service.Waiting(requester.Id));
+
+        await Task.Delay(TimeSpan.FromSeconds(3.5));
+        await SyncAsync(requester, creator);
+        AssertTexts(creator, requester, "hello");
+    }
+
+    // The answer reached nobody, so the requester asks again and the unused group is replaced.
+    [Fact]
+    public async Task ANewRequestReplacesAGroupTheOtherPersonNeverJoined()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncOnceAsync(creator);
+        creator.Vault.OpenDirectChat(requester.Id, Now);
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "for the first group");
+        service.ReplaceWaiting(requester.Id);
+        StageRequest(requester, creator, expires: Now - 1);
+
+        await SyncAsync(requester, creator);
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "for the second group");
+        await SyncAsync(requester, creator);
+        AssertTexts(requester, creator, "hello", "for the second group");
+        Assert.Equal(MessageDeliveryState.Expired, creator.ChatWith(requester)!.Messages.Single(m => m.Body == "for the first group").Delivery);
+    }
+
+    [Fact]
+    public async Task ReplayedIntroductionsChangeNothing()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await SyncAsync(requester);
+        await IntroduceAsync(requester, creator, "hello");
+        var request = Assert.Single(service.Waiting(creator.Id));
+        await SyncOnceAsync(creator);
+        var response = Assert.Single(service.Waiting(requester.Id));
+        await SyncAsync(requester, creator);
+
+        service.ReplaceWaiting(creator.Id, request);
+        service.ReplaceWaiting(requester.Id, response);
+        await SyncAsync(creator, requester);
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "still here");
+        await SyncAsync(requester, creator);
+        AssertTexts(requester, creator, "hello", "still here");
+        Assert.Empty(service.Waiting(creator.Id));
+        Assert.Empty(service.Waiting(requester.Id));
+    }
+
+    [Fact]
+    public async Task OnlyARecordSignedByItsSenderPinsAStranger()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        var real = Assert.Single(service.Waiting(creator.Id));
+        byte[] altered = real.Record.ToArray();
+        altered[100] ^= 1;
+        service.ReplaceWaiting(creator.Id,
+            real with { Record = altered, Digest = SHA384.HashData(altered), DeliveryId = RandomNumberGenerator.GetBytes(16) },
+            real with { Digest = new byte[48], DeliveryId = RandomNumberGenerator.GetBytes(16) });
+
+        await SyncOnceAsync(creator);
+        Assert.Null(creator.Vault.FindContact(requester.Id));
+        Assert.Empty(service.Waiting(creator.Id));
+    }
+
+    [Fact]
+    public async Task ASenderWhoCannotBeCheckedDoesNotHoldUpTheOthers()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        var real = Assert.Single(service.Waiting(creator.Id));
+        var unknown = real with { Sender = RandomNumberGenerator.GetBytes(32), DeliveryId = RandomNumberGenerator.GetBytes(16) };
+        service.ReplaceWaiting(creator.Id, unknown, real);
+
+        await SyncAsync(creator, requester);
+        AssertTexts(creator, requester, "hello");
+        Assert.Equal(unknown.DeliveryId, Assert.Single(service.Waiting(creator.Id)).DeliveryId);
+    }
+
+    [Fact]
+    public async Task ABlockedPersonCannotStartAChatAgain()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        await creator.Lifecycle.BlockContactAsync(requester.Id);
+
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "blocked");
+        await SyncAsync(requester, creator);
+        AssertTexts(creator, requester, "hello");
+        Assert.Empty(service.Waiting(requester.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => IntroduceAsync(creator, requester, "no"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnblockingLetsBothPeopleWriteAgain(bool creatorBlocks)
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (blocker, other) = creatorBlocks ? (creator, requester) : (requester, creator);
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        await blocker.Lifecycle.BlockContactAsync(other.Id);
+        await blocker.Lifecycle.UnblockContactAsync(other.Id);
+        Assert.Equal(FriendTrustState.Pinned, blocker.Vault.FindContact(other.Id)!.Trust);
+
+        await SyncAsync(blocker, other);
+        await other.Lifecycle.SendDirectTextAsync(blocker.Id, "one");
+        await SyncAsync(blocker, other);
+        await blocker.Lifecycle.SendDirectTextAsync(other.Id, "two");
+        await SyncAsync(other, blocker);
+        AssertTexts(blocker, other, "hello", "one", "two");
+        AssertTexts(other, blocker, "hello", "one", "two");
+    }
+
+    [Fact]
+    public async Task AddingAFriendOnlyChangesTheFriendsList()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        var before = creator.Vault.FindContact(requester.Id)!;
+
+        Assert.True(creator.Vault.SetContactFriend(requester.Id, true, Now));
+        Assert.False(creator.ChatWith(requester)!.IsNewPerson);
+        Assert.Equal(Convert.ToHexString(requester.Id), Assert.Single(creator.Vault.BuildWorkspaceSnapshot(true, false).Friends).Id);
+        Assert.Equal(before.Trust, creator.Vault.FindContact(requester.Id)!.Trust);
+        Assert.True(creator.Vault.SetContactFriend(requester.Id, false, Now));
+        Assert.Empty(creator.Vault.BuildWorkspaceSnapshot(true, false).Friends);
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "still works");
+        await SyncAsync(creator, requester);
+        AssertTexts(creator, requester, "hello", "still works");
+    }
+
+    [Fact]
+    public async Task ADeletedChatComesBackWithTheNextMessage()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        Assert.True(creator.Vault.DeleteLocalConversation(creator.ChatWith(requester)!.Id, Now));
+
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "still there?");
+        await SyncAsync(creator);
+        AssertTexts(creator, requester, "still there?");
+    }
+
+    [Fact]
+    public async Task AFriendWithNoChatYetCanBeMessagedDirectly()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await SyncAsync(requester);
+        await creator.Lifecycle.VerifyContactAsync(requester.Id, Fingerprint(requester));
+        Assert.Null(creator.ChatWith(requester));
+
+        service.Offline = true;
+        string chat = creator.Vault.OpenDirectChat(requester.Id, Now);
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "hello", expectedChatId: chat);
+        service.Offline = false;
+        await SyncAsync(creator, requester);
+        AssertTexts(requester, creator, "hello");
+    }
+
+    [Fact]
+    public async Task KeyPackagesAreToppedUpDailyAndAfterUse()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await SyncAsync(requester);
+        Assert.Equal(8, service.PackagesLeft(requester.DeviceId));
+        await SyncAsync(requester);
+        Assert.Equal(8, service.PackagesLeft(requester.DeviceId));
+
+        await IntroduceAsync(creator, requester, "hello");
+        Assert.Equal(7, service.PackagesLeft(requester.DeviceId));
+        await SyncAsync(requester);
+        Assert.Equal(15, service.PackagesLeft(requester.DeviceId));
+
+        // The service is nearly full now, so the next daily batch is refused and its keys are dropped.
+        requester.Vault.SetKeyPackageStockChecked(Now - 25 * 3600);
+        await SyncAsync(requester);
+        Assert.Equal(15, service.PackagesLeft(requester.DeviceId));
+        Assert.True(requester.Vault.KeyPackageStockCheckedSince(Now - 60));
+        await SyncAsync(creator, requester);
+        AssertTexts(requester, creator, "hello");
+    }
+
+    [Fact]
+    public async Task AFirstMessageThatIsTooLongIsNotSent()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        // Fewer characters than the limit, but more bytes.
+        var sent = await IntroduceAsync(requester, creator, new string('\u00e9', AuthenticatedAppEvent.MaxBodyUtf8Bytes / 2 + 1));
+        Assert.Equal(MessageDeliveryState.Failed, sent.State);
+        Assert.Contains("too long", sent.ErrorMessage);
+        Assert.Empty(requester.ChatWith(creator)!.Messages);
+    }
+
+    private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    private static async Task<SendOutcome> IntroduceAsync(TestAccount from, TestAccount to, string text)
+    {
+        string chat = await from.Lifecycle.OpenChatWithAsync(to.Id, Fingerprint(to));
+        return await from.Lifecycle.SendDirectTextAsync(to.Id, text, expectedChatId: chat);
+    }
+
+    private static byte[] Fingerprint(TestAccount account) => RecoveryKeyCodec.ComputeRootFingerprint(Chain(account).RecoveryPublicKey);
+
+    private static ControlChainState Chain(TestAccount account) => ControlChainState.ReplayLog(account.Vault.LoadControlLog());
+
+    // Swaps in a request with another lifetime, as if it had been made at another time.
+    private static void StageRequest(TestAccount from, TestAccount to, long expires)
+    {
+        var state = from.Vault.LoadAccountState()!;
+        using var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020, MlsCredential.Basic(state.OwnDeviceId),
+            state.MlsSigningPrivateSeed, state.MlsSigningPublicKey, checked((ulong)(Now - 3600)), checked((ulong)(Now + 3600)));
+        var waiting = from.Vault.LoadOutgoingIntroduction(to.Id)!;
+        from.Vault.StageDirectRequest(to.Id, DirectConversationHandshake.CreateRequest(ContactServiceFixture.Origin, Chain(from), Chain(to),
+            state.OwnDeviceId, state.MlsSigningPrivateSeed, package, expires), package);
+        if (expires < Now) from.Vault.SaveOutgoingIntroduction(to.Id, waiting);
+    }
+
+    private static void MakeDue(TestAccount from, TestAccount to)
+    {
+        if (from.Vault.LoadOutgoingIntroduction(to.Id) is { } waiting)
+            from.Vault.SaveOutgoingIntroduction(to.Id, waiting with { RetryAtUnixSeconds = 0 });
+    }
+
+    private static Task SyncOnceAsync(TestAccount account) => account.Lifecycle.SyncDirectInboxesAsync();
+
+    // A few alternating passes, enough for a request, its reply and the queued text.
+    private static async Task SyncAsync(params TestAccount[] accounts)
+    {
+        for (int round = 0; round < 3; round++)
+            foreach (var account in accounts) await SyncOnceAsync(account);
+    }
+
+    private static void AssertTexts(TestAccount account, TestAccount peer, params string[] texts) =>
+        Assert.Equal(texts, account.ChatWith(peer)?.Messages.Select(m => m.Body) ?? []);
+}

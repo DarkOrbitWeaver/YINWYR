@@ -24,12 +24,13 @@ public sealed record UsernameSearchResult(UsernameSearchStatus Status, byte[]? A
 public static class UsernameSearch
 {
     // The directory is untrusted. A reply only matches when its signed log replays
-    // and currently carries the username that was asked for.
-    public static ControlChainState? Match(IReadOnlyList<byte[]> log, string handle)
+    // and currently carries the username that was asked for. An invite has no username
+    // to ask for; its caller compares the identity the invite carries instead.
+    public static ControlChainState? Match(IReadOnlyList<byte[]> log, string? handle)
     {
         if (log.Count == 0) return null;
         var chain = ControlChainState.ReplayLog(log);
-        if (!string.Equals(chain.Handle, handle, StringComparison.Ordinal))
+        if (handle is not null && !string.Equals(chain.Handle, handle, StringComparison.Ordinal))
             throw new InvalidDataException("The directory answered with a different username.");
         return chain;
     }
@@ -37,7 +38,7 @@ public static class UsernameSearch
     // Every failure becomes its own status so the caller can say what happened.
     // Cancelling ct is the only way this throws.
     public static async Task<UsernameSearchResult> RunAsync(
-        Func<CancellationToken, Task<IReadOnlyList<byte[]>>> lookup, string handle, byte[] ownAccountId,
+        Func<CancellationToken, Task<IReadOnlyList<byte[]>>> lookup, string? handle, byte[] ownAccountId,
         CancellationToken ct)
     {
         try

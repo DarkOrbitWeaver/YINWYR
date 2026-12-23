@@ -12,7 +12,7 @@ internal enum IntroductionKind : byte
     Response = 2,
     // Canonical initiator: claimed KeyPackage + Welcome + sender's mailbox grant to the recipient.
     Welcome = 3,
-    // Recipient of a Welcome introduction: mailbox grant back to the canonical creator.
+    // Mailbox grant alone: the answer to a Welcome, or a new grant after an unblock.
     Grant = 4
 }
 
@@ -53,6 +53,21 @@ internal static class DirectIntroductionRecordCodec
         if (record.Length > MaxRecordBytes)
             throw new InvalidDataException("Introduction record too large.");
         return record;
+    }
+
+    internal static IntroductionKind ReadKind(byte[] ownRecord) => (IntroductionKind)ownRecord[Domain.Length];
+
+    internal static bool IsFrom(byte[] encoded, byte[] expectedRecipientAccountId, ControlChainState sender)
+    {
+        try
+        {
+            ParseAndVerify(encoded, expectedRecipientAccountId, sender);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+        {
+            return false;
+        }
     }
 
     internal static DirectIntroduction ParseAndVerify(byte[] encoded, byte[] expectedRecipientAccountId, ControlChainState sender)

@@ -57,7 +57,7 @@ public sealed partial class AccountLifecycle
                 }
                 if (match is null) continue;
                 StoredContact? contact = vault.FindContact(match.PeerAccountId);
-                if (contact is null || contact.Trust != FriendTrustState.Verified) continue;
+                if (contact is not ({ Trust: FriendTrustState.Verified } or { Trust: FriendTrustState.Pinned, IsNewPerson: false })) continue;
                 using MlsGroupSession? group = vault.LoadMlsGroupSession(match.GroupId);
                 if (group is null || !group.TryFindLeafForDevice(pending.CallerDeviceId, out uint leaf) ||
                     leaf == group.OwnLeafIndex) continue;

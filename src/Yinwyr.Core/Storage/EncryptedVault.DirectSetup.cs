@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
 
@@ -35,7 +36,12 @@ public sealed partial class EncryptedVault
             {
                 using var cmd=conn.CreateCommand();
                 cmd.Transaction=tx;
-                cmd.CommandText="INSERT INTO direct_setup VALUES($peer,$request,$init,$leaf,NULL,0);";
+                // An introduction record that carried the request this one replaces is out of date too.
+                cmd.CommandText="""
+                    DELETE FROM direct_setup WHERE peer_account_id=$peer AND completed=0;
+                    INSERT INTO direct_setup VALUES($peer,$request,$init,$leaf,NULL,0);
+                    DELETE FROM outgoing_introductions WHERE peer_account_id=$peer;
+                    """;
                 cmd.Parameters.AddWithValue("$peer",peerId);
                 cmd.Parameters.AddWithValue("$request",request);
                 cmd.Parameters.AddWithValue("$init",init);
@@ -46,18 +52,9 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(init); CryptographicOperations.ZeroMemory(leaf); }
     }
 
-    internal void DeleteDirectSetup(byte[] peerId) => RunWriteTransaction((conn, tx) =>
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "DELETE FROM direct_setup WHERE peer_account_id=$peer AND completed=0;";
-        cmd.Parameters.AddWithValue("$peer", peerId);
-        cmd.ExecuteNonQuery();
-    });
-
     internal void CommitDirectSetup(ControlChainState own, ControlChainState peer,
         byte[] request, byte[] response, byte[] packageReference, MlsGroupSession session,
-        bool isCreator, long now,bool orderedAdmission=false)
+        bool isCreator, long now,bool orderedAdmission=false,bool replace=false)
     {
         byte[] groupId=PairingCeremony.DeriveCanonicalDirectGroupId(own.AccountId,peer.AccountId,own.RecoveryGeneration,peer.RecoveryGeneration);
         if(!session.GroupContext.GroupId.AsSpan().SequenceEqual(groupId)||(orderedAdmission ? isCreator||session.GroupContext.Epoch<2 : session.GroupContext.Epoch!=1) ||
@@ -88,10 +85,11 @@ public sealed partial class EncryptedVault
                 r.Close();
                 using var consume=conn.CreateCommand();
                 consume.Transaction=tx;
-                consume.CommandText="INSERT INTO consumed_key_packages(ref_hex,consumed_at) VALUES($ref,$now);";
+                consume.CommandText="INSERT INTO consumed_key_packages(ref_hex,consumed_at) VALUES($ref,$now) ON CONFLICT DO NOTHING;";
                 consume.Parameters.AddWithValue("$ref",Convert.ToHexString(packageReference));
                 consume.Parameters.AddWithValue("$now",now);
-                consume.ExecuteNonQuery();
+                if(consume.ExecuteNonQuery()!=1)throw new CryptographicException("This KeyPackage was already used.");
+                if(replace)RemoveUnjoinedGroupInTx(conn,tx,peer.AccountId,gid);
                 EnforceSavedKeyBudgetInternal(conn,tx,gid,0,0);
                 using var store=conn.CreateCommand();
                 store.Transaction=tx;
@@ -99,15 +97,13 @@ public sealed partial class EncryptedVault
                     DELETE FROM mls_previous_epochs WHERE group_id_hex=$gid;
                     INSERT INTO mls_groups(group_id_hex,epoch,state_blob,sent_since_update,last_update_at,updated_at,saved_key_count)
                     VALUES($gid,$epoch,$blob,0,$now,$now,0);
-                    INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity)
-                    VALUES($gid,$peer,$gid,0,0,0,$now);
                     """;
                 store.Parameters.AddWithValue("$gid",gid);
                 store.Parameters.AddWithValue("$epoch",checked((long)session.GroupContext.Epoch));
                 store.Parameters.AddWithValue("$blob",snapshot);
-                store.Parameters.AddWithValue("$peer",peer.AccountId);
                 store.Parameters.AddWithValue("$now",now);
                 store.ExecuteNonQuery();
+                EnsureConversationInternal(conn,tx,new StoredConversation(gid,peer.AccountId,groupId,false,false,false,now));
                 using var setup=conn.CreateCommand();
                 setup.Transaction=tx;
                 setup.CommandText=isCreator?
@@ -123,18 +119,43 @@ public sealed partial class EncryptedVault
                 if(setup.ExecuteNonQuery()!=1)
                 {
                     if(isCreator) throw new InvalidOperationException("Direct setup changed.");
-                    // Introduction join: no request was staged locally, so record the
-                    // completed setup instead of updating a row that is not there.
+                    // Joining from their Welcome. A request of ours that crossed with it is no longer needed.
                     using var insertSetup=conn.CreateCommand();
                     insertSetup.Transaction=tx;
-                    insertSetup.CommandText="INSERT INTO direct_setup VALUES($peer,$request,NULL,NULL,$response,1);";
+                    insertSetup.CommandText="""
+                        DELETE FROM direct_setup WHERE peer_account_id=$peer AND completed=0;
+                        INSERT INTO direct_setup VALUES($peer,$request,NULL,NULL,$response,1);
+                        """;
                     insertSetup.Parameters.AddWithValue("$peer",peer.AccountId);
                     insertSetup.Parameters.AddWithValue("$request",request);
                     insertSetup.Parameters.AddWithValue("$response",response);
-                    if(insertSetup.ExecuteNonQuery()!=1) throw new InvalidOperationException("Direct setup changed.");
+                    insertSetup.ExecuteNonQuery();
                 }
             });
         }
         finally { CryptographicOperations.ZeroMemory(snapshot); }
+    }
+
+    // The other person never joined this group, so nothing sealed for it can ever be read.
+    private static void RemoveUnjoinedGroupInTx(SqliteConnection conn, SqliteTransaction tx, byte[] peerId, string groupIdHex)
+    {
+        using var affected = conn.CreateCommand();
+        affected.Transaction = tx;
+        affected.CommandText = "SELECT DISTINCT event_id FROM outbox_attempts WHERE hex(group_id)=$gid;";
+        affected.Parameters.AddWithValue("$gid", groupIdHex);
+        var eventIds = new List<string>();
+        using (var rows = affected.ExecuteReader())
+            while (rows.Read()) eventIds.Add(rows.GetString(0));
+        using var remove = conn.CreateCommand();
+        remove.Transaction = tx;
+        remove.CommandText = """
+            UPDATE outbox_attempts SET status='Expired' WHERE hex(group_id)=$gid;
+            DELETE FROM direct_setup WHERE peer_account_id=$peer;
+            DELETE FROM mls_groups WHERE group_id_hex=$gid;
+            """;
+        remove.Parameters.AddWithValue("$gid", groupIdHex);
+        remove.Parameters.AddWithValue("$peer", peerId);
+        remove.ExecuteNonQuery();
+        foreach (string eventId in eventIds) RecomputeEventDeliveryStateInternal(conn, tx, eventId);
     }
 }

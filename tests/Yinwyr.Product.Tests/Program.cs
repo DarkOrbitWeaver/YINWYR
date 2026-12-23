@@ -23,7 +23,7 @@ using Yinwyr.Views;
 
 namespace Yinwyr.Product.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     public static int Main(string[] args)
@@ -1205,6 +1205,9 @@ internal static class Program
                 case "expired-session":
                     await ExerciseExpiredSessionAsync(window);
                     return;
+                case "contacts":
+                    await ExerciseContactsAsync(window, captures);
+                    return;
                 case "mobile-mixed-review":
                     await ExerciseMobileMixedReviewPagingAsync(window, captures);
                     return;
@@ -1242,6 +1245,7 @@ internal static class Program
         await ExerciseSwipeDismissalAsync(window);
         await ExerciseHistoryTouchAsync(window);
         await ExerciseExpiredSessionAsync(window);
+        await ExerciseContactsAsync(window, captures);
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);

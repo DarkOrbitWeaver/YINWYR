@@ -128,9 +128,12 @@ public sealed record ConversationEntry(
     bool HasNewerMessages = false,
     ConversationKind Kind = ConversationKind.Direct,
     long DraftRevision = 0,
-    bool IsNewPerson = false)
+    bool IsNewPerson = false,
+    bool AwaitsFirstContact = false)
 {
     public string ContactId => PeerAccountId ?? Id;
+    // Someone who wrote out of the blue can't ring until they have been added.
+    public bool CanCall => Trust == FriendTrustState.Verified || Trust == FriendTrustState.Pinned && !IsNewPerson;
     public bool IsSelfConversation => Kind == ConversationKind.SavedMessages;
     public IReadOnlyList<AttachmentDraft> StagedFiles => AttachmentDrafts ?? [];
 }

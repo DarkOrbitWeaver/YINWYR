@@ -515,23 +515,34 @@ public sealed partial class EncryptedVault
 
     // Earliest time pending outbound work should be tried again, or null when
     // nothing is pending. Queued text and attachment sends still need
-    // processing, so they are due now. Attempts mirror the dispatchable
-    // statuses in GetPendingOutboxAttempts. This only times local retry
-    // loops. Send authority still comes from the engine checks when an
-    // attempt is actually tried.
+    // processing, so they are due now, unless they wait for a new contact's
+    // answer. Attempts mirror the dispatchable statuses in
+    // GetPendingOutboxAttempts. This only times local retry loops. Send
+    // authority still comes from the engine checks when an attempt is
+    // actually tried.
     public long? GetEarliestPendingRetryUnixSeconds(long nowUnixSeconds) => RunRead<long?>(conn =>
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT
-                CASE WHEN EXISTS(SELECT 1 FROM pending_text_sends WHERE delivery_state != $failed)
-                      OR EXISTS(SELECT 1 FROM pending_attachment_sends WHERE delivery_state != $failed)
-                     THEN $now
-                     ELSE (SELECT MIN(o.next_retry_at) FROM outbox_attempts o
-                           JOIN events e ON e.event_id = o.event_id
-                           WHERE o.status IN ('Queued','WaitingProof','Sealed','Uncertain'))
-                END;
+            WITH unanswered AS (
+                SELECT peer_account_id FROM outgoing_introductions
+                WHERE peer_account_id NOT IN (SELECT peer_account_id FROM received_mailbox_capabilities)
+            )
+            SELECT MIN(due) FROM (
+                SELECT $now AS due WHERE EXISTS(SELECT 1 FROM pending_text_sends
+                          WHERE delivery_state != $failed AND peer_account_id NOT IN unanswered)
+                      OR EXISTS(SELECT 1 FROM pending_attachment_sends
+                          WHERE delivery_state != $failed AND peer_account_id NOT IN unanswered)
+                UNION ALL
+                SELECT o.next_retry_at FROM outbox_attempts o JOIN events e ON e.event_id = o.event_id
+                    WHERE o.status IN ('Queued','WaitingProof','Sealed','Uncertain')
+                UNION ALL
+                SELECT i.retry_at FROM outgoing_introductions i JOIN contacts c ON c.account_id = i.peer_account_id
+                    WHERE c.trust_state IN ($verified,$pinned)
+            );
             """;
+        cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);
+        cmd.Parameters.AddWithValue("$pinned", (int)FriendTrustState.Pinned);
         cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
         cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
         object? due = cmd.ExecuteScalar();
@@ -553,6 +564,8 @@ public sealed partial class EncryptedVault
                 JOIN conversations c ON c.chat_id = e.chat_id
                 WHERE o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain')
                   AND c.peer_account_id IS NOT NULL
+                UNION
+                SELECT peer_account_id FROM outgoing_introductions
             )
             ORDER BY hex(peer_account_id);
             """;

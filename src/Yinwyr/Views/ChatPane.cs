@@ -62,6 +62,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Border statusBanner;
     private readonly TextBlock statusBannerText;
     private readonly ContentControl statusBannerIcon;
+    private readonly Button addFriendButton;
     private CancellationTokenSource? bannerMotion;
     private readonly ScrollViewer historyScroll;
     private readonly ItemsControl timelineHost;
@@ -156,6 +157,7 @@ internal sealed partial class ChatPane : UserControl
     public event Action<string>? DraftChanged;
     public event Action<ConversationEntry, string, string?>? SendRequested;
     public event Action<ConversationEntry>? ManageMembershipRequested;
+    public event Action<ConversationEntry>? AddFriendRequested;
     public event Action<ConversationEntry>? PinToggled;
     public event Action<ConversationEntry>? MuteToggled;
     public event Action<ConversationEntry>? ArchiveToggled;
@@ -506,10 +508,19 @@ internal sealed partial class ChatPane : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
         statusBannerIcon = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
-        var bannerContent = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
+        addFriendButton = new Button
+        {
+            Content = "Add friend", IsVisible = false, FontSize = 13, Padding = new Thickness(11, 5),
+            MinHeight = OperatingSystem.IsAndroid() ? 44 : 32, VerticalAlignment = VerticalAlignment.Center
+        };
+        addFriendButton.Classes.Add("secondary");
+        addFriendButton.Click += (_, _) => { if (current is { } chat) AddFriendRequested?.Invoke(chat); };
+        var bannerContent = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8 };
         bannerContent.Children.Add(statusBannerIcon);
         Grid.SetColumn(statusBannerText, 1);
         bannerContent.Children.Add(statusBannerText);
+        Grid.SetColumn(addFriendButton, 2);
+        bannerContent.Children.Add(addFriendButton);
         statusBanner = new Border
         {
             IsVisible = false,
@@ -952,8 +963,7 @@ internal sealed partial class ChatPane : UserControl
 
         string trustLabel = entry.Trust switch
         {
-            FriendTrustState.Verified => "",
-            FriendTrustState.Pinned => entry.IsNewPerson ? "New person" : "",
+            FriendTrustState.Pinned when entry.IsNewPerson => "New person",
             FriendTrustState.IdentityChanged => "Identity changed",
             FriendTrustState.Blocked => "Blocked",
             _ => ""
@@ -1140,64 +1150,36 @@ internal sealed partial class ChatPane : UserControl
     private void UpdateStatusBanner(ConversationEntry entry)
     {
         bool wasVisible = statusBanner.IsVisible;
-        if (entry.IsSelfConversation)
+        bool stopped = entry.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned);
+        bool warning = entry.Trust == FriendTrustState.IdentityChanged || !stopped && !string.IsNullOrWhiteSpace(entry.StatusNote);
+        string? text = entry switch
         {
-            statusBanner.IsVisible = false;
+            { IsSelfConversation: true } => null,
+            { Trust: FriendTrustState.IdentityChanged } => $"{entry.DisplayName}'s identity changed. Check with {entry.DisplayName} another way before sending.",
+            { Trust: FriendTrustState.Blocked } => "Blocked on this device. New messages and requests are stopped.",
+            { Trust: FriendTrustState.PendingVerification } => "Confirm this contact's identity before sending.",
+            _ when warning => entry.StatusNote,
+            { AwaitsFirstContact: true } => $"Waiting for {entry.DisplayName} to come online. Your messages send then.",
+            { IsNewPerson: true } => $"{entry.DisplayName} isn't in your friends yet.",
+            _ => null
+        };
+        addFriendButton.IsVisible = text is not null && !stopped && !warning && entry is { IsNewPerson: true, AwaitsFirstContact: false };
+        statusBanner.IsVisible = text is not null;
+        if (text is null)
+        {
             bannerMotion?.Cancel();
             return;
         }
-        bool warning = entry.Trust == FriendTrustState.IdentityChanged || !string.IsNullOrWhiteSpace(entry.StatusNote);
         if (statusBannerWarning != warning)
         {
             statusBannerWarning = warning;
             statusBannerIcon.Content = Icons.Stroke(warning ? Icons.Alert : Icons.Info, 16, warning ? WarningText : SecondaryBrush);
+            statusBanner.Background = warning ? WarningFill : PanelBrush;
+            statusBanner.BorderBrush = warning ? WarningBorder : DividerBrush;
+            statusBannerText.Foreground = warning ? WarningText : SecondaryBrush;
         }
-        if (entry.Trust == FriendTrustState.IdentityChanged)
-        {
-            statusBanner.Background = WarningFill;
-            statusBanner.BorderBrush = WarningBorder;
-            statusBannerText.Foreground = WarningText;
-            statusBannerText.Text = $"{entry.DisplayName}'s identity changed. Check with {entry.DisplayName} another way before sending.";
-            statusBanner.IsVisible = true;
-        }
-        else if (entry.Trust == FriendTrustState.Blocked)
-        {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "Blocked on this device. New messages and requests are stopped.";
-            statusBanner.IsVisible = true;
-        }
-        else if (entry.Trust == FriendTrustState.PendingVerification)
-        {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "Confirm this contact's identity before sending.";
-            statusBanner.IsVisible = true;
-        }
-        else if (entry.Trust == FriendTrustState.Pinned && entry.IsNewPerson)
-        {
-            statusBanner.Background = PanelBrush;
-            statusBanner.BorderBrush = DividerBrush;
-            statusBannerText.Foreground = SecondaryBrush;
-            statusBannerText.Text = "This person isn't in your friends yet. You can message them \u2014 use Add friend in their profile when you're ready to keep them as a friend.";
-            statusBanner.IsVisible = true;
-        }
-        else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
-        {
-            statusBanner.Background = WarningFill;
-            statusBanner.BorderBrush = Palette.WarningBorder;
-            statusBannerText.Foreground = WarningText;
-            statusBannerText.Text = entry.StatusNote;
-            statusBanner.IsVisible = true;
-        }
-        else
-        {
-            statusBanner.IsVisible = false;
-            bannerMotion?.Cancel();
-        }
-        if (!wasVisible && statusBanner.IsVisible && !reducedMotion) AnimateBanner();
+        statusBannerText.Text = text;
+        if (!wasVisible && !reducedMotion) AnimateBanner();
     }
 
     private async void AnimateBanner()
@@ -2804,7 +2786,7 @@ internal sealed partial class ChatPane : UserControl
     private void UpdateCallButton()
     {
         bool visible = callAccess && IsMessagingEnabled() &&
-            current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null };
+            current is { IsSelfConversation: false, PeerAccountId: not null, CanCall: true };
         if (callButton.IsVisible != visible) callButton.IsVisible = visible;
         if (callButton.IsEnabled != visible) callButton.IsEnabled = visible;
         bool videoVisible = visible && videoCallAccess;

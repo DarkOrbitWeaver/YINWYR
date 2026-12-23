@@ -186,29 +186,28 @@ public sealed partial class AccountLifecycle
 
     // Lifting a block re-proves the pinned identity and issues the next active mailbox
     // capability generation while the contact is still blocked, so a failed check or
-    // update leaves the block in place for a retry. Returns the grant the peer must import.
-    public Task<byte[]> UnblockContactAsync(byte[] peerAccountId,CancellationToken ct=default)
+    // update leaves the block in place for a retry. The next sync sends them the new grant.
+    public Task<bool> UnblockContactAsync(byte[] peerAccountId, CancellationToken ct = default)
     {
-        byte[] peerId=peerAccountId.ToArray();
-        return RunAsync(async token=>
+        byte[] peerId = peerAccountId.ToArray();
+        return RunAsync(async token =>
         {
             RequireServiceSession();
-            var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
-            if(contact.Trust!=FriendTrustState.Blocked)throw new InvalidOperationException("Contact is not blocked.");
-            byte[] grant=await IssueMailboxGrantBodyAsync(peerId,rotate:false,reauthorize:true,token).ConfigureAwait(false);
-            // A recovery reset during the directory refresh flips trust to IdentityChanged; never overwrite that.
-            if(vault.FindContact(peerId)?.Trust!=FriendTrustState.Blocked)
+            var contact = vault.FindContact(peerId) ?? throw new InvalidOperationException("Unknown contact.");
+            if (contact.Trust != FriendTrustState.Blocked) throw new InvalidOperationException("Contact is not blocked.");
+            byte[] grant = await IssueMailboxGrantBodyAsync(peerId, rotate: false, reauthorize: true, token).ConfigureAwait(false);
+            try
             {
-                CryptographicOperations.ZeroMemory(grant);
-                throw new CryptographicException("Contact requires explicit identity resolution.");
+                // A recovery reset during the directory refresh flips trust to IdentityChanged; never overwrite that.
+                if (vault.FindContact(peerId)?.Trust != FriendTrustState.Blocked)
+                    throw new CryptographicException("Contact requires explicit identity resolution.");
+                QueueNewGrant(peerId, grant);
+                if (!vault.SetContactTrust(peerId, FriendTrustState.Pinned, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                    throw new InvalidOperationException("Unknown contact.");
+                return true;
             }
-            if(!vault.SetContactTrust(peerId,FriendTrustState.Verified,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-            {
-                CryptographicOperations.ZeroMemory(grant);
-                throw new InvalidOperationException("Unknown contact.");
-            }
-            return grant;
-        },ct);
+            finally { CryptographicOperations.ZeroMemory(grant); }
+        }, ct);
     }
 
     private async Task ConfirmCapabilityAsync(byte[] peerId,IssuedMailboxCapability capability,CancellationToken ct)
