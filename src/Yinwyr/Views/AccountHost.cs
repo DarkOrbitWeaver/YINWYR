@@ -455,6 +455,10 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Too many attempts. Wait a bit and try again.");
         }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.ServiceUnavailable)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR is busy right now. Try again later.");
+        }
         catch (UnauthorizedAccessException)
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
@@ -1055,6 +1059,13 @@ public sealed partial class AccountHost : UserControl
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
+                // The wake channel closes when its session expires. Renew at once without showing offline.
+                catch (OperationCanceledException) when (Environment.TickCount64 - started >= 30_000 &&
+                    owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                {
+                    retrySeconds = 2;
+                    continue;
+                }
                 catch (ServiceBusyException ex) when (!ct.IsCancellationRequested)
                 {
                     busyRetryAfterSeconds = ex.RetryAfterSeconds;
