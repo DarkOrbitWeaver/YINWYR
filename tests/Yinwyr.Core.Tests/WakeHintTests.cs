@@ -27,6 +27,9 @@ public sealed class WakeHintTests
         await firstStarted.Task.WaitAsync(Limit);
         for (int i = 0; i < 8; i++) socket.Text("wake");
         socket.Close();
+        // Hold the first refresh until every queued hint is read, or later hints start their own.
+        using (var timeout = new CancellationTokenSource(Limit))
+            while (socket.State != WebSocketState.CloseReceived) await Task.Delay(5, timeout.Token);
         release.SetResult();
         await reader.WaitAsync(Limit);
 
