@@ -1119,6 +1119,7 @@ public sealed partial class EncryptedVault
             var aliases = ReadContactAliases(conn);
             var contactsById = new Dictionary<string, StoredContact>(StringComparer.Ordinal);
             var friends = new List<FriendEntry>();
+            var blocked = new List<FriendEntry>();
             using (var cc = conn.CreateCommand())
             {
                 cc.CommandText = "SELECT * FROM contacts ORDER BY display_name ASC;";
@@ -1128,11 +1129,12 @@ public sealed partial class EncryptedVault
                     var c = ReadContact(r);
                     string key = Convert.ToHexString(c.AccountId);
                     contactsById[key] = c;
-                    if (Convert.ToInt32(r["is_friend"]) != 0)
+                    bool isFriend = Convert.ToInt32(r["is_friend"]) != 0;
+                    if (isFriend || c.Trust == FriendTrustState.Blocked)
                     {
                         string? alias = aliases.GetValueOrDefault(key);
                         string name = alias ?? c.DisplayName;
-                        friends.Add(new FriendEntry(
+                        var entry = new FriendEntry(
                             key,
                             name,
                             c.Handle,
@@ -1140,7 +1142,9 @@ public sealed partial class EncryptedVault
                             c.Trust,
                             c.VerificationFingerprint,
                             c.AddedNote,
-                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName, IsNewPerson: c.IsNewPerson));
+                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName, IsNewPerson: c.IsNewPerson);
+                        if (isFriend) friends.Add(entry);
+                        if (c.Trust == FriendTrustState.Blocked) blocked.Add(entry);
                     }
                 }
             }
@@ -1231,7 +1235,8 @@ public sealed partial class EncryptedVault
                 conversations,
                 friends,
                 devices,
-                ownAccountId is null ? null : Convert.ToHexString(ownAccountId));
+                ownAccountId is null ? null : Convert.ToHexString(ownAccountId),
+                blocked);
         });
     }
 

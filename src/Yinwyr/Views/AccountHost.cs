@@ -814,6 +814,7 @@ public sealed partial class AccountHost : UserControl
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
+        shell.FindableRequested += RequestFindable;
         shell.DownloadVerificationRequested += RequestDownloadVerification;
         shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
         shell.RequestNotificationPermission = RequestNotificationPermissionAsync;
@@ -1494,6 +1495,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
+                closingShell.FindableRequested -= RequestFindable;
                 closingShell.DownloadVerificationRequested -= RequestDownloadVerification;
                 closingShell.NotificationSettingsChanged -= UpdateBackgroundDeliveryState;
                 closingShell.RequestNotificationPermission = null;

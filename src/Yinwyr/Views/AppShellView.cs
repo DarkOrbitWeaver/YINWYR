@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
@@ -442,6 +443,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
+    internal event Action<bool>? FindableRequested;
     internal event Action<bool>? DownloadVerificationRequested;
     internal string ConversationDisplayName(string chatId) =>
         conversations.FirstOrDefault(c => c.Id == chatId)?.DisplayName ?? "Conversation";
@@ -1020,6 +1022,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
         settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
         settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
+        settingsPane.FindableReader = ReadFindable;
+        settingsPane.FindableRequested += findable => FindableRequested?.Invoke(findable);
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
         settingsPane.DownloadVerificationRequested += enabled => DownloadVerificationRequested?.Invoke(enabled);
         settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
@@ -1109,6 +1113,14 @@ public sealed partial class AppShellView : UserControl
         }
         if (!saved && !closed) ShowLocalError("Couldn't save Appearance settings.");
     }
+
+    private bool? ReadFindable()
+    {
+        var log = localVault?.LoadControlLog();
+        return log is { Count: > 0 } ? ControlChainState.ReplayLog(log).DiscoveryMode == 0 : null;
+    }
+
+    internal void RefreshPrivacy() => settingsPane.RefreshPrivacy();
 
     internal void SetPrivacyState(PrivacyPreferences privacy, bool configurable, bool downloadVerificationAvailable)
     {

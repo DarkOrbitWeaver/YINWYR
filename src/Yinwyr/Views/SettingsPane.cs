@@ -92,7 +92,16 @@ internal sealed class SettingsPane : UserControl
         if (serviceAvailable == available && serviceAuthenticated == authenticated) return;
         serviceAvailable = available;
         serviceAuthenticated = authenticated;
-        if (currentSection is SettingsSection.Account or SettingsSection.Devices) Rebuild();
+        if (currentSection is SettingsSection.Account or SettingsSection.Devices or SettingsSection.Privacy) Rebuild();
+    }
+
+    // Reads the signed account state on this device; null when there is no account to read.
+    internal Func<bool?>? FindableReader { get; set; }
+    internal event Action<bool>? FindableRequested;
+
+    internal void RefreshPrivacy()
+    {
+        if (currentSection == SettingsSection.Privacy) Rebuild();
     }
 
     public event Action? SignInRequested;
@@ -391,7 +400,26 @@ internal sealed class SettingsPane : UserControl
         };
         body.Children.Add(SettingRow("Screenshot protection", screenToggle));
 
-        var blocked = snapshot.Friends.Where(f => f.Trust == FriendTrustState.Blocked)
+        if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
+        {
+            bool canChange = snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+            var findToggle = new ToggleSwitch { IsChecked = findable, OnContent = "", OffContent = "", IsEnabled = canChange };
+            AutomationProperties.SetName(findToggle, "Find me by username");
+            findToggle.IsCheckedChanged += (_, _) =>
+            {
+                bool on = findToggle.IsChecked == true;
+                if (on == findable) return;
+                // The service has to accept the signed change first, so the switch moves when it has.
+                findToggle.IsChecked = findable;
+                FindableRequested?.Invoke(on);
+            };
+            body.Children.Add(SettingRow("Find me by username", findToggle));
+            body.Children.Add(Note(!canChange ? "Change this on the device you approve other devices with."
+                : findable ? "Anyone who knows your exact username can message you."
+                : "Only people with an invite code from you can find you. People you already talk to are not affected."));
+        }
+
+        var blocked = (snapshot.Blocked ?? snapshot.Friends.Where(f => f.Trust == FriendTrustState.Blocked))
             .OrderBy(f => f.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
         if (blocked.Count > 0)
         {
@@ -442,6 +470,7 @@ internal sealed class SettingsPane : UserControl
         };
         body.Children.Add(SettingRow(downloadLabel, downloadToggle));
     }
+
     private void BuildDevices()
     {
         var list = new StackPanel { Spacing = 4 };

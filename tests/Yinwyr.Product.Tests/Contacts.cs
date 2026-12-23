@@ -32,6 +32,7 @@ internal static partial class Program
             await ExerciseAddFriendSheetAsync(window, shell, captures);
             await ExerciseNewPersonAsync(window, shell, vault, captures);
             await ExerciseDeleteUploadAsync(window, shell, vault, captures);
+            await ExerciseContactPrivacyAsync(window, shell, vault, captures);
             await ExerciseForwardToManyAsync(window, shell, vault);
         }
         finally
@@ -265,6 +266,52 @@ internal static partial class Program
         await SettleAsync(window);
         Require(!shell.SheetVisible && Shows("Uploaded file") && Shows("Deleted") && VisibleButton(shell, "Delete uploaded file") is null,
             "Message info shows the upload as deleted.");
+    }
+
+    private static async Task ExerciseContactPrivacyAsync(MainWindow window, AppShellView shell, EncryptedVault vault, string? captures)
+    {
+        // Noor was never added as a friend, so a block must be listed without that.
+        vault.SetContactTrust(Bytes(4), FriendTrustState.Blocked, 1700000400);
+        bool? findable = true;
+        bool? asked = null;
+        await shell.RefreshLocalWorkspaceAsync();
+        shell.Navigate(AppRoute.Settings);
+        shell.SelectSettings(SettingsSection.Privacy);
+        await SettleAsync(window);
+        var settings = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+        settings.FindableReader = () => findable;
+        settings.FindableRequested += value => asked = value;
+        shell.RefreshPrivacy();
+        await SettleAsync(window);
+        ToggleSwitch? Toggle() => shell.GetVisualDescendants().OfType<ToggleSwitch>()
+            .SingleOrDefault(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Find me by username");
+        bool Shows(string text) => shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == text);
+        Require(VisibleButton(shell, "Unblock noor") is not null, "Someone blocked without being a friend can still be unblocked.");
+        Require(Toggle() is { IsChecked: true, IsEnabled: false } && Shows("Change this on the device you approve other devices with."),
+            "A device that can't change it says where to.");
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT INTO devices(device_id,label,service_pub,mls_pub,archive_pub,added_at,is_approving) VALUES($device,'This PC',X'',X'',X'',1,1);";
+            cmd.Parameters.AddWithValue("$device", new byte[16]);
+            cmd.ExecuteNonQuery();
+        });
+        await shell.RefreshLocalWorkspaceAsync();
+        shell.SelectSettings(SettingsSection.Privacy);
+        await SettleAsync(window);
+        Toggle()!.IsChecked = false;
+        Require(asked == false && Toggle()!.IsChecked == true, "The switch waits for the service before it moves.");
+        findable = false;
+        shell.RefreshPrivacy();
+        await SettleAsync(window);
+        Require(Toggle()!.IsChecked == false && Shows("Only people with an invite code from you can find you. People you already talk to are not affected."),
+            "A hidden account says who can still find it.");
+        Capture(window, captures, "settings-find-me.png");
+        shell.SetServiceAccess(false, false);
+        await SettleAsync(window);
+        Require(Toggle() is null, "Offline, the setting isn't offered.");
+        shell.SetServiceAccess(true, true);
     }
 
     private static async Task ExerciseForwardToManyAsync(MainWindow window, AppShellView shell, EncryptedVault vault)

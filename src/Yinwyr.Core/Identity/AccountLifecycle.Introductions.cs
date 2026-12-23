@@ -51,7 +51,9 @@ public sealed partial class AccountLifecycle
         {
             if (own.Chain.ActiveDevices.Count != 1 || peer.Chain.ActiveDevices.Count != 1)
             {
-                vault.FailPendingSends(chatId, "A new chat can only start while you both use YINWYR on one device.");
+                vault.FailPendingSends(chatId, own.Chain.ActiveDevices.Count > 1
+                    ? "A new chat can't start yet while you use more than one device. If another device has this chat, join it from Your devices in this chat."
+                    : "A new chat can't start yet while they use more than one device.");
                 vault.DeleteOutgoingIntroduction(peerId);
                 return;
             }

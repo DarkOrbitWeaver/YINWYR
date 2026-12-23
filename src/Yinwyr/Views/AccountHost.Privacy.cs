@@ -185,6 +185,16 @@ public sealed partial class AccountHost
         return applyScreenProtection(requested);
     }
 
+    private void RequestFindable(bool findable)
+    {
+        if (!CanUseContacts()) return;
+        BeginWorkspace(async ct =>
+        {
+            await lifecycle!.SetDiscoveryModeAsync(!findable, AdminProtector(), ct);
+            shell?.RefreshPrivacy();
+        });
+    }
+
     private void RequestScreenProtection(bool enabled)
     {
         if (!CanUseWorkspace() || vault is null || shell is null) return;
