@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
@@ -240,6 +241,74 @@ public sealed class FirstConversationTests
         await SyncOnceAsync(creator);
         Assert.Null(creator.Vault.FindContact(requester.Id));
         Assert.Empty(service.Waiting(creator.Id));
+    }
+
+    // Correctly signed, but with an expiry that no signed 64-bit time can hold.
+    [Fact]
+    public async Task AStrangersHostileRequestDoesNotStopTheInbox()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        var real = Assert.Single(service.Waiting(creator.Id));
+        long expires = Now + 1000;
+        StageRequest(requester, creator, expires);
+        var state = requester.Vault.LoadAccountState()!;
+        byte[] request;
+        using (var staged = requester.Vault.LoadDirectSetup(creator.Id)!) request = staged.Request;
+        byte[] time = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(time, expires);
+        request.AsSpan(request.AsSpan().IndexOf(time), 8).Fill(0xff);
+        using var hostile = new TlsWriter(request.Length);
+        hostile.WriteBytes(request.AsSpan(0, request.Length - 2 - SignaturePrimitives.MlDsa44SignatureSize));
+        hostile.WriteVector(SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, state.MlsSigningPrivateSeed, hostile.WrittenSpan));
+        byte[] grant = DirectIntroductionRecordCodec.ParseAndVerify(real.Record, creator.Id, Chain(requester)).Payloads[^1];
+        byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Request, Chain(requester), creator.Id, state.OwnDeviceId,
+            state.MlsSigningPrivateSeed, hostile.ToArray(), grant);
+        service.ReplaceWaiting(creator.Id, real with { Record = record, Digest = SHA384.HashData(record) });
+
+        await SyncOnceAsync(creator);
+        Assert.Empty(service.Waiting(creator.Id));
+        Assert.Null(creator.ChatWith(requester));
+    }
+
+    // An authentic message from a contact whose attachment type doesn't fit in 32 bits.
+    [Fact]
+    public async Task AContactsHostileMessageDoesNotStopTheInbox()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        byte[] group = Convert.FromHexString(creator.ChatWith(requester)!.Id);
+        using var manifest = new CborCanonicalWriter();
+        manifest.WriteArrayHeader(7);
+        manifest.WriteInt(2); manifest.WriteBytes(group); manifest.WriteBytes(new byte[16]); manifest.WriteInt(10);
+        manifest.WriteInt(1L << 40); manifest.WriteText("a.bin"); manifest.WriteArrayHeader(0);
+        using var hostile = new CborCanonicalWriter();
+        hostile.WriteMapHeader(9);
+        hostile.WriteInt(1); hostile.WriteText(new string('a', 32));
+        hostile.WriteInt(2); hostile.WriteBytes(group);
+        hostile.WriteInt(3); hostile.WriteBytes(requester.Id);
+        hostile.WriteInt(4); hostile.WriteBytes(requester.DeviceId);
+        hostile.WriteInt(5); hostile.WriteInt(Now);
+        hostile.WriteInt(6); hostile.WriteInt((int)ApplicationEventKind.FileAttachment);
+        hostile.WriteInt(7); hostile.WriteText("");
+        hostile.WriteInt(9); hostile.WriteInt(Now);
+        hostile.WriteInt(11); hostile.WriteBytes(manifest.ToArray());
+        using (var session = requester.Vault.LoadMlsGroupSession(group)!)
+        {
+            service.Deliver(creator.DeviceId, session.SealBucketedApplicationMessage(hostile.ToArray()));
+            requester.Vault.SaveMlsGroupSession(session, Now);
+        }
+
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "a normal message");
+        await SyncAsync(creator, requester);
+        AssertTexts(creator, requester, "hello", "a normal message");
     }
 
     [Fact]

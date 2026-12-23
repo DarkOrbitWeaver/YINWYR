@@ -588,7 +588,7 @@ public sealed partial class MlsGroupSession : IDisposable
         {
             return OpenPrivateMessageCore(mlsMessageBytes, now, maxAdditionalSkippedKeys);
         }
-        catch (Exception ex) when (ex is CryptographicException or InvalidDataException)
+        catch (Exception ex) when (UntrustedInput.IsRejection(ex) && ex is not ObjectDisposedException)
         {
             return new MlsOpenResult(MlsOpenStatus.AuthenticationOrFormatFailed, null, default, null, ex.Message);
         }

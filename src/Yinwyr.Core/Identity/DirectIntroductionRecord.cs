@@ -64,7 +64,7 @@ internal static class DirectIntroductionRecordCodec
             ParseAndVerify(encoded, expectedRecipientAccountId, sender);
             return true;
         }
-        catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+        catch (Exception ex) when (UntrustedInput.IsRejection(ex))
         {
             return false;
         }

@@ -60,6 +60,12 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         lock (sync) return capabilities.Any(c => c.StartsWith(Hex(device), StringComparison.Ordinal));
     }
 
+    // Puts an envelope in a device's inbox as a sender with a valid grant could.
+    internal void Deliver(byte[] device, byte[] ciphertext)
+    {
+        lock (sync) Store(Hex(device), RandomNumberGenerator.GetBytes(16), ciphertext, SHA384.HashData(ciphertext), DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600);
+    }
+
     internal List<Introduction> Waiting(byte[] account)
     {
         lock (sync) return introductions.TryGetValue(Hex(account), out var list) ? [.. list] : [];

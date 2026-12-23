@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
@@ -68,8 +69,7 @@ public static class UsernameSearch
         {
             return new(UsernameSearchStatus.Offline);
         }
-        catch (Exception ex) when (ex is InvalidDataException or CryptographicException or FormatException or
-            OverflowException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (UntrustedInput.IsRejection(ex))
         {
             return new(UsernameSearchStatus.InvalidResponse);
         }

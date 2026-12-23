@@ -55,7 +55,7 @@ internal static class DirectConversationHandshake
             throw new InvalidDataException("Invalid direct request domain.");
         var device = ReadBinding(ref reader, origin, sender, recipient);
         byte[] id = reader.ReadOpaque(16).ToArray();
-        long expires = checked((long)reader.ReadUint64());
+        long expires = reader.ReadUnixSeconds();
         byte[] package = reader.ReadVector(65_536).ToArray();
         VerifySignature(ref reader, encoded, device.MlsSigningMlDsa44PublicKey);
         if (now < 0 || !answered && (expires <= now || expires - now > RequestLifetimeSeconds))
@@ -130,7 +130,7 @@ internal static class DirectConversationHandshake
         var device=ReadBinding(ref r,origin,own,peer);
         byte[] committer=r.ReadOpaque(16).ToArray();
         r.ReadOpaque(16);
-        long expires=checked((long)r.ReadUint64());
+        long expires=r.ReadUnixSeconds();
         byte[] package=r.ReadVector(65_536).ToArray();
         VerifySignature(ref r,record,device.MlsSigningMlDsa44PublicKey);
         if(committer.AsSpan().SequenceEqual(device.DeviceId) ||

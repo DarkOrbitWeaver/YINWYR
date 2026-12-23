@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
@@ -1095,7 +1096,7 @@ public sealed class MessagingEngine
                         {
                             appEvent = AuthenticatedAppEvent.DecodeForReceive(rawApp);
                         }
-                        catch (InvalidDataException)
+                        catch (Exception ex) when (UntrustedInput.IsRejection(ex))
                         {
                             appEvent = null;
                         }

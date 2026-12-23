@@ -197,7 +197,8 @@ public ref struct CborCanonicalReader
         throw new InvalidDataException("Expected CBOR integer.");
     }
 
-    public int ReadInt32() => checked((int)ReadInt64());
+    public int ReadInt32() => ReadInt64() is >= int.MinValue and <= int.MaxValue and var value
+        ? (int)value : throw new InvalidDataException("CBOR integer overflows Int32.");
 
     public ulong ReadUInt64()
     {

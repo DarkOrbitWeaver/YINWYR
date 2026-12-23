@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
@@ -183,7 +184,8 @@ public sealed partial class AccountLifecycle
             }
             EnsureContactProofs(own, peer);
         }
-        catch (Exception ex) when (ex is HttpRequestException and not ServiceBusyException or IOException or InvalidDataException or CryptographicException)
+        catch (Exception ex) when (ex is HttpRequestException and not ServiceBusyException or IOException ||
+            UntrustedInput.IsRejection(ex) && ex is not SessionExpiredException)
         {
             System.Diagnostics.Trace.TraceWarning($"Introduction kept for later ({ex.GetType().Name}).");
             return false;
@@ -198,7 +200,7 @@ public sealed partial class AccountLifecycle
                 return false;
             }
         }
-        catch (Exception ex) when (ex is InvalidDataException or CryptographicException or InvalidOperationException)
+        catch (Exception ex) when (UntrustedInput.IsRejection(ex))
         {
             System.Diagnostics.Trace.TraceWarning($"Introduction dropped ({ex.GetType().Name}).");
         }

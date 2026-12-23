@@ -175,6 +175,10 @@ public ref struct TlsReader
         return true;
     }
 
+    // Times travel as unsigned but are signed everywhere else.
+    public long ReadUnixSeconds() => ReadUint64() is <= long.MaxValue and var value
+        ? (long)value : throw new InvalidDataException("Time is out of range.");
+
     public ulong ReadUint64()
     {
         if (!TryReadUint64(out ulong value))

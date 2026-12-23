@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
@@ -200,8 +201,8 @@ public sealed partial class AccountLifecycle
                     busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
                 System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or
-                System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
+            catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException ||
+                UntrustedInput.IsRejection(ex))
             {
                 System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
             }
