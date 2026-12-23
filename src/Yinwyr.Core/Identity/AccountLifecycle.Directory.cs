@@ -20,8 +20,9 @@ public sealed partial class AccountLifecycle
     {
         string handle = HandleRules.NormalizeAndValidate(rawHandle);
         var log = await wire.LookupControlLogAsync(null, handle, token).ConfigureAwait(false);
-        if (log.Count == 0) throw new InvalidDataException("Account not found.");
-        return ControlChainState.ReplayLog(log).AccountId.ToArray();
+        var chain = UsernameSearch.Match(log, handle) ?? throw new InvalidDataException("Account not found.");
+        if (chain.IsRetired) throw new InvalidDataException("This account has been closed.");
+        return chain.AccountId.ToArray();
     }, ct);
 
     private async Task<WitnessedDirectory> RefreshDirectoryCoreAsync(CancellationToken ct)

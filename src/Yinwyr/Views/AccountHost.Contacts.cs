@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
@@ -111,74 +112,114 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void ShowConnectContact()
+    private void ShowConnectContact() => ShowConnectContact("");
+
+    // The search runs beside the operation slot, so the page and the typed name stay put
+    // while it runs and whatever it answers.
+    private void ShowConnectContact(string prefill)
     {
         if (!CanUseContacts()) return;
         ClearLinkPage();
-        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false };
+        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false, Text = prefill };
         handle.Classes.Add("login");
         TextInputOptions.SetShowSuggestions(handle, false);
         TextInputOptions.SetAutoCapitalization(handle, false);
         AutomationProperties.SetName(handle, "Username");
         var error = ErrorNote();
+        var result = new StackPanel { Spacing = 8 };
+        AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         var search = Primary("Search");
         var back = Link("Back");
-        clearLinkPage = () => handle.Text = "";
-        search.Click += (_, _) =>
+        CancellationTokenSource? running = null;
+        Control? page = null;
+        clearLinkPage = () => { running?.Cancel(); handle.Text = ""; };
+
+        async void Search()
         {
+            if (running is not null) return;
             error.Text = "";
+            result.Children.Clear();
             string normalized;
             try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
-            catch (ReservedNameException ex)
+            catch (ReservedNameException ex) { error.Text = ex.Message; handle.Focus(); return; }
+            catch (ArgumentException) { error.Text = "Use 3-32 letters, numbers or underscores."; handle.Focus(); return; }
+            if (!CanUseContacts()) { error.Text = "Sign in to add friends."; return; }
+            Touch();
+            using var cancellation = new CancellationTokenSource();
+            running = cancellation;
+            long generation = fence.CurrentGeneration;
+            search.IsEnabled = false;
+            search.Content = "Searching…";
+            UsernameSearchResult found;
+            try
             {
-                error.Text = ex.Message;
+                byte[] own = ControlChainState.ReplayLog(vault!.LoadControlLog()).AccountId;
+                found = await UsernameSearch.RunAsync(token => LookupContactAsync(normalized, token), normalized, own,
+                    cancellation.Token);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or
+                CryptographicException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (ReferenceEquals(Content, page)) error.Text = "Couldn't read your account. Try again.";
+                return;
+            }
+            finally
+            {
+                running = null;
+                search.IsEnabled = true;
+                search.Content = "Search";
+            }
+            // The page may have been closed, locked or replaced while the request ran.
+            if (!fence.IsStillValid(generation) || !ReferenceEquals(Content, page)) return;
+            if (found.Status != UsernameSearchStatus.Found)
+            {
+                error.Text = DescribeUsernameSearch(found, normalized);
                 handle.Focus();
                 return;
             }
-            catch (ArgumentException)
-            {
-                error.Text = "Use 3-32 letters, numbers or underscores.";
-                handle.Focus();
-                return;
-            }
-            BeginWorkspace(async ct =>
-            {
-                var own = ControlChainState.ReplayLog(vault!.LoadControlLog());
-                // Starting the search cleared the field, so a refused name is put back to be corrected.
-                void Refuse(string message)
-                {
-                    handle.Text = normalized;
-                    clearLinkPage = () => handle.Text = "";
-                    error.Text = message;
-                    handle.Focus();
-                }
-                ContactLookup? found;
-                try { found = await LookupContactAsync(normalized, ct); }
-                catch (InvalidDataException) { found = null; }
-                ct.ThrowIfCancellationRequested();
-                // An unknown username is not an error: the lookup returns null for it.
-                if (found is null) { Refuse("No account found with that username."); return; }
-                if (found.AccountId.AsSpan().SequenceEqual(own.AccountId)) { Refuse("That is your own username."); return; }
-                ShowContactVerification(found);
-            });
-        };
+            var next = Primary("Continue");
+            AutomationProperties.SetName(next, "Continue with @" + found.Handle);
+            next.Click += (_, _) => ShowContactVerification(
+                new ContactLookup(found.AccountId!, found.Fingerprint!, found.Handle!));
+            result.Children.Add(Note("Found @" + found.Handle));
+            result.Children.Add(next);
+            next.Focus();
+        }
+
+        search.Click += (_, _) => Search();
+        handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Search(); } };
         back.Click += (_, _) => ReturnToWorkspace();
-        Content = Page("Add friend", "Search by username to find someone on YINWYR.", handle, error, search, back);
+        page = Page("Add friend", "Search by username to find someone on YINWYR.", handle, error, result, search, back);
+        Content = page;
         handle.Focus();
         Touch();
     }
 
+    internal static string DescribeUsernameSearch(UsernameSearchResult result, string handle) => result.Status switch
+    {
+        UsernameSearchStatus.NotFound => "No account found with that username.",
+        UsernameSearchStatus.OwnAccount => "That is your own username.",
+        UsernameSearchStatus.Closed => "That account has been closed.",
+        UsernameSearchStatus.Offline => "Couldn't reach YINWYR. Check your connection and try again.",
+        UsernameSearchStatus.InsecureConnection =>
+            "Couldn't make a secure connection to the service. Don't retry on a network you don't trust.",
+        UsernameSearchStatus.RateLimited when result.RetryAfterSeconds is > 3600 =>
+            "Too many searches today. Try again tomorrow.",
+        UsernameSearchStatus.RateLimited => "Too many searches. Wait a minute and try again.",
+        UsernameSearchStatus.Busy => "YINWYR is busy right now. Try again later.",
+        UsernameSearchStatus.InvalidResponse =>
+            $"The answer for @{handle} didn't pass the identity check, so it wasn't used.",
+        _ => "The service couldn't complete the search. Try again."
+    };
+
     private sealed record ContactLookup(byte[] AccountId, byte[] Fingerprint, string Handle);
 
-    private async Task<ContactLookup?> LookupContactAsync(string normalized, CancellationToken ct)
+    private async Task<IReadOnlyList<byte[]>> LookupContactAsync(string normalized, CancellationToken ct)
     {
         if (origin is null) throw new CryptographicException("Account service unavailable.");
         using var wire = CreateWire();
-        var log = await wire.LookupControlLogAsync(null, normalized, ct).ConfigureAwait(false);
-        if (log.Count == 0) return null;
-        var chain = ControlChainState.ReplayLog(log);
-        return new ContactLookup(chain.AccountId.ToArray(),
-            RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey), chain.Handle);
+        return await wire.LookupControlLogAsync(null, normalized, ct).ConfigureAwait(false);
     }
 
     private void ShowContactVerification(ContactLookup found)
@@ -208,7 +249,7 @@ public sealed partial class AccountHost
                 ShowContactSetupCore(id);
             });
         };
-        back.Click += (_, _) => ShowConnectContact();
+        back.Click += (_, _) => ShowConnectContact(found.Handle);
         Content = Page("Verify @" + found.Handle,
             "Compare these full safety codes in person or over a channel you already trust.",
             Note("Your safety code"), ownCode, Note($"@{found.Handle}'s safety code"), peerCode,
