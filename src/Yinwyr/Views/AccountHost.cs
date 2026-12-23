@@ -771,6 +771,7 @@ public sealed partial class AccountHost : UserControl
         shell.RevokeDeviceRequested += ShowRevokeDevice;
         shell.ConnectContactRequested += ShowConnectContact;
         shell.SetupContactRequested += ShowContactSetup;
+        shell.AddFriendRequested += AddFriendFromInspector;
         shell.SendTextRequested += RequestSendText;
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;

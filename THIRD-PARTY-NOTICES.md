@@ -535,3 +535,19 @@ Copyright: © Microsoft Corporation. All rights reserved.
 
 License: MIT AND Apache-2.0
 Copyright: © Microsoft Corporation. All rights reserved.
+
+## Test-only packages
+
+These packages are used only by the test projects and are not included in shipped app builds. License expressions are as declared in each package nuspec.
+
+## Microsoft.NET.Test.Sdk 18.11.1
+
+License: MIT
+
+## xunit 2.9.3
+
+License: Apache-2.0
+
+## xunit.runner.visualstudio 3.1.5
+
+License: Apache-2.0

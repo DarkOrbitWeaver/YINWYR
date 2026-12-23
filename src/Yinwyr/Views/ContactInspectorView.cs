@@ -36,6 +36,7 @@ internal sealed class ContactInspectorView : UserControl
 
     public event Action? CloseRequested;
     public event Action<string>? OpenMessageRequested;
+    public event Action<string>? AddFriendRequested;
     public event Action<string>? RemoveFriendRequested;
     public event Action<string>? BlockRequested;
     public event Action<string>? UnblockRequested;
@@ -220,8 +221,21 @@ internal sealed class ContactInspectorView : UserControl
                 HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
             });
         if (!fromChat && (!localWorkspace || chat is not null ||
-            serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust == FriendTrustState.Verified))
+            serviceAuthenticated && AccountAvailability.CanInviteContacts && (friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned)))
             body.Children.Add(messageBtn);
+        if (friend.IsNewPerson && serviceAuthenticated && AccountAvailability.CanInviteContacts)
+        {
+            var addFriendBtn = new Button
+            {
+                Content = "Add friend",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MinWidth = 136
+            };
+            addFriendBtn.Classes.Add("secondary");
+            AutomationProperties.SetName(addFriendBtn, "Add friend");
+            addFriendBtn.Click += (_, _) => AddFriendRequested?.Invoke(friend.Id);
+            body.Children.Add(addFriendBtn);
+        }
         if (callAccess && friend.Trust == FriendTrustState.Verified && chat is not null)
         {
             var callActions = new StackPanel

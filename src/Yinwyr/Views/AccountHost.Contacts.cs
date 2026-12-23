@@ -132,7 +132,15 @@ public sealed partial class AccountHost
         var back = Link("Back");
         CancellationTokenSource? running = null;
         Control? page = null;
-        clearLinkPage = () => { running?.Cancel(); handle.Text = ""; };
+        var inviteBox = new TextBox { PlaceholderText = "Invite code", MaxLength = 128, IsUndoEnabled = false };
+        inviteBox.Classes.Add("login");
+        TextInputOptions.SetShowSuggestions(inviteBox, false);
+        TextInputOptions.SetAutoCapitalization(inviteBox, false);
+        AutomationProperties.SetName(inviteBox, "Invite code");
+        var useInvite = Link("Use invite code");
+        AutomationProperties.SetName(useInvite, "Use invite code");
+        CancellationTokenSource? inviteRunning = null;
+        clearLinkPage = () => { running?.Cancel(); inviteRunning?.Cancel(); handle.Text = ""; inviteBox.Text = ""; };
 
         async void Search()
         {
@@ -178,19 +186,59 @@ public sealed partial class AccountHost
                 handle.Focus();
                 return;
             }
-            var next = Primary("Continue");
-            AutomationProperties.SetName(next, "Continue with @" + found.Handle);
-            next.Click += (_, _) => ShowContactVerification(
-                new ContactLookup(found.AccountId!, found.Fingerprint!, found.Handle!));
-            result.Children.Add(Note("Found @" + found.Handle));
-            result.Children.Add(next);
-            next.Focus();
+            var lookup = new ContactLookup(found.AccountId!, found.Fingerprint!, found.Handle!);
+            var messageFirst = Primary("Send a message");
+            AutomationProperties.SetName(messageFirst, "Send a message to @" + found.Handle);
+            messageFirst.Click += (_, _) => ShowNewPersonMessage(lookup);
+            var addFriend = Primary("Add friend");
+            AutomationProperties.SetName(addFriend, "Add friend @" + found.Handle);
+            addFriend.Click += (_, _) => ShowContactVerification(lookup);
+            result.Children.Add(Note("Found @" + found.Handle
+                + ". You can message them right away, or compare safety codes and add them as a friend."));
+            result.Children.Add(messageFirst);
+            result.Children.Add(addFriend);
+            messageFirst.Focus();
         }
+
+        async void UseInvite()
+        {
+            if (inviteRunning is not null) return;
+            error.Text = "";
+            string code = (inviteBox.Text ?? "").Trim();
+            if (code.Length == 0) { error.Text = "Paste an invite code first."; inviteBox.Focus(); return; }
+            if (!CanUseContacts()) { error.Text = "Sign in to message people."; return; }
+            Touch();
+            using var cancellation = new CancellationTokenSource();
+            inviteRunning = cancellation;
+            long generation = fence.CurrentGeneration;
+            useInvite.IsEnabled = false;
+            try
+            {
+                var resolved = await lifecycle!.ResolveInviteCodeAsync(code, cancellation.Token);
+                if (!fence.IsStillValid(generation) || !ReferenceEquals(Content, page)) return;
+                ShowNewPersonMessage(new ContactLookup(resolved.AccountId, resolved.RecoveryFingerprint, ""));
+            }
+            catch (OperationCanceledException) { }
+            catch (ArgumentException) { if (ReferenceEquals(Content, page)) error.Text = "That invite code doesn't look right. Paste the full code."; }
+            catch (InvalidDataException) { if (ReferenceEquals(Content, page)) error.Text = "That invite code isn't valid, has expired, or was already used up."; }
+            catch (Yinwyr.Core.Transport.ServiceBusyException) { if (ReferenceEquals(Content, page)) error.Text = "YINWYR is busy right now. Try again later."; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or CryptographicException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (ReferenceEquals(Content, page)) error.Text = "Couldn't check that invite code. Try again.";
+            }
+            finally
+            {
+                inviteRunning = null;
+                if (ReferenceEquals(Content, page)) useInvite.IsEnabled = true;
+            }
+        }
+        useInvite.Click += (_, _) => UseInvite();
+        inviteBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; UseInvite(); } };
 
         search.Click += (_, _) => Search();
         handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Search(); } };
         back.Click += (_, _) => ReturnToWorkspace();
-        page = Page("Add friend", "Search by username to find someone on YINWYR.", handle, error, result, search, back);
+        page = Page("Add friend", "Search by username to find someone on YINWYR.", handle, error, result, search, Note("Or paste an invite code someone sent you."), inviteBox, useInvite, back);
         Content = page;
         handle.Focus();
         Touch();
@@ -222,6 +270,64 @@ public sealed partial class AccountHost
         return await wire.LookupControlLogAsync(null, normalized, ct).ConfigureAwait(false);
     }
 
+    // Message-first flow for someone who is not a friend yet. The first
+    // message carries the group setup; no safety-code comparison is required,
+    // and they can still be added as a friend later from their profile.
+    private void ShowNewPersonMessage(ContactLookup found)
+    {
+        if (!CanUseContacts()) return;
+        ClearLinkPage();
+        string display = found.Handle.Length > 0 ? "@" + found.Handle : "this person";
+        var bodyBox = new TextBox
+        {
+            PlaceholderText = $"Message {display}\u2026",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 96,
+            MaxLength = 8192, // AuthenticatedAppEvent.MaxBodyUtf8Bytes
+            IsUndoEnabled = false
+        };
+        bodyBox.Classes.Add("login");
+        TextInputOptions.SetShowSuggestions(bodyBox, false);
+        TextInputOptions.SetAutoCapitalization(bodyBox, true);
+        AutomationProperties.SetName(bodyBox, "Message to " + display);
+        var error = ErrorNote();
+        var send = Primary("Send message");
+        var back = Link("Back");
+        clearLinkPage = () => bodyBox.Text = "";
+        send.Click += (_, _) =>
+        {
+            string text = MessageText.Normalize(bodyBox.Text ?? "");
+            if (text.Length == 0) { error.Text = "Write a message first."; bodyBox.Focus(); return; }
+            byte[] id = found.AccountId.ToArray();
+            byte[] fingerprint = found.Fingerprint.ToArray();
+            BeginWorkspace(async ct =>
+            {
+                await lifecycle!.IntroduceToAsync(id, fingerprint, text, ct);
+                // Top up our uploaded KeyPackage stock in the background; the
+                // next introduction retries if this fails.
+                _ = Task.Run(async () =>
+                {
+                    try { await lifecycle!.ReplenishKeyPackagesAsync().ConfigureAwait(false); }
+                    catch (Exception) { /* best-effort stock-keeping */ }
+                });
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                var chat = vault!.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
+                    .FirstOrDefault(c => c.PeerAccountId is not null &&
+                        string.Equals(c.PeerAccountId, Convert.ToHexString(id), StringComparison.OrdinalIgnoreCase));
+                if (chat is not null) shell.SelectConversation(chat.Id);
+                else ReturnToWorkspace();
+            });
+        };
+        back.Click += (_, _) => ShowConnectContact(found.Handle);
+        Content = Page($"Message {display}",
+            "This starts a private conversation. They can reply right away; add them as a friend later from their profile.",
+            bodyBox, error, send, back);
+        bodyBox.Focus();
+        Touch();
+    }
+
     private void ShowContactVerification(ContactLookup found)
     {
         if (vault is null) return;
@@ -233,6 +339,7 @@ public sealed partial class AccountHost
             Convert.ToHexString(found.Fingerprint), true, 64);
         var check = ConfirmCheck($"I compared both full safety codes with @{found.Handle} directly.");
         var error = ErrorNote();
+        check.Click += (_, _) => { if (check.IsChecked == true) error.Text = ""; };
         var verify = Primary("Add friend");
         var back = Link("Back");
         clearLinkPage = () => { ownCode.Text = peerCode.Text = ""; check.IsChecked = false; };
@@ -255,6 +362,31 @@ public sealed partial class AccountHost
             Note("Your safety code"), ownCode, Note($"@{found.Handle}'s safety code"), peerCode,
             check, error, verify, back);
         Touch();
+    }
+
+    // "Add friend" in a new person's profile: promote the pinned identity to
+    // a verified friend. The chat (if any) stays; no new handshake is needed.
+    internal void AddFriendFromInspector(string friendId)
+    {
+        if (vault is null || lifecycle is null || shell is null) return;
+        byte[] id;
+        try { id = Convert.FromHexString(friendId); }
+        catch (FormatException) { return; }
+        var contact = vault.FindContact(id);
+        if (contact is null || !contact.IsNewPerson) return;
+        byte[] fingerprint;
+        try { fingerprint = Convert.FromHexString(contact.VerificationFingerprint); }
+        catch (FormatException) { return; }
+        BeginWorkspace(async ct =>
+        {
+            await lifecycle.VerifyContactAsync(id, fingerprint, ct);
+            ct.ThrowIfCancellationRequested();
+            await shell.RefreshLocalWorkspaceAsync();
+            var conv = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations
+                .FirstOrDefault(c => c.PeerAccountId is not null &&
+                    string.Equals(c.PeerAccountId, Convert.ToHexString(id), StringComparison.OrdinalIgnoreCase));
+            if (conv is not null) shell.SelectConversation(conv.Id);
+        });
     }
 
     private void ShowContactSetup(string peerId)
@@ -364,6 +496,7 @@ public sealed partial class AccountHost
         var input = TransferField("Paste code from @" + handle, "", false, 200_000);
         var check = ConfirmCheck($"I received this code directly from @{handle}.");
         var error = ErrorNote();
+        check.Click += (_, _) => { if (check.IsChecked == true) error.Text = ""; };
         var paste = Primary(acceptor ? "Create reply code" : "Finish connection");
         clearLinkPage = () => { if (codeField is not null) codeField.Text = ""; input.Text = ""; check.IsChecked = false; };
         paste.Click += (_, _) =>

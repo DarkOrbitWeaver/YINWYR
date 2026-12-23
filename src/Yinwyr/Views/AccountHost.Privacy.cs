@@ -275,6 +275,16 @@ public sealed partial class AccountHost
     private async Task TryUnlockPinAsync(PinLockView view, string code)
     {
         if (!pinLocked || !ReferenceEquals(pinLockView, view) || vault is not { } activeVault) return;
+        // Count the attempt before checking, so killing the app mid-check
+        // cannot skip it. A correct PIN resets the counter below.
+        int failures = 0;
+        bool counted = false;
+        try { failures = activeVault.AddPinFailure(); counted = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
+        {
+            // The counter is unreadable; the check below fails the same way
+            // and its failure path recounts best-effort.
+        }
         bool valid;
         try
         {
@@ -286,8 +296,25 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
+            // An unreadable vault must not grant free retries: count the attempt
+            // toward the same cap as a wrong PIN.
             if (pinLocked && ReferenceEquals(pinLockView, view))
-                view.ShowError("Couldn't check your PIN. Try again.");
+            {
+                if (!counted)
+                {
+                    try { failures = activeVault.AddPinFailure(); counted = true; }
+                    catch (Exception counterEx) when (counterEx is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
+                    {
+                        view.ShowError("Couldn't check your PIN. Try again.");
+                        return;
+                    }
+                }
+                int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
+                if (remaining > 0)
+                    view.ShowError($"Couldn't check your PIN. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left.");
+                else
+                    RequestSignOutCore("Too many PIN attempts. You were signed out and this device's local vault was cleared. Recover your account or link this device again.", destroyLocalVault: true);
+            }
             return;
         }
         if (!pinLocked || !ReferenceEquals(pinLockView, view) || !ReferenceEquals(vault, activeVault)) return;
@@ -306,7 +333,15 @@ public sealed partial class AccountHost
             return;
         }
 
-        int failures = activeVault.AddPinFailure();
+        if (!counted)
+        {
+            try { failures = activeVault.AddPinFailure(); counted = true; }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
+            {
+                view.ShowError("That PIN doesn't match.");
+                return;
+            }
+        }
         int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
         if (remaining > 0)
         {

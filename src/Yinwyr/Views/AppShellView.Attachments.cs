@@ -54,7 +54,7 @@ public sealed partial class AppShellView
         {
             if (workspaceBusy || selectedConversationId != chat.Id ||
                 conversations.SingleOrDefault(c => c.Id == chat.Id) is not { } live ||
-                !live.IsSelfConversation && live.Trust != FriendTrustState.Verified ||
+                !live.IsSelfConversation && live.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                 !live.StagedFiles.Select(d => d.Id).SequenceEqual(files.Select(d => d.Id))) { CloseSheet(); return; }
             CloseSheet();
             AttachmentSendRequested?.Invoke(peer, chat.Id, files, null, 0);
@@ -72,7 +72,7 @@ public sealed partial class AppShellView
         var chat = conversations.SingleOrDefault(c => c.Id == chatId);
         if (chat is null || !(chat.IsSelfConversation
                 ? localVault is not null
-                : CanMessage && chat.Trust == FriendTrustState.Verified && chat.PeerAccountId is not null))
+                : CanMessage && (chat.Trust is FriendTrustState.Verified or FriendTrustState.Pinned) && chat.PeerAccountId is not null))
             throw new InvalidOperationException("The conversation changed.");
         if (filesToAdd > 0 && (chat.StagedFiles.Count + filesToAdd > AttachmentDraft.MaxFiles ||
                 chat.StagedFiles.Any(d => !d.IsRegularFile)))

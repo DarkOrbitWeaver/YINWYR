@@ -142,7 +142,7 @@ public sealed partial class AccountHost
         {
             if (e.Key == Avalonia.Input.Key.Enter) { next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
         };
-        Content = Page("Sign in on another device",
+        Content = Page("Link this device",
             "Approve this device from YINWYR on a device you already use.", handle, error, next, back);
         handle.Focus();
         Touch();

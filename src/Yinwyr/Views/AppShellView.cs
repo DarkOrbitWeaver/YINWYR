@@ -159,6 +159,7 @@ public sealed partial class AppShellView : UserControl
     public event Action<string>? RevokeDeviceRequested;
     public event Action? ConnectContactRequested;
     public event Action<string>? SetupContactRequested;
+    public event Action<string>? AddFriendRequested;
     public event Action<string,string,string,string?,long>? SendTextRequested;
     internal event Action<string, string, string, string, string>? ForwardTextRequested;
     internal event Action<string, string, string, string, AttachmentInfo>? ForwardAttachmentRequested;
@@ -998,6 +999,7 @@ public sealed partial class AppShellView : UserControl
             OpenChatForFriend(friendId, focusComposer: !OperatingSystem.IsAndroid());
         };
         inspectorPane.RemoveFriendRequested += ConfirmRemoveFriend;
+        inspectorPane.AddFriendRequested += friendId => AddFriendRequested?.Invoke(friendId);
         inspectorPane.BlockRequested += ConfirmBlockContact;
         inspectorPane.UnblockRequested += ConfirmUnblockContact;
         inspectorPane.EditAliasRequested += ShowContactAlias;
@@ -1402,7 +1404,7 @@ public sealed partial class AppShellView : UserControl
         if (conv is null) return;
 
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
-            ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
+            ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true, IsNewPerson: conv.IsNewPerson);
 
         selectedFriendId = friend.Id;
         inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id), fromChat: true);
@@ -1613,7 +1615,7 @@ public sealed partial class AppShellView : UserControl
             else
             {
                 var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
-                    ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true);
+                    ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true, IsNewPerson: conv.IsNewPerson);
                 inspectorPane.ShowContact(friend, conv, known: friends.Any(f => f.Id == friend.Id));
             }
         }
@@ -1664,14 +1666,14 @@ public sealed partial class AppShellView : UserControl
         {
             if(localVault is not null)
             {
-                if(serviceAuthenticated && AccountAvailability.CanInviteContacts && friend.Trust==FriendTrustState.Verified)
+                if(serviceAuthenticated && AccountAvailability.CanInviteContacts && (friend.Trust is FriendTrustState.Verified or FriendTrustState.Pinned))
                     SetupContactRequested?.Invoke(friend.Id);
                 else ShowLocalError("Conversation setup is not available for this contact.");
                 return;
             }
             existing = new ConversationEntry(
                 friend.Id, friend.DisplayName, friend.Handle, friend.Initial,
-                "", "", 0, false, false, false, friend.Trust, null, [], PeerAccountId: friend.Id);
+                "", "", 0, false, false, false, friend.Trust, null, [], PeerAccountId: friend.Id, IsNewPerson: friend.IsNewPerson);
             conversations.Add(existing);
         }
         inspectorOpen = false;
@@ -2197,6 +2199,16 @@ public sealed partial class AppShellView : UserControl
 
         var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (c.IsPinned && !c.IsSelfConversation) topRight.Children.Add(Icons.Stroke(Icons.Pin, 15, SecondaryBrush));
+        if (c.IsNewPerson)
+        {
+            topRight.Children.Add(new Border
+            {
+                Background = PrimaryBrush,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1),
+                Child = new TextBlock { Text = "New", FontSize = 10.5, Foreground = CanvasBrush, FontWeight = FontWeight.SemiBold }
+            });
+        }
         if (c.IsArchived && showArchivedTag)
         {
             topRight.Children.Add(new Border
@@ -2725,7 +2737,7 @@ public sealed partial class AppShellView : UserControl
         if (workspaceBusy || localVault is null || !message.CanForward) return;
         bool canSave = message.CanSave && !source.IsSelfConversation;
         var targets = conversations.Where(c => c.Id != source.Id && c.Kind == ConversationKind.Direct &&
-                c.Trust == FriendTrustState.Verified && c.PeerAccountId is not null)
+                (c.Trust is FriendTrustState.Verified or FriendTrustState.Pinned) && c.PeerAccountId is not null)
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         if (targets.Length == 0 && !canSave) { ShowLocalError("No other verified chat is available."); return; }
 

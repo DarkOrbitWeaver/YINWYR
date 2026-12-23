@@ -953,6 +953,7 @@ internal sealed partial class ChatPane : UserControl
         string trustLabel = entry.Trust switch
         {
             FriendTrustState.Verified => "",
+            FriendTrustState.Pinned => entry.IsNewPerson ? "New person" : "",
             FriendTrustState.IdentityChanged => "Identity changed",
             FriendTrustState.Blocked => "Blocked",
             _ => ""
@@ -1173,6 +1174,14 @@ internal sealed partial class ChatPane : UserControl
             statusBanner.BorderBrush = DividerBrush;
             statusBannerText.Foreground = SecondaryBrush;
             statusBannerText.Text = "Confirm this contact’s identity before sending.";
+            statusBanner.IsVisible = true;
+        }
+        else if (entry.Trust == FriendTrustState.Pinned && entry.IsNewPerson)
+        {
+            statusBanner.Background = PanelBrush;
+            statusBanner.BorderBrush = DividerBrush;
+            statusBannerText.Foreground = SecondaryBrush;
+            statusBannerText.Text = "This person isn't in your friends yet. You can message them \u2014 use Add friend in their profile when you're ready to keep them as a friend.";
             statusBanner.IsVisible = true;
         }
         else if (!string.IsNullOrWhiteSpace(entry.StatusNote))
@@ -1890,18 +1899,18 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn && !message.IsPendingSend &&
-        current is { IsSelfConversation: false, Trust: FriendTrustState.Verified, PeerAccountId: not null } && IsCurrentMessage(message);
+        current is { IsSelfConversation: false, Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
         !workspaceBusy && message.IsOwn && !message.IsWithdrawn && !message.IsPendingSend && IsCurrentMessage(message) &&
         current is { } chat && (chat.IsSelfConversation ||
-            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null });
+            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null });
 
     private bool CanForwardMessage(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn && !message.IsPendingSend &&
         (message.Attachment is null || CanUseAttachments()) &&
         current is { } chat && (chat.IsSelfConversation ||
-            chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null }) && IsCurrentMessage(message);
+            chat is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null }) && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message, bool fullCatalog = false)
     {
@@ -2386,7 +2395,7 @@ internal sealed partial class ChatPane : UserControl
     internal bool BeginMessageEdit(ConversationEntry chat, MessageEntry message, string body, MessageRevision revision)
     {
         bool allowed = chat.IsSelfConversation ||
-            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+            IsMessagingEnabled() && chat is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null };
         if (current?.Id != chat.Id || workspaceBusy || !allowed || message.IsWithdrawn) return false;
         body = MessageText.Normalize(body);
         if (editingMessage is not null) ResetEditState(restoreDraft: true);
@@ -2728,7 +2737,7 @@ internal sealed partial class ChatPane : UserControl
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
         // An edit needs the service at once. A new message can wait in the queue.
         bool messaging = current?.IsSelfConversation == true ||
-            (IsMessagingEnabled() || canQueueMessages && !editing) && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null };
+            (IsMessagingEnabled() || canQueueMessages && !editing) && current is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null };
         bool canSend = editing
             ? messaging && current is not null && current.PeerAccountId is not null &&
                 !string.IsNullOrWhiteSpace(text) && byteCount <= MaxUtf8Bytes
@@ -3199,7 +3208,7 @@ internal sealed partial class ChatPane : UserControl
             composerHintText.IsVisible = true;
             composerHintText.Text = "Couldn’t save the draft. Keep this window open.";
         }
-        else if (messagingSessionExpired && current is { Trust: FriendTrustState.Verified, PeerAccountId: not null })
+        else if (messagingSessionExpired && current is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null })
         {
             composerHintText.IsVisible = true;
             composerHintText.Text = "Sign in to send — your draft is saved.";
