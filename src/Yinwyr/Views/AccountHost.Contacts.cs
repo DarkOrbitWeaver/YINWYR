@@ -40,6 +40,7 @@ public sealed partial class AccountHost
         OperationCanceledException => "Cancelled.",
         Yinwyr.Core.Transport.ServiceClockException => "Check this device's date and time, then try again.",
         SessionExpiredException => "Your sign-in expired. Sign in again to continue.",
+        Yinwyr.Core.Transport.GroupOrderingDisabledException => "The service isn't handling device changes right now, and this chat needs them. Your message is kept.",
         HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } =>
             "Couldn't make a secure connection to the service. Don't retry on a network you don't trust.",
         Yinwyr.Core.Transport.ServiceBusyException => "YINWYR is busy right now. Try again later.",

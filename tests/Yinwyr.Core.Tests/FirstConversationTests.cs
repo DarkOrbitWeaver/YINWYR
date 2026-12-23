@@ -475,6 +475,14 @@ public sealed class FirstConversationTests
             Assert.Equal(texts, device.ChatWith(peer)!.Messages.Select(m => m.Body).Where(b => b != "hello").Order(StringComparer.Ordinal));
         Assert.Null(other.ChatWith(pc)!.StatusNote);
         Assert.Null(pc.ChatWith(other)!.StatusNote);
+
+        // This chat has changed devices, so it needs ordering. Without it the other chats still have to work.
+        service.GroupOrdering = false;
+        await using var third = await service.CreateAccountAsync("noor");
+        await SyncAsync(third);
+        await IntroduceAsync(third, other, "hello from a third person");
+        await SyncAsync(other, third);
+        AssertTexts(other, third, "hello from a third person");
     }
 
     [Fact]

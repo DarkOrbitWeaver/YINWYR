@@ -8,8 +8,9 @@ namespace Yinwyr.Core.Transport;
 // The service answered authority_unavailable for group ordering (the gate is
 // off). Deliberately not an HttpRequestException: "ordering is not enabled"
 // must never be swallowed as a generic network failure or read as offline.
+// It concerns one chat, so a sync treats it like any other chat that can't go on.
 public sealed class GroupOrderingDisabledException()
-    : Exception("Group ordering is not enabled on the service.")
+    : InvalidOperationException("Group ordering is not enabled on the service.")
 {
 }
 
