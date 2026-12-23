@@ -1891,8 +1891,8 @@ internal static class Program
         await SettleAsync(window);
         var inspector = shell.GetVisualDescendants().OfType<ContactInspectorView>().Single();
         Require(shell.InspectorVisible && shell.ChatVisible, "The profile overlays the mounted conversation.");
-        Require(inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Identity verified"),
-            "The profile shows the current verified identity state.");
+        Require(!inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is "Identity verified" or "Not verified yet"),
+            "The profile carries no verified or not verified label.");
         Require(!inspector.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Not in your contacts"),
             "Verified contacts in the friend list do not show an unknown-contact warning.");
         Capture(window, captures, "desktop-contact-clean.png");

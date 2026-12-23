@@ -953,7 +953,6 @@ internal sealed partial class ChatPane : UserControl
         string trustLabel = entry.Trust switch
         {
             FriendTrustState.Verified => "",
-            FriendTrustState.PendingVerification => "Unverified contact",
             FriendTrustState.IdentityChanged => "Identity changed",
             FriendTrustState.Blocked => "Blocked",
             _ => ""

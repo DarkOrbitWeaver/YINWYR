@@ -2388,10 +2388,9 @@ public sealed partial class AppShellView : UserControl
 
         Control statusGlyph = f.Trust switch
         {
-            FriendTrustState.Verified => new Border { IsVisible = false },
             FriendTrustState.IdentityChanged => Icons.Stroke(Icons.ShieldAlert, 15, WarningText),
             FriendTrustState.Blocked => new TextBlock { Text = "Blocked", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center },
-            _ => new TextBlock { Text = "Not verified", FontSize = 11.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center }
+            _ => new Border { IsVisible = false }
         };
         Grid.SetColumn(statusGlyph, 3);
         grid.Children.Add(statusGlyph);

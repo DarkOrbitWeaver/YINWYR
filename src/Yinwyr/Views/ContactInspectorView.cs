@@ -213,12 +213,6 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children = { avatar, nameText, handleText }
         });
-        if (friend.Trust == FriendTrustState.Verified)
-            body.Children.Add(new TextBlock
-            {
-                Text = "Identity verified", FontSize = 12, Foreground = SecondaryBrush,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
         if (friend.LocalAlias is not null && friend.ProfileName is { } profileName)
             body.Children.Add(new TextBlock
             {
@@ -255,7 +249,7 @@ internal sealed class ContactInspectorView : UserControl
             body.Children.Add(ActionRow(friend.LocalAlias is null ? "Add private nickname" : "Edit private nickname", Icons.Edit,
                 () => EditAliasRequested?.Invoke(friend.Id)));
         }
-        if (friend.Trust != FriendTrustState.Verified)
+        if (friend.Trust is FriendTrustState.IdentityChanged or FriendTrustState.Blocked)
             body.Children.Add(BuildTrustCard(friend));
 
         // Pin, mute and archive belong to the chat menu and long-press sheet; the profile
@@ -284,18 +278,11 @@ internal sealed class ContactInspectorView : UserControl
 
     private static Border BuildTrustCard(FriendEntry friend)
     {
-        bool warn = friend.Trust is FriendTrustState.IdentityChanged or FriendTrustState.PendingVerification;
-        string title = friend.Trust switch
-        {
-            FriendTrustState.PendingVerification => "Not verified yet",
-            FriendTrustState.IdentityChanged => "Identity changed",
-            FriendTrustState.Blocked => "Blocked",
-            _ => "Unknown"
-        };
+        bool warn = friend.Trust is FriendTrustState.IdentityChanged;
+        string title = warn ? "Identity changed" : "Blocked";
 
         string detail = friend.Trust switch
         {
-            FriendTrustState.PendingVerification => "Confirm this contact’s identity before sending.",
             FriendTrustState.IdentityChanged => "Sending is paused. Confirm with this person using a trusted channel.",
             FriendTrustState.Blocked => "Messages and invitations from this account are stopped on this device.",
             _ => ""
@@ -329,7 +316,7 @@ internal sealed class ContactInspectorView : UserControl
             TextWrapping = TextWrapping.Wrap
         });
 
-        if ((friend.Trust is FriendTrustState.PendingVerification or FriendTrustState.IdentityChanged) &&
+        if (friend.Trust is FriendTrustState.IdentityChanged &&
             !string.IsNullOrWhiteSpace(friend.VerificationFingerprint))
         {
             stack.Children.Add(new Expander
