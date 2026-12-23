@@ -150,6 +150,7 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
     private readonly MemoryMediaDataSource source;
     private readonly AndroidVideoSurfaceView surface;
     private MediaPlayer? player;
+    private AndroidPlaybackSound? sound;
     private Surface? nativeSurface;
     private PreparedListener? preparedListener;
     private ErrorListener? errorListener;
@@ -243,7 +244,7 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
         if (resumeAfterSurface)
         {
             resumeAfterSurface = false;
-            try { player.Start(); }
+            try { if (sound?.TryHold() == true) player.Start(); }
             catch (Java.Lang.IllegalStateException) { Fail("This video couldn't be played."); return; }
         }
         NotifyState();
@@ -256,6 +257,7 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
         try
         {
             if (resumeAfterSurface) player.Pause();
+            sound?.Release();
             player.SetSurface(null);
         }
         catch (Java.Lang.IllegalStateException)
@@ -280,6 +282,7 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
             using var attributes = attributesBuilder.Build()
                 ?? throw new InvalidOperationException("Audio attributes unavailable.");
             mediaPlayer.SetAudioAttributes(attributes);
+            sound = new AndroidPlaybackSound(activity, AudioFocus.Gain, attributes, Pause);
             mediaPlayer.SetDataSource(source);
             AttachSurface(texture);
             preparedListener = new PreparedListener(this);
@@ -319,7 +322,9 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
 
     internal void OnCompletion()
     {
-        if (!disposed) NotifyState();
+        if (disposed) return;
+        sound?.Release();
+        NotifyState();
     }
 
     internal void OnVideoSizeChanged(int width, int height)
@@ -342,7 +347,8 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
     public Task PlayAsync()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (error is not null || !ready || player is null) throw new InvalidOperationException("The video isn't ready.");
+        if (error is not null || !ready || player is null || sound is null) throw new InvalidOperationException("The video isn't ready.");
+        if (!sound.TryHold()) throw new InvalidOperationException("Another app is using the sound.");
         try
         {
             int duration = player.Duration;
@@ -364,6 +370,7 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
         try
         {
             if (ready && player.IsPlaying) player.Pause();
+            sound?.Release();
         }
         catch (Java.Lang.IllegalStateException)
         {
@@ -423,6 +430,8 @@ internal sealed class AndroidVideoSession : IVideoPlaybackSession, IVideoGesture
     private void ReleasePlayer()
     {
         resumeAfterSurface = false;
+        sound?.Release();
+        sound = null;
         var mediaPlayer = player;
         player = null;
         if (mediaPlayer is not null)

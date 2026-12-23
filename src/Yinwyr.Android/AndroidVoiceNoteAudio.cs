@@ -81,8 +81,6 @@ internal sealed class AndroidVoiceNoteAudio(MainActivity activity) : IVoiceNoteA
         stop.ThrowIfCancellationRequested();
         int minimum = AudioTrack.GetMinBufferSize(VoiceNotePcm.SampleRate, ChannelOut.Mono, AudioEncoding.Pcm16bit);
         if (minimum <= 0 || minimum > MaxDeviceBuffer) throw new IOException("The playback format is unavailable.");
-        var manager = activity.GetSystemService(Context.AudioService) as AudioManager
-            ?? throw new IOException("The audio service is unavailable.");
         using var attributesBuilder = new AudioAttributes.Builder();
         attributesBuilder.SetUsage(AudioUsageKind.Media);
         attributesBuilder.SetContentType(AudioContentType.Speech);
@@ -93,12 +91,12 @@ internal sealed class AndroidVoiceNoteAudio(MainActivity activity) : IVoiceNoteA
         formatBuilder.SetChannelMask(ChannelOut.Mono);
         using var format = formatBuilder.Build() ?? throw new IOException("The playback format is unavailable.");
         using var focusLost = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        using var listener = new FocusListener(focusLost);
-        using var focusBuilder = new AudioFocusRequestClass.Builder(AudioFocus.GainTransient);
-        focusBuilder.SetAudioAttributes(attributes);
-        focusBuilder.SetOnAudioFocusChangeListener(listener);
-        using var focus = focusBuilder.Build() ?? throw new IOException("Audio focus is unavailable.");
-        if (manager.RequestAudioFocus(focus) != AudioFocusRequest.Granted) throw new IOException("Audio focus is unavailable.");
+        var sound = new AndroidPlaybackSound(activity, AudioFocus.GainTransient, attributes, () =>
+        {
+            try { focusLost.Cancel(); }
+            catch (ObjectDisposedException) { } // A callback can still arrive after playback ended.
+        });
+        if (!sound.TryHold()) throw new IOException("Another app is using the sound.");
         short[] chunk = new short[Frames];
         try
         {
@@ -149,19 +147,7 @@ internal sealed class AndroidVoiceNoteAudio(MainActivity activity) : IVoiceNoteA
         finally
         {
             CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(chunk.AsSpan()));
-            manager.AbandonAudioFocusRequest(focus);
-        }
-    }
-
-    private sealed class FocusListener(CancellationTokenSource lost) : Java.Lang.Object, AudioManager.IOnAudioFocusChangeListener
-    {
-        public void OnAudioFocusChange(AudioFocus change)
-        {
-            if (change is AudioFocus.Loss or AudioFocus.LossTransient or AudioFocus.LossTransientCanDuck)
-            {
-                try { lost.Cancel(); }
-                catch (ObjectDisposedException) { } // A focus callback can arrive after abandonment.
-            }
+            sound.Release();
         }
     }
 }

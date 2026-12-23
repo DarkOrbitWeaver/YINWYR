@@ -23,7 +23,8 @@ public sealed class AndroidInboxService : Service
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         AndroidNotificationPresenter.EnsureChannels(this);
-        showingCallNotification = false;
+        // A ringing call keeps the foreground notification until it is answered or ends.
+        if (showingCallNotification) return StartCommandResult.NotSticky;
         StartForegroundNotification(AndroidNotificationPresenter.ConnectionNotificationId, BuildConnectionNotification());
         return StartCommandResult.NotSticky;
     }

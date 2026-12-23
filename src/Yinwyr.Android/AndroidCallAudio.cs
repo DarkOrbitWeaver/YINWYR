@@ -268,7 +268,8 @@ internal sealed class AndroidCallAudio(MainActivity activity) : ICallAudio
     {
         public void OnAudioFocusChange(AudioFocus change)
         {
-            if (change is AudioFocus.Loss or AudioFocus.LossTransient or AudioFocus.LossTransientCanDuck)
+            // A short sound from another app, such as a navigation prompt, may play over the call.
+            if (change is AudioFocus.Loss or AudioFocus.LossTransient)
             {
                 try { lost.Cancel(); }
                 catch (ObjectDisposedException) { }

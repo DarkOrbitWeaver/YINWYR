@@ -50,7 +50,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             AndroidMediaPlayback playback;
             try
             {
-                playback = new AndroidMediaPlayback(context, player, source, preparedListener, errorListener, completed, fileName);
+                playback = new AndroidMediaPlayback(context, player, attributes, source, preparedListener, errorListener, completed, fileName);
             }
             catch (Java.Lang.RuntimeException ex)
             {
@@ -80,9 +80,10 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
 
     private sealed class ErrorListener(TaskCompletionSource<bool> prepared) : Java.Lang.Object, MediaPlayer.IOnErrorListener
     {
+        public Action? Failed;
         public bool OnError(MediaPlayer? player, MediaError what, int extra)
         {
-            prepared.TrySetException(new InvalidDataException("The audio file could not be decoded."));
+            if (!prepared.TrySetException(new InvalidDataException("The audio file could not be decoded."))) Failed?.Invoke();
             return true;
         }
     }
@@ -101,15 +102,17 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         private readonly ErrorListener errorListener;
         private readonly CompletionListener completedListener;
         private readonly AndroidPlaybackControls controls;
+        private readonly AndroidPlaybackSound sound;
         private double volume = 1;
         private double playbackRate = 1;
+        private bool failed;
         private bool disposed;
 
         public event Action? StateChanged;
         public event Action? PlaybackEnded;
         public string FileName { get; }
 
-        public AndroidMediaPlayback(Context context, MediaPlayer player, MemoryMediaDataSource source,
+        public AndroidMediaPlayback(Context context, MediaPlayer player, AudioAttributes attributes, MemoryMediaDataSource source,
             PreparedListener preparedListener, ErrorListener errorListener, CompletionListener completedListener,
             string fileName)
         {
@@ -119,10 +122,13 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             this.errorListener = errorListener;
             this.completedListener = completedListener;
             FileName = fileName;
+            sound = new AndroidPlaybackSound(context, AudioFocus.Gain, attributes, PlaybackPause);
             controls = new AndroidPlaybackControls(context,
                 Path.GetFileNameWithoutExtension(fileName) is { Length: > 0 } title ? title : fileName, this);
+            errorListener.Failed = OnFailed;
             completedListener.Completed = () =>
             {
+                sound.Release();
                 controls.Update(false, DurationMilliseconds);
                 PlaybackEnded?.Invoke();
                 StateChanged?.Invoke();
@@ -142,7 +148,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 volume = Math.Clamp(value, 0, 1);
-                player.SetVolume((float)volume, (float)volume);
+                Control(() => player.SetVolume((float)volume, (float)volume));
             }
         }
         public double PlaybackRate
@@ -152,16 +158,20 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 playbackRate = Math.Clamp(value, 0.5, 2);
-                var parameters = player.PlaybackParams ?? new PlaybackParams();
-                parameters.SetSpeed((float)playbackRate);
-                player.PlaybackParams = parameters;
+                Control(() =>
+                {
+                    var parameters = player.PlaybackParams ?? new PlaybackParams();
+                    parameters.SetSpeed((float)playbackRate);
+                    player.PlaybackParams = parameters;
+                });
             }
         }
 
         public Task PlayAsync()
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            player.Start();
+            if (!sound.TryHold()) throw new InvalidOperationException("Another app is using the sound.");
+            Control(player.Start);
             controls.Update(true, PositionMilliseconds);
             return Task.CompletedTask;
         }
@@ -169,50 +179,90 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         public void Pause()
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (player.IsPlaying) player.Pause();
+            PausePlayer();
             controls.Update(false, PositionMilliseconds);
         }
 
         public Task SeekAsync(TimeSpan position)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            double ms = Math.Clamp(position.TotalMilliseconds, 0, Math.Max(0, player.Duration));
-            player.SeekTo((int)ms);
-            controls.Update(IsPlaying, (long)ms);
+            SeekPlayer(position.TotalMilliseconds);
             return Task.CompletedTask;
         }
 
         public Task StopAsync()
         {
             if (disposed) return Task.CompletedTask;
-            if (player.IsPlaying) player.Pause();
-            player.SeekTo(0);
+            PausePlayer();
+            Control(() => player.SeekTo(0));
             controls.Update(false, 0);
             return Task.CompletedTask;
         }
 
         public void PlaybackPlay()
         {
-            if (disposed) return;
-            if (!player.IsPlaying) player.Start();
-            controls.Update(true, PositionMilliseconds);
-            StateChanged?.Invoke();
+            if (disposed || !sound.TryHold()) return;
+            Notified(() =>
+            {
+                if (!player.IsPlaying) player.Start();
+                controls.Update(true, PositionMilliseconds);
+            });
         }
 
         public void PlaybackPause()
         {
             if (disposed) return;
-            if (player.IsPlaying) player.Pause();
-            controls.Update(false, PositionMilliseconds);
-            StateChanged?.Invoke();
+            Notified(() =>
+            {
+                PausePlayer();
+                controls.Update(false, PositionMilliseconds);
+            });
         }
 
         public void PlaybackSeek(long positionMilliseconds)
         {
             if (disposed) return;
-            double ms = Math.Clamp(positionMilliseconds, 0, Math.Max(0, player.Duration));
+            Notified(() => SeekPlayer(positionMilliseconds));
+        }
+
+        private void PausePlayer()
+        {
+            sound.Release();
+            Control(() => { if (player.IsPlaying) player.Pause(); });
+        }
+
+        private void SeekPlayer(double milliseconds) => Control(() =>
+        {
+            double ms = Math.Clamp(milliseconds, 0, Math.Max(0, player.Duration));
             player.SeekTo((int)ms);
             controls.Update(IsPlaying, (long)ms);
+        });
+
+        private void Control(Action action)
+        {
+            if (failed) throw new IOException("This audio couldn't be played.");
+            try { action(); }
+            catch (Java.Lang.RuntimeException ex)
+            {
+                sound.Release();
+                throw new IOException("This audio couldn't be played.", ex);
+            }
+        }
+
+        // For the media notification, headset buttons and interruptions, where nobody can catch an error.
+        private void Notified(Action action)
+        {
+            try { Control(action); }
+            catch (IOException) { OnFailed(); return; }
+            StateChanged?.Invoke();
+        }
+
+        private void OnFailed()
+        {
+            if (disposed) return;
+            failed = true;
+            sound.Release();
+            controls.Update(false, 0);
             StateChanged?.Invoke();
         }
 
@@ -220,6 +270,7 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
         {
             if (disposed) return ValueTask.CompletedTask;
             disposed = true;
+            sound.Release();
             controls.Dispose();
             player.SetOnPreparedListener(null);
             player.SetOnErrorListener(null);
