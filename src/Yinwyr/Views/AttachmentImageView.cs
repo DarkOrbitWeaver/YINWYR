@@ -78,6 +78,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Border downloadStatusBar;
     private readonly TextBlock downloadStatusText = new() { FontSize = 12.5, Foreground = ViewerInk, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxLines = 2 };
     private bool controlsVisible = true;
+    private bool tabbing;
     private bool imageReady;
     private readonly List<Border> thumbnailFrames = [];
     private readonly List<Image> thumbnailImages = [];
@@ -305,6 +306,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             saveAll.Click += (_, _) => DownloadAllRequested?.Invoke();
             downloadMenu.Items.Add(saveAll);
         }
+        downloadMenu.Closed += (_, _) => { if (!disposed) SetControlsVisible(true); };
         moreButton.Flyout = downloadMenu;
         controlsTimer.Tick += (_, _) => OnControlsTimerTick();
 
@@ -455,6 +457,12 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { Close(); e.Handled = true; return; }
+            if (e.Key == Key.Tab)
+            {
+                tabbing = true;
+                SetControlsVisible(true);
+                return;
+            }
             if (items[index].Kind == AttachmentKind.Video && activeVideo is { } video)
             {
                 if (e.Key == Key.Space) { _ = video.TogglePlaybackAsync(); e.Handled = true; }
@@ -473,12 +481,15 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         scroll.AddHandler(InputElement.TappedEvent, (_, e) =>
         {
             if (disposed) return;
+            tabbing = false;
             SetControlsVisible(!controlsVisible);
             e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
-            if (!disposed && e.Pointer.Type == PointerType.Mouse) SetControlsVisible(true);
+            if (disposed || e.Pointer.Type != PointerType.Mouse) return;
+            tabbing = false;
+            SetControlsVisible(true);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         AttachedToVisualTree += (_, _) =>
         {
@@ -602,7 +613,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void OnControlsTimerTick()
     {
         if (disposed) return;
-        if (items[index].Kind == AttachmentKind.Video &&
+        if (tabbing || moreButton.Flyout is { IsOpen: true } || items[index].Kind == AttachmentKind.Video &&
             (activeVideo is not { IsPlayingState: true } || activeVideo.IsSeeking))
         {
             controlsTimer.Stop();
@@ -620,6 +631,8 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void SetControlsVisible(bool visible)
     {
         controlsVisible = visible;
+        // A hidden button drops its focus, and the viewer's own keys would go with it.
+        if (!visible && IsKeyboardFocusWithin && !IsFocused) Focus();
         ApplyControlsVisibility();
         controlsTimer.Stop();
         if (!visible || disposed) return;

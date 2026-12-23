@@ -1231,6 +1231,7 @@ internal static partial class Program
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
                     await ExerciseViewerUncachedSwipeAsync(window);
+                    await ExerciseViewerKeyboardAsync(window);
                     await ExerciseImagePreviewAsync(window, captures);
                     return;
                 case "attachment-export":
@@ -3365,6 +3366,48 @@ internal static partial class Program
         viewer.Close();
         await closed.WaitAsync(TimeSpan.FromSeconds(1));
     }
+    private static async Task ExerciseViewerKeyboardAsync(MainWindow window)
+    {
+        using var bitmap = new SKBitmap(320, 240);
+        using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 90);
+        byte[] png = encoded.ToArray();
+        using var gallery = new AttachmentImageView(
+            [new AttachmentGalleryItem("a", "First photo", null), new AttachmentGalleryItem("b", "Second photo", null)], 0,
+            (_, ct) => Task.FromResult<DecodedAttachmentImage?>(AttachmentImageDecoder.Decode(png, ct)));
+        gallery.EnableDownloads();
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(gallery);
+        await SettleAsync(window);
+        Button Named(string name) => gallery.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+        InputElement? Focused() => window.FocusManager!.GetFocusedElement() as InputElement;
+        void Press(Key key) => (Focused() ?? window).RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+
+        await Task.Delay(1400);
+        Require(!Named("More options").IsEffectivelyVisible, "The viewer hides its controls when nothing happens.");
+        for (int i = 0; i < 4 && !Named("More options").IsFocused; i++) Press(Key.Tab);
+        Require(Named("More options").IsFocused, "Tab reaches the hidden controls of the viewer.");
+        await Task.Delay(1400);
+        Require(Named("More options").IsFocused && Named("More options").IsEffectivelyVisible,
+            "The viewer keeps its controls while the keyboard uses them.");
+
+        TouchMove(gallery, window, new Pointer(961, PointerType.Mouse, true), new Point(640, 300));
+        Named("Zoom in").Focus(NavigationMethod.Pointer);
+        await Task.Delay(1400);
+        Require(!Named("Zoom in").IsEffectivelyVisible, "After the mouse, the controls hide again.");
+        Press(Key.Right);
+        await SettleAsync(window);
+        Require(gallery.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "2 of 2"),
+            "The arrow keys still turn the page after a clicked button has hidden.");
+
+        TouchMove(gallery, window, new Pointer(961, PointerType.Mouse, true), new Point(640, 310));
+        Named("More options").Flyout!.ShowAt(Named("More options"));
+        await Task.Delay(1400);
+        Require(Named("More options").Flyout!.IsOpen && Named("More options").IsEffectivelyVisible,
+            "The open download menu stays open while it is read.");
+        gallery.Close();
+    }
+
     private static async Task ExerciseViewerStateAsync(MainWindow window, string? captures)
     {
         using var bitmap = new SKBitmap(320, 240);
