@@ -12,7 +12,7 @@ import { sha256, toHex } from "./crypto.js";
 import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
-import { handleCallRoute } from "./calls.js";
+import { handleCallRoute, wakeAccounts } from "./calls.js";
 import { handleInviteCreate, handleInviteResolve, handleInviteRevoke } from "./invites.js";
 import { admitAddressDaily, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
@@ -230,10 +230,12 @@ export default {
           if (!target) throw new ApiError(404, "not_found", "Account not found.");
           await admitIntroductionRecipient(env, session.accountId, recipientHex, nowSec);
           const introStub = env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(recipientHex));
-          return introStub.fetch(new Request("https://yinwyr-introductions/put", {
+          const stored = await introStub.fetch(new Request("https://yinwyr-introductions/put", {
             method: "POST", body,
             headers: { "Content-Type": "application/cbor", "X-Account": session.accountId },
           }));
+          if (stored.ok) await wakeAccounts(env, [recipientHex]);
+          return stored;
         }
         case "/v1/introductions/list":
         case "/v1/introductions/ack": {

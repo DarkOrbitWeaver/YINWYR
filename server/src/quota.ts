@@ -155,19 +155,32 @@ export async function enforceMailboxPutDailyLimit(env: Env, destDeviceHex: strin
     secondsUntilUtcMidnight(nowSec));
 }
 
+async function introductionHash(role: "sender" | "recipient", accountHex: string): Promise<string> {
+  return toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-${role}-v1:${accountHex}`)));
+}
+
 // Daily cap on *new recipients* per sender for first-contact introductions,
 // keyed on hashes of both account IDs so the quota table learns nothing about
 // who is starting conversations with whom. A repeat recipient the sender
-// already contacted today is not charged again.
+// already contacted today is not charged again, and neither is an answer to
+// someone who wrote first, so strangers cannot use up the sender's allowance.
+// Each put wakes the recipient's devices, so one pair also has a daily total.
 export async function admitIntroductionRecipient(
   env: Env, senderAccountHex: string, recipientAccountHex: string, nowSec: number
 ): Promise<void> {
   const day = utcDay(nowSec);
-  const senderHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-sender-v1:${senderAccountHex}`)));
-  const recipientHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-recipient-v1:${recipientAccountHex}`)));
+  const senderHash = await introductionHash("sender", senderAccountHex);
+  const recipientHash = await introductionHash("recipient", recipientAccountHex);
+  if (!await reserveHashedDailyRow(env, "intro-pair", `${senderHash}:${recipientHash}`, LIMITS.maxIntroductionsPerPairPerDay, nowSec)) {
+    throw new ApiError(429, "introduction_daily_limit",
+      "You have reached today's limit for this conversation.", secondsUntilUtcMidnight(nowSec));
+  }
   const seen = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT 1 AS present FROM intro_recipients WHERE contacted_on = ? AND sender_hash = ? AND recipient_hash = ?"
-  ).bind(day, senderHash, recipientHash).first();
+    `SELECT 1 AS present FROM intro_recipients
+     WHERE (contacted_on = ? AND sender_hash = ? AND recipient_hash = ?)
+        OR (sender_hash = ? AND recipient_hash = ?) LIMIT 1`
+  ).bind(day, senderHash, recipientHash,
+    await introductionHash("sender", recipientAccountHex), await introductionHash("recipient", senderAccountHex)).first();
   if (seen) return;
   const admitted = await reserveHashedDailyRow(env, "intro-sender", senderHash, LIMITS.maxNewRecipientsPerDay, nowSec);
   if (!admitted) {

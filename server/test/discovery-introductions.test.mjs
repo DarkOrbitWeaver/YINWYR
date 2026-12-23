@@ -79,9 +79,9 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
       expect(finish.status).toBe(200);
       return (await decode(finish)).get(1);
     };
-    const authHeaders = async (person, token, route, body) => {
+    const authHeaders = async (person, token, route, body, method = "POST") => {
       const time = Math.floor(Date.now() / 1000), nonce = hex(bytes(16));
-      const proof = encoder.encode(["YINWYR-POP-V1", "POST", "/v1/" + route, time, nonce,
+      const proof = encoder.encode(["YINWYR-POP-V1", method, "/v1/" + route, time, nonce,
         hex(hash("sha256", body)), hex(hash("sha256", Buffer.from(token, "hex")))].join("\n"));
       const sig = Buffer.from(await sign(person.service, proof)).toString("base64url");
       return { Authorization: "Bearer " + token, "X-Yinwyr-Proof": [time, nonce, sig].join(".") };
@@ -149,8 +149,14 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
     expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, delivery))).status).toBe(200);
     // Same sender + same delivery + same record is an idempotent retry.
     expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, delivery))).status).toBe(200);
-    // A second pending introduction from the same sender is refused.
-    expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, bytes(16)))).status).toBe(409);
+    // Another record under the same delivery ID is refused.
+    const altered = bytes(64);
+    expect((await authorized(visible, at, "introductions/put", encodeCbor(new Map([
+      [1, hidden.account], [2, delivery], [3, hash("sha384", altered)], [4, now + 3600], [5, altered],
+    ])))).status).toBe(409);
+    // A newer introduction from the same sender replaces the waiting one, so there is never more than one.
+    const newer = bytes(16);
+    expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, newer))).status).toBe(200);
     // Cannot introduce to yourself; unknown recipients look like missing accounts.
     expect((await authorized(visible, at, "introductions/put", introBody(visible.account, bytes(16)))).status).toBe(400);
     expect((await authorized(visible, at, "introductions/put", introBody(bytes(32), bytes(16)))).status).toBe(404);
@@ -158,13 +164,29 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
     expect(Array.isArray(listed)).toBe(true);
     expect(listed).toHaveLength(1);
     expect(listed[0].get(1)).toEqual(record);
+    expect(listed[0].get(2)).toEqual(newer);
     expect(listed[0].get(5)).toEqual(visible.account);
-    const acked = await decode(await authorized(hidden, bt, "introductions/ack", fields([delivery])));
+    const acked = await decode(await authorized(hidden, bt, "introductions/ack", fields([newer])));
     expect(acked.get(1)).toBe(1);
     const afterAck = await decode(await authorized(hidden, bt, "introductions/list", encodeCbor(new Map())));
     expect(afterAck).toHaveLength(0);
     // After the ack the same sender may introduce again.
     expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, bytes(16)))).status).toBe(200);
+
+    // A stored introduction wakes the recipient, with nothing but the hint.
+    const upgrade = await worker.dispatchFetch(url("socket"), {
+      headers: { Upgrade: "websocket", ...await authHeaders(hidden, bt, "socket", new Uint8Array(), "GET") },
+    });
+    expect(upgrade.status).toBe(101);
+    const socket = upgrade.webSocket;
+    socket.accept();
+    const wake = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("No introduction wake received")), 3000);
+      socket.addEventListener("message", event => { clearTimeout(timer); resolve(event.data); });
+    });
+    expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, bytes(16)))).status).toBe(200);
+    expect(await wake).toBe("wake");
+    socket.close(1000);
 
     const carol = await seed("carol_paging", 0);
     const ct = await login(carol);
@@ -175,6 +197,9 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
     }
     expect(statuses.slice(0, 20)).toEqual(new Array(20).fill(200));
     expect(statuses[20]).toBe(429);
+    // Answering someone who wrote first is not a new conversation, so it still works at the limit.
+    expect((await authorized(visible, at, "introductions/put", introBody(carol.account, bytes(16)))).status).toBe(200);
+    expect((await authorized(carol, ct, "introductions/put", introBody(visible.account, bytes(16)))).status).toBe(200);
   } finally {
     await worker.dispose();
     rmSync(storage, { recursive: true, force: true });

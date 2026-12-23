@@ -627,7 +627,7 @@ async function wakeCallMembers(env: Env, callIdHex: string, excludeAccountId: st
   await wakeAccounts(env, (members.results ?? []).map(row => row.account_id));
 }
 
-async function wakeAccounts(env: Env, accountIds: string[]): Promise<void> {
+export async function wakeAccounts(env: Env, accountIds: string[]): Promise<void> {
   if (accountIds.length === 0) return;
   const placeholders = accountIds.map(() => "?").join(",");
   const devices = await env.YINWYR_ACCOUNTS.prepare(
@@ -638,7 +638,7 @@ async function wakeAccounts(env: Env, accountIds: string[]): Promise<void> {
     const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(device.device_id));
     wakes.push(stub.fetch(new Request("https://yinwyr-inbox/wake", { method: "POST" })));
   }
-  // Wake is only a latency optimization; the call record remains durable for reconnect.
+  // Wake is only a latency optimization; the stored record remains durable for reconnect.
   await Promise.allSettled(wakes);
 }
 

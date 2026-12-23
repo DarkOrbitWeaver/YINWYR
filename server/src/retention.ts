@@ -1,4 +1,4 @@
-import { Env } from "./types.js";
+import { Env, LIMITS } from "./types.js";
 
 // Expired rows are removed in small batches so cleanup cannot turn into an
 // unbounded delete on a request path. Only rows past their expiry (and, for
@@ -78,10 +78,12 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
     `DELETE FROM invite_codes WHERE invite_hash IN
        (SELECT invite_hash FROM invite_codes WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(nowSec).run();
+  // Kept as long as an introduction can wait, so a late answer is still known as one.
+  const contactDayCutoff = new Date((nowSec - LIMITS.introductionTtlSeconds) * 1000).toISOString().slice(0, 10);
   await db.prepare(
     `DELETE FROM intro_recipients WHERE rowid IN
        (SELECT rowid FROM intro_recipients WHERE contacted_on < ? LIMIT ${SWEEP_BATCH_LIMIT})`
-  ).bind(claimDayCutoff).run();
+  ).bind(contactDayCutoff).run();
   // Released handles stay listed until the cooldown plus a day has passed.
   const handleCutoff = nowSec - 31 * 24 * 3600;
   await db.prepare(

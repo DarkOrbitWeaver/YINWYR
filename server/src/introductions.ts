@@ -5,8 +5,10 @@ import { ApiError, type Env, LIMITS } from "./types.js";
 
 // One pending first-contact introduction per sender/recipient pair, in a mailbox
 // separate from ordinary chat delivery so strangers cannot starve existing
-// conversations. Records are opaque signed client bytes; this store only
-// bounds size, count, duplicates and expiry (7 days).
+// conversations. A newer record from the same sender replaces the one still
+// waiting, so an out-of-date request never blocks its replacement or a reply.
+// Records are opaque signed client bytes; this store only bounds size, count,
+// duplicates and expiry (7 days).
 export class IntroductionMailbox extends DurableObject<Env> {
   private schemaReady = false;
 
@@ -102,6 +104,7 @@ export class IntroductionMailbox extends DurableObject<Env> {
     }
 
     const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM introductions WHERE expires_at <= ?", nowSec);
     const deliveryHex = toHex(deliveryId);
     const existing = sql.exec<{ digest: ArrayBuffer; sender_id: string }>(
       "SELECT digest, sender_id FROM introductions WHERE delivery_id = ?", deliveryHex).toArray()[0];
@@ -112,18 +115,14 @@ export class IntroductionMailbox extends DurableObject<Env> {
       throw new ApiError(409, "delivery_conflict", "Same delivery_id with different content.");
     }
 
-    const sameSender = sql.exec<{ cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM introductions WHERE sender_id = ?", senderId).one();
-    if (sameSender.cnt >= 1) {
-      throw new ApiError(409, "introduction_pending", "An earlier introduction from this sender is still waiting.", 3600);
-    }
     const totals = sql.exec<{ cnt: number; bytes: number }>(
-      "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(record)), 0) AS bytes FROM introductions").one();
+      "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(record)), 0) AS bytes FROM introductions WHERE sender_id <> ?", senderId).one();
     if (totals.cnt >= LIMITS.maxIntroductionsPerMailbox ||
       totals.bytes + record.length > LIMITS.maxIntroductionMailboxBytes) {
       throw new ApiError(503, "introduction_mailbox_full", "Recipient introduction queue is full.", 3600);
     }
 
+    sql.exec("DELETE FROM introductions WHERE sender_id = ?", senderId);
     sql.exec(
       "INSERT INTO introductions(delivery_id, sender_id, record, digest, expires_at, created_at) VALUES(?, ?, ?, ?, ?, ?)",
       deliveryHex, senderId, record, digest, boundedExpiry, nowSec);
