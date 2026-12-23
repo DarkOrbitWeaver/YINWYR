@@ -40,7 +40,8 @@ public sealed partial class AccountLifecycle
         // Witness-first: if the witness still commits to the stored head, the
         // stored log replay is already fully verified and no directory lookup
         // is spent. Any mismatch falls through to the full lookup below.
-        if (checkpoint is not null)
+        // A new pin always takes the full lookup, because only that path saves it.
+        if (checkpoint is not null && !allowNewPin && !newPersonPin)
         {
             try
             {

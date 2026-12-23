@@ -549,6 +549,41 @@ public sealed class FirstConversationTests
         AssertTexts(other, third, "hello from a third person");
     }
 
+    // Recovering an account keeps the person but replaces every device, so their contacts are warned and
+    // nothing is exchanged until the safety codes were compared. After that the chat has to work again.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecoveredPersonCanBeMessagedAgainOnceTheCodesMatch(bool creatorRecovers)
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (lost, friend) = creatorRecovers ? (creator, requester) : (requester, creator);
+        await IntroduceAsync(friend, lost, "hello");
+        await SyncAsync(lost, friend);
+
+        await using var recovered = await service.RecoverAsync(lost);
+        await SyncAsync(recovered);
+        await IntroduceAsync(recovered, friend, "it's me again");
+        await SyncAsync(friend, recovered);
+        Assert.Equal(FriendTrustState.IdentityChanged, friend.Vault.FindContact(lost.Id)!.Trust);
+        Assert.Equal(["hello"], friend.ChatWith(lost)!.Messages.Select(m => m.Body));
+        Assert.Equal(MessageDeliveryState.Failed, (await friend.Lifecycle.SendDirectTextAsync(lost.Id, "who is this?")).State);
+        Assert.Single(service.Waiting(friend.Id));
+
+        await friend.Lifecycle.VerifyContactAsync(lost.Id, Fingerprint(recovered));
+        Assert.Equal(FriendTrustState.Verified, friend.Vault.FindContact(lost.Id)!.Trust);
+        string chat = friend.Vault.OpenDirectChat(lost.Id, Now);
+        await SyncAsync(friend, recovered);
+        await friend.Lifecycle.SendDirectTextAsync(lost.Id, "welcome back", expectedChatId: chat);
+        await SyncAsync(recovered, friend);
+        AssertTexts(recovered, friend, "it's me again", "welcome back");
+        Assert.Equal(["it's me again", "welcome back"], friend.Vault.BuildWorkspaceSnapshot(true, false).Conversations
+            .Single(c => c.Id == chat).Messages.Select(m => m.Body));
+    }
+
     // Every device has to receive everything another device seals, receipts included.
     // Otherwise the missing steps add up until the chat stops on the device that was left out.
     [Fact]

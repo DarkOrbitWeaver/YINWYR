@@ -85,10 +85,27 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
         var wire = new YinwyrWireClient(new Uri(Origin), service);
         var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: service));
+        string recoveryKey = "";
         await lifecycle.RegisterAsync(handle, handle, "Test device", "correct horse battery staple", new PlainKeyProtector(),
-            (_, _) => Task.FromResult(true));
+            (record, _) =>
+            {
+                recoveryKey = record;
+                return Task.FromResult(true);
+            });
         var account = vault.LoadAccountState()!;
-        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId);
+        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId, recoveryKey);
+    }
+
+    // The same person after losing every device: a new vault and only the recovery key.
+    internal async Task<TestAccount> RecoverAsync(TestAccount lost)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-recovered-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+        var wire = new YinwyrWireClient(new Uri(Origin), this);
+        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+        await lifecycle.RecoverAccountAsync(lost.RecoveryKey, "a new correct horse battery", "New device", new PlainKeyProtector());
+        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, lost.Id, vault.LoadAccountState()!.OwnDeviceId, lost.RecoveryKey);
     }
 
     // A second device of the same account, through the whole link exchange.
@@ -105,7 +122,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         await lifecycle.CompleteDeviceLinkAsync(approval.ApprovalReturn);
         await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome);
         var account = vault.LoadAccountState()!;
-        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId);
+        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId, approver.RecoveryKey);
     }
 
     // The account with the lower ID creates the group and claims a KeyPackage;
@@ -136,7 +153,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     {
         var fields = body.Length == 0 ? [] : (Dictionary<long, object>)Decode(body);
         var session = token is not null && sessions.TryGetValue(token, out var found) ? found : null;
-        bool anonymous = path is "/v1/auth/start" or "/v1/accounts" or "/v1/auth/device" or "/v1/link/enroll" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
+        bool anonymous = path is "/v1/auth/start" or "/v1/accounts" or "/v1/recovery/reset" or "/v1/auth/device" or "/v1/link/enroll" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
         if (!anonymous && session is null) return Error(HttpStatusCode.Unauthorized, "missing_auth");
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         switch (path)
@@ -153,6 +170,16 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 var chain = ControlChainState.FromGenesis(genesis);
                 logs[Hex(chain.AccountId)] = [genesis];
                 return Ok(Map((1, SHA384.HashData(genesis)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
+            }
+            case "/v1/recovery/reset":
+            {
+                byte[] reset = (byte[])fields[2];
+                string account = challenges[(string)fields[1]].Account;
+                var chain = ControlChainState.ReplayLog(logs[account]);
+                chain.ApplySuccessor(reset);
+                logs[account].Add(reset);
+                foreach (string old in sessions.Where(s => s.Value.Account == account).Select(s => s.Key).ToArray()) sessions.Remove(old);
+                return Ok(Map((1, SHA384.HashData(reset)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
             }
             case "/v1/link/enroll":
             {
@@ -384,7 +411,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     }
 
     internal sealed record TestAccount(string DirectoryPath, byte[] Key, EncryptedVault Vault, YinwyrWireClient Wire,
-        AccountLifecycle Lifecycle, byte[] Id, byte[] DeviceId) : IAsyncDisposable
+        AccountLifecycle Lifecycle, byte[] Id, byte[] DeviceId, string RecoveryKey = "") : IAsyncDisposable
     {
         internal ConversationEntry? ChatWith(TestAccount peer) => Vault.BuildWorkspaceSnapshot(true, false).Conversations
             .SingleOrDefault(c => c.PeerAccountId == Convert.ToHexString(peer.Id));

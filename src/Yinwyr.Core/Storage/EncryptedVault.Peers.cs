@@ -99,12 +99,11 @@ public sealed partial class EncryptedVault
             }
             else if(allowNewPin)
             {
-                // Only an explicit Add friend passes allowNewPin, so it also undoes Remove friend
-                // and promotes a pinned new person to a verified friend.
+                // The person compared safety codes. That says who this is, not whether they are a friend.
                 using var restore=conn.CreateCommand();
                 restore.Transaction=tx;
                 restore.CommandText="""
-                    UPDATE contacts SET is_friend=1,
+                    UPDATE contacts SET
                         trust_state=CASE WHEN trust_state=$pinned THEN $verified ELSE trust_state END,
                         is_new_person=CASE WHEN trust_state=$pinned THEN 0 ELSE is_new_person END
                     WHERE account_id=$id;

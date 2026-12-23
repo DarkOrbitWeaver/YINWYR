@@ -168,7 +168,9 @@ public sealed partial class AccountLifecycle
     {
         if (!SHA384.HashData(item.Record).AsSpan().SequenceEqual(item.Digest)) return true;
         var contact = vault.FindContact(item.SenderId);
-        if (contact?.Trust is FriendTrustState.Blocked or FriendTrustState.IdentityChanged) return true;
+        if (contact?.Trust == FriendTrustState.Blocked) return true;
+        // Someone who recovered their account often writes first. It waits here until the safety codes are compared.
+        if (contact?.Trust == FriendTrustState.IdentityChanged) return false;
         WitnessedContact peer;
         try
         {

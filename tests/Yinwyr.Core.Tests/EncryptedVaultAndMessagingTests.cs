@@ -171,7 +171,7 @@ public sealed class EncryptedVaultAndMessagingTests
     }
 
     [Fact]
-    public void AddingARemovedFriendAgainPutsThemBackInFriends()
+    public void OnlyAddFriendPutsARemovedFriendBackInFriends()
     {
         var me = CreatePersona("mira", "Mira");
         var them = CreatePersona("noah", "Noah");
@@ -196,7 +196,10 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.True(vault.SaveWitnessedPeerDirectory(RecoveryKeyCodec.ComputeRootFingerprint(them.Chain.RecoveryPublicKey),
                 [them.Genesis], IdentityAndFreshnessTests.SignedProof(them.Chain, now), now, allowNewPin: false));
             Assert.Equal(0, IsFriend());
+            // Comparing safety codes says who someone is, not that they are a friend again.
             PinPeer(vault, them.Chain, now + 1, them.Genesis);
+            Assert.Equal(0, IsFriend());
+            Assert.True(vault.SetContactFriend(id, true, now + 2));
             Assert.Equal(1, IsFriend());
         }
         finally
