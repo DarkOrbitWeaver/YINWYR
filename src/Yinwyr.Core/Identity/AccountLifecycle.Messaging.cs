@@ -311,15 +311,8 @@ public sealed partial class AccountLifecycle
                 }
                 else if (outcome.State == MessageDeliveryState.WaitingProof)
                 {
-                    var contact = vault.FindContact(peerId);
-                    if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
+                    if (MessagingEngine.DescribeTrustRefusal(vault.FindContact(peerId)?.Trust) is { } reason)
                     {
-                        string reason = contact?.Trust switch
-                        {
-                            FriendTrustState.Blocked => "Contact is blocked.",
-                            FriendTrustState.IdentityChanged => "Contact identity root changed; re-verification is required.",
-                            _ => "Contact must be verified before sending."
-                        };
                         vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId,
                             MessageDeliveryState.Failed, reason);
                         sealedPending = true;

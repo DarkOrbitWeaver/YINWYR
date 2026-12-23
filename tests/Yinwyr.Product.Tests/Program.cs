@@ -4460,13 +4460,13 @@ internal static partial class Program
                 Cursor: new MessageCursor(100, 1, "p1"), IsPendingSend: true),
             new MessageEntry("p2", "You", "Failed offline message", "12:31", true, false, MessageDeliveryState.Failed,
                 Cursor: new MessageCursor(101, 1, "p2"), IsPendingSend: true,
-                DeliveryNote: "Contact identity changed; verify before sending."),
+                DeliveryNote: "This contact's identity changed. Compare safety codes before sending."),
             new MessageEntry("r1", "Mira", "Thanks", "12:31", false, false, MessageDeliveryState.Delivered,
                 Cursor: new MessageCursor(103, 1, "r1")),
             new MessageEntry("pa", "You", "Weekend photo", "12:32", true, false, MessageDeliveryState.Failed,
                 Cursor: new MessageCursor(102, 1, "pa"),
                 Attachment: new AttachmentInfo("photo.png", AttachmentKind.Image, 2048, "Weekend photo"),
-                IsPendingSend: true, DeliveryNote: "Contact must be verified before sending.")
+                IsPendingSend: true, DeliveryNote: "Compare safety codes before sending.")
         ]) with { PeerAccountId = new string('a', 64) };
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
@@ -4518,12 +4518,12 @@ internal static partial class Program
         failedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Info"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Contact identity changed; verify before sending."),
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "This contact's identity changed. Compare safety codes before sending."),
             "Failed pending message info shows the failure reason.");
         var pendingAttachment = Bubble("pa");
         Require(pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Weekend photo") &&
                 pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                    t.Text == "Contact must be verified before sending."),
+                    t.Text == "Compare safety codes before sending."),
             "A pending attachment bubble shows its caption and preserved failure reason.");
         Require(pendingAttachment.ContextMenu!.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")) &&
                 pendingAttachment.ContextMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Cancel send")),

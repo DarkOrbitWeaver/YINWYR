@@ -573,10 +573,10 @@ public sealed class AttachmentStagingTests
             {
                 Assert.Single(reopened.LoadPendingAttachmentSends(chatId: chatId));
                 Assert.True(reopened.UpdatePendingAttachmentSendState(chatId, eventId,
-                    MessageDeliveryState.Failed, "Contact must be verified before sending."));
+                    MessageDeliveryState.Failed, "Compare safety codes before sending."));
                 var failed = Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations.Single().Messages);
                 Assert.Equal(MessageDeliveryState.Failed, failed.Delivery);
-                Assert.Equal("Contact must be verified before sending.", failed.DeliveryNote);
+                Assert.Equal("Compare safety codes before sending.", failed.DeliveryNote);
                 Assert.Empty(reopened.LoadPendingAttachmentSends(chatId: chatId, includeFailed: false));
                 Assert.False(reopened.HasPendingOutbound(chatId));
                 Assert.True(reopened.RetryPendingTextSend(chatId, eventId));
@@ -592,7 +592,7 @@ public sealed class AttachmentStagingTests
                     new MemoryStream(image), default, chatId);
                 var changed = Assert.Throws<InvalidOperationException>(() =>
                     reopened.QueuePendingAttachmentSend(peer, chatId, group, blockedId, 102));
-                Assert.Contains("re-verification", changed.Message);
+                Assert.Contains("Compare safety codes", changed.Message);
                 Execute(reopened, "UPDATE contacts SET trust_state=0;");
                 Guid pasted = reopened.StagePastedTextAttachment(group, chatId, "Pasted offline", default);
                 var invalid = Assert.Throws<InvalidOperationException>(() =>

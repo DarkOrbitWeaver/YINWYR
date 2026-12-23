@@ -2170,7 +2170,7 @@ public sealed class DurablePreviousEpochTests
         var send = await new MessagingEngine(bv, relay).EnqueueAndSendTextAsync(chatId, gid, alice.Account.AccountId,
             bob.Chain, alice.Chain, Proof(bob.Chain, t + 2), Proof(alice.Chain, t + 2), "blocked", null, t + 2);
         Assert.Equal(MessageDeliveryState.WaitingProof, send.State);
-        Assert.Contains("rejoin", bv.BuildWorkspaceSnapshot(true, false).Conversations.Single().StatusNote!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Reconnect chat", bv.BuildWorkspaceSnapshot(true, false).Conversations.Single().StatusNote!);
 
         // Advancing the epoch clears requires_rejoin while keeping the historical gap record visible.
         av.ApplyWitnessedControlLog(alice.Log, Proof(alice.Chain, t + 2), t + 2);

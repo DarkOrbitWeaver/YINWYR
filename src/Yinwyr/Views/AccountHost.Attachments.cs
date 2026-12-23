@@ -197,7 +197,7 @@ public sealed partial class AccountHost
     private static string AttachmentFailureMessage(Exception ex, string fallback) => ex switch
     {
         InvalidDataException or ArgumentException or InvalidOperationException when !string.IsNullOrWhiteSpace(ex.Message) => ex.Message,
-        CryptographicException => "Couldn't verify this contact or account. Check the contact's verification before trying again.",
+        CryptographicException => "Couldn't check this contact with the service. Your draft is kept; try again in a moment.",
         HttpRequestException or System.Net.WebSockets.WebSocketException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
         IOException when ex.Message.Length > 0 => ex.Message,
         UnauthorizedAccessException => "Android couldn't open the selected item. Choose it from Files instead.",

@@ -5,6 +5,9 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core.Storage;
 
+public sealed class AttachmentNotDownloadedException()
+    : InvalidOperationException("Download this attachment before saving it to Saved messages.");
+
 public sealed partial class EncryptedVault
 {
     private static readonly byte[] SavedConversationDomain = System.Text.Encoding.UTF8.GetBytes("YINWYR-SAVED-MESSAGES-V1\0");
@@ -186,7 +189,7 @@ public sealed partial class EncryptedVault
             throw new InvalidOperationException("A saved message needs a direct conversation source.");
         using var stored = ReadMessageAttachment(sourceChatId, sourceEventId, source.GroupId, forForward: true);
         if (stored.Ciphertext.Count == 0)
-            throw new InvalidOperationException("Download this attachment before saving it to Saved messages.");
+            throw new AttachmentNotDownloadedException();
         byte[] digest = SHA384.HashData(stored.Manifest);
         var info = AttachmentManifest.Describe(stored.Manifest, source.GroupId).Info;
         byte[] plaintext = AttachmentManifest.Open(stored.Manifest, source.GroupId, stored.Ciphertext, ct);

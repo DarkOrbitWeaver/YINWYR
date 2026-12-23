@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
 
 namespace Yinwyr.Core.Storage;
@@ -1124,7 +1125,6 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT
-                MAX(CASE WHEN kind = 'handshake_gap' AND requires_rejoin = 1 THEN 1 ELSE 0 END),
                 MAX(CASE WHEN requires_rejoin = 1 THEN 1 ELSE 0 END),
                 MAX(CASE WHEN kind IN ('unrecoverable_skipped_keys', 'corrupt_previous_epoch', 'generation_exhausted') THEN 1 ELSE 0 END)
             FROM receive_gaps
@@ -1134,10 +1134,8 @@ public sealed partial class EncryptedVault
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         if (!r.IsDBNull(0) && r.GetInt64(0) == 1)
-            return "Group transition gap detected; rejoin with fresh keys.";
+            return MessagingEngine.ReconnectNeeded;
         if (!r.IsDBNull(1) && r.GetInt64(1) == 1)
-            return "Message gap detected; advance the group epoch or rejoin with fresh keys.";
-        if (!r.IsDBNull(2) && r.GetInt64(2) == 1)
             return "Some earlier messages could not be recovered.";
         return null;
     }

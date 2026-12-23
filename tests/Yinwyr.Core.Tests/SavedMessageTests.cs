@@ -104,6 +104,16 @@ public sealed class SavedMessageTests
             string savedAttachmentId = vault.SaveCachedAttachmentCopyToSaved(sourceChat, "attachment-source", 11);
             var saved = vault.EnsureSavedConversation() ?? throw new InvalidOperationException();
 
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM message_attachment_chunks WHERE event_id='attachment-source';";
+                Assert.NotEqual(0, cmd.ExecuteNonQuery());
+            });
+            Assert.Throws<AttachmentNotDownloadedException>(() =>
+                vault.SaveCachedAttachmentCopyToSaved(sourceChat, "attachment-source", 11));
+
             Assert.True(vault.DeleteLocalConversation(sourceChat, 12));
             var conversation = Assert.Single(vault.BuildWorkspaceSnapshot(false, false).Conversations,
                 c => c.Id == saved.ChatId);

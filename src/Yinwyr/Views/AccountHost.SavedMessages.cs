@@ -1,4 +1,5 @@
 using Yinwyr.Core;
+using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
@@ -18,7 +19,7 @@ public sealed partial class AccountHost
                 else
                     await Task.Run(() => vault!.SaveTextCopyToSaved(source.Id, message.Id, now), ct);
             }
-            catch (InvalidOperationException ex) when (ex.Message.StartsWith("Download this attachment", StringComparison.Ordinal))
+            catch (AttachmentNotDownloadedException ex)
             {
                 shell?.ShowOperationError(ex.Message);
                 return;

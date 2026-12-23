@@ -29,6 +29,22 @@ public sealed class MessagingEngine
     private const int MaxPagesBeforeAdvance = 64;
     public const int MaxEnvelopeCiphertextBytes = 65_536;
 
+    // The app shows these as they are, so they say what the person can do.
+    internal const string ReconnectNeeded = "Messages in this chat stopped. Open Your devices in this chat and choose Reconnect chat.";
+    private const string ProofsNeeded = "Couldn't check this contact with the service yet. Try again in a moment.";
+    private const string IdentityChanged = "This contact's identity changed. Compare safety codes before sending.";
+    private const string UnknownDevice = "This chat holds a device that isn't yours or theirs, so sending is stopped.";
+
+    // Why nothing may be sent to this contact, or null when it may.
+    internal static string? DescribeTrustRefusal(FriendTrustState? trust) => trust switch
+    {
+        FriendTrustState.Verified or FriendTrustState.Pinned => null,
+        FriendTrustState.Blocked => "You blocked this contact.",
+        FriendTrustState.IdentityChanged => IdentityChanged,
+        null => "This person isn't in your contacts.",
+        _ => "Compare safety codes before sending."
+    };
+
     internal enum GroupRosterStatus
     {
         Exact = 0,
@@ -210,7 +226,7 @@ public sealed class MessagingEngine
                 !initial.OwnProof.IsCurrentFor(initial.OwnChain, now) || !initial.PeerProof.IsCurrentFor(initial.PeerChain, now) ||
                 initial.OwnProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
                 !MatchesDurablePeerAuthority(vault, initial.PeerChain, initial.PeerProof))
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current contact and account proofs required.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, ProofsNeeded);
         }
         finally { ClearAccountSecrets(account); }
 
@@ -325,22 +341,19 @@ public sealed class MessagingEngine
         {
             account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
             if (account.IsRetired || account.IsFrozenEquivocation || ownChain.IsRetired || ownChain.IsFrozenEquivocation)
-                return new SendOutcome("", MessageDeliveryState.Failed, "Account is frozen or retired.");
+                return new SendOutcome("", MessageDeliveryState.Failed, "This account can't send from this device.");
 
             var contact = vault.FindContact(peerAccountId);
-            if (contact is null)
-                return new SendOutcome("", MessageDeliveryState.Failed, "Unknown contact.");
-            if (contact.Trust == FriendTrustState.Blocked)
-                return new SendOutcome("", MessageDeliveryState.Failed, "Contact is blocked.");
-            if (contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Contact must be verified before sending.");
-            if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
-                return new SendOutcome("", MessageDeliveryState.Failed, "Contact identity root changed; re-verification required.");
+            if (DescribeTrustRefusal(contact?.Trust) is { } refusal)
+                return new SendOutcome("", contact is null || contact.Trust == FriendTrustState.Blocked
+                    ? MessageDeliveryState.Failed : MessageDeliveryState.WaitingProof, refusal);
+            if (!contact!.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
+                return new SendOutcome("", MessageDeliveryState.Failed, IdentityChanged);
             foreach (var device in peerChain.ActiveDevices)
             {
                 byte[]? cap = vault.ReadPeerMailboxCapability(peerAccountId, device.DeviceId, peerChain.RecoveryGeneration);
                 if (cap is null)
-                    return new SendOutcome("", MessageDeliveryState.WaitingProof, "Missing verified device mailbox grant.");
+                    return new SendOutcome("", MessageDeliveryState.WaitingProof, "One of their devices isn't ready for messages yet. Try again later.");
                 CryptographicOperations.ZeroMemory(cap);
             }
 
@@ -348,7 +361,7 @@ public sealed class MessagingEngine
                 !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
                 ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
                 !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current account and contact proofs required.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, ProofsNeeded);
 
             if (kind == ApplicationEventKind.TextMessage && targetEventId is not null &&
                 !vault.IsReplyTargetAvailable(chatId, targetEventId))
@@ -360,15 +373,15 @@ public sealed class MessagingEngine
 
             using var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
             if (loaded is null)
-                return new SendOutcome("", MessageDeliveryState.Failed, "MLS session missing for conversation.");
+                return new SendOutcome("", MessageDeliveryState.Failed, "This chat isn't set up on this device.");
             var session = loaded.Session;
 
             if (!MatchesOwnLeaf(session, account))
-                return new SendOutcome("", MessageDeliveryState.Failed, "Local MLS leaf does not match account identity.");
+                return new SendOutcome("", MessageDeliveryState.Failed, "This chat doesn't belong to this device.");
             if (vault.HasPendingGroupAdvance(groupId))
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Ordered group transition is pending.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "This chat is updating its devices. Try again in a moment.");
             if (vault.HasBlockingHandshakeGap(groupId, session.GroupContext.Epoch))
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Group transition gap detected; rejoin with fresh keys.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, ReconnectNeeded);
             if (!ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out string? rosterError))
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, rosterError);
             if (session.IsOwnApplicationSenderExhausted)
@@ -376,7 +389,7 @@ public sealed class MessagingEngine
                 vault.RecordReceiveGap(groupId, session.GroupContext.Epoch, session.OwnLeafIndex,
                     ReceiveGapKind.GenerationExhausted, uint.MaxValue, uint.MaxValue, 0,
                     requiresRejoin: true, isAuthenticated: true, nowUnixSeconds);
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "MLS generation exhausted; advance the epoch.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, ReconnectNeeded);
             }
 
             eventId = existingEventId ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -437,7 +450,7 @@ public sealed class MessagingEngine
             attempts = AddressToEveryDevice(ownChain, peerChain, account.OwnDeviceId, eventId, groupId, sealedBytes, payloadDigest, nowUnixSeconds);
 
             if (attempts.Count == 0)
-                return new SendOutcome("", MessageDeliveryState.WaitingProof, "No active peer devices.");
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "This contact has no device that can receive messages.");
 
             var conversation = new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds);
             var authority = new DirectAuthorityGuard(
@@ -1337,7 +1350,7 @@ public sealed class MessagingEngine
 
         if (expectedDevices.Count != ownChain.ActiveDevices.Count + peerChain.ActiveDevices.Count)
         {
-            errorReason = "Ambiguous device identity across account rosters.";
+            errorReason = UnknownDevice;
             return GroupRosterStatus.UnauthorizedOrInvalid;
         }
 
@@ -1351,15 +1364,18 @@ public sealed class MessagingEngine
                               peerChain.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity);
             if (!authorized)
             {
-                errorReason = "Group contains an unauthorized or revoked device leaf; removal Commit required before sending.";
+                errorReason = "This chat is removing an old device. Try again in a moment.";
                 if (!ownChain.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) &&
                     !peerChain.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity))
+                {
+                    errorReason = UnknownDevice;
                     return GroupRosterStatus.UnauthorizedOrInvalid;
+                }
                 holdsRemovedDevice = true;
             }
             if (!actualDevices.Add(Convert.ToHexString(leaf.Credential.Identity)))
             {
-                errorReason = "Duplicate device leaf.";
+                errorReason = UnknownDevice;
                 return GroupRosterStatus.UnauthorizedOrInvalid;
             }
         }
@@ -1367,7 +1383,7 @@ public sealed class MessagingEngine
         if (holdsRemovedDevice) return GroupRosterStatus.Changing;
         if (!actualDevices.SetEquals(expectedDevices))
         {
-            errorReason = "Group membership does not yet include all active authorized devices.";
+            errorReason = "A new device is still joining this chat. Try again in a moment.";
             return GroupRosterStatus.Changing;
         }
 
