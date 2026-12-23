@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
@@ -192,7 +193,7 @@ public sealed partial class AccountLifecycle
                                 throw new CryptographicException("Owner grant signer does not match MLS sender.");
                         }
                     }
-                    catch(Exception ex) when(ex is CryptographicException or InvalidDataException)
+                    catch(Exception ex) when(UntrustedInput.IsRejection(ex))
                     {
                         grant?.Dispose();grant=null;
                         if(sender is null)
