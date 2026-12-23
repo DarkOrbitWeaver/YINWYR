@@ -212,7 +212,7 @@ export async function checkAndIncrementDailyBudget(
   const dayUtc = utcDay(nowSec);
   const percent = priority === "registration" ? 80 : priority === "bulk_sync" ? 90 :
     priority === "ordinary" ? 95 : priority === "unauthenticated" ? 20 : priority === "failed_critical" ? 10 :
-    priority === "directory" ? 10 : priority === "device_renewal" ? 10 : priority === "recovery" ? 5 : 100;
+    priority === "directory" ? 30 : priority === "device_renewal" ? 10 : priority === "recovery" ? 5 : 100;
   const ceiling = Math.floor(configured * percent / 100);
   // Each kind of traffic spends its own row: junk traffic, failed critical probes,
   // directory lookups and recovery cannot exhaust the budget for the others.
@@ -220,8 +220,8 @@ export async function checkAndIncrementDailyBudget(
   // (30/day at pilot size) needs about seven addresses to empty it, not four.
   // Device renewal has its own 10% row, charged per account after the device
   // signature verifies, so junk renewals cannot starve sign-in either. The
-  // directory row now only carries anonymous lookups (signed-in lookups charge
-  // the account row and the shared row), so 10% is enough for it.
+  // directory row carries every lookup our client makes, because it asks without
+  // a session. One address may spend 4%, so 30% also takes about seven to empty.
   const row = priority === "unauthenticated" ? `${dayUtc}:unauthenticated` :
     priority === "failed_critical" ? `${dayUtc}:failed_critical` :
     priority === "directory" ? `${dayUtc}:directory` :

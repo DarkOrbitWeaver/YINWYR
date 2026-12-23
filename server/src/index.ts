@@ -183,9 +183,9 @@ export default {
         }
         case "/v1/lookup": {
           await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
-          // Signed-in lookups charge the account row (and the shared row);
-          // only anonymous lookups spend the small directory row, so a few
-          // addresses cannot empty directory service for everyone.
+          // Our client looks people up without a session, so the service can't
+          // tell who asked. Those lookups spend the directory row; one that
+          // does carry a session charges its account instead.
           const lookupSession = await trySession(request, env, nowSec, body);
           if (lookupSession) await chargeSession(lookupSession.accountId);
           else await charge("directory");
@@ -262,8 +262,9 @@ export default {
         case "/v1/groups/read": {
           // Ordering slots are no longer anonymous: a signed-in session is
           // required and each advance spends the caller's per-account daily
-          // row, so slots cannot be filled by unauthenticated requests.
-          await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
+          // row, so slots cannot be filled by unauthenticated requests. Every
+          // sync reads each chat's slot, so this stays off the per-address
+          // allowance for lookups.
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           const advance = url.pathname === "/v1/groups/advance";

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import api from "../src/index.js";
-import { checkAccountDailyBudget } from "../src/quota.js";
+import { admitAddressDaily, checkAccountDailyBudget, checkAndIncrementDailyBudget } from "../src/quota.js";
 
 function directory(db) {
   return {
@@ -57,6 +57,31 @@ it("lookup draws from the directory row instead of the sign-in row", async () =>
   const response = await api.fetch(post("/v1/lookup"), env);
   expect(response.status).not.toBe(500);
   expect(spent(db)).toEqual([{ row: "directory", count: 1 }]);
+});
+
+it("reading group order leaves an address its allowance for lookups", async () => {
+  const { db, env } = open();
+  const address = { "CF-Connecting-IP": "203.0.113.51" };
+  for (let i = 0; i < 121; i++)
+    expect((await api.fetch(post("/v1/groups/read", address), { ...env, YINWYR_ENABLE_GROUP_ORDERING: "true" })).status).toBe(401);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM daily_quotas WHERE day_utc LIKE '%:address:directory:%'").get().n).toBe(0);
+  expect((await api.fetch(post("/v1/lookup", address), env)).status).not.toBe(429);
+});
+
+it("a few addresses cannot use up every lookup of the day", async () => {
+  const { db, env } = open();
+  const allowed = address => admitAddressDaily(env, new Request("https://api.invalid", { headers: { "CF-Connecting-IP": address } }), "directory", 1700000000);
+  let addresses = 0, total = 0;
+  try {
+    for (; ; addresses++)
+      for (let spent = 0; ; spent++) {
+        try { await allowed(`203.0.113.${addresses}`); } catch { break; }
+        await checkAndIncrementDailyBudget(env, "directory", 1700000000);
+        total++;
+      }
+  } catch (error) { expect(error).toMatchObject({ status: 503 }); }
+  expect(addresses).toBeGreaterThanOrEqual(7);
+  expect(total).toBe(13_500);
 });
 
 it("recovery draws from its own row only after the device proof verifies", async () => {
