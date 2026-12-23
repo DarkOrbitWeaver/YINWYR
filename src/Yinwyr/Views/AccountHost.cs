@@ -695,7 +695,7 @@ public sealed partial class AccountHost : UserControl
         {
             throw new EntryException("That recovery key doesn't match this account.");
         }
-        catch (CryptographicException ex)
+        catch (RecoveryKeyRefusedException ex)
         {
             throw new EntryException(ex.Message);
         }

@@ -218,7 +218,7 @@ public sealed partial class EncryptedVault
                 account.CommandText = "SELECT is_retired,is_frozen FROM account_meta WHERE id=1;";
                 using var rows = account.ExecuteReader();
                 if (!rows.Read() || rows.GetInt32(0) != 0 || rows.GetInt32(1) != 0)
-                    throw new InvalidOperationException("Account is frozen or retired.");
+                    throw new InvalidOperationException("This device can no longer send messages.");
             }
             using (var conv = conn.CreateCommand())
             {

@@ -744,6 +744,8 @@ public sealed class FirstConversationTests
         using var service = new ContactServiceFixture();
         await using var pc = await service.CreateAccountAsync("mira");
         await using var phone = await LinkAsync(service, pc);
+        await using var stranger = await service.CreateAccountAsync("stranger");
+        await Assert.ThrowsAsync<RecoveryKeyRefusedException>(() => phone.Lifecycle.ResetPasswordAsync(stranger.RecoveryKey, New));
         await phone.Lifecycle.ResetPasswordAsync(pc.RecoveryKey, New);
 
         await Assert.ThrowsAnyAsync<HttpRequestException>(() => pc.Lifecycle.SignInAsync(Old));

@@ -15,6 +15,9 @@ public sealed class SessionExpiredException : InvalidOperationException
     public SessionExpiredException() : base("Sign in before using the service.") { }
 }
 
+// The recovery key itself is wrong; the message is meant for people.
+public sealed class RecoveryKeyRefusedException(string message) : CryptographicException(message);
+
 // Owns one unlocked installation and its in-memory service session. The host must
 // drain its workspace writers and network consumers before disposing this owner.
 public sealed partial class AccountLifecycle : IAsyncDisposable
@@ -202,7 +205,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             AccountPasswordCheck check = AccountPassword.Validate(newPassword);
             if (!check.IsValid) throw new ArgumentException(check.ErrorMessage, nameof(newPassword));
             if (!RecoveryKeyCodec.TryDecode(recoveryRecord, serviceOrigin, out var decoded) || decoded is null)
-                throw new CryptographicException("That recovery key is not valid for this account.");
+                throw new RecoveryKeyRefusedException("That recovery key isn't valid for this account.");
             var account = vault.LoadAccountState() ?? throw new InvalidDataException("Missing local identity.");
             byte[] passwordKey = [], recoverySeed = [], passwordSalt = [];
             try
@@ -210,11 +213,11 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                 using (decoded)
                 {
                     if (!decoded.AccountId.AsSpan().SequenceEqual(account.AccountId))
-                        throw new CryptographicException("That recovery key belongs to another account.");
+                        throw new RecoveryKeyRefusedException("That recovery key belongs to another account.");
                     var chain = ControlChainState.ReplayLog(vault.LoadControlLog());
                     byte[] recoveryPublic = SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, decoded.RecoverySeed);
                     if (!recoveryPublic.AsSpan().SequenceEqual(chain.RecoveryPublicKey))
-                        throw new CryptographicException("That recovery key does not match this account.");
+                        throw new RecoveryKeyRefusedException("That recovery key doesn't match this account.");
                     recoverySeed = decoded.RecoverySeed.ToArray();
                 }
                 RequireActive(account);
