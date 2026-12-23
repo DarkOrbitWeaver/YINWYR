@@ -38,16 +38,20 @@ public sealed partial class YinwyrWireClient
         byte[] body=w.ToArray();
         try
         {
-            var (status,reply,retryAfter)=await SendAnonymousCborPostAsync(
-                candidate is null?"/v1/groups/read":"/v1/groups/advance",body,ct).ConfigureAwait(false);
-            if(candidate is null && status==HttpStatusCode.NotFound)return null;
-            if(status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            // The Worker refuses ordering without a session, so this route cannot use the relayed anonymous path.
+            RequireLinkedSession();
+            using var request=BuildCborPost(candidate is null?"/v1/groups/read":"/v1/groups/advance",body,includeSession:true);
+            using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+            await ThrowIfAuthFailureAsync(response,ct).ConfigureAwait(false);
+            byte[] reply=await ReadBoundedBytesAsync(response.Content,MaxResponseBytes,ct).ConfigureAwait(false);
+            if(candidate is null && response.StatusCode==HttpStatusCode.NotFound)return null;
+            if(response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
             {
                 if(ReadServiceErrorCode(reply)=="authority_unavailable")
                     throw new GroupOrderingDisabledException();
-                throw new ServiceBusyException("Group ordering unavailable.",status,retryAfter);
+                throw new ServiceBusyException("Group ordering unavailable.",response.StatusCode,ReadRetryAfterSeconds(response.Headers));
             }
-            if(status!=HttpStatusCode.OK)throw new HttpRequestException("Group ordering unavailable.",null,status);
+            if(response.StatusCode!=HttpStatusCode.OK)throw new HttpRequestException("Group ordering unavailable.",null,response.StatusCode);
             var r=new CborCanonicalReader(reply);
             if(r.ReadMapHeader(5)!=5||r.ReadInt32()!=1||!r.ReadBytes(32).SequenceEqual(slot.Id)||
                 r.ReadInt32()!=2||!r.ReadBytes(48).SequenceEqual(slot.ParentDigest)||r.ReadInt32()!=3)

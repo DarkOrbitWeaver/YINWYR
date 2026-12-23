@@ -164,6 +164,12 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await post("auth/start", fields("register", a.account))).status).toBe(503);
 
     const at = await login(a), bt = await login(b);
+    // Signed in, the first proposal wins the slot and everyone reads the same winner.
+    expect((await authorized(a, at, "groups/read", fields(bytes(32), orderCap, parent))).status).toBe(404);
+    const advanced = await authorized(a, at, "groups/advance", proposal(left));
+    expect(advanced.status).toBe(200);
+    expect(await advanced.arrayBuffer()).toEqual(await (await authorized(b, bt, "groups/advance", proposal(right))).arrayBuffer());
+    expect((await decode(await authorized(b, bt, "groups/read", fields(orderSlot, orderCap, parent)))).get(5)).toEqual(left);
     const mediaId = bytes(16), first = bytes(256 * 1024 + 16), last = bytes(216);
     const mediaSpec = fields(mediaId, 256 * 1024 + 200, [hash("sha384", first), hash("sha384", last)]);
     const media = (person, token, action, body) => authorized(person, token, "attachments/" + action, body);
