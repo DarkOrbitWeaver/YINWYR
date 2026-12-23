@@ -22,7 +22,7 @@ internal static class AndroidMediaExport
         CancellationToken ct, Func<bool>? stillAuthorized = null, AttachmentExportGate? commitGate = null)
     {
         try { return await WriteCopyAsync(context, fileName, kind, bytes, ct, stillAuthorized, commitGate).ConfigureAwait(false); }
-        catch (Java.Lang.Exception ex) { throw new IOException("Couldn’t save the copy to this device.", ex); }
+        catch (Java.Lang.Exception ex) { throw new IOException("Couldn't save the copy to this device.", ex); }
     }
 
     internal static void ReconcilePendingOnce(Context context)
@@ -128,7 +128,7 @@ internal static class AndroidMediaExport
             done.Put(MediaStore.IMediaColumns.IsPending, 0);
             void Publish()
             {
-                if (resolver.Update(uri, done, null, null) != 1) throw new IOException("Couldn’t publish the copy.");
+                if (resolver.Update(uri, done, null, null) != 1) throw new IOException("Couldn't publish the copy.");
             }
             if (commitGate is null)
             {
