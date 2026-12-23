@@ -484,20 +484,15 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             hints.Writer.TryComplete();
             await refreshes.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && refreshes.IsFaulted)
-        {
-            // The refresh failed and cancelled the socket read, so report its error.
-            await refreshes.ConfigureAwait(false);
-            throw;
-        }
-        catch
+        catch (Exception ex)
         {
             stop.Cancel();
             hints.Writer.TryComplete();
-            // Wait for the running refresh so it cannot outlive the socket reader. Keep the
-            // error that stopped this method.
+            // Wait for the running refresh so it cannot outlive the socket reader. Keep the error that stopped
+            // this method, unless that is only the read being cancelled by a refresh that failed.
             try { await refreshes.ConfigureAwait(false); }
-            catch { }
+            catch when (ex is not OperationCanceledException || ct.IsCancellationRequested) { }
+            catch (OperationCanceledException) { }
             throw;
         }
     }

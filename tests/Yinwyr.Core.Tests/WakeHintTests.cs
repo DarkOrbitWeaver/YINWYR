@@ -104,7 +104,9 @@ public sealed class WakeHintTests
     // Delivers scripted frames; blocks like a real socket when none are queued.
     private sealed class ScriptedSocket : WebSocket
     {
-        private readonly Channel<(WebSocketMessageType Type, byte[] Data)> frames = Channel.CreateUnbounded<(WebSocketMessageType, byte[])>();
+        private readonly Channel<(WebSocketMessageType Type, byte[] Data)> frames = Channel.CreateUnbounded<(WebSocketMessageType, byte[])>(
+            // A cancelled read continues at once, before the refresh that cancelled it counts as failed.
+            new UnboundedChannelOptions { AllowSynchronousContinuations = true });
         private WebSocketState state = WebSocketState.Open;
 
         public void Text(string value) => frames.Writer.TryWrite((WebSocketMessageType.Text, System.Text.Encoding.ASCII.GetBytes(value)));
