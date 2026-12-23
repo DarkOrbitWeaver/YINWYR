@@ -1,6 +1,6 @@
 import { decodeCborIntMap, encodeCbor } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
-import { ApiError, type Env, type SessionContext } from "./types.js";
+import { ApiError, type Env, LIMITS, type SessionContext } from "./types.js";
 
 // Invite IDs: 128 random bits. The server stores only the SHA-256 hash, an
 // expiry (1 to 7 days) and a use count. The code a user shares also carries a
@@ -18,9 +18,13 @@ export async function handleInviteCreate(env: Env, session: SessionContext, body
   const code = crypto.getRandomValues(new Uint8Array(16));
   const hashHex = toHex(await sha256(code));
   const expiresAt = nowSec + days * 24 * 3600;
-  await env.YINWYR_ACCOUNTS.prepare(
-    "INSERT INTO invite_codes(invite_hash, account_id, expires_at, max_uses, uses, created_at) VALUES(?, ?, ?, ?, 0, ?)"
-  ).bind(hashHex, session.accountId, expiresAt, maxUses, nowSec).run();
+  const stored = await env.YINWYR_ACCOUNTS.prepare(
+    `INSERT INTO invite_codes(invite_hash, account_id, expires_at, max_uses, uses, created_at)
+     SELECT ?, ?, ?, ?, 0, ?
+     WHERE (SELECT COUNT(*) FROM invite_codes WHERE account_id = ? AND expires_at > ? AND uses < max_uses) < ?`
+  ).bind(hashHex, session.accountId, expiresAt, maxUses, nowSec, session.accountId, nowSec, LIMITS.maxLiveInvites).run();
+  if ((stored.meta?.changes ?? 0) !== 1)
+    throw new ApiError(429, "invite_limit", "Too many unused invite codes; wait until one is used or expires.", 24 * 3600);
   return encodeCbor(new Map<number, Uint8Array | number>([[1, code], [2, expiresAt]]));
 }
 

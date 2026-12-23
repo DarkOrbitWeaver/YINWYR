@@ -198,6 +198,11 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
 
     const carol = await seed("carol_paging", 0);
     const ct = await login(carol);
+    // An account keeps a bounded number of unused invite codes.
+    const invites = [];
+    for (let i = 0; i < 21; i++) invites.push((await authorized(carol, ct, "invites/create", fields(7, 1))).status);
+    expect(invites.slice(0, 20)).toEqual(new Array(20).fill(200));
+    expect(invites[20]).toBe(429);
     const statuses = [];
     for (let i = 0; i < 21; i++) {
       const recipient = await seed("cap_target_" + i, 0);

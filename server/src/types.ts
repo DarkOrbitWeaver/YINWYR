@@ -65,6 +65,7 @@ export const LIMITS = {
   maxIntroductionMailboxBytes: 4 * 1024 * 1024,
   introductionTtlSeconds: 7 * 24 * 3600,
   maxNewRecipientsPerDay: 20,
+  maxLiveInvites: 20,
   maxIntroductionsPerPairPerDay: 24,
   maxGroupAdvanceUnitsPerDay: 128,
   handleCooldownSeconds: 30 * 24 * 3600,
