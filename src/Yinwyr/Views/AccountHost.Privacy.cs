@@ -280,15 +280,14 @@ public sealed partial class AccountHost
     private async Task TryUnlockPinAsync(PinLockView view, string code)
     {
         if (!pinLocked || !ReferenceEquals(pinLockView, view) || vault is not { } activeVault) return;
-        // Count the attempt before checking, so killing the app mid-check
-        // cannot skip it. A correct PIN resets the counter below.
-        int failures = 0;
-        bool counted = false;
-        try { failures = activeVault.AddPinFailure(); counted = true; }
+        // Count the attempt before checking, so killing the app mid-check cannot skip it. A correct
+        // PIN resets the counter below. Without a count there is no check, or guesses would be free.
+        int failures;
+        try { failures = activeVault.AddPinFailure(); }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
-            // The counter is unreadable; the check below fails the same way
-            // and its failure path recounts best-effort.
+            view.ShowError("Couldn't check your PIN. Try again.");
+            return;
         }
         bool valid;
         try
@@ -301,19 +300,9 @@ public sealed partial class AccountHost
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
-            // An unreadable vault must not grant free retries: count the attempt
-            // toward the same cap as a wrong PIN.
+            // An unreadable vault must not grant free retries, so this keeps its counted attempt.
             if (pinLocked && ReferenceEquals(pinLockView, view))
             {
-                if (!counted)
-                {
-                    try { failures = activeVault.AddPinFailure(); counted = true; }
-                    catch (Exception counterEx) when (counterEx is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
-                    {
-                        view.ShowError("Couldn't check your PIN. Try again.");
-                        return;
-                    }
-                }
                 int attemptsLeft = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
                 if (attemptsLeft > 0)
                     view.ShowError($"Couldn't check your PIN. {attemptsLeft} {(attemptsLeft == 1 ? "attempt" : "attempts")} left.");
@@ -338,15 +327,6 @@ public sealed partial class AccountHost
             return;
         }
 
-        if (!counted)
-        {
-            try { failures = activeVault.AddPinFailure(); counted = true; }
-            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
-            {
-                view.ShowError("That PIN doesn't match.");
-                return;
-            }
-        }
         int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
         if (remaining > 0)
         {
