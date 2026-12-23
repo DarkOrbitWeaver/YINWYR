@@ -21,7 +21,7 @@ public static class InviteCodeCodec
         byte[] payload = new byte[PayloadLength + ChecksumLength];
         code.CopyTo(payload, 0);
         recoveryFingerprint.CopyTo(payload, CodeLength);
-        SHA256.HashData(payload.AsSpan(0, PayloadLength)).CopyTo(payload, PayloadLength);
+        SHA256.HashData(payload.AsSpan(0, PayloadLength)).AsSpan(0, ChecksumLength).CopyTo(payload.AsSpan(PayloadLength));
         return Convert.ToBase64String(payload).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 

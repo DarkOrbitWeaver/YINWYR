@@ -438,6 +438,27 @@ public sealed class FirstConversationTests
     }
 
     [Fact]
+    public async Task AnInviteCodeLeadsToTheRightPersonOnce()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        string code = await creator.Lifecycle.CreateInviteCodeAsync(7, 1);
+        Assert.True(InviteCodeCodec.TryDecode($" {code[..20]}\n{code[20..]} ", out _, out byte[] fingerprint));
+        Assert.Equal(Fingerprint(creator), fingerprint);
+        Assert.False(InviteCodeCodec.TryDecode((code[0] == 'A' ? 'B' : 'A') + code[1..], out _, out _));
+        Assert.False(InviteCodeCodec.TryDecode(code[..^4], out _, out _));
+
+        Assert.Equal(creator.Id, await requester.Lifecycle.ResolveInviteCodeAsync(code));
+        Assert.Null(await requester.Lifecycle.ResolveInviteCodeAsync(code));
+        string chat = await requester.Lifecycle.OpenChatWithAsync(creator.Id, fingerprint);
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "found you", expectedChatId: chat);
+        await SyncAsync(creator, requester);
+        AssertTexts(creator, requester, "found you");
+    }
+
+    [Fact]
     public async Task AFirstMessageThatIsTooLongIsNotSent()
     {
         using var service = new ContactServiceFixture();
