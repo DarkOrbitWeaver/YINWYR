@@ -136,11 +136,11 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             player.SetOnCompletionListener(completedListener);
         }
 
-        public TimeSpan Position => TimeSpan.FromMilliseconds(Math.Max(0, player.CurrentPosition));
-        public TimeSpan Duration => TimeSpan.FromMilliseconds(Math.Max(0, player.Duration));
-        public bool IsPlaying => !disposed && player.IsPlaying;
-        public long PositionMilliseconds => Math.Max(0, player.CurrentPosition);
-        public long DurationMilliseconds => Math.Max(0, player.Duration);
+        public TimeSpan Position => TimeSpan.FromMilliseconds(PositionMilliseconds);
+        public TimeSpan Duration => TimeSpan.FromMilliseconds(DurationMilliseconds);
+        public bool IsPlaying => Read(() => player.IsPlaying);
+        public long PositionMilliseconds => Read(() => Math.Max(0, player.CurrentPosition));
+        public long DurationMilliseconds => Read(() => Math.Max(0, player.Duration));
         public double Volume
         {
             get => volume;
@@ -237,6 +237,14 @@ internal sealed class AndroidMediaPlaybackHost : IMediaPlaybackHost
             player.SeekTo((int)ms);
             controls.Update(IsPlaying, (long)ms);
         });
+
+        // The media bar reads these while the player can fail or close on another thread.
+        private T Read<T>(Func<T> value) where T : struct
+        {
+            if (failed || disposed) return default;
+            try { return value(); }
+            catch (Exception ex) when (ex is Java.Lang.RuntimeException or ObjectDisposedException) { return default; }
+        }
 
         private void Control(Action action)
         {

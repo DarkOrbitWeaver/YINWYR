@@ -111,6 +111,7 @@ public sealed partial class AccountHost
     {
         var load = new CancellationTokenSource();
         WriteableBitmap? pendingArtwork = null;
+        bool downloading = false;
         var previous = Interlocked.Exchange(ref mediaActiveLoad, load);
         previous?.Cancel();
         try
@@ -168,9 +169,11 @@ public sealed partial class AccountHost
                         }
                     }
                     // Cached media is local; only an uncached item waits on the network-operation gate.
+                    downloading = cached is null;
                     bytes = cached ?? await Task.Run(
                         () => owner.OpenDirectAttachmentAsync(chatId, item.EventId, load.Token, progress), load.Token)
                         .ConfigureAwait(false);
+                    downloading = false;
                 }
                 byte[]? voicePeaks = null;
                 TimeSpan voiceDuration = default;
@@ -294,7 +297,7 @@ public sealed partial class AccountHost
             if (!load.IsCancellationRequested && session == mediaSessionVersion && index == mediaRequestedIndex)
             {
                 string title = index >= 0 && index < mediaQueue.Count ? mediaQueue[index].Title : "Audio";
-                string message = ex is HttpRequestException or IOException or TimeoutException
+                string message = downloading && ex is (HttpRequestException or IOException or TimeoutException)
                     ? "Couldn't download this audio. Check your connection and try again."
                     : "This audio couldn't be opened.";
                 await Dispatcher.UIThread.InvokeAsync(() =>
