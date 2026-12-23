@@ -86,9 +86,6 @@ public sealed class AndroidVaultKeyProtector
         throw new CryptographicException("Unexpected vault key size.");
     }
 
-    public byte[] WrapSecretKey(ReadOnlySpan<byte> secretKey, ReadOnlySpan<byte> purposeContext) =>
-        throw new CryptographicException("Android vault wrap requires an authenticated BiometricPrompt CryptoObject.");
-
     internal Cipher CreateWrapCipher()
     {
         var key = GetOrCreateKey(out _) ?? throw new CryptographicException("Hardware Keystore key unavailable.");
@@ -130,12 +127,6 @@ public sealed class AndroidVaultKeyProtector
         iv.CopyTo(combined, 0);
         ciphertext.CopyTo(combined, iv.Length);
         return combined;
-    }
-
-    public byte[] UnwrapSecretKey(ReadOnlySpan<byte> wrappedBlob, ReadOnlySpan<byte> purposeContext)
-    {
-        // Unwrapping requires an authenticated CryptoObject from BiometricPrompt; direct unauthenticated unwrap is disallowed.
-        throw new CryptographicException("Android vault unwrap requires an authenticated BiometricPrompt CryptoObject.");
     }
 
     public void DestroyKey()

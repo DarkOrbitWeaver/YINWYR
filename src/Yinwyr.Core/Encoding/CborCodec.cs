@@ -280,42 +280,6 @@ public ref struct CborCanonicalReader
             throw new InvalidDataException("Unexpected trailing bytes after CBOR root.");
     }
 
-    private void SkipItem(int depth)
-    {
-        if (depth > 8)
-            throw new InvalidDataException("CBOR nesting limit exceeded.");
-        var (mt, arg) = ReadHead();
-        switch (mt)
-        {
-            case 0:
-            case 1:
-            case 7:
-                break;
-            case 2:
-            case 3:
-                if (arg > (ulong)remaining.Length) throw new InvalidDataException("Truncated CBOR string.");
-                remaining = remaining[(int)arg..];
-                break;
-            case 4:
-                if (arg > 1024) throw new InvalidDataException("CBOR array too large.");
-                for (ulong i = 0; i < arg; i++) SkipItem(depth + 1);
-                break;
-            case 5:
-                if (arg > 256) throw new InvalidDataException("CBOR map too large.");
-                for (ulong i = 0; i < arg; i++)
-                {
-                    SkipItem(depth + 1);
-                    SkipItem(depth + 1);
-                }
-                break;
-            case 6:
-                SkipItem(depth + 1);
-                break;
-            default:
-                throw new InvalidDataException("Unsupported CBOR major type.");
-        }
-    }
-
     private (int MajorType, ulong Arg) ReadHead()
     {
         if (remaining.IsEmpty)
