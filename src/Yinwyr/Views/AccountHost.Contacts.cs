@@ -15,11 +15,11 @@ public sealed partial class AccountHost
     private bool CanUseWorkspace()=>!stopped && !stopping && operation is null && locking is null &&
         shell is not null && vault is not null && lifecycle is not null;
 
-    private bool CanUseContacts()=>CanUseWorkspace() && SignedInForContacts();
+    private bool CanUseContacts()=>CanUseWorkspace() && AccountAvailability.CanInviteContacts && HasServiceSession();
 
     // Lookups run beside the operation slot, so an upload in progress doesn't stop them.
-    private bool SignedInForContacts()=>!stopped && !stopping && locking is null && shell is not null && vault is not null &&
-        AccountAvailability.CanInviteContacts && lifecycle?.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private bool HasServiceSession()=>!stopped && !stopping && locking is null && shell is not null && vault is not null &&
+        lifecycle?.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
     {
@@ -118,7 +118,7 @@ public sealed partial class AccountHost
 
     private async Task<(AddFriendView.Person? Person, string Problem)> FindPersonAsync(string text, CancellationToken ct)
     {
-        if (!SignedInForContacts()) return (null, "Sign in to add friends.");
+        if (!HasServiceSession()) return (null, "Sign in to add friends.");
         Touch();
         text = text.TrimStart('@');
         bool invite = InviteCodeCodec.TryDecode(text, out _, out byte[] invited);
@@ -170,7 +170,7 @@ public sealed partial class AccountHost
 
     private async Task<string> OpenChatWithPersonAsync(AddFriendView.Person person, CancellationToken ct)
     {
-        if (!SignedInForContacts()) return "Sign in to message people.";
+        if (!HasServiceSession()) return "Sign in to message people.";
         Touch();
         long generation = fence.CurrentGeneration;
         try
@@ -191,7 +191,7 @@ public sealed partial class AccountHost
 
     private async Task<(string? Code, string Problem)> CreateInviteAsync(CancellationToken ct)
     {
-        if (!SignedInForContacts()) return (null, "Sign in to create an invite code.");
+        if (!HasServiceSession()) return (null, "Sign in to create an invite code.");
         Touch();
         try { return (await lifecycle!.CreateInviteCodeAsync(7, 1, ct), ""); }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or

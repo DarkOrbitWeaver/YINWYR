@@ -770,6 +770,7 @@ public sealed partial class AccountHost : UserControl
         shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
         shell.RevokeDeviceRequested += ShowRevokeDevice;
         shell.AddFriendActions = AddFriendActions;
+        shell.DeleteUpload = DeleteUploadAsync;
         shell.ChatDevicesRequested += ShowChatDevices;
         shell.CompareCodesRequested += ShowSafetyCodes;
         shell.SendTextRequested += RequestSendText;
@@ -1450,6 +1451,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
                 closingShell.RevokeDeviceRequested -= ShowRevokeDevice;
                 closingShell.AddFriendActions = null;
+                closingShell.DeleteUpload = null;
                 closingShell.ChatDevicesRequested -= ShowChatDevices;
                 closingShell.CompareCodesRequested -= ShowSafetyCodes;
                 closingShell.SendTextRequested -= RequestSendText;

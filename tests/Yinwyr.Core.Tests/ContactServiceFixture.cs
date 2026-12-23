@@ -35,6 +35,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private readonly Dictionary<string, (string Account, int Uses)> invites = [];
     private readonly HashSet<string> capabilities = [];
     private readonly Dictionary<string, List<Envelope>> inboxes = [];
+    private readonly Dictionary<string, (string Device, SortedDictionary<long, byte[]> Chunks)> uploads = [];
     private long sequence;
 
     internal ContactServiceFixture() => (witnessSeed, witnessKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
@@ -214,6 +215,23 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 int removed = inboxes.GetValueOrDefault(session!.Device)?.RemoveAll(e => ids.Contains(Hex(e.DeliveryId))) ?? 0;
                 return Ok(Map((1, (long)removed)));
             }
+            case "/v1/attachments/reserve":
+                uploads.TryAdd(Hex(fields[1]), (session!.Device, []));
+                return Ok(Map((1, 1L)));
+            case "/v1/attachments/put":
+                uploads[Hex(fields[1])].Chunks[(long)fields[2]] = (byte[])fields[3];
+                return Ok(Map((1, 1L)));
+            case "/v1/attachments/complete":
+                return Ok(Map((1, 1L)));
+            case "/v1/attachments/read":
+                return uploads.TryGetValue(Hex(fields[1]), out var stored)
+                    ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(stored.Chunks[(long)fields[2]]) }
+                    : Error(HttpStatusCode.NotFound, "attachment_missing");
+            case "/v1/attachments/delete":
+                if (!uploads.TryGetValue(Hex(fields[1]), out var upload)) return Error(HttpStatusCode.NotFound, "attachment_missing");
+                if (upload.Device != session!.Device) return Error(HttpStatusCode.Forbidden, "attachment_owner");
+                uploads.Remove(Hex(fields[1]));
+                return Ok(Map((1, 1L)));
             case "/v1/groups/read":
                 return GroupOrdering ? Error(HttpStatusCode.NotFound, "not_found") : Error(HttpStatusCode.ServiceUnavailable, "authority_unavailable");
             default:

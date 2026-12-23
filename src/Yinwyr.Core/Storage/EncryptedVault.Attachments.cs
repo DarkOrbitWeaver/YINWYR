@@ -537,7 +537,10 @@ public sealed partial class EncryptedVault
         }
     }
 
-    internal AttachmentInfo ReadMessageAttachmentInfo(string chatId, string eventId, byte[] group) => RunRead(conn =>
+    internal AttachmentInfo ReadMessageAttachmentInfo(string chatId, string eventId, byte[] group) =>
+        DescribeMessageAttachment(chatId, eventId, group).Info;
+
+    internal AttachmentDescriptor DescribeMessageAttachment(string chatId, string eventId, byte[] group) => RunRead(conn =>
     {
         ValidateAttachmentTarget(group);
         using var cmd = conn.CreateCommand();
@@ -551,7 +554,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$group", group);
         if (cmd.ExecuteScalar() is not byte[] manifest)
             throw new InvalidOperationException("The attachment is no longer available.");
-        try { return AttachmentManifest.Describe(manifest, group).Info; }
+        try { return AttachmentManifest.Describe(manifest, group); }
         finally { CryptographicOperations.ZeroMemory(manifest); }
     });
 

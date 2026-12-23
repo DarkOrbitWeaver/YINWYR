@@ -408,6 +408,36 @@ public sealed class FirstConversationTests
     }
 
     [Fact]
+    public async Task TheSenderCanDeleteAnUploadedFile()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        string chat = creator.ChatWith(requester)!.Id;
+        byte[] content = "the plan"u8.ToArray();
+        var draft = await requester.Lifecycle.StageDirectFileAsync(chat, "plan.bin", new MemoryStream(content));
+        var sent = await requester.Lifecycle.SendDirectAttachmentAsync(creator.Id, chat, draft.Id, null);
+        await SyncAsync(creator, requester);
+        UploadState Upload(TestAccount account) => account.Vault.ReadMessageDetails(chat, sent.EventId, Now)!.Upload;
+        Assert.Equal(UploadState.Available, Upload(requester));
+        Assert.Equal(UploadState.None, Upload(creator));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => creator.Lifecycle.DeleteUploadedAttachmentAsync(chat, sent.EventId));
+        service.Offline = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() => requester.Lifecycle.DeleteUploadedAttachmentAsync(chat, sent.EventId));
+        Assert.Equal(UploadState.Available, Upload(requester));
+        service.Offline = false;
+        await requester.Lifecycle.DeleteUploadedAttachmentAsync(chat, sent.EventId);
+        Assert.Equal(UploadState.Deleted, Upload(requester));
+        var gone = await Assert.ThrowsAsync<HttpRequestException>(() => creator.Lifecycle.OpenDirectAttachmentAsync(chat, sent.EventId));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, gone.StatusCode);
+        Assert.Equal(content, await requester.Lifecycle.OpenDirectAttachmentAsync(chat, sent.EventId));
+    }
+
+    [Fact]
     public async Task AFirstMessageThatIsTooLongIsNotSent()
     {
         using var service = new ContactServiceFixture();

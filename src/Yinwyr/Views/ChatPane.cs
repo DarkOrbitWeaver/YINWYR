@@ -175,6 +175,7 @@ internal sealed partial class ChatPane : UserControl
     public event Action<ConversationEntry, string, string>? ReactionRequested;
     internal event Action<ConversationEntry, MessageEntry>? CancelPendingSendRequested;
     internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
+    internal event Action<ConversationEntry, MessageEntry>? DeleteUploadRequested;
 
     public string CurrentDraft => editingMessage is not null ? draftBeforeEdit ?? "" : composerBox.Text ?? "";
     internal bool IsEditingMessage => editingMessage is not null;
@@ -2218,6 +2219,13 @@ internal sealed partial class ChatPane : UserControl
         }
     }
 
+    internal void RefreshMessageInfo(MessageEntry msg)
+    {
+        if (expandedInfoMessageId != msg.Id) return;
+        ToggleMessageInfo(msg);
+        ToggleMessageInfo(msg);
+    }
+
     private Control CreateMessageInfoCard(MessageEntry msg)
     {
         MessageDetails? info = null;
@@ -2283,7 +2291,20 @@ internal sealed partial class ChatPane : UserControl
                 lines.Children.Add(InfoRow("Edited", LocalMessageTime(edited), SecondaryBrush));
             if (info?.ExpiresAt is { } expires)
                 lines.Children.Add(InfoRow("Expires", LocalMessageTime(expires), SecondaryBrush));
-            // Info stays read-only; saving lives in the message menu so the card does not repeat it.
+            // Saving lives in the message menu so the card does not repeat it.
+            if (info?.Upload == UploadState.Deleted)
+                lines.Children.Add(InfoRow("Uploaded file", "Deleted", SecondaryBrush));
+            else if (info?.Upload == UploadState.Available && attachmentAccess)
+            {
+                var delete = new Button
+                {
+                    Content = "Delete uploaded file", FontSize = 12, Padding = new Thickness(0),
+                    MinHeight = OperatingSystem.IsAndroid() ? 44 : 28, HorizontalAlignment = HorizontalAlignment.Left
+                };
+                delete.Classes.Add("link");
+                delete.Click += (_, _) => { if (current is { } chat) DeleteUploadRequested?.Invoke(chat, msg); };
+                lines.Children.Add(delete);
+            }
         }
 
         var close = IconActionButton(Icons.Close, "Hide message info", 12);

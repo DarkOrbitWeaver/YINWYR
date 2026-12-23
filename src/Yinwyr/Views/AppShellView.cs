@@ -992,6 +992,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.CancelPendingSendRequested += (chat, msg) => CancelPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
         chatPane.RetryPendingSendRequested += (chat, msg) => RetryPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
 
+        chatPane.DeleteUploadRequested += ShowDeleteUpload;
+
         inspectorPane.CloseRequested += CloseProfile;
         inspectorPane.OpenMessageRequested += friendId =>
         {

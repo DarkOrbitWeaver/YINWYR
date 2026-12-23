@@ -12,6 +12,23 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
+    // Runs beside the operation slot, so an upload in progress doesn't stop it.
+    private async Task<string> DeleteUploadAsync(string chatId, string eventId, CancellationToken ct)
+    {
+        if (!HasServiceSession()) return "Sign in to delete the uploaded file.";
+        Touch();
+        try
+        {
+            await lifecycle!.DeleteUploadedAttachmentAsync(chatId, eventId, ct);
+            return "";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or
+            CryptographicException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return DescribeWorkspaceFailure(ex);
+        }
+    }
+
     private void RequestAndroidClipboardFiles(string chatId)
     {
         if (!CanUseWorkspace() || !AccountAvailability.CanSendAttachments || readAndroidClipboardUris is null) return;

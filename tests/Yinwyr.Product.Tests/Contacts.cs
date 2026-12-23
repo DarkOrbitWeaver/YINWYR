@@ -31,6 +31,7 @@ internal static partial class Program
             await ExerciseEmptyFriendsAsync(window, shell);
             await ExerciseAddFriendSheetAsync(window, shell, captures);
             await ExerciseNewPersonAsync(window, shell, vault, captures);
+            await ExerciseDeleteUploadAsync(window, shell, vault, captures);
         }
         finally
         {
@@ -213,6 +214,56 @@ internal static partial class Program
         shell.Navigate(AppRoute.Friends);
         await SettleAsync(window);
         Require(shell.VisibleNames.SequenceEqual(["jonas"]), "Only the added person is in Friends.");
+    }
+
+    private static async Task ExerciseDeleteUploadAsync(MainWindow window, AppShellView shell, EncryptedVault vault, string? captures)
+    {
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,service_p256_priv,service_p256_pub,
+                    mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,
+                    hw_deletion_floor,hw_witness_ts,is_retired,is_frozen)
+                    VALUES(1,$account,'me','Me',$device,1,$zero,$zero,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,body_text,delivery_state,created_at,is_unread)
+                    VALUES('plan','jonas-chat',$account,$device,2,'attachment','plan.pdf',$sent,$now,0);
+                INSERT INTO message_attachments(event_id,group_id,manifest,file_name,file_kind,byte_count) VALUES('plan',$zero,$zero,'plan.pdf',0,48000);
+                """;
+            cmd.Parameters.AddWithValue("$account", Bytes(9));
+            cmd.Parameters.AddWithValue("$device", new byte[16]);
+            cmd.Parameters.AddWithValue("$zero", new byte[32]);
+            cmd.Parameters.AddWithValue("$sent", (int)MessageDeliveryState.Sent);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.ExecuteNonQuery();
+        });
+        var answers = new Queue<string>(["Couldn't reach the service.", ""]);
+        shell.DeleteUpload = async (_, eventId, _) =>
+        {
+            await Task.Yield();
+            string answer = answers.Dequeue();
+            if (answer.Length == 0) vault.MarkUploadDeleted(eventId);
+            return answer;
+        };
+        await shell.RefreshLocalWorkspaceAsync();
+        shell.Navigate(AppRoute.Messages);
+        shell.SelectConversation("jonas-chat");
+        await SettleAsync(window);
+        bool Shows(string text) => shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == text);
+        shell.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is MessageEntry { Id: "plan" }).ContextMenu!.Items.OfType<MenuItem>()
+            .Single(m => Equals(m.Header, "Info")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await SettleAsync(window);
+        Click(VisibleButton(shell, "Delete uploaded file")!);
+        await SettleAsync(window);
+        Capture(window, captures, "delete-uploaded-file.png");
+        Click(VisibleButton(shell, "Delete file")!);
+        await SettleAsync(window);
+        Require(Shows("Couldn't reach the service.") && VisibleButton(shell, "Try again") is { IsEnabled: true }, "A failed delete says so and can be tried again.");
+        Click(VisibleButton(shell, "Try again")!);
+        await SettleAsync(window);
+        Require(!shell.SheetVisible && Shows("Uploaded file") && Shows("Deleted") && VisibleButton(shell, "Delete uploaded file") is null,
+            "Message info shows the upload as deleted.");
     }
 
     private static byte[] Bytes(byte value) => Enumerable.Repeat(value, 32).ToArray();

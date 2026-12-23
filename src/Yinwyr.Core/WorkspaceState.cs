@@ -72,7 +72,10 @@ public sealed record InboxSyncChat(string ChatId, int Count, bool IsMuted, strin
 public sealed record InboxSyncResult(bool Changed, IReadOnlyList<InboxSyncChat> Received, long? RetryAfterSeconds = null);
 
 public sealed record MessageDetails(string Author, bool IsOwn, long CreatedAt, long? EditedAt, long? ExpiresAt,
-    bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave);
+    bool IsWithdrawn, MessageDeliveryState Delivery, bool CanSave, UploadState Upload = UploadState.None);
+
+// The encrypted copy of a file this device sent, kept by the service for others to download.
+public enum UploadState { None, Available, Deleted }
 
 public enum SharedAttachmentFilter { All, Media, Files, Audio, Links }
 

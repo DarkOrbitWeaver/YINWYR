@@ -124,20 +124,20 @@ public sealed partial class AccountLifecycle
             return Task.FromResult(vault.DiscardAttachmentDraft(chatId, DirectAttachmentGroup(chatId), id));
         }, ct);
 
-    // Removes a completed object this device uploaded from the service.
-    // Local copies stay readable; the service keeps a short tombstone so a
-    // delayed retry cannot recreate the same ID.
-    public Task DeleteOwnedAttachmentAsync(byte[] objectId, CancellationToken ct = default)
-    {
-        byte[] id = objectId.ToArray();
-        return RunAsync(async token =>
+    // Deletes the service's encrypted copy of a file this device sent, so nobody can download it any more.
+    // Copies already opened, here and on other devices, stay readable.
+    public Task<bool> DeleteUploadedAttachmentAsync(string chatId, string eventId, CancellationToken ct = default) =>
+        RunAsync(async token =>
         {
             RequireServiceSession();
-            if (id.Length != 16) throw new ArgumentException("Invalid attachment ID.", nameof(objectId));
-            await wire.DeleteAttachmentAsync(id, token).ConfigureAwait(false);
+            if (vault.ReadMessageDetails(chatId, eventId, DateTimeOffset.UtcNow.ToUnixTimeSeconds())?.Upload != UploadState.Available)
+                throw new InvalidOperationException("This device has no upload for that message.");
+            byte[] id = vault.DescribeMessageAttachment(chatId, eventId, DirectAttachmentGroup(chatId)).Id;
+            try { await wire.DeleteAttachmentAsync(id, token).ConfigureAwait(false); }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { /* Already dropped by the service. */ }
+            vault.MarkUploadDeleted(eventId);
             return true;
         }, ct);
-    }
 
     public Task BindDirectDraftAlbumAsync(string chatId, IReadOnlyList<Guid> selected, CancellationToken ct = default)
     {
