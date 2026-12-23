@@ -2503,7 +2503,7 @@ public sealed partial class AppShellView : UserControl
             if (closed || !ReferenceEquals(localVault, vault)) return false;
             if (!saved)
             {
-                ShowLocalError("Couldn't save chat settings. Reopen the workspace to check the current settings.");
+                ShowLocalError("Couldn't save chat settings. Reopen YINWYR to check the current settings.");
                 return false;
             }
             idx = conversations.FindIndex(c => c.Id == id);
@@ -2658,7 +2658,7 @@ public sealed partial class AppShellView : UserControl
                 }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    if (!closed) ShowLocalError("Couldn't confirm local chat deletion. Check the workspace before retrying.");
+                    if (!closed) ShowLocalError("Couldn't confirm that the chat was deleted. Check it before trying again.");
                 }
                 finally { confirm.IsEnabled = true; cancel.IsEnabled = true; }
                 return;
@@ -3041,7 +3041,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError(saved ? "Nickname saved. Reopen the workspace to refresh it." : "Couldn't save the private nickname.");
+                if (!closed) ShowLocalError(saved ? "Nickname saved. Reopen YINWYR to refresh it." : "Couldn't save the private nickname.");
             }
         }
         input.TextChanged += (_, _) =>
@@ -3086,7 +3086,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError("Couldn't confirm deletion of the selected messages. Refresh the chat before retrying.");
+                if (!closed) ShowLocalError("Couldn't confirm that the messages were deleted. Check the chat before trying again.");
             }
         };
         ShowSheet(saved ? "Delete saved messages?" : "Delete selected messages?", body, cancel, confirm);
@@ -3123,7 +3123,7 @@ public sealed partial class AppShellView : UserControl
                 }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    if (!closed) ShowLocalError("Couldn't remove this message from the local vault.");
+                    if (!closed) ShowLocalError("Couldn't delete this message from this device.");
                 }
                 return;
             }
@@ -3214,7 +3214,7 @@ public sealed partial class AppShellView : UserControl
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
-                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen the workspace to refresh it." : "Couldn't remove this friend.");
+                if (!closed) ShowLocalError(saved ? "Friend removed. Reopen YINWYR to refresh it." : "Couldn't remove this friend.");
             }
         };
         ShowSheet($"Remove {friend.DisplayName}?", body, cancel, remove);

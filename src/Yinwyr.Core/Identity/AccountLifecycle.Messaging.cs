@@ -325,8 +325,7 @@ public sealed partial class AccountLifecycle
             {
                 // Session expiry is not a permanent rejection: leave the row
                 // Queued for the next authenticated pass instead of failing it.
-                vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed,
-                    ex.Message.Length > 0 ? ex.Message : "Couldn't send.");
+                vault.UpdatePendingAttachmentSendState(intent.ChatId, intent.EventId, MessageDeliveryState.Failed, "Couldn't send.");
                 sealedPending = true;
             }
         }

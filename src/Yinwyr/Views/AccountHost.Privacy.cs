@@ -323,7 +323,7 @@ public sealed partial class AccountHost
                 if (attemptsLeft > 0)
                     view.ShowError($"Couldn't check your PIN. {attemptsLeft} {(attemptsLeft == 1 ? "attempt" : "attempts")} left.");
                 else
-                    RequestSignOutCore("Too many PIN attempts. You were signed out and this device's local vault was cleared. Recover your account or link this device again.", destroyLocalVault: true);
+                    RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
             }
             return;
         }
@@ -359,7 +359,7 @@ public sealed partial class AccountHost
             return;
         }
 
-        RequestSignOutCore("Too many PIN attempts. You were signed out and this device's local vault was cleared. Recover your account or link this device again.", destroyLocalVault: true);
+        RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
     }
 
     private void UsePasswordFromPinGate()
