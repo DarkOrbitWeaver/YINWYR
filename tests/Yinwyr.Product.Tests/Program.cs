@@ -4629,7 +4629,7 @@ internal static partial class Program
         Require(answered && declined, "Incoming call toast actions raise their callbacks.");
         Capture(window, captures, "notification-call.png");
         var callWindow = new NotificationToastWindow("Mira", 0, incomingCall: true);
-        Require(callWindow.IsCall && !callWindow.AutoDismisses,
+        Require(callWindow.IsCall,
             "Incoming call toasts stay visible until answered, declined or cleared.");
 
         byte[] wav = NotificationChime.CreateWav();

@@ -55,7 +55,6 @@ public sealed class MlsCipherSuite
     public int HashSize { get; }
     public int AeadKeySize { get; }
     public int AeadNonceSize { get; }
-    public int AeadTagSize => 16;
     public HpkeSuite Hpke { get; }
     public SignatureAlgorithmKind SignatureAlgorithm { get; }
     public bool IsProductionCandidate { get; }

@@ -28,23 +28,9 @@ public sealed record LinkApprovalReturn(
     bool SyncEnabledOnAccount,
     byte[] AdminSignature);
 
-public sealed record ContactInvitation(
-    byte[] InvitationId,
-    byte[] AccountId,
-    byte[] RecoveryPublicKey,
-    string Handle,
-    string DisplayName,
-    byte[] SenderDeviceId,
-    byte[] SenderSigningPublicKey,
-    byte[] InboxWriteCapability,
-    byte[] OneUseKeyPackageMlsMessage,
-    long ExpiresAtUnixSeconds,
-    byte[] Signature);
-
 public static class PairingCeremony
 {
     public const int LinkRequestValiditySeconds = 120;
-    public const int InvitationDefaultValiditySeconds = 48 * 3600;
 
     public static byte[] EncodeLinkRequest(LinkRequestPayload req)
     {
@@ -209,89 +195,6 @@ public static class PairingCeremony
             !current.ActiveDevices.Any(d=>d.DeviceId.AsSpan().SequenceEqual(link.DeviceId)))
             throw new CryptographicException("Approval does not authorize this active device.");
         return (current,admission,digest);
-    }
-
-    public static byte[] CreateSignedInvitation(
-        byte[] senderMlsSigningPrivateSeed,
-        byte[] senderMlsSigningPublicKey,
-        byte[] senderDeviceId,
-        byte[] accountId,
-        byte[] recoveryPublicKey,
-        string handle,
-        string displayName,
-        byte[] inboxWriteCapability,
-        byte[] oneUseKeyPackageMlsMessage,
-        long expiresAtUnixSeconds)
-    {
-        byte[] inviteId = RandomNumberGenerator.GetBytes(16);
-        string normHandle = HandleRules.NormalizeAndValidate(handle);
-        string safeName = HandleRules.SanitizeContactDisplayName(displayName, normHandle);
-
-        using var tbs = new TlsWriter(8192);
-        tbs.WriteBytes("YINWYR-INVITE-V1"u8);
-        tbs.WriteBytes(inviteId);
-        tbs.WriteBytes(RequireLen(accountId, 32, nameof(accountId)));
-        tbs.WriteVector(recoveryPublicKey);
-        tbs.WriteVector(System.Text.Encoding.UTF8.GetBytes(normHandle));
-        tbs.WriteVector(System.Text.Encoding.UTF8.GetBytes(safeName));
-        tbs.WriteBytes(RequireLen(senderDeviceId, 16, nameof(senderDeviceId)));
-        tbs.WriteVector(senderMlsSigningPublicKey);
-        tbs.WriteBytes(RequireLen(inboxWriteCapability, 32, nameof(inboxWriteCapability)));
-        tbs.WriteVector(oneUseKeyPackageMlsMessage);
-        tbs.WriteUint64(checked((ulong)expiresAtUnixSeconds));
-
-        byte[] sig = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, senderMlsSigningPrivateSeed, tbs.WrittenSpan);
-
-        using var full = new TlsWriter(12000);
-        full.WriteBytes(tbs.WrittenSpan);
-        full.WriteVector(sig);
-        return full.ToArray();
-    }
-
-    public static ContactInvitation ParseAndVerifyInvitation(
-        ReadOnlySpan<byte> bytes,
-        ReadOnlySpan<byte> selfAccountId,
-        string expectedOriginCheckPlaceholder,
-        long nowUnixSeconds)
-    {
-        _ = expectedOriginCheckPlaceholder;
-        var r = new TlsReader(bytes);
-        if (!r.ReadOpaque(16).SequenceEqual("YINWYR-INVITE-V1"u8))
-            throw new InvalidDataException("Invalid invitation header.");
-
-        byte[] inviteId = r.ReadOpaque(16).ToArray();
-        byte[] accountId = r.ReadOpaque(32).ToArray();
-        if (accountId.AsSpan().SequenceEqual(selfAccountId))
-            throw new InvalidDataException("Self-invitation rejected.");
-
-        byte[] recoveryPub = r.ReadVector(SignaturePrimitives.MlDsa44PublicKeySize).ToArray();
-        string handle = HandleRules.NormalizeAndValidate(System.Text.Encoding.UTF8.GetString(r.ReadVector(64)));
-        string displayName = HandleRules.SanitizeContactDisplayName(
-            System.Text.Encoding.UTF8.GetString(r.ReadVector(256)), handle);
-        byte[] senderDevId = r.ReadOpaque(16).ToArray();
-        byte[] senderSigPub = r.ReadVector(SignaturePrimitives.MlDsa44PublicKeySize).ToArray();
-        byte[] writeCap = r.ReadOpaque(32).ToArray();
-        byte[] kpBytes = r.ReadVector(65_536).ToArray();
-        long expires = checked((long)r.ReadUint64());
-        int tbsEnd = bytes.Length - r.Remaining;
-        byte[] sig = r.ReadVector(SignaturePrimitives.MlDsa44SignatureSize).ToArray();
-        r.EnsureConsumed();
-
-        if (expires < nowUnixSeconds)
-            throw new InvalidDataException("Invitation has expired.");
-
-        if (!SignaturePrimitives.Verify(SignatureAlgorithmKind.MlDsa44, senderSigPub, bytes[..tbsEnd], sig))
-            throw new InvalidDataException("Invitation signature invalid.");
-
-        var kp = MlsKeyPackage.DecodeMlsMessage(kpBytes);
-        if (!kp.Verify(MlsCipherSuite.PqHybrid0x0020, (ulong)nowUnixSeconds))
-            throw new InvalidDataException("Invitation KeyPackage failed verification.");
-        if (!kp.LeafNode.SignatureKey.AsSpan().SequenceEqual(senderSigPub) ||
-            !kp.LeafNode.Credential.Identity.AsSpan().SequenceEqual(senderDevId))
-            throw new InvalidDataException("Invitation KeyPackage does not bind sender signing key and device.");
-
-        return new ContactInvitation(
-            inviteId, accountId, recoveryPub, handle, displayName, senderDevId, senderSigPub, writeCap, kpBytes, expires, sig);
     }
 
     // Deterministic tie-breaker when two contacts invite each other simultaneously:

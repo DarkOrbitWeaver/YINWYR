@@ -277,7 +277,5 @@ public sealed class IdentityAndFreshnessTests
         Assert.True(HandleRules.IsReservedDisplayName("Saved Messages"));
         Assert.False(HandleRules.IsReservedDisplayName("Alice"));
         Assert.Throws<ReservedNameException>(() => HandleRules.ValidateDisplayName("YINWYR SUPPORT", 64));
-        Assert.Equal("alice", HandleRules.SanitizeContactDisplayName("YINWYR SUPPORT", "alice"));
-        Assert.Equal("Alice", HandleRules.SanitizeContactDisplayName("Alice", "alice"));
     }
 }

@@ -27,9 +27,6 @@ public sealed partial class AccountHost
 
     internal Task<bool> DebugConfirmRecoveryAsync(string record, CancellationToken ct = default) => ConfirmRecoveryAsync(record, ct);
 
-    internal void DebugStartEnroll(string handle, string displayName, string password) =>
-        Begin(ct => EnrollAsync(handle, displayName, password, ct));
-
     internal async Task DebugRunCallDiagnosticsAsync(ICallMedia media)
     {
         while (ReferenceEquals(activeCall, media))

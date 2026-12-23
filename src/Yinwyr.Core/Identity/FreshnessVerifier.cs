@@ -89,18 +89,6 @@ public interface IFreshnessWitness
         CancellationToken ct = default);
 }
 
-// Fail-closed freshness & rollback guard.
-// Notice: Blueprint marks external witness infrastructure as Blocked until an independent non-colluding operator exists.
-// Without an explicit configured independent witness, DefaultNoWitness fails closed for sensitive operations.
-public sealed class FailClosedNoWitness : IFreshnessWitness
-{
-    public Task<WitnessHeadCommitment?> FetchFreshCommitmentAsync(
-        ReadOnlyMemory<byte> accountId,
-        ReadOnlyMemory<byte> expectedControlHeadDigest,
-        ReadOnlyMemory<byte> nonce,
-        CancellationToken ct = default) => Task.FromResult<WitnessHeadCommitment?>(null);
-}
-
 public static class FreshnessEvaluator
 {
     public const int ChallengeWindowSeconds = 30;

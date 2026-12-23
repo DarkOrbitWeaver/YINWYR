@@ -501,12 +501,6 @@ public static class HandleRules
         return sanitized;
     }
 
-    public static string SanitizeContactDisplayName(string rawDisplayName, string handle)
-    {
-        string sanitized = SanitizeDisplayText(rawDisplayName, 64);
-        return sanitized.Length == 0 || IsReservedDisplayName(sanitized) ? handle : sanitized;
-    }
-
     public static string SanitizeDisplayText(string input, int maxLength)
     {
         if (string.IsNullOrEmpty(input))

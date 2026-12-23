@@ -267,15 +267,6 @@ public ref struct CborCanonicalReader
         return (int)arg;
     }
 
-    // Reads the raw canonical encoding of the next CBOR item without allocating, for strict key ordering verification.
-    public ReadOnlySpan<byte> PeekRawKeyBytes()
-    {
-        int before = remaining.Length;
-        SkipItem(depth: 0);
-        int consumed = before - remaining.Length;
-        throw new NotSupportedException();
-    }
-
     public ReadOnlySpan<byte> ReadEncodedMapKeyAndAdvance(out long keyInt)
     {
         var start = remaining;

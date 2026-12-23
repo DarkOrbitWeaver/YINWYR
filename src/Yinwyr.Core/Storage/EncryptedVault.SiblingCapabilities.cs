@@ -33,65 +33,44 @@ public sealed partial class EncryptedVault
         return r.Read()?new IssuedMailboxCapability((byte[])r[0],checked((ulong)r.GetInt64(1)),(byte[])r[2],true,r.GetInt64(3)==1,recovery):null;
     });
 
-    internal void StageSiblingCapability(ControlChainState chain,byte[] local,byte[] source,
-        IssuedMailboxCapability? prior,IssuedMailboxCapability next)
+    internal void StageSiblingCapability(ControlChainState chain,byte[] local,byte[] source,IssuedMailboxCapability next)
     {
         if(next.Confirmed || !next.Active || next.Id.Length!=16||next.Secret.Length!=32||
-            next.PeerRecoveryGeneration!=chain.RecoveryGeneration||
-            (prior is null?next.Generation!=1:!prior.Confirmed||
-                !prior.Id.AsSpan().SequenceEqual(next.Id)||next.Generation!=checked(prior.Generation+1)))
-            throw new InvalidDataException("Invalid sibling capability transition.");
+            next.PeerRecoveryGeneration!=chain.RecoveryGeneration||next.Generation!=1)
+            throw new InvalidDataException("Invalid sibling capability.");
         RunWriteTransaction((conn,tx)=>
         {
+            CheckSiblingAuthority(conn,tx,chain,local,source);
+            using var cmd=conn.CreateCommand();cmd.Transaction=tx;
+            cmd.CommandText="INSERT INTO issued_sibling_capabilities VALUES($source,$recovery,$id,$gen,$secret,0);";
+            cmd.Parameters.AddWithValue("$source",source);
+            cmd.Parameters.AddWithValue("$recovery",checked((long)chain.RecoveryGeneration));
+            cmd.Parameters.AddWithValue("$id",next.Id);
+            cmd.Parameters.AddWithValue("$gen",checked((long)next.Generation));
+            cmd.Parameters.AddWithValue("$secret",next.Secret);
+            if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Sibling grant changed.");
+        });
+    }
+
+    internal void ConfirmSiblingCapability(ControlChainState chain,byte[] local,byte[] source,IssuedMailboxCapability grant)=>
+        RunWriteTransaction((conn,tx)=>
+    {
         CheckSiblingAuthority(conn,tx,chain,local,source);
         using var cmd=conn.CreateCommand();cmd.Transaction=tx;
-        cmd.CommandText=prior is null?
-            "INSERT INTO issued_sibling_capabilities VALUES($source,$recovery,$id,$gen,$secret,0);":
-            """
-            UPDATE issued_sibling_capabilities SET generation=$gen,capability=$secret,is_confirmed=0
-            WHERE source_device_id=$source AND recovery_generation=$recovery AND capability_id=$id
-                AND generation=$prior AND is_confirmed=1;
+        cmd.CommandText="""
+            UPDATE issued_sibling_capabilities SET is_confirmed=1 WHERE source_device_id=$source
+              AND recovery_generation=$recovery AND capability_id=$id AND generation=$gen AND capability=$secret;
             """;
         cmd.Parameters.AddWithValue("$source",source);
         cmd.Parameters.AddWithValue("$recovery",checked((long)chain.RecoveryGeneration));
-        cmd.Parameters.AddWithValue("$id",next.Id);
-        cmd.Parameters.AddWithValue("$gen",checked((long)next.Generation));
-        cmd.Parameters.AddWithValue("$secret",next.Secret);
-        if(prior is not null)cmd.Parameters.AddWithValue("$prior",checked((long)prior.Generation));
-        if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Sibling grant changed.");
+        cmd.Parameters.AddWithValue("$id",grant.Id);cmd.Parameters.AddWithValue("$gen",checked((long)grant.Generation));
+        cmd.Parameters.AddWithValue("$secret",grant.Secret);
+        if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Sibling capability confirmation changed.");
     });
-}
 
-internal void ConfirmSiblingCapability(ControlChainState chain,byte[] local,byte[] source,IssuedMailboxCapability grant)=>
-    RunWriteTransaction((conn,tx)=>
-{
-    CheckSiblingAuthority(conn,tx,chain,local,source);
-    using var cmd=conn.CreateCommand();cmd.Transaction=tx;
-    cmd.CommandText="""
-        UPDATE issued_sibling_capabilities SET is_confirmed=1 WHERE source_device_id=$source
-          AND recovery_generation=$recovery AND capability_id=$id AND generation=$gen AND capability=$secret;
-        """;
-    cmd.Parameters.AddWithValue("$source",source);
-    cmd.Parameters.AddWithValue("$recovery",checked((long)chain.RecoveryGeneration));
-    cmd.Parameters.AddWithValue("$id",grant.Id);cmd.Parameters.AddWithValue("$gen",checked((long)grant.Generation));
-    cmd.Parameters.AddWithValue("$secret",grant.Secret);
-    if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Sibling capability confirmation changed.");
-});
-
-internal void ApplySiblingGrant(ControlChainState chain,FreshnessDecision proof,byte[] local,byte[] record,long now)
-{
-    if(!proof.IsCurrentFor(chain,now))throw new CryptographicException("Current sibling authority required.");
-    using var grant=SiblingMailboxGrant.Verify(record,chain,local);
-    RunWriteTransaction((conn,tx)=>
+    private static bool ApplySiblingGrantInTx(SqliteConnection conn,SqliteTransaction tx,ControlChainState chain,
+        byte[] local,SiblingMailboxGrant grant,long now)
     {
-        if(!ApplySiblingGrantInTx(conn,tx,chain,local,grant,now))
-            throw new CryptographicException("Sibling capability rollback or slot conflict.");
-    });
-}
-
-private static bool ApplySiblingGrantInTx(SqliteConnection conn,SqliteTransaction tx,ControlChainState chain,
-    byte[] local,SiblingMailboxGrant grant,long now)
-{
         CheckSiblingAuthority(conn,tx,chain,local,grant.Issuer);
         using var cmd=conn.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""

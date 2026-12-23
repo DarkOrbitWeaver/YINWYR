@@ -449,7 +449,6 @@ public sealed partial class AppShellView : UserControl
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
     internal bool NotificationShowPreview { get; private set; } = true;
-    internal AppLockMode PrivacyMode => privacyMode;
     internal bool ProtectScreenContent => privacyProtectScreens;
     internal string? SelectedConversationId => selectedConversationId;
     internal event Action<AppLockMode>? LockModeRequested;
@@ -3378,16 +3377,6 @@ public sealed partial class AppShellView : UserControl
         sheetMotion = motion;
         try { await ViewMotion.EnterAsync(sheetCard, MotionPrefs.DialogIn(false), y: bottom ? 28 : 4, cancellation: motion.Token); }
         finally { if (ReferenceEquals(sheetMotion, motion)) sheetMotion = null; }
-    }
-
-    private static Grid DetailLine(string label, string value)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 16 };
-        grid.Children.Add(new TextBlock { Text = label, FontSize = 13, Foreground = SecondaryBrush });
-        var v = new TextBlock { Text = value, FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Right };
-        Grid.SetColumn(v, 1);
-        grid.Children.Add(v);
-        return grid;
     }
 
     private Button CreateNavButton(AppRoute targetRoute, string labelText, string iconData, bool vertical)

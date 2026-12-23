@@ -177,12 +177,6 @@ public sealed class MlsEpochSecrets : IDisposable
         return CryptographicOperations.FixedTimeEquals(expected, tag);
     }
 
-    public byte[] ComputeMembershipTag(ReadOnlySpan<byte> encodedTbm)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        return suite.Hmac(MembershipKey, encodedTbm);
-    }
-
     public bool VerifyMembershipTag(ReadOnlySpan<byte> encodedTbm, ReadOnlySpan<byte> tag)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

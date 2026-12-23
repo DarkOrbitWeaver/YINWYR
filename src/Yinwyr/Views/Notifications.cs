@@ -292,8 +292,6 @@ public sealed class NotificationToastView : UserControl
         };
         AutomationProperties.SetName(this, generic ? Summary : $"{Sender}: {Summary}");
     }
-
-    internal void FocusReply() => ReplyBox?.Focus();
 }
 
 public sealed class NotificationToastWindow : Window
@@ -308,7 +306,6 @@ public sealed class NotificationToastWindow : Window
     public event Action? AnswerRequested;
     public event Action? DeclineRequested;
     public bool IsCall { get; }
-    internal bool AutoDismisses => !IsCall;
 
     public NotificationToastWindow(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
     {

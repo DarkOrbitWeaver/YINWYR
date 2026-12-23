@@ -470,17 +470,6 @@ public sealed partial class EncryptedVault : IDisposable
                 capability BLOB NOT NULL UNIQUE
             );
 
-            CREATE TABLE IF NOT EXISTS invitations (
-                invite_id BLOB PRIMARY KEY,
-                account_id BLOB NOT NULL,
-                display_name TEXT NOT NULL,
-                handle TEXT NOT NULL,
-                is_incoming INTEGER NOT NULL,
-                status_text TEXT NOT NULL,
-                payload_blob BLOB NOT NULL,
-                expires_at INTEGER NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS direct_setup (
                 peer_account_id BLOB PRIMARY KEY NOT NULL,
                 request_bytes BLOB NOT NULL,
@@ -665,18 +654,6 @@ public sealed partial class EncryptedVault : IDisposable
                 account_id BLOB PRIMARY KEY,
                 floor INTEGER NOT NULL,
                 signed_control BLOB NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sync_staging (
-                object_id TEXT PRIMARY KEY,
-                generation INTEGER NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                total_chunks INTEGER NOT NULL,
-                wrapped_data_key BLOB NOT NULL,
-                nonce BLOB NOT NULL,
-                ciphertext BLOB NOT NULL,
-                digest BLOB NOT NULL,
-                uploaded INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS drafts (

@@ -367,15 +367,6 @@ public sealed partial class EncryptedVault
     public MlsGroupSession? LoadMlsGroupSession(ReadOnlySpan<byte> groupId) =>
         LoadMlsGroupSessionWithDigest(groupId)?.Session;
 
-    public void EraseEntireLocalVaultData()
-    {
-        Dispose();
-        if (File.Exists(dbPath))
-            File.Delete(dbPath);
-        if (File.Exists(dbPath + "-journal"))
-            File.Delete(dbPath + "-journal");
-    }
-
     private static void SyncDevicesFromChain(SqliteConnection conn, SqliteTransaction tx, ControlChainState chain)
     {
         using var del = conn.CreateCommand();

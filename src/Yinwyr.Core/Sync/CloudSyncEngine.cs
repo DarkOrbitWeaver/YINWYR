@@ -8,16 +8,6 @@ using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Core.Sync;
 
-public sealed record ArchiveChunkRef(
-    byte[] ObjectId,
-    int ChunkIndex,
-    int TotalChunks,
-    byte[] WrappedDataKey,
-    byte[] Nonce,
-    byte[] CiphertextDigest,
-    int CiphertextLength,
-    int PlaintextLength);
-
 public sealed record ArchiveManifestCommit(
     byte[] AccountId,
     byte[] WriterDeviceId,
@@ -121,7 +111,6 @@ public static class CloudArchiveCrypto
 {
     public const int ChunkSize = 256 * 1024;
     public const long AccountQuotaBytes = 32L * 1024 * 1024;
-    public const long QuotaWarningBytes = (AccountQuotaBytes * 80) / 100;
 
     public static byte[] GenerateHistoryWrappingKey() => RandomNumberGenerator.GetBytes(32);
 
@@ -521,14 +510,9 @@ public sealed class CloudSyncEngine
         byte[] controlBytes = ControlRecordCodec.SignAdminAction(adminPrivateSeed, payload);
         chain.ApplySuccessor(controlBytes);
 
-        // Local conversations and ordinary local media remain untouched; only archive keys & staging are erased.
+        // Local conversations and ordinary local media remain untouched; only archive keys are erased.
         vault.RunWriteTransaction((conn, tx) =>
         {
-            using var delStage = conn.CreateCommand();
-            delStage.Transaction = tx;
-            delStage.CommandText = "DELETE FROM sync_staging;";
-            delStage.ExecuteNonQuery();
-
             using var upd = conn.CreateCommand();
             upd.Transaction = tx;
             upd.CommandText = """

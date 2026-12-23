@@ -107,17 +107,6 @@ public sealed record StoredSyncState(
     long LastCheckpointUnixSeconds,
     long BytesUsed);
 
-public sealed record StoredSyncStageChunk(
-    string ObjectId,
-    ulong Generation,
-    int ChunkIndex,
-    int TotalChunks,
-    byte[] WrappedDataKey,
-    byte[] Nonce,
-    byte[] Ciphertext,
-    byte[] Digest,
-    bool Uploaded);
-
 public enum ReceiveGapKind
 {
     MissingGenerations = 1,

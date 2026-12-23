@@ -68,5 +68,4 @@ export const LIMITS = {
   maxIntroductionsPerPairPerDay: 24,
   maxGroupAdvanceUnitsPerDay: 128,
   handleCooldownSeconds: 30 * 24 * 3600,
-  maxInviteLifetimeSeconds: 7 * 24 * 3600,
 } as const;

@@ -360,16 +360,6 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         finally { guard?.Dispose(); }
         if (failed) throw new IOException("Local vault files could not all be removed.");
     }
-    public void DisableDeviceUnlock()
-    {
-        if (!Directory.Exists(root)) return;
-        using var guard = AcquireLifecycleLock();
-        if (!File.Exists(DescriptorPath))
-            throw new InvalidOperationException("An external unlock envelope is required before removing device unlock.");
-        if (File.Exists(DeviceDescriptorPath)) File.Delete(DeviceDescriptorPath);
-        if (File.Exists(DeviceDescriptorPath))
-            throw new IOException("Could not remove the device unlock envelope.");
-    }
     // Re-entering the external secret must unlock the same vault that is currently open.
     public async Task VerifyUnlockAsync(EncryptedVault active, CancellationToken ct = default)
     {

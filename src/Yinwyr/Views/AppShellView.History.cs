@@ -15,8 +15,6 @@ public sealed partial class AppShellView
     private bool readCheckQueued;
     private readonly HashSet<string> readInCurrentWindow = new(StringComparer.Ordinal);
 
-    internal void CancelPendingHistoryReads() => CancelHistoryOpen();
-
     internal void ClearHistoryCache()
     {
         CancelHistoryOpen();

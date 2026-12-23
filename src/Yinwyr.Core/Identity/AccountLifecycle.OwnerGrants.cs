@@ -46,7 +46,7 @@ public sealed partial class AccountLifecycle
             {
                 now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if(!view.Freshness.IsCurrentFor(chain,now))throw new CryptographicException("Owner authority expired.");
-                byte[] signed=await IssueSiblingGrantCoreAsync(view,device.DeviceId,false,ct).ConfigureAwait(false);
+                byte[] signed=await IssueSiblingGrantCoreAsync(view,device.DeviceId,ct).ConfigureAwait(false);
                 try
                 {
                     using var grant=SiblingMailboxGrant.Verify(signed,chain,device.DeviceId);

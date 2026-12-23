@@ -6,7 +6,6 @@ namespace Yinwyr.Core.Encoding;
 // COSE_Sign1 (RFC 9052 / RFC 9964 ML-DSA-44) using deterministic CBOR.
 public static class CoseControl
 {
-    public const int MaxNestingDepth = 8;
     public const int AlgMlDsa44 = -48; // RFC 9964
     private const ulong CoseSign1Tag = 18;
 

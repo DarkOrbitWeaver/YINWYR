@@ -2,13 +2,6 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core;
 
-public enum AppSurface
-{
-    Login,
-    Lock,
-    Shell
-}
-
 public enum AppRoute
 {
     Messages,

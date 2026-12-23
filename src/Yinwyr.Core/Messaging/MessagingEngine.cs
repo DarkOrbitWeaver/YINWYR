@@ -9,8 +9,6 @@ namespace Yinwyr.Core.Messaging;
 
 public sealed record SendOutcome(string EventId, MessageDeliveryState State, string? ErrorMessage = null);
 
-public sealed record RevocationProgress(int CompletedGroups, int TotalGroups, IReadOnlyList<string> PendingGroupHexIds);
-
 internal sealed record DirectSendAuthority(ControlChainState OwnChain, ControlChainState PeerChain,
     FreshnessDecision OwnProof, FreshnessDecision PeerProof);
 

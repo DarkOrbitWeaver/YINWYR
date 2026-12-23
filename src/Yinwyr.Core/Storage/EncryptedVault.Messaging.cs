@@ -164,19 +164,6 @@ public sealed partial class EncryptedVault
             throw new InvalidOperationException("Conversation belongs to a different peer or group.");
     }
 
-    public long GetInboxCursor(ReadOnlySpan<byte> deviceId)
-    {
-        byte[] dev = deviceId.ToArray();
-        return RunRead(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT last_acked_seq FROM inbox_state WHERE device_id = $dev;";
-            cmd.Parameters.AddWithValue("$dev", dev);
-            object? val = cmd.ExecuteScalar();
-            return val is null or DBNull ? 0L : Convert.ToInt64(val);
-        });
-    }
-
     public void AdvanceInboxCursor(ReadOnlySpan<byte> deviceId, long sequence)
     {
         if (sequence <= 0) return;

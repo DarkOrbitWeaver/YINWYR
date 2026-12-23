@@ -67,16 +67,6 @@ public sealed partial class EncryptedVault
         });
     }
 
-    public void DiscardMessageEditDraft(string chatId, string eventId) => RunWriteTransaction((conn, tx) =>
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "DELETE FROM message_edit_drafts WHERE chat_id=$chat AND event_id=$id;";
-        cmd.Parameters.AddWithValue("$chat", chatId);
-        cmd.Parameters.AddWithValue("$id", eventId);
-        cmd.ExecuteNonQuery();
-    });
-
     internal static void ClearMatchingEditDraftInTx(SqliteConnection conn, SqliteTransaction tx, string chatId,
         string eventId, string body, MessageRevision revision)
     {

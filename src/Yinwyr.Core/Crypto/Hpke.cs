@@ -89,8 +89,6 @@ public sealed class HpkeSuite
         BinaryPrimitives.WriteUInt16BigEndian(suiteId.AsSpan(8), (ushort)aead);
     }
 
-    public ReadOnlySpan<byte> SuiteId => suiteId;
-
     private byte[] KemSuiteId()
     {
         byte[] id = new byte[5];

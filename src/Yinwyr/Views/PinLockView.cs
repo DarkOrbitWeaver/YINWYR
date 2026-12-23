@@ -19,7 +19,6 @@ public sealed class PinLockView : UserControl
     public event Action<string>? UnlockRequested;
     public event Action? UsePasswordRequested;
 
-    internal string EnteredPin => input.Text;
     internal bool HasError => error.IsVisible;
 
     public PinLockView(string? message = null)

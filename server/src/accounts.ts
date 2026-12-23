@@ -1,14 +1,8 @@
 import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
 import { constantTimeEqual, sha256, sha384, toHex } from "./crypto.js";
 import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
-import { completeEnrollment } from "./enrollment.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 import { closeWakeSockets } from "./auth.js";
-
-// POST /v1/accounts - atomic genesis registration with unique handle check.
-export async function handleAccountGenesis(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
-  return completeEnrollment(env, body, nowSec);
-}
 
 // POST /v1/control - signed, conditional successor.
 export async function handleControlAdvance(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {

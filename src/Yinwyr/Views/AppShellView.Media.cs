@@ -1015,13 +1015,6 @@ public sealed partial class AppShellView
     private string? CurrentMediaEventId => mediaQueueItems.Count > 0 && mediaQueueIndex >= 0 &&
         mediaQueueIndex < mediaQueueItems.Count ? mediaQueueItems[mediaQueueIndex].EventId : null;
 
-    internal void SetMediaQueueAvailability(bool hasPrevious, bool hasNext)
-    {
-        mediaHasPrevious = hasPrevious;
-        mediaHasNext = hasNext;
-        ApplyMediaQueueState();
-    }
-
     internal void SetMediaPlaybackRate(double rate)
     {
         mediaRate = Math.Clamp(rate, 0.5, 2);

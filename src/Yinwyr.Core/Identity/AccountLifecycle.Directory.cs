@@ -11,11 +11,6 @@ public sealed record WitnessedDeviceApproval(byte[] AdmissionDigest, byte[] Appr
 
 public sealed partial class AccountLifecycle
 {
-    // Service authentication and current membership are separate authorities.
-    // The witness is owner-configured and pinned; a service response never supplies it.
-    public Task<WitnessedDirectory> RefreshDirectoryAsync(CancellationToken ct = default) =>
-        RunAsync(RefreshDirectoryCoreAsync, ct);
-
     public Task<byte[]> LookupAccountIdAsync(string rawHandle, CancellationToken ct = default) => RunAsync(async token =>
     {
         string handle = HandleRules.NormalizeAndValidate(rawHandle);
@@ -25,6 +20,8 @@ public sealed partial class AccountLifecycle
         return chain.AccountId.ToArray();
     }, ct);
 
+    // Service authentication and current membership are separate authorities.
+    // The witness is owner-configured and pinned; a service response never supplies it.
     private async Task<WitnessedDirectory> RefreshDirectoryCoreAsync(CancellationToken ct)
     {
         var verifier = witness ?? throw new InvalidOperationException("Independent directory witness unavailable.");

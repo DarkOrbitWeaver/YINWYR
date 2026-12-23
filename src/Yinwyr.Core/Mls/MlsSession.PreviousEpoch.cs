@@ -62,9 +62,6 @@ public sealed partial class MlsGroupSession
     internal long PreviousReceiveRetainedAt => previousReceiver?.RetainedAt
         ?? throw new InvalidOperationException("Previous receive state unavailable.");
 
-    internal long PreviousReceiveLastSeenAt => previousReceiver?.LastSeenAt
-        ?? throw new InvalidOperationException("Previous receive state unavailable.");
-
     internal byte[] PreviousReceiveParentDigest => previousReceiver?.ParentDigest.ToArray()
         ?? throw new InvalidOperationException("Previous receive state unavailable.");
 

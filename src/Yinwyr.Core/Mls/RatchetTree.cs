@@ -7,7 +7,6 @@ namespace Yinwyr.Core.Mls;
 public sealed record TreeNode(MlsLeafNode? Leaf, MlsParentNode? Parent)
 {
     public bool IsLeaf => Leaf is not null;
-    public bool IsParent => Parent is not null;
     public byte[] EncryptionKey => Leaf?.EncryptionKey ?? Parent!.EncryptionKey;
 }
 
