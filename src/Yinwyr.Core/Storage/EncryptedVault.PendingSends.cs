@@ -142,7 +142,7 @@ public sealed partial class EncryptedVault
                 contact.CommandText = "SELECT trust_state FROM contacts WHERE account_id=$peer;";
                 contact.Parameters.AddWithValue("$peer", peer);
                 object? trust = contact.ExecuteScalar();
-                if (trust is null or DBNull || (FriendTrustState)Convert.ToInt32(trust) != FriendTrustState.Verified) return null;
+                if (trust is null or DBNull || (FriendTrustState)Convert.ToInt32(trust) is not (FriendTrustState.Verified or FriendTrustState.Pinned)) return null;
             }
             if (replyToId is not null && !ReplyTargetExistsInTx(conn, tx, resolvedChat, replyToId))
                 return new SendOutcome("", MessageDeliveryState.Failed, ReplyTargetUnavailableMessage);
@@ -243,7 +243,7 @@ public sealed partial class EncryptedVault
                 if (state == FriendTrustState.Blocked) throw new InvalidOperationException("Contact is blocked.");
                 if (state == FriendTrustState.IdentityChanged)
                     throw new InvalidOperationException("Contact identity root changed; re-verification is required.");
-                if (state != FriendTrustState.Verified) throw new InvalidOperationException("Contact must be verified before sending.");
+                if (state is not (FriendTrustState.Verified or FriendTrustState.Pinned)) throw new InvalidOperationException("Contact must be verified before sending.");
             }
             using (var existing = conn.CreateCommand())
             {

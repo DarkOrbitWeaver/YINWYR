@@ -55,7 +55,10 @@ public enum FriendTrustState
     Verified,
     PendingVerification,
     IdentityChanged,
-    Blocked
+    Blocked,
+    // Pinned from a witnessed first message: same root pin as Verified, but the
+    // person is not a friend until Add friend says so.
+    Pinned
 }
 
 public sealed record MessageCursor(long CreatedAt, long LogicalSequence, string EventId);
@@ -124,7 +127,8 @@ public sealed record ConversationEntry(
     bool HasOlderMessages = false,
     bool HasNewerMessages = false,
     ConversationKind Kind = ConversationKind.Direct,
-    long DraftRevision = 0)
+    long DraftRevision = 0,
+    bool IsNewPerson = false)
 {
     public string ContactId => PeerAccountId ?? Id;
     public bool IsSelfConversation => Kind == ConversationKind.SavedMessages;
@@ -141,7 +145,8 @@ public sealed record FriendEntry(
     string? AddedNote,
     bool HasExistingChat,
     string? LocalAlias = null,
-    string? ProfileName = null);
+    string? ProfileName = null,
+    bool IsNewPerson = false);
 
 public sealed record DeviceEntry(
     string Id,

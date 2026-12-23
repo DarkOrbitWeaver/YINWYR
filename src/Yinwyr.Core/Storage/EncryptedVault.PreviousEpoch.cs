@@ -1159,7 +1159,7 @@ public sealed partial class EncryptedVault
                   AND a.is_frozen = 0
                   AND a.hw_witness_ts <= $ownTs
                   AND c.recovery_pub = $peerRoot
-                  AND c.trust_state = $verified
+                  AND c.trust_state IN ($verified, $pinned)
                   AND p.head_digest = $peerHead
                   AND p.witness_timestamp <= $peerTs
             );
@@ -1172,6 +1172,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$peerRoot", guard.PeerRecoveryPublicKey);
         cmd.Parameters.AddWithValue("$peerTs", guard.PeerWitnessTimestamp);
         cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);
+        cmd.Parameters.AddWithValue("$pinned", (int)FriendTrustState.Pinned);
         if (Convert.ToInt64(cmd.ExecuteScalar()) != 1)
             throw new CryptographicException("Conversation authority changed before commit.");
     }

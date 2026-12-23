@@ -74,10 +74,14 @@ public sealed partial class EncryptedVault
         return RunRead(conn =>
         {
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT reply_ready,code FROM pending_contact_links WHERE peer_account_id=$peer;";
+            cmd.CommandText = "SELECT reply_ready,code,updated_at FROM pending_contact_links WHERE peer_account_id=$peer;";
             cmd.Parameters.AddWithValue("$peer", id);
             using var row = cmd.ExecuteReader();
-            return row.Read() ? new PendingContactLink(row.GetInt64(0) != 0, row.GetString(1)) : null;
+            if (!row.Read()) return null;
+            // Links older than a week are dead (the handshake codes inside
+            // expire far sooner); treat them as absent instead of reviving.
+            if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - row.GetInt64(2) > 7 * 24 * 3600) return null;
+            return new PendingContactLink(row.GetInt64(0) != 0, row.GetString(1));
         });
     }
 

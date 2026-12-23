@@ -5,6 +5,14 @@ using Yinwyr.Core.Mls;
 
 namespace Yinwyr.Core.Transport;
 
+// The service answered authority_unavailable for group ordering (the gate is
+// off). Deliberately not an HttpRequestException: "ordering is not enabled"
+// must never be swallowed as a generic network failure or read as offline.
+public sealed class GroupOrderingDisabledException()
+    : Exception("Group ordering is not enabled on the service.")
+{
+}
+
 public sealed partial class YinwyrWireClient
 {
     internal Task<OrderedCommit?> ReadGroupOrderAsync(GroupOrderSlot slot,CancellationToken ct) =>
@@ -34,7 +42,11 @@ public sealed partial class YinwyrWireClient
                 candidate is null?"/v1/groups/read":"/v1/groups/advance",body,ct).ConfigureAwait(false);
             if(candidate is null && status==HttpStatusCode.NotFound)return null;
             if(status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            {
+                if(ReadServiceErrorCode(reply)=="authority_unavailable")
+                    throw new GroupOrderingDisabledException();
                 throw new ServiceBusyException("Group ordering unavailable.",status,retryAfter);
+            }
             if(status!=HttpStatusCode.OK)throw new HttpRequestException("Group ordering unavailable.",null,status);
             var r=new CborCanonicalReader(reply);
             if(r.ReadMapHeader(5)!=5||r.ReadInt32()!=1||!r.ReadBytes(32).SequenceEqual(slot.Id)||

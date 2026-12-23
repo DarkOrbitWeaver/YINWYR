@@ -25,18 +25,51 @@ public sealed partial class AccountLifecycle
     private async Task<WitnessedContact> RefreshPeerDirectoryAsync(byte[] peerId,CancellationToken ct)
     {
         var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
-        if(contact.Trust!=FriendTrustState.Verified)
+        if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             throw new CryptographicException("Contact is not independently verified.");
         return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct)
             .ConfigureAwait(false);
     }
 
     private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct,
-        bool allowBlockedRefresh=false)
+        bool allowBlockedRefresh=false,bool newPersonPin=false)
     {
         if(peerId.Length!=32||fingerprint.Length!=32)throw new ArgumentException("Full account ID and fingerprint required.");
         var verifier=witness??throw new InvalidOperationException("Independent directory witness unavailable.");
         var checkpoint=vault.ReadPeerCheckpoint(peerId);
+        // Witness-first: if the witness still commits to the stored head, the
+        // stored log replay is already fully verified and no directory lookup
+        // is spent. Any mismatch falls through to the full lookup below.
+        if (checkpoint is not null)
+        {
+            try
+            {
+                var storedLog=vault.LoadPeerControlLog(peerId);
+                if (storedLog.Count>0)
+                {
+                    var storedChain=ControlChainState.ReplayLog(storedLog);
+                    long fastNow=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    if (storedChain.AccountId.AsSpan().SequenceEqual(peerId) &&
+                        storedChain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest) &&
+                        CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(storedChain.RecoveryPublicKey),fingerprint))
+                    {
+                        byte[] fastNonce=RandomNumberGenerator.GetBytes(16);
+                        var fastCommitment=await verifier.FetchFreshCommitmentAsync(peerId,storedChain.HeadDigest,fastNonce,ct).ConfigureAwait(false);
+                        if (fastCommitment is not null && fastCommitment.ControlHeadDigest.AsSpan().SequenceEqual(storedChain.HeadDigest))
+                        {
+                            var fastProof=FreshnessEvaluator.Evaluate(storedChain,fastCommitment,fastNonce,verifier.WitnessPublicKey,
+                                fastNow,checkpoint.WitnessTimestamp,checkpoint.DeletionFloor);
+                            if (fastProof.ConfirmsControlHead(storedChain,fastNow))
+                                return new WitnessedContact(storedChain,fastProof);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+            {
+                // Stored prefix unusable; fall through to the full lookup.
+            }
+        }
         var log=await wire.LookupControlLogAsync(peerId,null,ct).ConfigureAwait(false);
         var chain=ControlChainState.ReplayLog(log);
         if(!chain.AccountId.AsSpan().SequenceEqual(peerId) ||
@@ -49,7 +82,7 @@ public sealed partial class AccountLifecycle
             checkpoint?.WitnessTimestamp??0,checkpoint?.DeletionFloor??0);
         if(!proof.ConfirmsControlHead(chain,now))throw new CryptographicException(proof.Reason);
         ct.ThrowIfCancellationRequested();
-        bool active=vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin,allowBlockedRefresh);
+        bool active=vault.SaveWitnessedPeerDirectory(fingerprint,log,proof,now,allowNewPin,allowBlockedRefresh,newPersonPin);
         if(chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
         if(!active)
             throw new CryptographicException("Contact recovered their identity. Compare the full fingerprint again before reconnecting.");
@@ -73,7 +106,7 @@ public sealed partial class AccountLifecycle
         if(reauthorize)
         {
             var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
-            if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Blocked))
+            if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned or FriendTrustState.Blocked))
                 throw new CryptographicException("Contact is not independently verified.");
             peer=await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),
                 false,token,allowBlockedRefresh:true).ConfigureAwait(false);

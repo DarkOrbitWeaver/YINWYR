@@ -68,7 +68,8 @@ public sealed partial class AccountLifecycle
                 vault.SavePendingRecovery(account, log, reset, proof, enrollment);
                 token.ThrowIfCancellationRequested();
                 passwordKey = await Task.Run(() => AccountPassword.DeriveKey(newPassword, passwordSalt), token).ConfigureAwait(false);
-                var challenge = await wire.BeginRecoveryAsync(decoded.AccountId, reset, capHash, token).ConfigureAwait(false);
+                var challenge = await wire.BeginRecoveryAsync(decoded.AccountId, reset, capHash,
+                    passwordKey, passwordSalt, AccountPassword.KdfIterations, token).ConfigureAwait(false);
                 await WitnessRecoveryPredecessorAsync(predecessor, proof.WitnessTimestamp, token).ConfigureAwait(false);
                 var session = await wire.CompleteRecoveryAsync(challenge, reset, capHash, passwordKey, passwordSalt,
                     AccountPassword.KdfIterations, service, token).ConfigureAwait(false);

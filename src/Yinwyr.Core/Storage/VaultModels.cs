@@ -33,7 +33,8 @@ public sealed record StoredContact(
     byte[]? InboxReadCapability,
     string VerificationFingerprint,
     string? AddedNote,
-    long UpdatedAtUnixSeconds);
+    long UpdatedAtUnixSeconds,
+    bool IsNewPerson = false);
 
 public sealed record StoredConversation(
     string ChatId,

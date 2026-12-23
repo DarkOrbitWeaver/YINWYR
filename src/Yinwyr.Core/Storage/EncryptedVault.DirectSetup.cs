@@ -46,6 +46,15 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(init); CryptographicOperations.ZeroMemory(leaf); }
     }
 
+    internal void DeleteDirectSetup(byte[] peerId) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM direct_setup WHERE peer_account_id=$peer AND completed=0;";
+        cmd.Parameters.AddWithValue("$peer", peerId);
+        cmd.ExecuteNonQuery();
+    });
+
     internal void CommitDirectSetup(ControlChainState own, ControlChainState peer,
         byte[] request, byte[] response, byte[] packageReference, MlsGroupSession session,
         bool isCreator, long now,bool orderedAdmission=false)
@@ -73,7 +82,7 @@ public sealed partial class EncryptedVault
                 if(!r.Read() || !((byte[])r[0]).AsSpan().SequenceEqual(own.AccountId) ||
                     !((byte[])r[1]).AsSpan().SequenceEqual(own.HeadDigest) || r.GetInt64(2)!=0 || r.GetInt64(3)!=0 ||
                     !((byte[])r[4]).AsSpan().SequenceEqual(peer.RecoveryPublicKey) ||
-                    (FriendTrustState)r.GetInt64(5)!=FriendTrustState.Verified ||
+                    (FriendTrustState)r.GetInt64(5) is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                     !((byte[])r[6]).AsSpan().SequenceEqual(peer.HeadDigest))
                     throw new CryptographicException("Direct setup authority changed.");
                 r.Close();
@@ -111,7 +120,19 @@ public sealed partial class EncryptedVault
                 setup.Parameters.AddWithValue("$peer",peer.AccountId);
                 setup.Parameters.AddWithValue("$request",request);
                 setup.Parameters.AddWithValue("$response",response);
-                if(setup.ExecuteNonQuery()!=1) throw new InvalidOperationException("Direct setup changed.");
+                if(setup.ExecuteNonQuery()!=1)
+                {
+                    if(isCreator) throw new InvalidOperationException("Direct setup changed.");
+                    // Introduction join: no request was staged locally, so record the
+                    // completed setup instead of updating a row that is not there.
+                    using var insertSetup=conn.CreateCommand();
+                    insertSetup.Transaction=tx;
+                    insertSetup.CommandText="INSERT INTO direct_setup VALUES($peer,$request,NULL,NULL,$response,1);";
+                    insertSetup.Parameters.AddWithValue("$peer",peer.AccountId);
+                    insertSetup.Parameters.AddWithValue("$request",request);
+                    insertSetup.Parameters.AddWithValue("$response",response);
+                    if(insertSetup.ExecuteNonQuery()!=1) throw new InvalidOperationException("Direct setup changed.");
+                }
             });
         }
         finally { CryptographicOperations.ZeroMemory(snapshot); }

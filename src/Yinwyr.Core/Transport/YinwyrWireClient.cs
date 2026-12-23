@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Threading.Channels;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
@@ -140,6 +141,26 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         byte[] ciphertext,byte[] digest,long expiresAtUnixSeconds,CancellationToken ct=default)=>
         PutInboxCoreAsync(destinationDeviceId,writeCapability,deliveryId,ciphertext,digest,expiresAtUnixSeconds,false,ct);
 
+    // Server error bodies are small JSON: {"error":"code","message":"..."}.
+    // Read only the code, bounded, so a permanent rejection can name itself.
+    internal static string? ReadServiceErrorCode(ReadOnlySpan<byte> body)
+    {
+        if (body.IsEmpty) return null;
+        string text = Encoding.UTF8.GetString(body[..Math.Min(body.Length, 8192)]);
+        int key = text.IndexOf("\"error\"", StringComparison.Ordinal);
+        if (key < 0) return null;
+        int colon = text.IndexOf(':', key + 7);
+        if (colon < 0) return null;
+        int start = text.IndexOf('"', colon + 1);
+        if (start < 0) return null;
+        int end = text.IndexOf('"', start + 1);
+        if (end <= start + 1 || end - start > 65) return null;
+        string code = text[(start + 1)..end];
+        foreach (char c in code)
+            if (!(char.IsAsciiLower(c) || char.IsAsciiDigit(c) || c == '_')) return null;
+        return code;
+    }
+
     private async Task<RelayPutResult> PutInboxCoreAsync(
         byte[] destinationDeviceId,
         byte[] writeCapability,
@@ -160,13 +181,17 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         ]);
 
         if(sibling)return await PutAuthenticatedEnvelopeAsync("/v1/inbox/sibling-put",w.ToArray(),ct).ConfigureAwait(false);
-        var (status, _, retryAfter) = await SendAnonymousCborPostAsync("/v1/inbox/put", w.ToArray(), ct).ConfigureAwait(false);
+        var (status, body, retryAfter) = await SendAnonymousCborPostAsync("/v1/inbox/put", w.ToArray(), ct).ConfigureAwait(false);
         if (status == HttpStatusCode.OK || status == HttpStatusCode.Created)
             return new RelayPutResult(true, false, false, null);
         if (status == HttpStatusCode.Conflict)
             return new RelayPutResult(false, true, false, null);
         if (status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
             return new RelayPutResult(false, false, true, retryAfter);
+        // 400/401/403/404 reject these exact bytes permanently (bad envelope,
+        // wrong capability, revoked device): retrying cannot succeed.
+        if (status is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+            return new RelayPutResult(false, false, false, null, true, ReadServiceErrorCode(body));
 
         return new RelayPutResult(false, false, false, null);
     }
@@ -176,43 +201,65 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         string? handle,
         CancellationToken ct = default)
     {
-        byte[] reqBytes;
-        using (var w = new CborCanonicalWriter())
-        {
-            if (accountId is not null)
-                w.WriteCanonicalMap([(CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(accountId))]);
-            else if (!string.IsNullOrWhiteSpace(handle))
-                w.WriteCanonicalMap([(CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeText(HandleRules.NormalizeAndValidate(handle)))]);
-            else
-                throw new ArgumentException("Provide accountId or handle.");
-            reqBytes = w.ToArray();
-        }
+        string? normalizedHandle = handle is null ? null : HandleRules.NormalizeAndValidate(handle);
+        if (accountId is null && string.IsNullOrWhiteSpace(normalizedHandle))
+            throw new ArgumentException("Provide accountId or handle.");
 
-        var (status, body, retryAfter) = await SendAnonymousCborPostAsync("/v1/lookup", reqBytes, ct).ConfigureAwait(false);
-        if (status == HttpStatusCode.NotFound) return [];
-        if (status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
-            throw new ServiceBusyException($"Directory lookup failed ({(int)status}).", status, retryAfter);
-        if (status != HttpStatusCode.OK)
-            throw new HttpRequestException($"Directory lookup failed ({(int)status}).", null, status);
-
-        var r = new CborCanonicalReader(body);
-        int fields = r.ReadMapHeader(1);
-        if (fields != 1) throw new InvalidDataException("Missing directory log.");
+        // Paged so long control logs stay under response caps. Pages are
+        // concatenated in order; chain replay verifies the prefix linkage.
         var list = new List<byte[]>();
-        for (int i = 0; i < fields; i++)
+        long after = 0;
+        const int pageLimit = 32;
+        const int maxPages = 128;
+        for (int page = 0; page < maxPages; page++)
         {
-            long k = r.ReadInt64();
-            if (k != 1) throw new InvalidDataException("Unknown lookup key.");
-            int count = r.ReadArrayHeader(1024);
+            byte[] reqBytes;
+            using (var w = new CborCanonicalWriter())
+            {
+                var entries = new List<(byte[] Key, byte[] Val)>
+                {
+                    accountId is not null
+                        ? (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(accountId))
+                        : (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeText(normalizedHandle!)),
+                    (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeInt(after)),
+                    (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeInt(pageLimit)),
+                };
+                w.WriteCanonicalMap(entries.ToArray());
+                reqBytes = w.ToArray();
+            }
+
+            var (status, body, retryAfter) = await SendAnonymousCborPostAsync("/v1/lookup", reqBytes, ct).ConfigureAwait(false);
+            if (status == HttpStatusCode.NotFound)
+            {
+                if (list.Count == 0) return [];
+                throw new InvalidDataException("Directory log truncated.");
+            }
+            if (status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+                throw new ServiceBusyException($"Directory lookup failed ({(int)status}).", status, retryAfter);
+            if (status != HttpStatusCode.OK)
+                throw new HttpRequestException($"Directory lookup failed ({(int)status}).", null, status);
+
+            var r = new CborCanonicalReader(body);
+            if (r.ReadMapHeader(8) != 3 || r.ReadInt64() != 1)
+                throw new InvalidDataException("Malformed directory page.");
+            int count = r.ReadArrayHeader(pageLimit);
             for (int j = 0; j < count; j++)
             {
                 byte[] record = r.ReadBytes(MaxControlBytes).ToArray();
                 if (record.Length == 0) throw new InvalidDataException("Empty directory record.");
                 list.Add(record);
             }
+            if (r.ReadInt64() != 2) throw new InvalidDataException("Malformed directory page.");
+            long nextOffset = r.ReadInt64();
+            if (r.ReadInt64() != 3) throw new InvalidDataException("Malformed directory page.");
+            long hasMore = r.ReadInt64();
+            r.EnsureConsumed();
+            if (nextOffset != after + count || hasMore is not (0 or 1) || (hasMore == 1 && count == 0))
+                throw new InvalidDataException("Directory page does not advance.");
+            after = nextOffset;
+            if (hasMore == 0) return list;
         }
-        r.EnsureConsumed();
-        return list;
+        throw new InvalidDataException("Directory log too large.");
     }
 
     public Task<IReadOnlyList<RelayEnvelope>> PullInboxAsync(byte[] deviceId,long afterSequence,int limit,CancellationToken ct=default)=>

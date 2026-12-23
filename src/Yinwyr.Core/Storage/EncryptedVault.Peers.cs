@@ -17,8 +17,18 @@ public sealed partial class EncryptedVault
             checked((ulong)r.GetInt64(2)),r.GetInt64(3),(byte[])r[4]):null;
     });
 
+    internal IReadOnlyList<byte[]> LoadPeerControlLog(byte[] accountId)=>RunRead(conn=>{
+        using var cmd=conn.CreateCommand();
+        cmd.CommandText="SELECT record FROM peer_control_log WHERE account_id=$id ORDER BY position;";
+        cmd.Parameters.AddWithValue("$id",accountId);
+        using var r=cmd.ExecuteReader();
+        var records=new List<byte[]>();
+        while(r.Read()) records.Add((byte[])r[0]);
+        return records;
+    });
+
     internal bool SaveWitnessedPeerDirectory(byte[] expectedFingerprint,IReadOnlyList<byte[]> log,
-        FreshnessDecision proof,long now,bool allowNewPin,bool allowBlockedRefresh=false)
+        FreshnessDecision proof,long now,bool allowNewPin,bool allowBlockedRefresh=false,bool newPersonPin=false)
     {
         if (expectedFingerprint.Length!=32 || log.Count is <1 or >MaxControlRecords ||
             log.Any(r=>r.Length is <1 or >MaxControlRecordBytes) || log.Sum(r=>(long)r.Length)>MaxControlLogBytes)
@@ -49,12 +59,14 @@ public sealed partial class EncryptedVault
             using var row=contact.ExecuteReader();
             bool existing=row.Read();
             var trust=existing?(FriendTrustState)row.GetInt64(1):FriendTrustState.Verified;
+            bool refreshable=trust is FriendTrustState.Verified or FriendTrustState.Pinned ||
+                (newPersonPin && trust==FriendTrustState.PendingVerification);
             if(existing && (!((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey) ||
-                (trust!=FriendTrustState.Verified && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
+                (!refreshable && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
                     !(allowBlockedRefresh && trust==FriendTrustState.Blocked))))
                 throw new CryptographicException("Contact requires explicit identity resolution.");
             if(!existing && chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
-            if(!existing && !allowNewPin) throw new InvalidOperationException("Contact has not been independently verified.");
+            if(!existing && !allowNewPin && !newPersonPin) throw new InvalidOperationException("Contact has not been independently verified.");
             row.Close();
             if(!existing)
             {
@@ -62,24 +74,44 @@ public sealed partial class EncryptedVault
                 insert.Transaction=tx;
                 insert.CommandText="""
                     INSERT INTO contacts(account_id,recovery_pub,handle,display_name,trust_state,inbox_write_cap,
-                        inbox_read_cap,fingerprint,added_note,is_friend,updated_at)
-                    VALUES($id,$root,$handle,$handle,$verified,NULL,NULL,$fp,NULL,1,$now);
+                        inbox_read_cap,fingerprint,added_note,is_friend,is_new_person,updated_at)
+                    VALUES($id,$root,$handle,$handle,$trust,NULL,NULL,$fp,NULL,$friend,$newperson,$now);
                     """;
                 insert.Parameters.AddWithValue("$id",chain.AccountId);
                 insert.Parameters.AddWithValue("$root",chain.RecoveryPublicKey);
                 insert.Parameters.AddWithValue("$handle",chain.Handle);
-                insert.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
+                insert.Parameters.AddWithValue("$trust",newPersonPin?(int)FriendTrustState.Pinned:(int)FriendTrustState.Verified);
+                insert.Parameters.AddWithValue("$friend",newPersonPin?0:1);
+                insert.Parameters.AddWithValue("$newperson",newPersonPin?1:0);
                 insert.Parameters.AddWithValue("$fp",RecoveryKeyCodec.FormatFingerprintGroups(root));
                 insert.Parameters.AddWithValue("$now",now);
                 insert.ExecuteNonQuery();
             }
+            else if(newPersonPin && trust==FriendTrustState.PendingVerification)
+            {
+                // A first message pins a not-yet-verified contact without friending them.
+                using var pin=conn.CreateCommand();
+                pin.Transaction=tx;
+                pin.CommandText="UPDATE contacts SET trust_state=$pinned,is_friend=0,is_new_person=1 WHERE account_id=$id;";
+                pin.Parameters.AddWithValue("$id",chain.AccountId);
+                pin.Parameters.AddWithValue("$pinned",(int)FriendTrustState.Pinned);
+                pin.ExecuteNonQuery();
+            }
             else if(allowNewPin)
             {
-                // Only an explicit Add friend passes allowNewPin, so it also undoes Remove friend.
+                // Only an explicit Add friend passes allowNewPin, so it also undoes Remove friend
+                // and promotes a pinned new person to a verified friend.
                 using var restore=conn.CreateCommand();
                 restore.Transaction=tx;
-                restore.CommandText="UPDATE contacts SET is_friend=1 WHERE account_id=$id;";
+                restore.CommandText="""
+                    UPDATE contacts SET is_friend=1,
+                        trust_state=CASE WHEN trust_state=$pinned THEN $verified ELSE trust_state END,
+                        is_new_person=CASE WHEN trust_state=$pinned THEN 0 ELSE is_new_person END
+                    WHERE account_id=$id;
+                    """;
                 restore.Parameters.AddWithValue("$id",chain.AccountId);
+                restore.Parameters.AddWithValue("$pinned",(int)FriendTrustState.Pinned);
+                restore.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
                 restore.ExecuteNonQuery();
             }
             using var prior=conn.CreateCommand();
@@ -176,7 +208,7 @@ public sealed partial class EncryptedVault
             else if(allowNewPin && trust==FriendTrustState.IdentityChanged)
             {
                 using var reverify=conn.CreateCommand();reverify.Transaction=tx;
-                reverify.CommandText="UPDATE contacts SET trust_state=$verified WHERE account_id=$id;";
+                reverify.CommandText="UPDATE contacts SET trust_state=$verified,is_new_person=0 WHERE account_id=$id;";
                 reverify.Parameters.AddWithValue("$id",chain.AccountId);
                 reverify.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
                 reverify.ExecuteNonQuery();

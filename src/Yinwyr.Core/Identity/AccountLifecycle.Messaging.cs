@@ -60,6 +60,7 @@ public sealed partial class AccountLifecycle
             {
                 RequireServiceSession();
                 var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
                 await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
@@ -156,7 +157,7 @@ public sealed partial class AccountLifecycle
         CancellationToken token)
     {
         var summaries = vault.BuildWorkspaceSnapshot(false, false, summariesOnly: true).Conversations
-            .Where(c => c.Kind == ConversationKind.Direct && c.Trust == FriendTrustState.Verified &&
+            .Where(c => c.Kind == ConversationKind.Direct && (c.Trust is FriendTrustState.Verified or FriendTrustState.Pinned) &&
                 c.PeerAccountId is not null)
             .ToArray();
         byte[][] peers;
@@ -175,11 +176,27 @@ public sealed partial class AccountLifecycle
                 .Select(Convert.FromHexString)
                 .ToArray();
         }
-        if (peers.Length == 0) return new InboxSyncResult(false, []);
         var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
         bool changed = false;
         long? busyRetryAfterSeconds = null;
         var receivedChats = new List<InboxSyncChat>();
+        try
+        {
+            int introduced = await ProcessIntroductionsCoreAsync(own, token).ConfigureAwait(false);
+            if (introduced > 0) changed = true;
+        }
+        catch (ServiceBusyException ex)
+        {
+            if (ex.RetryAfterSeconds is long retryAfter)
+                busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
+            System.Diagnostics.Trace.TraceWarning($"Introduction poll skipped ({ex.GetType().Name}).");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or
+            System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Introduction poll skipped ({ex.GetType().Name}).");
+        }
+        if (peers.Length == 0) return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
         foreach (var peer in peers)
         {
             token.ThrowIfCancellationRequested();
@@ -285,7 +302,7 @@ public sealed partial class AccountLifecycle
                 else if (outcome.State == MessageDeliveryState.WaitingProof)
                 {
                     var contact = vault.FindContact(peerId);
-                    if (contact?.Trust != FriendTrustState.Verified)
+                    if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
                     {
                         string reason = contact?.Trust switch
                         {

@@ -22,6 +22,9 @@ public sealed class ControlChainState
     public bool SyncEnabled { get; private set; }
     public ulong SyncGeneration { get; private set; }
     public ulong DeletionFloor { get; private set; }
+    // 0 = anyone who knows the handle can find the account; 1 = only people
+    // with an invite. Signed control record, so the service cannot change it.
+    public int DiscoveryMode { get; private set; }
     public bool IsRetired { get; private set; }
     public bool IsFrozenEquivocation { get; private set; }
 
@@ -255,6 +258,13 @@ public sealed class ControlChainState
                 SyncEnabled = false;
                 DeletionFloor = retirementFloor;
                 IsRetired = true;
+                break;
+
+            case ControlRecordType.SetDiscoveryMode:
+                int discoveryMode = p.DiscoveryMode ?? throw new InvalidDataException("SetDiscoveryMode missing DiscoveryMode.");
+                if (discoveryMode is not (0 or 1))
+                    throw new InvalidDataException("Invalid discovery mode.");
+                DiscoveryMode = discoveryMode;
                 break;
 
             default:

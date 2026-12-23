@@ -83,7 +83,7 @@ public sealed partial class EncryptedVault
                 check.Parameters.AddWithValue("$peer",peer.AccountId);
                 using var r=check.ExecuteReader();
                 if(!r.Read()||!((byte[])r[0]).AsSpan().SequenceEqual(peer.RecoveryPublicKey)||
-                    (FriendTrustState)r.GetInt64(1)!=FriendTrustState.Verified||
+                    (FriendTrustState)r.GetInt64(1) is not (FriendTrustState.Verified or FriendTrustState.Pinned)||
                     !((byte[])r[2]).AsSpan().SequenceEqual(own.AccountId)||
                     !((byte[])r[3]).AsSpan().SequenceEqual(own.HeadDigest)||r.GetInt64(4)!=0||r.GetInt64(5)!=0)
                     throw new CryptographicException("Mailbox grant does not match the pinned contact.");
@@ -120,12 +120,13 @@ public sealed partial class EncryptedVault
         using var cmd=conn.CreateCommand();
         cmd.CommandText="""
             SELECT m.capability FROM received_mailbox_capabilities m JOIN contacts c ON c.account_id=m.peer_account_id
-              WHERE m.peer_account_id=$peer AND m.peer_device_id=$device AND m.recovery_generation=$gen AND c.trust_state=$verified;
+              WHERE m.peer_account_id=$peer AND m.peer_device_id=$device AND m.recovery_generation=$gen AND c.trust_state IN ($verified,$pinned);
             """;
         cmd.Parameters.AddWithValue("$peer",peerId);
         cmd.Parameters.AddWithValue("$device",deviceId);
         cmd.Parameters.AddWithValue("$gen",checked((long)recoveryGeneration));
         cmd.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
+        cmd.Parameters.AddWithValue("$pinned",(int)FriendTrustState.Pinned);
         return cmd.ExecuteScalar() as byte[];
     });
 }

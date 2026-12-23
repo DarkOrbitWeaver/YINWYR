@@ -3,7 +3,8 @@ using System.Text;
 namespace Yinwyr.Core;
 
 // One rule for message text and drafts: line feeds only, no whitespace at the edges,
-// and at most one blank line in a row. Empty or whitespace-only text becomes "".
+// and at most one blank line in a row. A line holding only spaces or tabs is a
+// blank line. Empty or whitespace-only text becomes "".
 public static class MessageText
 {
     public static string Normalize(string? text)
@@ -31,19 +32,28 @@ public static class MessageText
     private static string Collapse(string value)
     {
         if (value.Length == 0) return "";
-        var builder = new StringBuilder(value.Length);
-        int newlines = 0;
-        foreach (char c in value)
+        string[] lines = value.Split('\n');
+        var emitted = new List<string>(lines.Length);
+        bool inBlankRun = false;
+        // Interior lines: a run of blank lines (empty or spaces/tabs only) is
+        // kept as one blank line. The final segment is the line still being
+        // typed, so it is kept exactly as-is.
+        for (int i = 0; i < lines.Length - 1; i++)
         {
-            if (c == '\n')
+            string line = lines[i];
+            if (string.IsNullOrWhiteSpace(line))
             {
-                // A single break or one blank line is kept; more in a row adds nothing.
-                if (++newlines <= 2) builder.Append(c);
-                continue;
+                if (inBlankRun) continue;
+                inBlankRun = true;
+                emitted.Add("");
             }
-            newlines = 0;
-            builder.Append(c);
+            else
+            {
+                inBlankRun = false;
+                emitted.Add(line);
+            }
         }
-        return builder.ToString();
+        emitted.Add(lines[^1]);
+        return string.Join("\n", emitted);
     }
 }

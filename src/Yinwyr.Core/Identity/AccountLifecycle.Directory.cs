@@ -30,6 +30,39 @@ public sealed partial class AccountLifecycle
         var verifier = witness ?? throw new InvalidOperationException("Independent directory witness unavailable.");
         var checkpoint = vault.ReadDirectoryCheckpoint();
         if (checkpoint.Unavailable) throw new InvalidOperationException("Account authority unavailable.");
+        // Witness-first for our own log too: a commitment to the stored head
+        // confirms the replayed stored chain without spending a lookup.
+        var storedOwnLog = vault.LoadControlLog();
+        if (storedOwnLog.Count > 0 && checkpoint.HeadDigest.Length == 48)
+        {
+            try
+            {
+                var storedChain = ControlChainState.ReplayLog(storedOwnLog);
+                if (storedChain.AccountId.AsSpan().SequenceEqual(checkpoint.AccountId) &&
+                    storedChain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest))
+                {
+                    long fastNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    byte[] fastNonce = RandomNumberGenerator.GetBytes(16);
+                    var fastCommitment = await verifier.FetchFreshCommitmentAsync(storedChain.AccountId, storedChain.HeadDigest, fastNonce, ct).ConfigureAwait(false);
+                    if (fastCommitment is not null && fastCommitment.ControlHeadDigest.AsSpan().SequenceEqual(storedChain.HeadDigest))
+                    {
+                        var fastDecision = FreshnessEvaluator.Evaluate(storedChain, fastCommitment, fastNonce, verifier.WitnessPublicKey,
+                            fastNow, checkpoint.WitnessTimestamp, checkpoint.DeletionFloor);
+                        if (fastDecision.ConfirmsControlHead(storedChain, fastNow))
+                        {
+                            bool fastActive = !storedChain.IsRetired &&
+                                storedChain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(checkpoint.DeviceId));
+                            if (!fastActive) ClearSession();
+                            return new WitnessedDirectory(storedChain, fastDecision, fastActive);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is InvalidDataException or CryptographicException)
+            {
+                // Stored log unusable; fall through to the full lookup.
+            }
+        }
         var log = await wire.LookupControlLogAsync(checkpoint.AccountId, null, ct).ConfigureAwait(false);
         if (log.Count == 0) throw new InvalidDataException("Directory account unavailable.");
         var chain = ControlChainState.ReplayLog(log);
@@ -60,6 +93,18 @@ public sealed partial class AccountLifecycle
                 chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
                 chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, handle,
                 null,null,null,null,null,null,null,now), token).ConfigureAwait(false);
+    }, ct);
+
+    // DiscoveryMode 1 hides the account from handle lookup (invite-only);
+    // account-ID lookup for existing contacts is unaffected.
+    public Task<WitnessedDirectory> SetDiscoveryModeAsync(bool inviteOnly, IVaultKeyProtector adminProtector,
+        CancellationToken ct = default) => RunAsync(async token =>
+    {
+        return await PublishAdminActionAsync(adminProtector, (chain, now) =>
+            new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.SetDiscoveryMode,
+                chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
+                chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+                null,null,null,null,null,null,null,now, DiscoveryMode: inviteOnly ? 1 : 0), token).ConfigureAwait(false);
     }, ct);
 
     public Task<WitnessedDirectory> RevokeDeviceAsync(byte[] deviceId, IVaultKeyProtector adminProtector,

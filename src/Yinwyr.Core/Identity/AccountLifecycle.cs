@@ -102,7 +102,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             vault.SavePendingEnrollment(account, genesis, enrollment);
             token.ThrowIfCancellationRequested();
             passwordKey = await Task.Run(() => AccountPassword.DeriveKey(password, passwordSalt), token).ConfigureAwait(false);
-            var challenge = await wire.BeginEnrollmentAsync(accountId, genesis, capabilityHash, token).ConfigureAwait(false);
+            var challenge = await wire.BeginEnrollmentAsync(accountId, genesis, capabilityHash,
+                passwordKey, passwordSalt, AccountPassword.KdfIterations, token).ConfigureAwait(false);
             var session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash,
                 passwordKey, passwordSalt, AccountPassword.KdfIterations, service, token).ConfigureAwait(false);
             Activate(account, enrollment, session, true, token);
@@ -148,13 +149,15 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                 AccountSession session;
                 if (payload.Operation == ControlRecordType.RecoveryReset)
                 {
-                    var challenge = await wire.BeginRecoveryAsync(account.AccountId, genesis, capabilityHash, token).ConfigureAwait(false);
+                    var challenge = await wire.BeginRecoveryAsync(account.AccountId, genesis, capabilityHash,
+                        passwordKey, enrollment.PasswordSalt, enrollment.PasswordIterations, token).ConfigureAwait(false);
                     session = await wire.CompleteRecoveryAsync(challenge, genesis, capabilityHash, passwordKey,
                         enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
                 }
                 else
                 {
-                    var challenge = await wire.BeginEnrollmentAsync(account.AccountId, genesis, capabilityHash, token).ConfigureAwait(false);
+                    var challenge = await wire.BeginEnrollmentAsync(account.AccountId, genesis, capabilityHash,
+                        passwordKey, enrollment.PasswordSalt, enrollment.PasswordIterations, token).ConfigureAwait(false);
                     session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash, passwordKey,
                         enrollment.PasswordSalt, enrollment.PasswordIterations, device, token).ConfigureAwait(false);
                 }

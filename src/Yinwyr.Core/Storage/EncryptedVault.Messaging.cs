@@ -89,7 +89,9 @@ public sealed partial class EncryptedVault
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "UPDATE contacts SET trust_state = $trust, updated_at = $ts WHERE account_id = $aid;";
+            cmd.CommandText = trust == FriendTrustState.Verified
+                ? "UPDATE contacts SET trust_state = $trust, updated_at = $ts, is_new_person = 0 WHERE account_id = $aid;"
+                : "UPDATE contacts SET trust_state = $trust, updated_at = $ts WHERE account_id = $aid;";
             cmd.Parameters.AddWithValue("$trust", (int)trust);
             cmd.Parameters.AddWithValue("$ts", nowUnixSeconds);
             cmd.Parameters.AddWithValue("$aid", aid);
@@ -1140,7 +1142,7 @@ public sealed partial class EncryptedVault
                             c.Trust,
                             c.VerificationFingerprint,
                             c.AddedNote,
-                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName));
+                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName, IsNewPerson: c.IsNewPerson));
                     }
                 }
             }
@@ -1191,7 +1193,8 @@ public sealed partial class EncryptedVault
                         MessageText.Normalize(cr["draft_text"] as string), attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
                         window.HasOlder, window.HasNewer,
                         isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct,
-                        Convert.ToInt64(cr["draft_revision"])));
+                        Convert.ToInt64(cr["draft_revision"]),
+                        peer?.IsNewPerson ?? false));
                 }
             }
 
@@ -1492,7 +1495,8 @@ public sealed partial class EncryptedVault
         r["inbox_read_cap"] == DBNull.Value ? null : (byte[])r["inbox_read_cap"],
         (string)r["fingerprint"],
         r["added_note"] == DBNull.Value ? null : (string)r["added_note"],
-        Convert.ToInt64(r["updated_at"]));
+        Convert.ToInt64(r["updated_at"]),
+        Convert.ToInt32(r["is_new_person"]) != 0);
 
     private static bool InsertEventInternal(SqliteConnection conn, SqliteTransaction tx, StoredChatEvent e)
     {

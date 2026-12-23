@@ -202,7 +202,7 @@ public sealed class MessagingEngine
         try
         {
             var contact = vault.FindContact(peerAccountId);
-            if (account.IsRetired || account.IsFrozenEquivocation || contact?.Trust != FriendTrustState.Verified ||
+            if (account.IsRetired || account.IsFrozenEquivocation || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                 !contact.RecoveryPublicKey.AsSpan().SequenceEqual(initial.PeerChain.RecoveryPublicKey) ||
                 !MatchesDirectChat(account, initial.OwnChain, initial.PeerChain, peerAccountId, groupId) ||
                 !initial.OwnProof.IsCurrentFor(initial.OwnChain, now) || !initial.PeerProof.IsCurrentFor(initial.PeerChain, now) ||
@@ -288,6 +288,147 @@ public sealed class MessagingEngine
         }
     }
 
+    // Seals the first message of a message-first introduction. Unlike the
+    // ordinary send path, sealing does not require the peer mailbox grant yet:
+    // attempts stay queued and dispatch succeeds once the grant has arrived.
+    internal async Task<SendOutcome> SealIntroductionFirstMessageAsync(
+        byte[] groupId,
+        byte[] peerAccountId,
+        string bodyText,
+        ControlChainState ownChain,
+        ControlChainState peerChain,
+        FreshnessDecision ownProof,
+        FreshnessDecision peerProof,
+        long nowUnixSeconds,
+        CancellationToken ct,
+        bool clearQueuedIntroduction)
+    {
+        List<StoredOutboxAttempt> attempts;
+        string eventId;
+
+        await writerGate.WaitAsync(ct).ConfigureAwait(false);
+        StoredAccountState? account = null;
+        try
+        {
+            account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
+            if (account.IsRetired || account.IsFrozenEquivocation || ownChain.IsRetired || ownChain.IsFrozenEquivocation)
+                return new SendOutcome("", MessageDeliveryState.Failed, "Account is frozen or retired.");
+
+            var contact = vault.FindContact(peerAccountId);
+            if (contact is null)
+                return new SendOutcome("", MessageDeliveryState.Failed, "Unknown contact.");
+            if (contact.Trust == FriendTrustState.Blocked)
+                return new SendOutcome("", MessageDeliveryState.Failed, "Contact is blocked.");
+            if (contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Contact must be verified before sending.");
+            if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
+                return new SendOutcome("", MessageDeliveryState.Failed, "Contact identity root changed; re-verification required.");
+
+            if (!MatchesDirectChat(account, ownChain, peerChain, peerAccountId, groupId) ||
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
+                ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Current account and contact proofs required.");
+
+            vault.PurgeExpiredPreviousReceiveStates(
+                Math.Max(nowUnixSeconds, Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp)),
+                nowUnixSeconds);
+
+            using var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
+            if (loaded is null)
+                return new SendOutcome("", MessageDeliveryState.Failed, "MLS session missing for conversation.");
+            var session = loaded.Session;
+
+            if (!MatchesOwnLeaf(session, account))
+                return new SendOutcome("", MessageDeliveryState.Failed, "Local MLS leaf does not match account identity.");
+            if (vault.HasPendingGroupAdvance(groupId))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Ordered group transition is pending.");
+            if (vault.HasBlockingHandshakeGap(groupId, session.GroupContext.Epoch))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "Group transition gap detected; rejoin with fresh keys.");
+            if (!ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out string? rosterError))
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, rosterError);
+            if (session.IsOwnApplicationSenderExhausted)
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "MLS generation exhausted; advance the epoch.");
+
+            eventId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            var appEvent = new AuthenticatedAppEvent(
+                eventId,
+                groupId,
+                account.AccountId,
+                account.OwnDeviceId,
+                nowUnixSeconds,
+                ApplicationEventKind.TextMessage,
+                bodyText,
+                null,
+                nowUnixSeconds,
+                ExpiresAtUnixSeconds: null,
+                BinaryPayload: null);
+
+            byte[] encodedEvent = appEvent.Encode();
+            byte[] sealedBytes;
+            try { sealedBytes = session.SealBucketedApplicationMessage(encodedEvent); }
+            finally { CryptographicOperations.ZeroMemory(encodedEvent); }
+            byte[] payloadDigest = SHA384.HashData(sealedBytes);
+
+            attempts = new List<StoredOutboxAttempt>();
+            foreach (var target in peerChain.ActiveDevices.Select(d=>(Device:d,Sibling:false))
+                .Concat(ownChain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(account.OwnDeviceId))
+                    .Select(d=>(Device:d,Sibling:true))))
+            {
+                byte[] deliveryId = RandomNumberGenerator.GetBytes(16);
+                string attemptId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                attempts.Add(new StoredOutboxAttempt(
+                    attemptId,
+                    eventId,
+                    groupId,
+                    target.Device.DeviceId,
+                    deliveryId,
+                    sealedBytes,
+                    payloadDigest,
+                    AttemptCount: 0,
+                    NextRetryUnixSeconds: nowUnixSeconds,
+                    Status: "Sealed",
+                    CreatedAtUnixSeconds: nowUnixSeconds, IsSibling: target.Sibling));
+            }
+
+            if (attempts.Count == 0)
+                return new SendOutcome("", MessageDeliveryState.WaitingProof, "No active peer devices.");
+
+            string chatId = Convert.ToHexString(groupId);
+            var conversation = new StoredConversation(chatId, peerAccountId, groupId, false, false, false, nowUnixSeconds);
+            var authority = new DirectAuthorityGuard(
+                account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
+                peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp);
+            var storedEvent = new StoredChatEvent(
+                eventId,
+                chatId,
+                account.AccountId,
+                account.OwnDeviceId,
+                nowUnixSeconds,
+                "text",
+                bodyText,
+                null,
+                MessageDeliveryState.Queued,
+                nowUnixSeconds,
+                ExpiresAtUnixSeconds: null,
+                IsUnread: false,
+                IsDeletedLocal: false);
+            vault.CommitSealedSend(conversation, storedEvent, attempts, session, nowUnixSeconds, authority, loaded.Token,
+                clearMatchingDraft: false,
+                localMutation: clearQueuedIntroduction
+                    ? (conn, tx) => EncryptedVault.DeleteIntroductionOutboxInTx(conn, tx, peerAccountId)
+                    : (conn, tx) => EncryptedVault.MarkIntroductionBodySealedInTx(conn, tx, peerAccountId));
+        }
+        finally
+        {
+            ClearAccountSecrets(account);
+            writerGate.Release();
+        }
+
+        var finalState = await DispatchOutboxAttemptsAsync(attempts, ownChain, peerChain, ownProof, peerProof, nowUnixSeconds, ct).ConfigureAwait(false);
+        return new SendOutcome(eventId, finalState);
+    }
+
     private async Task<SendOutcome> EnqueueAppEventAsync(
         string chatId,
         byte[] groupId,
@@ -330,7 +471,7 @@ public sealed class MessagingEngine
                 return new SendOutcome("", MessageDeliveryState.Failed, "Unknown contact.");
             if (contact.Trust == FriendTrustState.Blocked)
                 return new SendOutcome("", MessageDeliveryState.Failed, "Contact is blocked.");
-            if (contact.Trust != FriendTrustState.Verified)
+            if (contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, "Contact must be verified before sending.");
             if (!contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
                 return new SendOutcome("", MessageDeliveryState.Failed, "Contact identity root changed; re-verification required.");
@@ -582,7 +723,7 @@ public sealed class MessagingEngine
         {
             account = vault.LoadAccountState();
             var contact = vault.FindContact(peerChain.AccountId);
-            if (account is null || contact?.Trust != FriendTrustState.Verified ||
+            if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                 !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
                 !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
                 ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
@@ -854,7 +995,7 @@ public sealed class MessagingEngine
                         continue;
                     }
 
-                    if (contact.Trust != FriendTrustState.Verified)
+                    if (contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
                     {
                         sawSkippedDeferred = true;
                         deferred++;
@@ -1440,7 +1581,7 @@ public sealed class MessagingEngine
             {
                 account = vault.LoadAccountState();
                 var contact = vault.FindContact(peerChain.AccountId);
-                if (account is null || contact?.Trust != FriendTrustState.Verified ||
+                if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                     !contact.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey) ||
                     !MatchesDirectChat(account, ownChain, peerChain, peerChain.AccountId, attempt.GroupId) ||
                     !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
@@ -1514,6 +1655,17 @@ public sealed class MessagingEngine
                 {
                     conflict |= contactDelivery;
                     vault.UpdateOutboxAndDeliveryState(attempt.AttemptId, attempt.EventId, "Conflict", MessageDeliveryState.Failed, count, nowUnixSeconds);
+                }
+                else if (result.IsPermanentFailure)
+                {
+                    // The service rejected these exact bytes permanently (bad
+                    // capability, revoked device, ...). Retrying cannot succeed;
+                    // keep the server code on the attempt status so the failure
+                    // says which rejection it was.
+                    conflict |= contactDelivery;
+                    vault.UpdateOutboxAndDeliveryState(attempt.AttemptId, attempt.EventId,
+                        result.FailureCode is null ? "Rejected" : "Rejected:" + result.FailureCode,
+                        MessageDeliveryState.Failed, count, nowUnixSeconds);
                 }
                 else
                 {

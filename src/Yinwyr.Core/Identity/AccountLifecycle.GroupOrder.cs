@@ -3,6 +3,7 @@ using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 
@@ -102,7 +103,16 @@ public sealed partial class AccountLifecycle
                 if(pending is not null && (pending.ParentEpoch!=checked((long)parent.GroupContext.Epoch)||
                     !pending.ParentDigest.AsSpan().SequenceEqual(slot.ParentDigest)))
                     throw new CryptographicException("Pending group transition has a different parent.");
-                var winner=await wire.ReadGroupOrderAsync(slot,ct).ConfigureAwait(false);
+                OrderedCommit? winner;
+                try { winner=await wire.ReadGroupOrderAsync(slot,ct).ConfigureAwait(false); }
+                catch(GroupOrderingDisabledException) when(!propose && pending is null && parent.GroupContext.Epoch==1)
+                {
+                    // Ordering has never been used for this conversation (fresh
+                    // epoch 1, nothing staged), so direct sends proceed without
+                    // it. Once ordering has been on, a disabled route stays an
+                    // honest error instead of looking like "no transition".
+                    return false;
+                }
                 OrderedCommit? localCandidate=pending?.Candidate;
                 MlsCommitResult? generated=null;
                 bool generatedRemoval=false;
@@ -150,7 +160,11 @@ public sealed partial class AccountLifecycle
                         if(!own.Freshness.IsCurrentFor(own.Chain,now)||(peer is not null&&!peer.Freshness.IsCurrentFor(peer.Chain,now)))
                             throw new CryptographicException("Group authority expired before publication.");
                         ct.ThrowIfCancellationRequested();
-                        winner=await wire.SubmitGroupOrderAsync(slot,localCandidate!,ct).ConfigureAwait(false);
+                        try { winner=await wire.SubmitGroupOrderAsync(slot,localCandidate!,ct).ConfigureAwait(false); }
+                        catch(GroupOrderingDisabledException ex)
+                        {
+                            throw new InvalidOperationException("Group ordering is not enabled on the service, so this conversation transition cannot be published.",ex);
+                        }
                     }
                     MlsGroupSession? next=null;
                     var addedReferences=new List<byte[]>();

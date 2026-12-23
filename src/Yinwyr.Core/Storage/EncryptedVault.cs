@@ -8,9 +8,11 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
-    // 3 = pending contact links (2 was the baseline EnsureSchema fast-path schema);
-    // older vaults run the full EnsureSchema migration once on open.
-    internal const int CurrentSchemaVersion = 3;
+    // 4 = message-first introductions (contacts.is_new_person, uploaded KeyPackage
+    // material, queued first messages). 3 = pending contact links (2 was the
+    // baseline EnsureSchema fast-path schema); older vaults run the full
+    // EnsureSchema migration once on open.
+    internal const int CurrentSchemaVersion = 4;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -370,7 +372,25 @@ public sealed partial class EncryptedVault : IDisposable
                 fingerprint TEXT NOT NULL,
                 added_note TEXT NULL,
                 is_friend INTEGER NOT NULL DEFAULT 1,
+                is_new_person INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS uploaded_key_packages (
+                ref_hex TEXT PRIMARY KEY NOT NULL,
+                init_private BLOB NOT NULL,
+                leaf_private BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS introduction_outbox (
+                peer_account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
+                body_text TEXT NOT NULL,
+                delivery_id BLOB NOT NULL,
+                welcome_bytes BLOB,
+                package_bytes BLOB,
+                grant_bytes BLOB,
+                created_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS contact_aliases (
@@ -789,6 +809,12 @@ public sealed partial class EncryptedVault : IDisposable
                 suppressed_at INTEGER NOT NULL
             );
             """);
+        // The rebuilds below drop and recreate parent tables. With foreign
+        // keys on, dropping a parent cascade-deletes rows in referencing
+        // tables (draft_attachments links staged attachments), losing them
+        // silently. Keep foreign keys off for the rebuild transaction and
+        // verify them explicitly before commit instead.
+        Exec(conn, "PRAGMA foreign_keys = OFF;");
         using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
         try
         {
@@ -832,6 +858,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "events", "edit_mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "event_reactions", "mutation_id", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn(conn, tx, "events", "is_withdrawn", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "contacts", "is_new_person", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "conversation_kind",
                 "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))");
@@ -903,6 +930,13 @@ public sealed partial class EncryptedVault : IDisposable
             }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            using (var fkCheck = conn.CreateCommand())
+            {
+                fkCheck.Transaction = tx;
+                fkCheck.CommandText = "PRAGMA foreign_key_check;";
+                if (fkCheck.ExecuteScalar() is not null)
+                    throw new InvalidDataException("Foreign key violations after schema migration.");
+            }
             using (var version = conn.CreateCommand())
             {
                 version.Transaction = tx;
@@ -915,6 +949,10 @@ public sealed partial class EncryptedVault : IDisposable
         {
             try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
             throw;
+        }
+        finally
+        {
+            Exec(conn, "PRAGMA foreign_keys = ON;");
         }
     }
 
@@ -988,6 +1026,9 @@ public sealed partial class EncryptedVault : IDisposable
     {
         // The old table only accepted oversized text. Copy both tables together so
         // interrupted migration cannot lose a staged draft or break its foreign key.
+        // EnsureSchema runs with foreign keys off (checked before commit):
+        // dropping the old parent would otherwise cascade-delete the draft
+        // links in draft_attachments.
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
@@ -998,7 +1039,7 @@ public sealed partial class EncryptedVault : IDisposable
                 file_name TEXT NULL, file_kind INTEGER NULL
             );
             CREATE TABLE staged_attachment_chunks_next (
-                attachment_id BLOB NOT NULL REFERENCES staged_attachments_next(id) ON DELETE CASCADE,
+                attachment_id BLOB NOT NULL REFERENCES staged_attachments(id) ON DELETE CASCADE,
                 chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 0 AND 31),
                 key BLOB NOT NULL CHECK(length(key)=32),
                 nonce BLOB NOT NULL CHECK(length(nonce)=12),

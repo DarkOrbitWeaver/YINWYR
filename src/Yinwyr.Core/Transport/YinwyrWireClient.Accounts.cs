@@ -28,6 +28,25 @@ public static class EnrollmentBinding
         return SHA384.HashData(w.ToArray());
     }
 
+    // Binding v2 also covers the password credential (like password reset),
+    // so a challenge cannot be replayed with a different password. The server
+    // still accepts v1 from older clients; new flows always use v2.
+    public static byte[] ComputeV2(ReadOnlySpan<byte> signedGenesis, ReadOnlySpan<byte> writeCapabilityHash,
+        ReadOnlySpan<byte> passwordSalt, int passwordIterations, ReadOnlySpan<byte> passwordKey, bool recovery = false)
+    {
+        if (writeCapabilityHash.Length != 32 || signedGenesis.Length is < 64 or > YinwyrWireClient.MaxControlBytes)
+            throw new ArgumentException("Invalid enrollment identity or capability.");
+        using var w = new CborCanonicalWriter();
+        w.WriteArrayHeader(6);
+        w.WriteText(recovery ? "yinwyr-recovery-v2" : "yinwyr-enrollment-v2");
+        w.WriteBytes(signedGenesis);
+        w.WriteBytes(writeCapabilityHash);
+        w.WriteBytes(passwordSalt);
+        w.WriteInt(passwordIterations);
+        w.WriteBytes(passwordKey);
+        return SHA384.HashData(w.ToArray());
+    }
+
     public static byte[] DeviceProof(AccountChallenge challenge, byte[] binding, ECDsa deviceKey, bool recovery = false)
     {
         using var w = new CborCanonicalWriter();
@@ -81,22 +100,28 @@ public static class PasswordResetBinding
 
 public sealed partial class YinwyrWireClient
 {
-    public Task<AccountChallenge> BeginEnrollmentAsync(byte[] accountId, byte[] genesis, byte[] capabilityHash, CancellationToken ct = default)
+    public Task<AccountChallenge> BeginEnrollmentAsync(byte[] accountId, byte[] genesis, byte[] capabilityHash,
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, CancellationToken ct = default)
     {
         var chain = ControlChainState.FromGenesis(genesis);
         if (!chain.AccountId.AsSpan().SequenceEqual(accountId))
             throw new InvalidDataException("Genesis belongs to a different account.");
-        return BeginAccountChallengeAsync("register", accountId, EnrollmentBinding.Compute(genesis, capabilityHash), ct);
+        ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
+        return BeginAccountChallengeAsync("register", accountId,
+            EnrollmentBinding.ComputeV2(genesis, capabilityHash, passwordSalt, passwordIterations, passwordKey), ct);
     }
 
-    public Task<AccountChallenge> BeginRecoveryAsync(byte[] accountId, byte[] reset, byte[] capabilityHash, CancellationToken ct = default)
+    public Task<AccountChallenge> BeginRecoveryAsync(byte[] accountId, byte[] reset, byte[] capabilityHash,
+        byte[] passwordKey, byte[] passwordSalt, int passwordIterations, CancellationToken ct = default)
     {
         if (!CoseControl.TryExtractUnverifiedPayload(reset, out _, out _, out var raw, out _) ||
             !ControlRecordCodec.TryDecodePayload(raw, out var payload) ||
             payload.Operation != ControlRecordType.RecoveryReset ||
             !payload.AccountId.AsSpan().SequenceEqual(accountId))
             throw new InvalidDataException("Invalid recovery reset.");
-        return BeginAccountChallengeAsync("recover", accountId, EnrollmentBinding.Compute(reset, capabilityHash, recovery: true), ct);
+        ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
+        return BeginAccountChallengeAsync("recover", accountId,
+            EnrollmentBinding.ComputeV2(reset, capabilityHash, passwordSalt, passwordIterations, passwordKey, recovery: true), ct);
     }
 
     public Task<AccountSession> CompleteRecoveryAsync(AccountChallenge challenge, byte[] reset, byte[] capabilityHash,
@@ -138,7 +163,7 @@ public sealed partial class YinwyrWireClient
     {
         ValidateChallenge(challenge);
         ValidatePasswordCredential(passwordKey, passwordSalt, passwordIterations);
-        byte[] binding = EnrollmentBinding.Compute(genesis, capabilityHash, recovery);
+        byte[] binding = EnrollmentBinding.ComputeV2(genesis, capabilityHash, passwordSalt, passwordIterations, passwordKey, recovery);
         byte[] deviceProof = EnrollmentBinding.DeviceProof(challenge, binding, deviceKey, recovery);
         using var w = new CborCanonicalWriter();
         w.WriteMapHeader(7);

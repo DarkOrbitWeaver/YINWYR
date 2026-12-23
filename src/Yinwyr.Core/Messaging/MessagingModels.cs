@@ -199,7 +199,8 @@ public sealed record RelayEnvelope(
     byte[] Digest,
     long ExpiresAtUnixSeconds);
 
-public sealed record RelayPutResult(bool Accepted, bool IsConflict, bool IsBusy, long? RetryAfterSeconds);
+public sealed record RelayPutResult(bool Accepted, bool IsConflict, bool IsBusy, long? RetryAfterSeconds,
+    bool IsPermanentFailure = false, string? FailureCode = null);
 
 public interface IRelayTransport
 {

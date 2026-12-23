@@ -271,6 +271,64 @@ public sealed class AttachmentStagingTests
         }
     }
 
+    // B-P3-11: the legacy staged_attachments rebuild ran with foreign keys
+    // on, so dropping the old parent table cascade-deleted draft_attachments
+    // links. The rebuild now runs with foreign keys off (verified before
+    // commit); the draft link must survive reopening an old-format vault.
+    [Fact]
+    public void LegacyStagedRebuildKeepsDraftLinks()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-legacy-links-");
+        string path = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32), group = RandomNumberGenerator.GetBytes(32);
+        string text = new('x', 9000);
+        try
+        {
+            Guid id;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32), group,
+                    false, false, false, 1));
+                vault.SaveDraft("chat", text, 1);
+                id = vault.StageTextAttachment(group, text, chatId: "chat");
+                Assert.Equal(id, Assert.Single(vault.ReadAttachmentDrafts("chat", group)).Id);
+                Execute(vault, """
+                    CREATE TABLE saved_draft_links(chat_id TEXT NOT NULL, attachment_id BLOB NOT NULL);
+                    INSERT INTO saved_draft_links SELECT chat_id,attachment_id FROM draft_attachments;
+                    DROP TABLE draft_attachments;
+                    CREATE TABLE old_stage(id BLOB PRIMARY KEY,group_id BLOB NOT NULL,
+                        byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 8193 AND 8388608));
+                    CREATE TABLE old_chunks(attachment_id BLOB NOT NULL REFERENCES old_stage(id) ON DELETE CASCADE,
+                        chunk_index INTEGER NOT NULL,key BLOB NOT NULL,nonce BLOB NOT NULL,digest BLOB NOT NULL,
+                        ciphertext BLOB NOT NULL,PRIMARY KEY(attachment_id,chunk_index));
+                    INSERT INTO old_stage SELECT id,group_id,byte_count FROM staged_attachments;
+                    INSERT INTO old_chunks SELECT * FROM staged_attachment_chunks;
+                    DROP TABLE staged_attachment_chunks;
+                    DROP TABLE staged_attachments;
+                    ALTER TABLE old_stage RENAME TO staged_attachments;
+                    ALTER TABLE old_chunks RENAME TO staged_attachment_chunks;
+                    CREATE TABLE draft_attachments (
+                        chat_id TEXT NOT NULL REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                        attachment_id BLOB NOT NULL UNIQUE REFERENCES staged_attachments(id) ON DELETE CASCADE,
+                        PRIMARY KEY(chat_id,attachment_id)
+                    );
+                    INSERT INTO draft_attachments SELECT chat_id,attachment_id FROM saved_draft_links;
+                    DROP TABLE saved_draft_links;
+                    PRAGMA user_version = 1;
+                    """);
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal(id, Assert.Single(reopened.ReadAttachmentDrafts("chat", group)).Id);
+            var snapshot = Assert.Single(reopened.BuildWorkspaceSnapshot(false, false).Conversations);
+            Assert.Equal(id, Assert.Single(snapshot.StagedFiles).Id);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void TextStagingSurvivesReopenAndRejectsInterruptedOrSubstitutedChunks()
     {

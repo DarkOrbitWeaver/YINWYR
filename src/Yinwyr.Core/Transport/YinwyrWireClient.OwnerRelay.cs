@@ -29,6 +29,11 @@ public sealed partial class YinwyrWireClient
         if(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Created)
             return new RelayPutResult(true,false,false,null);
         long? delay=ReadRetryAfterSeconds(response.Headers);
+        if(response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            byte[] errorBody=await ReadBoundedBytesAsync(response.Content,8192,ct).ConfigureAwait(false);
+            return new RelayPutResult(false,false,false,delay,true,ReadServiceErrorCode(errorBody));
+        }
         return new RelayPutResult(false,response.StatusCode==HttpStatusCode.Conflict,busy,delay);
     }
 }

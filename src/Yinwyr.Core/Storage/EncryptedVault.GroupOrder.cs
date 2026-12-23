@@ -55,7 +55,7 @@ public sealed partial class EncryptedVault
                     FROM mls_groups WHERE group_id_hex=$gid AND epoch=$epoch
                       AND EXISTS(SELECT 1 FROM account_meta WHERE id=1 AND head_digest=$own AND is_retired=0 AND is_frozen=0)
                       AND ($peer IS NULL OR EXISTS(SELECT 1 FROM peer_authority p JOIN contacts c ON c.account_id=p.account_id
-                        WHERE p.account_id=$peerId AND p.head_digest=$peer AND c.trust_state=$verified));
+                        WHERE p.account_id=$peerId AND p.head_digest=$peer AND c.trust_state IN ($verified,$pinned)));
                     """;
                 cmd.Parameters.AddWithValue("$gid",gid);
                 cmd.Parameters.AddWithValue("$epoch",checked((long)parent.GroupContext.Epoch));
@@ -64,6 +64,7 @@ public sealed partial class EncryptedVault
                 cmd.Parameters.AddWithValue("$peer",(object?)peer?.HeadDigest??DBNull.Value);
                 cmd.Parameters.AddWithValue("$peerId",(object?)peer?.AccountId??DBNull.Value);
                 cmd.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
+                cmd.Parameters.AddWithValue("$pinned",(int)FriendTrustState.Pinned);
                 cmd.Parameters.AddWithValue("$request",commit.RequestId);
                 cmd.Parameters.AddWithValue("$digest",commit.Digest);
                 cmd.Parameters.AddWithValue("$bytes",commit.Bytes);
@@ -159,7 +160,7 @@ public sealed partial class EncryptedVault
                     using var r=pauth.ExecuteReader();
                     if(!r.Read() || !((byte[])r[0]).AsSpan().SequenceEqual(peer.HeadDigest) ||
                         !((byte[])r[2]).AsSpan().SequenceEqual(peer.RecoveryPublicKey) ||
-                        (FriendTrustState)r.GetInt64(3)!=FriendTrustState.Verified)
+                        (FriendTrustState)r.GetInt64(3) is not (FriendTrustState.Verified or FriendTrustState.Pinned))
                         throw new InvalidOperationException("Group authority or epoch changed.");
                     peerWitnessTs=r.GetInt64(1);
                     if(peerProof!.WitnessTimestamp<peerWitnessTs)
