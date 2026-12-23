@@ -1,4 +1,3 @@
-using Avalonia.Input.Platform;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -3152,9 +3151,10 @@ public sealed partial class AppShellView : UserControl
         {
             if (closed || selectedConversationId is null ||
                 !conversations.Any(c => c.Id == selectedConversationId && c.Messages.Contains(msg))) return;
-            var top = TopLevel.GetTopLevel(this);
-            if (top?.Clipboard is not null) await top.Clipboard.SetTextAsync(msg.Body);
-            if (!closed) CloseSheet();
+            bool copied = await ClipboardText.TryCopyAsync(this, msg.Body);
+            if (closed) return;
+            CloseSheet();
+            if (!copied) ShowLocalError(ClipboardText.Unavailable);
         };
         ShowSheet("Copy message?", body, cancel, copy);
     }

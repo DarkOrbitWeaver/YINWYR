@@ -129,6 +129,9 @@ internal static partial class Program
         Require(shell.GetVisualDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && t is { IsReadOnly: true, Text: "invite-code-for-one-person" }),
             "A new invite code is shown to copy.");
         Capture(window, captures, "add-friend-invite.png");
+        Click(VisibleButton(shell, "Copy code")!);
+        await SettleAsync(window);
+        Require(VisibleButton(shell, "Copied") is not null, "Copying the invite code says it worked.");
 
         await SearchAsync("slow");
         int before = searched.Count;

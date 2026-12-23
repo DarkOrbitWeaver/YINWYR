@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -171,9 +170,8 @@ internal sealed class AddFriendView : StackPanel
             copy.Classes.Add("secondary");
             copy.Click += async (_, _) =>
             {
-                if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
-                await clipboard.SetTextAsync(code);
-                copy.Content = "Copied";
+                if (await ClipboardText.TryCopyAsync(this, code)) copy.Content = "Copied";
+                else ShowStatus(ClipboardText.Unavailable);
             };
             invite.Children.Clear();
             invite.Children.Add(Text("Give this code to one person. It works once, for 7 days, even if your username can't be searched."));
