@@ -7,4 +7,8 @@
     <PackageReference Include="Avalonia.Desktop" />
     <ProjectReference Include="../../src/Yinwyr/Yinwyr.csproj" />
   </ItemGroup>
+  <!-- The checks lift the availability gates through hooks that exist only in Debug, so a Release app can't have them. -->
+  <Target Name="RequireDebug" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)' != 'Debug'">
+    <Error Text="Build the product checks with -c Debug." />
+  </Target>
 </Project>

@@ -9,6 +9,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Input.Raw;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SkiaSharp;
 using System.Security.Cryptography;
@@ -3685,9 +3686,9 @@ internal static partial class Program
 
         var savedDirectory = Directory.CreateTempSubdirectory("yinwyr-saved-ui-");
         byte[] savedKey = RandomNumberGenerator.GetBytes(32);
-        byte[] savedAccount = RandomNumberGenerator.GetBytes(32);
-        byte[] savedDevice = RandomNumberGenerator.GetBytes(16);
-        byte[] savedPeer = RandomNumberGenerator.GetBytes(32);
+        byte[] savedAccount = FixtureId("me");
+        byte[] savedDevice = FixtureId("me")[..16];
+        byte[] savedPeer = FixtureId("mira");
         EncryptedVault? savedVault = null;
         AppShellView? savedShell = null;
         try
@@ -3730,7 +3731,7 @@ internal static partial class Program
                 cmd.Parameters.AddWithValue("$device", new byte[16]);
                 cmd.ExecuteNonQuery();
             });
-            byte[] renPeer = RandomNumberGenerator.GetBytes(32);
+            byte[] renPeer = FixtureId("ren");
             savedVault.UpsertContact(new StoredContact(renPeer, new byte[32], "ren", "Ren",
                 FriendTrustState.Verified, null, null, "fp-ren", null, 1));
             savedVault.EnsureConversation(new StoredConversation("ren-chat", renPeer,
@@ -3748,7 +3749,7 @@ internal static partial class Program
                 cmd.Parameters.AddWithValue("$device", new byte[16]);
                 cmd.ExecuteNonQuery();
             });
-            byte[] ayaPeer = RandomNumberGenerator.GetBytes(32);
+            byte[] ayaPeer = FixtureId("aya");
             savedVault.UpsertContact(new StoredContact(ayaPeer, new byte[32], "aya", "Aya",
                 FriendTrustState.Verified, null, null, "fp-aya", null, 1));
             savedVault.EnsureConversation(new StoredConversation("aya-chat", ayaPeer,
@@ -3773,7 +3774,7 @@ internal static partial class Program
                 ("noor", "Noor", "noor-chat", 1700000220L)
             })
             {
-                byte[] extraPeer = RandomNumberGenerator.GetBytes(32);
+                byte[] extraPeer = FixtureId(handle);
                 savedVault.UpsertContact(new StoredContact(extraPeer, new byte[32], handle, name,
                     FriendTrustState.Verified, null, null, "fp-" + handle, null, 1));
                 savedVault.EnsureConversation(new StoredConversation(chatId, extraPeer,
@@ -3970,8 +3971,8 @@ internal static partial class Program
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-lazy-");
         byte[] key = RandomNumberGenerator.GetBytes(32);
-        byte[] peer = RandomNumberGenerator.GetBytes(32);
-        byte[] otherPeer = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = FixtureId("peer");
+        byte[] otherPeer = FixtureId("other");
         EncryptedVault? vault = null;
         AppShellView? shell = null;
         try
@@ -5784,7 +5785,7 @@ internal static partial class Program
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-h9-host-" + Guid.NewGuid().ToString("N"));
         string fileName = $"yinwyr-h9-{Guid.NewGuid():N}.png";
-        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = FixtureId("peer");
         byte[] group = RandomNumberGenerator.GetBytes(32);
         string chatId = Convert.ToHexString(group).ToLowerInvariant();
         using var protector = new TestVaultProtector();
@@ -6059,7 +6060,7 @@ internal static partial class Program
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-theme-");
         byte[] key = RandomNumberGenerator.GetBytes(32);
-        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = FixtureId("peer");
         EncryptedVault? vault = null;
         AppShellView? shell = null;
         try
@@ -6323,19 +6324,42 @@ internal static partial class Program
     {
         if (directory is null) return;
         Directory.CreateDirectory(directory);
-        using var bitmap = new RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
-        bitmap.Render(window);
-        bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
+        File.WriteAllBytes(Path.Combine(directory, file), RenderAtRest(window));
     }
 
     private static void CaptureControl(Control root, string? directory, string file)
     {
         if (directory is null) return;
         Directory.CreateDirectory(directory);
-        using var bitmap = new RenderTargetBitmap(new PixelSize((int)root.Bounds.Width, (int)root.Bounds.Height));
-        bitmap.Render(root);
-        bitmap.Save(Path.Combine(directory, file), new PngBitmapEncoderOptions());
+        File.WriteAllBytes(Path.Combine(directory, file), RenderAtRest(root));
     }
+
+    // Two runs should give the same pictures, so wait for motion to end. Endless motion is cut off after half a second.
+    private static byte[] RenderAtRest(Visual root)
+    {
+        byte[] Render()
+        {
+            using var bitmap = new RenderTargetBitmap(new PixelSize((int)root.Bounds.Width, (int)root.Bounds.Height));
+            bitmap.Render(root);
+            using var png = new MemoryStream();
+            bitmap.Save(png, new PngBitmapEncoderOptions());
+            return png.ToArray();
+        }
+        byte[] picture = Render();
+        for (int i = 0; i < 12; i++)
+        {
+            var pause = new DispatcherFrame();
+            DispatcherTimer.RunOnce(() => pause.Continue = false, TimeSpan.FromMilliseconds(40));
+            Dispatcher.UIThread.PushFrame(pause);
+            byte[] next = Render();
+            if (picture.AsSpan().SequenceEqual(next)) break;
+            picture = next;
+        }
+        return picture;
+    }
+
+    // Avatar colours and row order follow the account ID, so fixtures use the same IDs every run.
+    private static byte[] FixtureId(string name) => SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name));
 
     private static void TouchPress(Control control, Window window, IPointer pointer, Point point, ulong timestamp = 1) =>
         control.RaiseEvent(new PointerPressedEventArgs(control, pointer, window, point, timestamp,
