@@ -52,7 +52,7 @@ public sealed partial class AccountHost
             string entered = record.Text.Trim();
             if (origin is null || !RecoveryKeyCodec.TryDecode(entered, origin.GetLeftPart(UriPartial.Authority), out var decoded) || decoded is null)
             {
-                error.Text = "That recovery key isn't valid for this account service.";
+                error.Text = "That recovery key isn't valid. Check the key and the account it belongs to.";
                 record.FocusInput();
                 return;
             }
