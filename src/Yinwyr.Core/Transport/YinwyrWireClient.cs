@@ -23,6 +23,17 @@ public sealed class ServiceBusyException(string message, HttpStatusCode status, 
     public long? RetryAfterSeconds { get; } = retryAfterSeconds;
 }
 
+// The account no longer includes this device, so no password can sign it in.
+public sealed class DeviceRemovedException()
+    : HttpRequestException("This device was removed from your account.", null, HttpStatusCode.Unauthorized);
+
+// The password was wrong for the salt this device used. CurrentSalt differs when it was changed on another device.
+internal sealed class PasswordRefusedException(byte[] currentSalt)
+    : HttpRequestException("Incorrect username or password.", null, HttpStatusCode.Unauthorized)
+{
+    public byte[] CurrentSalt { get; } = currentSalt;
+}
+
 // The service rejected the device proof as stale: this device's clock is
 // probably wrong, which also fails witness freshness checks. The session
 // itself is still fine, so callers must not drop it for this.

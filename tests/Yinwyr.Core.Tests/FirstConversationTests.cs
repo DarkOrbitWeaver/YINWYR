@@ -680,6 +680,45 @@ public sealed class FirstConversationTests
         Assert.Contains("to the new phone", pc.ChatWith(other)!.Messages.Select(m => m.Body));
     }
 
+    // Each device keeps the salt its password was set with, and a reset replaces it for the whole account.
+    [Fact]
+    public async Task APasswordResetOnOneDeviceWorksOnTheOthers()
+    {
+        const string Old = "correct horse battery staple", New = "another correct horse battery";
+        using var service = new ContactServiceFixture();
+        await using var pc = await service.CreateAccountAsync("mira");
+        await using var phone = await LinkAsync(service, pc);
+        await phone.Lifecycle.ResetPasswordAsync(pc.RecoveryKey, New);
+
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => pc.Lifecycle.SignInAsync(Old));
+        Assert.True(await pc.Lifecycle.SignInAsync(New));
+        // The new salt is saved, so the next sign-in needs one attempt.
+        service.Paths.Clear();
+        Assert.True(await pc.Lifecycle.SignInAsync(New));
+        Assert.Single(service.Paths, path => path == "/v1/auth/finish");
+
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => phone.Lifecycle.SignInAsync(New));
+    }
+
+    // The same answer whether the service says so or this device already read it in the account log.
+    [Fact]
+    public async Task ADeviceReplacedByAccountRecoveryIsToldItWasRemoved()
+    {
+        using var service = new ContactServiceFixture();
+        await using var old = await service.CreateAccountAsync("mira");
+        await using var recovered = await service.RecoverAsync(old);
+
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.SignInAsync("a new correct horse battery"));
+        await Assert.ThrowsAnyAsync<Exception>(() => old.Lifecycle.SynchronizeSiblingGrantsAsync());
+        Assert.True(old.Vault.LoadAccountState()!.IsRetired);
+        service.Paths.Clear();
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.SignInAsync("a new correct horse battery"));
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.ResetPasswordAsync(old.RecoveryKey, "a third correct horse battery"));
+        await Assert.ThrowsAsync<DeviceRemovedException>(() => old.Lifecycle.RenewSessionAsync());
+        Assert.Empty(service.Paths);
+    }
+
     // The app notifies for what a sync pass reports, so that has to be new messages and nothing else.
     [Fact]
     public async Task ASyncReportsNewMessagesOnly()

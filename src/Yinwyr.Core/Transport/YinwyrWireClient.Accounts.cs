@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
@@ -296,10 +297,26 @@ public sealed partial class YinwyrWireClient
         using var req = BuildCborPost(path, body, includeSession: false);
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ThrowIfServiceBusy(response);
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            ThrowIfRefused(await ReadBoundedBytesAsync(response.Content, 2048, ct).ConfigureAwait(false));
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != "application/cbor")
             throw InvalidAccountResponse();
         return await ReadBoundedBytesAsync(response.Content, 2048, ct).ConfigureAwait(false);
+    }
+
+    private static void ThrowIfRefused(byte[] body)
+    {
+        if (ReadServiceErrorCode(body) == "device_removed") throw new DeviceRemovedException();
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.TryGetProperty("passwordSalt", out var salt) && salt.GetString() is { } hex &&
+                hex.Length == AccountPassword.SaltLength * 2)
+                throw new PasswordRefusedException(Convert.FromHexString(hex));
+        }
+        // Without a readable answer it is an ordinary refusal.
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException) { }
     }
 
     private static AccountSession ParseSession(byte[] body)

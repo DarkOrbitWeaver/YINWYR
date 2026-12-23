@@ -176,13 +176,19 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     expect(linkedSession.get(5)).toBe(600000);
     expect(await count("linked_devices")).toBe(1);
 
-    const loginNew = async () => {
+    const loginNew = async (passwordKey = a.passwordKey, key = service2) => {
       const ch = await decoded(await must(await post("auth/start", fields("login", a.account)), 200));
       const transcript = encodeCbor(["yinwyr-password-login-v1", ch.get(2), a.account, newDevice, ch.get(1)]);
       return post("auth/finish", encodeCbor(new Map([[1, ch.get(1)], [2, a.account], [3, newDevice],
-        [4, a.passwordKey], [5, await sign(service2, transcript)]])));
+        [4, passwordKey], [5, await sign(key, transcript)]])));
     };
     await must(await loginNew(), 200);
+
+    // A device whose saved salt is out of date gets the current one, but only after it proved its key.
+    const wrongPassword = await must(await loginNew(bytes(32)), 401);
+    expect((await wrongPassword.json()).passwordSalt).toBe(hex(a.salt));
+    const wrongKey = await must(await loginNew(a.passwordKey, a.service), 401);
+    expect(await wrongKey.json()).toEqual({ error: "invalid_credentials", message: "Incorrect username or password." });
 
     await must(await control(add, head0), 409);
     const otherAdmin = await pq(), otherPub = await pqPublic(otherAdmin);
@@ -214,7 +220,12 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
       await must(await control(await next(3, 4, head3, [[11, newDevice]], otherAdmin, otherAdmin, "alice_renamed"), head3), 200);
     }
     expect((await db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE device_id=?").bind(hex(newDevice)).first()).n).toBe(0);
-    await must(await loginNew(), 401);
+    expect((await (await must(await loginNew(), 401)).json()).error).toBe("device_removed");
+    expect((await (await must(await loginNew(a.passwordKey, a.service), 401)).json()).error).toBe("invalid_credentials");
+    const renewal = await decoded(await must(await post("auth/start", fields("device", a.account)), 200));
+    const renewed = await post("auth/device", encodeCbor(new Map([[1, renewal.get(1)], [2, a.account], [3, newDevice],
+      [4, await sign(service2, encodeCbor(["yinwyr-device-session-v1", renewal.get(2), a.account, newDevice, renewal.get(1)]))]])));
+    expect((await (await must(renewed, 401)).json()).error).toBe("device_removed");
 
     // Binding v2 covers the password fields: a challenge started for one
     // password cannot be completed with a different one.

@@ -34,6 +34,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private readonly Dictionary<string, List<string>> packagesByDevice = [];
     private readonly Dictionary<string, List<Introduction>> introductions = [];
     private readonly Dictionary<string, (string Account, int Uses)> invites = [];
+    private readonly Dictionary<string, (byte[] Salt, byte[] Key)> passwords = [];
     private readonly HashSet<string> capabilities = [];
     private readonly Dictionary<string, List<Envelope>> inboxes = [];
     private readonly Dictionary<string, (string Device, SortedDictionary<long, byte[]> Chunks)> uploads = [];
@@ -153,7 +154,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     {
         var fields = body.Length == 0 ? [] : (Dictionary<long, object>)Decode(body);
         var session = token is not null && sessions.TryGetValue(token, out var found) ? found : null;
-        bool anonymous = path is "/v1/auth/start" or "/v1/accounts" or "/v1/recovery/reset" or "/v1/auth/device" or "/v1/link/enroll" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
+        bool anonymous = path is "/v1/auth/start" or "/v1/auth/finish" or "/v1/auth/password/reset" or "/v1/accounts" or "/v1/recovery/reset" or "/v1/auth/device" or "/v1/link/enroll" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
         if (!anonymous && session is null) return Error(HttpStatusCode.Unauthorized, "missing_auth");
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         switch (path)
@@ -169,6 +170,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 byte[] genesis = (byte[])fields[2];
                 var chain = ControlChainState.FromGenesis(genesis);
                 logs[Hex(chain.AccountId)] = [genesis];
+                passwords[Hex(chain.AccountId)] = ((byte[])fields[5], (byte[])fields[4]);
                 return Ok(Map((1, SHA384.HashData(genesis)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
             }
             case "/v1/recovery/reset":
@@ -178,8 +180,26 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 var chain = ControlChainState.ReplayLog(logs[account]);
                 chain.ApplySuccessor(reset);
                 logs[account].Add(reset);
+                passwords[account] = ((byte[])fields[5], (byte[])fields[4]);
                 foreach (string old in sessions.Where(s => s.Value.Account == account).Select(s => s.Key).ToArray()) sessions.Remove(old);
                 return Ok(Map((1, SHA384.HashData(reset)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
+            }
+            case "/v1/auth/finish":
+            {
+                string account = Hex(fields[2]);
+                var chain = ControlChainState.ReplayLog(logs[account]);
+                if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual((byte[])fields[3]))) return Error(HttpStatusCode.Unauthorized, "device_removed");
+                var password = passwords[account];
+                if (!password.Key.AsSpan().SequenceEqual((byte[])fields[4]))
+                    return new(HttpStatusCode.Unauthorized) { Content = new StringContent($$"""{"error":"invalid_credentials","passwordSalt":"{{Hex(password.Salt).ToLowerInvariant()}}"}""") };
+                return Ok(Map((1, NewSession(chain, (byte[])fields[3])), (2, "linked"), (3, now + 900)));
+            }
+            case "/v1/auth/password/reset":
+            {
+                string account = Hex(fields[2]);
+                passwords[account] = ((byte[])fields[5], (byte[])fields[4]);
+                foreach (string old in sessions.Where(s => s.Value.Account == account).Select(s => s.Key).ToArray()) sessions.Remove(old);
+                return Ok(Map((1, NewSession(ControlChainState.ReplayLog(logs[account]), (byte[])fields[3])), (2, "linked"), (3, now + 900)));
             }
             case "/v1/link/enroll":
             {
@@ -187,7 +207,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 byte[] device = (byte[])fields[3];
                 if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(device))) return Error(HttpStatusCode.Forbidden, "device_denied");
                 return Ok(Map((1, NewSession(chain, device)), (2, "linked"), (3, now + 900),
-                    (4, new byte[AccountPassword.SaltLength]), (5, (long)AccountPassword.KdfIterations)));
+                    (4, passwords[Hex(fields[2])].Salt), (5, (long)AccountPassword.KdfIterations)));
             }
             case "/v1/control":
             {

@@ -127,11 +127,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         byte[] passwordKey = [];
         try
         {
-            if (account.IsRetired || account.IsFrozenEquivocation)
-            {
-                ClearSession();
-                throw new CryptographicException("Account authority is unavailable.");
-            }
+            if (account.IsRetired || account.IsFrozenEquivocation) ClearSession();
+            RequireActive(account);
             AccountPasswordCheck check = AccountPassword.Validate(password);
             if (!check.IsValid) throw new ArgumentException(check.ErrorMessage, nameof(password));
             passwordKey = await Task.Run(() => AccountPassword.DeriveKey(password, enrollment.PasswordSalt), token)
@@ -165,9 +162,24 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                 return true;
             }
 
-            var signIn = await wire.BeginSignInAsync(account.AccountId, token).ConfigureAwait(false);
-            var signedIn = await wire.CompleteSignInAsync(signIn, account.AccountId, account.OwnDeviceId,
-                passwordKey, device, token).ConfigureAwait(false);
+            async Task<AccountSession> SendPasswordAsync()
+            {
+                var challenge = await wire.BeginSignInAsync(account.AccountId, token).ConfigureAwait(false);
+                return await wire.CompleteSignInAsync(challenge, account.AccountId, account.OwnDeviceId, passwordKey, device, token)
+                    .ConfigureAwait(false);
+            }
+            AccountSession signedIn;
+            try { signedIn = await SendPasswordAsync().ConfigureAwait(false); }
+            catch (PasswordRefusedException ex) when (!ex.CurrentSalt.AsSpan().SequenceEqual(enrollment.PasswordSalt))
+            {
+                // The password was reset on another device, which also changed the salt.
+                enrollment = enrollment with { PasswordSalt = ex.CurrentSalt };
+                vault.UpdatePasswordParameters(enrollment.PasswordSalt, enrollment.PasswordIterations);
+                CryptographicOperations.ZeroMemory(passwordKey);
+                passwordKey = await Task.Run(() => AccountPassword.DeriveKey(password, enrollment.PasswordSalt), token)
+                    .ConfigureAwait(false);
+                signedIn = await SendPasswordAsync().ConfigureAwait(false);
+            }
             Activate(account, enrollment, signedIn, true, token);
             return true;
         }
@@ -205,8 +217,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
                         throw new CryptographicException("That recovery key does not match this account.");
                     recoverySeed = decoded.RecoverySeed.ToArray();
                 }
-                if (account.IsRetired || account.IsFrozenEquivocation)
-                    throw new CryptographicException("Account authority is unavailable.");
+                RequireActive(account);
                 passwordSalt = RandomNumberGenerator.GetBytes(AccountPassword.SaltLength);
                 passwordKey = await Task.Run(() => AccountPassword.DeriveKey(newPassword, passwordSalt), token).ConfigureAwait(false);
                 using var device = OpenDeviceKey(account);
@@ -238,20 +249,17 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     public Task<bool> RenewSessionAsync(CancellationToken ct = default) => RunAsync(async token =>
     {
         var enrollment = vault.LoadEnrollment() ?? throw new InvalidOperationException("No local account enrollment.");
-        if (!enrollment.IsConfirmed || !enrollment.StaySignedIn)
-        {
-            ClearSession();
-            return false;
-        }
-        if (SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return true;
-        if (enrollment.ServiceOrigin != serviceOrigin)
-            throw new CryptographicException("Account belongs to a different service origin.");
+        if (SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds() && enrollment is { IsConfirmed: true, StaySignedIn: true })
+            return true;
+        ClearSession();
         var account = vault.LoadAccountState() ?? throw new InvalidDataException("Missing local identity.");
         try
         {
-            ClearSession();
-            if (account.IsRetired || account.IsFrozenEquivocation)
-                throw new CryptographicException("Account authority is unavailable.");
+            // Removal also ends "stay signed in", so it's checked first: asking for a sign-in would not help.
+            RequireActive(account);
+            if (!enrollment.IsConfirmed || !enrollment.StaySignedIn) return false;
+            if (enrollment.ServiceOrigin != serviceOrigin)
+                throw new CryptographicException("Account belongs to a different service origin.");
             using var device = OpenDeviceKey(account);
             var session = await wire.RenewSessionAsync(account.AccountId, account.OwnDeviceId, device, token)
                 .ConfigureAwait(false);
@@ -279,6 +287,12 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         }
         finally { ClearSession(); }
     }, ct);
+
+    private static void RequireActive(StoredAccountState account)
+    {
+        if (account.IsRetired) throw new DeviceRemovedException();
+        if (account.IsFrozenEquivocation) throw new CryptographicException("Account authority is unavailable.");
+    }
 
     private static ECDsa OpenDeviceKey(StoredAccountState account)
     {

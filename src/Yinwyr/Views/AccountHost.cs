@@ -447,6 +447,10 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
         }
+        catch (DeviceRemovedException ex)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
+        }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
@@ -472,7 +476,8 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation))
                 await ReturnToEntryAsync("Couldn't access your account. Your existing data has not been replaced.");
-        }        finally
+        }
+        finally
         {
             if (ReferenceEquals(operationCancellation, cancellation))
             {
@@ -686,7 +691,7 @@ public sealed partial class AccountHost : UserControl
         {
             await lifecycle.ResetPasswordAsync(recoveryRecord, newPassword, ct);
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        catch (HttpRequestException ex) when (ex is not DeviceRemovedException && ex.StatusCode == HttpStatusCode.Unauthorized)
         {
             throw new EntryException("That recovery key doesn't match this account.");
         }
@@ -1274,11 +1279,14 @@ public sealed partial class AccountHost : UserControl
         if (lifecycle is null || shell is null) return;
         Begin(async ct =>
         {
-            signInNeeded = !await lifecycle.RenewSessionAsync(ct);
+            string? removed = null;
+            try { signInNeeded = !await lifecycle.RenewSessionAsync(ct); }
+            catch (DeviceRemovedException ex) { signInNeeded = true; removed = ex.Message; }
             ct.ThrowIfCancellationRequested();
             UpdateServiceAccess();
             ShowShellContent();
-            StartInboxSync();
+            if (removed is null) StartInboxSync();
+            else shell.ShowOperationError(removed);
         });
     }
 

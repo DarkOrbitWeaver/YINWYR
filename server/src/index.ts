@@ -409,7 +409,7 @@ export default {
       if (err instanceof ApiError) {
         const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
         if (err.retryAfterSeconds) headers["Retry-After"] = String(err.retryAfterSeconds);
-        return new Response(JSON.stringify({ error: err.code, message: err.message }), {
+        return new Response(JSON.stringify({ error: err.code, message: err.message, ...err.details }), {
           status: err.status,
           headers,
         });

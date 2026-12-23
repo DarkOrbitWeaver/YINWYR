@@ -77,16 +77,17 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
 
   const nonce = await consumeChallenge(env, challengeId, "login", accountHex, nowSec);
   const credential = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT p.salt, p.iterations, p.verifier, d.service_p256_pub
+    `SELECT p.salt, p.iterations, p.verifier, d.service_p256_pub, d.is_revoked
      FROM accounts a
      JOIN devices d ON d.account_id = a.account_id
      JOIN password_credentials p ON p.account_id = a.account_id
-     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0`
   ).bind(accountHex, deviceHex).first<{
     salt: ArrayBuffer;
     iterations: number;
     verifier: ArrayBuffer;
     service_p256_pub: ArrayBuffer;
+    is_revoked: number;
   }>();
 
   // Without the registered device key a request cannot sign in and learns nothing
@@ -96,6 +97,7 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
   if (!credential ||
       !await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+  refuseRemovedDevice(credential);
 
   // The shared sign-in row is charged only now that the registered device
   // proved itself; junk without the device key spends the failed row instead.
@@ -110,14 +112,21 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
   }
 
   const supplied = await passwordVerifier(new Uint8Array(credential.salt), credential.iterations, passwordKey);
+  // A password reset on another device also replaces the salt, and this device can't know the new one.
   if (!constantTimeEqual(supplied, new Uint8Array(credential.verifier)))
-    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+    throw new ApiError(401, "invalid_credentials", "Incorrect username or password.", undefined,
+      { passwordSalt: toHex(new Uint8Array(credential.salt)) });
 
   // Clear only the attempts counted up to this one, not failures recorded since.
   await env.YINWYR_ACCOUNTS.prepare(
     "DELETE FROM password_limits WHERE account_id = ? AND failure_count = ? AND window_start = ?"
   ).bind(accountHex, attempt.failure_count, attempt.window_start).run();
   return issueSession(env, accountHex, deviceHex, nowSec);
+}
+
+// Only after the device proved its key, so nobody else learns that it was removed.
+function refuseRemovedDevice(device: { is_revoked: number }): void {
+  if (device.is_revoked !== 0) throw new ApiError(401, "device_removed", "This device was removed from the account.");
 }
 
 // The recovery seed authorizes a new service password, while the registered
@@ -167,17 +176,18 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
     throw new ApiError(401, "challenge_race", "Reset challenge already consumed.");
 
   const credential = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT a.recovery_pub, d.service_p256_pub
+    `SELECT a.recovery_pub, d.service_p256_pub, d.is_revoked
      FROM accounts a
      JOIN devices d ON d.account_id = a.account_id
      JOIN password_credentials p ON p.account_id = a.account_id
-     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
-  ).bind(accountHex, deviceHex).first<{ recovery_pub: ArrayBuffer; service_p256_pub: ArrayBuffer }>();
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0`
+  ).bind(accountHex, deviceHex).first<{ recovery_pub: ArrayBuffer; service_p256_pub: ArrayBuffer; is_revoked: number }>();
   // As in sign-in, only the registered device can count toward the lock.
   const nonce = new Uint8Array(challenge.nonce);
   if (!credential || !await verifyP256Signature(new Uint8Array(credential.service_p256_pub),
     encodeCbor(["yinwyr-password-reset-device-v1", nonce, binding]), deviceSig))
     throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
+  refuseRemovedDevice(credential);
 
   if (!await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
     encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]))) {
@@ -229,17 +239,18 @@ export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: nu
   const deviceHex = toHex(deviceId);
   const nonce = await consumeChallenge(env, challengeId, "device", accountHex, nowSec);
   const device = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT d.service_p256_pub
+    `SELECT d.service_p256_pub, d.is_revoked
      FROM devices d
      JOIN accounts a ON a.account_id = d.account_id
      JOIN password_credentials p ON p.account_id = a.account_id
-     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0 AND d.is_revoked = 0`
-  ).bind(accountHex, deviceHex).first<{ service_p256_pub: ArrayBuffer }>();
+     WHERE a.account_id = ? AND d.device_id = ? AND a.is_retired = 0`
+  ).bind(accountHex, deviceHex).first<{ service_p256_pub: ArrayBuffer; is_revoked: number }>();
   if (!device) throw new ApiError(401, "invalid_device_session", "Device session unavailable.");
 
   const transcript = encodeCbor(["yinwyr-device-session-v1", nonce, accountId, deviceId, challengeId]);
   if (!await verifyP256Signature(new Uint8Array(device.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_device_session", "Device session unavailable.");
+  refuseRemovedDevice(device);
 
   // Device renewal spends its own daily row, charged per account only after the
   // device signature verifies (B-P1-01), so junk renewals cannot empty the
