@@ -122,6 +122,8 @@ public sealed partial class AccountLifecycle
         return RunAsync(async token =>
         {
             var (gid, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
+            // First, because withdrawing removes what identifies the upload.
+            if (HasUpload(chatId, messageId)) await DeleteUploadCoreAsync(chatId, messageId, token).ConfigureAwait(false);
             return await new MessagingEngine(vault, wire).EnqueueAndSendWithdrawAsync(chatId, gid, peerId,
                 own.Chain, peer.Chain, own.Freshness, peer.Freshness, messageId,
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds(), token).ConfigureAwait(false);

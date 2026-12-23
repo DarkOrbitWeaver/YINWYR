@@ -124,20 +124,28 @@ public sealed partial class AccountLifecycle
             return Task.FromResult(vault.DiscardAttachmentDraft(chatId, DirectAttachmentGroup(chatId), id));
         }, ct);
 
+    private bool HasUpload(string chatId, string eventId) =>
+        vault.ReadMessageDetails(chatId, eventId, DateTimeOffset.UtcNow.ToUnixTimeSeconds())?.Upload == UploadState.Available;
+
     // Deletes the service's encrypted copy of a file this device sent, so nobody can download it any more.
     // Copies already opened, here and on other devices, stay readable.
     public Task<bool> DeleteUploadedAttachmentAsync(string chatId, string eventId, CancellationToken ct = default) =>
         RunAsync(async token =>
         {
             RequireServiceSession();
-            if (vault.ReadMessageDetails(chatId, eventId, DateTimeOffset.UtcNow.ToUnixTimeSeconds())?.Upload != UploadState.Available)
+            if (!HasUpload(chatId, eventId))
                 throw new InvalidOperationException("This device has no upload for that message.");
-            byte[] id = vault.DescribeMessageAttachment(chatId, eventId, DirectAttachmentGroup(chatId)).Id;
-            try { await wire.DeleteAttachmentAsync(id, token).ConfigureAwait(false); }
-            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { /* Already dropped by the service. */ }
-            vault.MarkUploadDeleted(eventId);
+            await DeleteUploadCoreAsync(chatId, eventId, token).ConfigureAwait(false);
             return true;
         }, ct);
+
+    private async Task DeleteUploadCoreAsync(string chatId, string eventId, CancellationToken ct)
+    {
+        byte[] id = vault.DescribeMessageAttachment(chatId, eventId, DirectAttachmentGroup(chatId)).Id;
+        try { await wire.DeleteAttachmentAsync(id, ct).ConfigureAwait(false); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { /* Already dropped by the service. */ }
+        vault.MarkUploadDeleted(eventId);
+    }
 
     public Task BindDirectDraftAlbumAsync(string chatId, IReadOnlyList<Guid> selected, CancellationToken ct = default)
     {

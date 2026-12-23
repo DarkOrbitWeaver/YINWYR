@@ -50,6 +50,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal bool FailAfterStore { get; set; }
     internal List<string> Paths { get; } = [];
 
+    internal int UploadCount => uploads.Count;
+
     internal int PackagesLeft(byte[] device)
     {
         lock (sync)

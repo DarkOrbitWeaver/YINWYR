@@ -507,6 +507,33 @@ public sealed class FirstConversationTests
         Assert.Equal(content, await requester.Lifecycle.OpenDirectAttachmentAsync(chat, sent.EventId));
     }
 
+    [Fact]
+    public async Task DeletingAFileForEveryoneAlsoDeletesItsUpload()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        string chat = creator.ChatWith(requester)!.Id;
+        var draft = await requester.Lifecycle.StageDirectFileAsync(chat, "plan.bin", new MemoryStream("the plan"u8.ToArray()));
+        var sent = await requester.Lifecycle.SendDirectAttachmentAsync(creator.Id, chat, draft.Id, null);
+        await SyncAsync(creator, requester);
+        Assert.Equal(1, service.UploadCount);
+
+        await requester.Lifecycle.WithdrawDirectMessageAsync(creator.Id, chat, sent.EventId);
+
+        Assert.Equal(0, service.UploadCount);
+        await SyncAsync(creator, requester);
+        foreach (var account in new[] { creator, requester })
+        {
+            var message = (account == creator ? creator.ChatWith(requester) : requester.ChatWith(creator))!.Messages.Single(m => m.Id == sent.EventId);
+            Assert.True(message.IsWithdrawn);
+            Assert.Null(message.Attachment);
+        }
+    }
+
     // Linking a device stops every chat until that device has joined it and exchanged mailbox grants.
     [Theory]
     [InlineData(true)]
