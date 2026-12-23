@@ -8,7 +8,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Input.Raw;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SkiaSharp;
@@ -1232,6 +1231,7 @@ internal static partial class Program
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
                     await ExerciseViewerUncachedSwipeAsync(window);
+                    await ExerciseImagePreviewAsync(window, captures);
                     return;
                 case "attachment-export":
                     await ExerciseHostLockExportAsync(window, captures);
@@ -4969,6 +4969,22 @@ internal static partial class Program
         }
     }
 
+    // Expects a fitted photo that fills the width, so one step already leaves something to scroll.
+    private static async Task ExerciseWheelZoomAsync(Window window, ScrollViewer scroll, Image photo, string place)
+    {
+        var pointer = new Point(scroll.Bounds.Width * 0.75, scroll.Bounds.Height / 2);
+        double Under() => (scroll.Offset.X + pointer.X - Math.Max(0, (scroll.Bounds.Width - photo.Width) / 2)) / photo.Width;
+        double before = Under();
+        for (int step = 1; step <= 3; step++)
+        {
+            photo.RaiseEvent(new PointerWheelEventArgs(photo, new Pointer(960, PointerType.Mouse, true), window,
+                scroll.TranslatePoint(pointer, window)!.Value, 1, PointerPointProperties.None, KeyModifiers.None, new Vector(0, 1)));
+            await SettleAsync(window);
+            Require(Math.Abs(Under() - before) < 0.01,
+                $"Step {step} of the wheel in the {place} zooms around the pointer, not away from it ({before:0.00} became {Under():0.00}).");
+        }
+    }
+
     private static async Task ExerciseImagePreviewAsync(MainWindow window, string? captures)
     {
         using var source = new SKBitmap(120, 80);
@@ -5139,6 +5155,18 @@ internal static partial class Program
             await SettleAsync(window);
             Require(Math.Abs(largePreview.Width - zoomedWidth) < 2, "Resizing back restores the zoomed photo.");
             ClickViewerButton("Fit");
+            window.Width = 410;
+            window.Height = 520;
+            await SettleAsync(window);
+            await ExerciseWheelZoomAsync(window, largeScroll, largePreview, "viewer");
+            ClickViewerButton("Fit");
+            await SettleAsync(window);
+            ClickViewerButton("Zoom in");
+            await SettleAsync(window);
+            Require(Math.Abs(CentreFractionX() - 0.5) < 0.02, "The zoom button keeps the middle of the photo in the middle.");
+            ClickViewerButton("Fit");
+            window.Width = 1120;
+            window.Height = 740;
             await SettleAsync(window);
             var pinchPoint = new Point(largeScroll.Bounds.Width / 2, largeScroll.Bounds.Height / 2);
             largePreview.RaiseEvent(new PinchEventArgs(1.5, pinchPoint) { RoutedEvent = InputElement.PinchEvent });
@@ -5291,6 +5319,28 @@ internal static partial class Program
             window.SetView(new Border());
             await SettleAsync(window);
             AttachmentBitmap.ClearAndDispose(draftBitmap);
+
+            var turnedBitmap = AttachmentBitmap.Create(largeDecoded);
+            var turnedPreview = new DraftImagePreview(turnedBitmap, 0, 1, reduceMotion: false);
+            window.Width = 410;
+            window.Height = 520;
+            window.SetView(turnedPreview);
+            await SettleAsync(window);
+            var turnedScroll = turnedPreview.GetVisualDescendants().OfType<ScrollViewer>().Single();
+            var turnedImage = turnedPreview.GetVisualDescendants().OfType<Image>().Single();
+            await ExerciseWheelZoomAsync(window, turnedScroll, turnedImage, "draft preview");
+            double turnedZoom = turnedPreview.ZoomScale / Math.Min(1, turnedScroll.Bounds.Width / 800);
+            window.Width = 520;
+            window.Height = 410;
+            await SettleAsync(window);
+            Require(!turnedPreview.IsFit && Math.Abs(turnedPreview.ZoomScale /
+                    Math.Min(turnedScroll.Bounds.Width / 800, turnedScroll.Bounds.Height / 600) - turnedZoom) < 0.02,
+                "Turning the phone keeps the zoom of a draft photo.");
+            window.SetView(new Border());
+            window.Width = 1120;
+            window.Height = 740;
+            await SettleAsync(window);
+            AttachmentBitmap.ClearAndDispose(turnedBitmap);
 
             int[] galleryLoads = new int[2];
             int[] cachedGalleryLoads = new int[2];

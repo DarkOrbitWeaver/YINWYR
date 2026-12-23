@@ -5,7 +5,6 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Input.GestureRecognizers;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -70,6 +69,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Border zoomBar;
     private readonly Border thumbnailStripHost;
     private readonly Grid topBar;
+    private readonly PhotoZoom zoom;
     private readonly TranslateTransform swipeTransform = new();
     private int swipeSlideGeneration;
     private bool swipeSlidePending;
@@ -78,7 +78,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private readonly Border downloadStatusBar;
     private readonly TextBlock downloadStatusText = new() { FontSize = 12.5, Foreground = ViewerInk, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxLines = 2 };
     private bool controlsVisible = true;
-    private int zoomGeneration;
     private bool imageReady;
     private readonly List<Border> thumbnailFrames = [];
     private readonly List<Image> thumbnailImages = [];
@@ -87,11 +86,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private CancellationTokenSource? thumbnailCancellation;
     private WriteableBitmap? bitmap;
     private CancellationTokenSource? loadCancellation;
-    private double scale = 1;
-    private double? pinchStart;
-    private bool fit = true;
-    private Size lastViewportSize;
-    private int index, width, height;
+    private int index;
     private int lastRequestedIndex;
     private bool disposed;
     private readonly Dictionary<int, WriteableBitmap> preloaded = [];
@@ -164,60 +159,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         };
         if (!reduceMotion) scroll.RenderTransform = swipeTransform;
         adjacent.RenderTransform = adjacentOffset;
-        image.GestureRecognizers.Add(new PinchGestureRecognizer());
-        ViewMotion.AddPhotoPan(image);
-        image.AddHandler(InputElement.PinchEvent, (_, e) =>
-        {
-            if (width <= 0 || height <= 0) return;
-            zoomGeneration++;
-            if (controlsVisible) SetControlsVisible(false);
-            pinchStart ??= scale;
-            Zoom(pinchStart.Value * e.Scale, null);
-            e.Handled = true;
-        });
-        image.AddHandler(InputElement.PinchEndedEvent, (_, _) => pinchStart = null);
-        image.AddHandler(InputElement.DoubleTappedEvent, (_, e) =>
-        {
-            if (width <= 0 || height <= 0) return;
-            if (OperatingSystem.IsAndroid() && Environment.TickCount64 - lastSwipeAt < 400) return;
-            if (OperatingSystem.IsAndroid()) SetControlsVisible(false);
-            ToggleZoom(e.GetPosition(scroll));
-            e.Handled = true;
-        });
-        scroll.AddHandler(InputElement.PointerWheelChangedEvent, (_, e) =>
-        {
-            if (width <= 0 || height <= 0 || e.Delta.Y == 0) return;
-            zoomGeneration++;
-            Zoom(scale * (e.Delta.Y > 0 ? 1.16 : 1 / 1.16), e.GetPosition(scroll));
-            e.Handled = true;
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-
-        IPointer? panPointer = null;
-        Point panStart = default;
-        Vector panOrigin = default;
-        image.PointerPressed += (_, e) =>
-        {
-            if (e.Pointer.Type != PointerType.Mouse || scale <= FitScale() + 0.01 ||
-                !e.GetCurrentPoint(image).Properties.IsLeftButtonPressed) return;
-            panPointer = e.Pointer;
-            panStart = e.GetPosition(scroll);
-            panOrigin = scroll.Offset;
-            e.Pointer.Capture(image);
-        };
-        image.PointerMoved += (_, e) =>
-        {
-            if (panPointer != e.Pointer) return;
-            var delta = e.GetPosition(scroll) - panStart;
-            scroll.Offset = new Vector(Math.Max(0, panOrigin.X - delta.X), Math.Max(0, panOrigin.Y - delta.Y));
-            e.Handled = true;
-        };
-        image.PointerReleased += (_, e) =>
-        {
-            if (panPointer != e.Pointer) return;
-            panPointer = null;
-            e.Pointer.Capture(null);
-        };
-        image.PointerCaptureLost += (_, _) => panPointer = null;
+        zoom = new PhotoZoom(scroll, image, reduceMotion,
+            () => !OperatingSystem.IsAndroid() || Environment.TickCount64 - lastSwipeAt >= 400);
+        zoom.Pinched += () => { if (controlsVisible) SetControlsVisible(false); };
+        zoom.DoubleTapped += () => { if (OperatingSystem.IsAndroid()) SetControlsVisible(false); };
 
         IPointer? swipePointer = null;
         Point swipeStart = default;
@@ -227,7 +172,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         bool vertical = false, horizontal = false;
         scroll.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
-            if (e.Pointer.Type != PointerType.Touch || !fit || !imageReady || pinchStart.HasValue) return;
+            if (e.Pointer.Type != PointerType.Touch || !zoom.IsFit || !imageReady || zoom.IsPinching) return;
             CancelSlideOut();
             if (swipePointer is not null)
             {
@@ -248,7 +193,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         {
             if (swipePointer != e.Pointer) return;
             var delta = e.GetPosition(this) - swipeStart;
-            if (!fit || pinchStart.HasValue)
+            if (!zoom.IsFit || zoom.IsPinching)
             {
                 swipePointer = null;
                 SettleSwipeDrag();
@@ -307,7 +252,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             if (vertical)
             {
                 e.Handled = true;
-                if (fit && !pinchStart.HasValue && Math.Abs(delta.Y) >= Math.Clamp(Bounds.Height * 0.18, 72, 160))
+                if (zoom.IsFit && !zoom.IsPinching && Math.Abs(delta.Y) >= Math.Clamp(Bounds.Height * 0.18, 72, 160))
                     Close();
             }
             else if (go)
@@ -323,7 +268,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             swipePointer = null;
             SettleSwipeDrag();
         };
-        scroll.SizeChanged += (_, _) => PreserveOnViewportResize();
 
         closeButton = OperatingSystem.IsAndroid()
             ? RoundButton(Icons.ChevronLeft, "Back", Close, 48)
@@ -336,14 +280,9 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         nextButton.HorizontalAlignment = HorizontalAlignment.Right;
         nextButton.VerticalAlignment = VerticalAlignment.Center;
         nextButton.Margin = new Thickness(0, 0, 12, 0);
-        zoomOutButton = RoundButton(Icons.ZoomOut, "Zoom out", () => Zoom(scale / 1.4, null), 36);
-        fitButton = RoundButton(Icons.Fit, "Fit", () =>
-        {
-            fit = true;
-            ApplyFit();
-            scroll.Offset = default;
-        }, 36);
-        zoomInButton = RoundButton(Icons.ZoomIn, "Zoom in", () => Zoom(scale * 1.4, null), 36);
+        zoomOutButton = RoundButton(Icons.ZoomOut, "Zoom out", zoom.ZoomOut, 36);
+        fitButton = RoundButton(Icons.Fit, "Fit", zoom.Fit, 36);
+        zoomInButton = RoundButton(Icons.ZoomIn, "Zoom in", zoom.ZoomIn, 36);
         retryButton = new Button
         {
             Content = "Retry",
@@ -543,7 +482,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         AttachedToVisualTree += (_, _) =>
         {
-            if (width > 0 && fit) ApplyFit();
             SetControlsVisible(true);
             Dispatcher.UIThread.Post(() => Focus());
         };
@@ -651,6 +589,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     internal void Close()
     {
         if (!close.TrySetResult()) return;
+        zoom.StopAnimation();
         IsVisible = false;
         controlsTimer.Stop();
         StopDownloadStatus();
@@ -723,12 +662,10 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     private void ShowDecoded(DecodedAttachmentImage decoded)
     {
         var next = AttachmentBitmap.Create(decoded);
-        ReplaceBitmap(next, decoded.Width, decoded.Height);
+        ReplaceBitmap(next);
         loadingPanel.IsVisible = false;
         image.IsVisible = true;
         imageReady = true;
-        fit = true;
-        ApplyFit();
         UpdateHeader();
         SetControlsVisible(true);
         LoadThumbnailIfMissing(index);
@@ -825,7 +762,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
             if (prefetched is not null)
             {
-                ReplaceBitmap(prefetched, prefetched.PixelSize.Width, prefetched.PixelSize.Height);
+                ReplaceBitmap(prefetched);
             }
             else
             {
@@ -847,7 +784,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
                     AttachmentBitmap.ClearAndDispose(next);
                     return;
                 }
-                ReplaceBitmap(next, decoded.Width, decoded.Height);
+                ReplaceBitmap(next);
             }
             CancelSlideOut();
             index = loadIndex;
@@ -855,9 +792,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             loadingPanel.IsVisible = false;
             image.IsVisible = true;
             imageReady = true;
-            fit = true;
-            scroll.Offset = default;
-            ApplyFit();
             UpdateHeader();
             LoadThumbnailIfMissing(index);
             PrefetchNeighbors();
@@ -916,7 +850,6 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             videoStageHost.Children.Add(video);
             index = loadIndex;
             imageReady = false;
-            fit = true;
             loadingPanel.IsVisible = false;
             loadingBar.IsVisible = false;
             retryButton.IsVisible = false;
@@ -992,7 +925,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             return;
 
         CancelSlideOut();
-        zoomGeneration++;
+        zoom.StopAnimation();
         activeVideo?.PauseForBackground();
         counterText.Text = $"{target + 1} of {items.Count}";
         HighlightThumbnail(target);
@@ -1469,134 +1402,11 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
         }
     }
 
-    private double FitScale() => FitScale(scroll.Bounds.Size);
-
-    private double FitScale(Size viewport)
-    {
-        if (width <= 0 || height <= 0) return 1;
-        double viewportWidth = Math.Max(1, viewport.Width);
-        double viewportHeight = Math.Max(1, viewport.Height);
-        return Math.Min(1, Math.Min(viewportWidth / width, viewportHeight / height));
-    }
-
-    // A resize keeps the same fit-relative zoom and centre point (fit is just relative zoom 1),
-    // so the framing survives rotation, split-screen and window drags. A double-tap zoom
-    // animation targets the old viewport, so cancel it; a pinch in progress still has its
-    // cumulative factor coming, so rebase its starting scale by the same ratio.
-    private void PreserveOnViewportResize()
-    {
-        Size newViewport = scroll.Bounds.Size;
-        Size oldViewport = lastViewportSize;
-        lastViewportSize = newViewport;
-        if (width <= 0 || height <= 0 || newViewport.Width <= 0 || newViewport.Height <= 0 ||
-            !scroll.IsVisible) return;
-        zoomGeneration++;
-        if (oldViewport.Width <= 0 || oldViewport.Height <= 0)
-        {
-            // First layout of this viewer: there is no old viewport to preserve from,
-            // so a fitted photo just takes the new fit size.
-            if (fit) ApplyFit();
-            return;
-        }
-        double oldFit = FitScale(oldViewport);
-        double newFit = FitScale(newViewport);
-        double imageWidth = width * scale;
-        double imageHeight = height * scale;
-        double centreX = Math.Clamp((scroll.Offset.X + oldViewport.Width / 2 -
-            Math.Max(0, oldViewport.Width - imageWidth) / 2) / imageWidth, 0, 1);
-        double centreY = Math.Clamp((scroll.Offset.Y + oldViewport.Height / 2 -
-            Math.Max(0, oldViewport.Height - imageHeight) / 2) / imageHeight, 0, 1);
-        double target = Math.Clamp(newFit * Math.Max(1, scale / oldFit), Math.Min(newFit, 4), 4);
-        if (pinchStart is { } pinchBaseline && scale > 0) pinchStart = pinchBaseline * (target / scale);
-        SetScale(target);
-        fit = Math.Abs(target - newFit) < 0.001;
-        double newWidth = width * target;
-        double newHeight = height * target;
-        scroll.Offset = new Vector(
-            Math.Clamp(centreX * newWidth + Math.Max(0, newViewport.Width - newWidth) / 2 - newViewport.Width / 2,
-                0, Math.Max(0, newWidth - newViewport.Width)),
-            Math.Clamp(centreY * newHeight + Math.Max(0, newViewport.Height - newHeight) / 2 - newViewport.Height / 2,
-                0, Math.Max(0, newHeight - newViewport.Height)));
-    }
-
-    private void ApplyFit()
-    {
-        if (width <= 0 || height <= 0) return;
-        SetScale(FitScale());
-    }
-
-    private void SetScale(double value)
-    {
-        scale = Math.Max(0.01, value);
-        image.Width = width * scale;
-        image.Height = height * scale;
-    }
-
-    private void ToggleZoom(Point point)
-    {
-        int generation = ++zoomGeneration;
-        double initial = scale;
-        double target = fit ? Math.Min(4, FitScale() * 2.5) : FitScale();
-        double x = (point.X + scroll.Offset.X - Math.Max(0, scroll.Bounds.Width - image.Width) / 2) / initial;
-        double y = (point.Y + scroll.Offset.Y - Math.Max(0, scroll.Bounds.Height - image.Height) / 2) / initial;
-        void Apply(double value)
-        {
-            SetScale(value);
-            fit = Math.Abs(value - FitScale()) < 0.001;
-            scroll.Offset = fit ? default : new Vector(Math.Max(0, x * value - point.X), Math.Max(0, y * value - point.Y));
-        }
-        if (reduceMotion || TopLevel.GetTopLevel(this) is not { } top)
-        {
-            Apply(target);
-            return;
-        }
-        TimeSpan? start = null;
-        void Frame(TimeSpan now)
-        {
-            if (generation != zoomGeneration || disposed || close.Task.IsCompleted || TopLevel.GetTopLevel(this) != top) return;
-            start ??= now;
-            double t = Math.Clamp((now - start.Value).TotalMilliseconds / 220, 0, 1);
-            Apply(target + (initial - target) * Math.Pow(1 - t, 3));
-            if (t < 1) top.RequestAnimationFrame(Frame);
-        }
-        top.RequestAnimationFrame(Frame);
-    }
-
-    private void Zoom(double requested, Point? focus)
-    {
-        if (width <= 0 || height <= 0 || !double.IsFinite(requested)) return;
-        double fitScale = FitScale();
-        double next = Math.Clamp(requested, Math.Min(fitScale, 4), 4);
-        fit = Math.Abs(next - fitScale) < 0.001;
-        double ratio = next / Math.Max(0.01, scale);
-        double viewportWidth = Math.Max(1, scroll.Bounds.Width);
-        double viewportHeight = Math.Max(1, scroll.Bounds.Height);
-        if (focus is { } point && next > fitScale + 0.001)
-        {
-            double contentX = (scroll.Offset.X + point.X) * ratio;
-            double contentY = (scroll.Offset.Y + point.Y) * ratio;
-            SetScale(next);
-            scroll.Offset = new Vector(Math.Max(0, contentX - point.X), Math.Max(0, contentY - point.Y));
-            return;
-        }
-        var offset = scroll.Offset;
-        SetScale(next);
-        if (fit)
-        {
-            scroll.Offset = default;
-            return;
-        }
-        scroll.Offset = new Vector(Math.Max(0, (offset.X + viewportWidth / 2) * ratio - viewportWidth / 2),
-            Math.Max(0, (offset.Y + viewportHeight / 2) * ratio - viewportHeight / 2));
-    }
-
-    private void ReplaceBitmap(WriteableBitmap next, int sourceWidth, int sourceHeight)
+    private void ReplaceBitmap(WriteableBitmap next)
     {
         var previous = bitmap;
         bitmap = next;
-        width = sourceWidth;
-        height = sourceHeight;
-        image.Source = bitmap;
+        zoom.Show(next);
         if (previous is not null) AttachmentBitmap.ClearAndDispose(previous);
     }
 
@@ -1636,6 +1446,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        zoom.StopAnimation();
         adjacentClearGeneration++;
         controlsTimer.Stop();
         StopDownloadStatus();
