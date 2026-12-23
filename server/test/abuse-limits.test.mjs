@@ -133,6 +133,16 @@ it("refunds both claim counters when an unexpected database error follows admiss
   expect(rows.reduce((sum, row) => sum + row.claim_count, 0)).toBe(0);
 });
 
+it("stops many claimers together from draining one device's packages", async () => {
+  const db = open();
+  const env = { YINWYR_ACCOUNTS: directory(db) };
+  const target = seedAccount(db, "popular", 1700000000);
+  seedPackages(db, target, 40, 1700000000);
+  for (let i = 0; i < 32; i++) await claim(env, target.device, i.toString(16).padStart(64, "0"));
+  await expect(claim(env, target.device, "f".repeat(64))).rejects.toMatchObject({ status: 429, code: "claim_limit" });
+  expect(db.prepare("SELECT COUNT(*) AS n FROM key_packages WHERE claimed_at IS NULL").get().n).toBe(8);
+});
+
 it("daily quota refusals advertise the seconds to UTC midnight", async () => {
   const db = open();
   const env = { YINWYR_ACCOUNTS: directory(db), YINWYR_MAX_DAILY_REQUESTS: "1000" };

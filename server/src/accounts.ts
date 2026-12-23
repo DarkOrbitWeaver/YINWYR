@@ -281,29 +281,30 @@ export async function handlePackageClaim(
   // gets a small daily allowance per target device and a wider daily total.
   const claimerHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-package-claim-v1:${session.accountId}`)));
   const dayUtc = new Date(nowSec * 1000).toISOString().slice(0, 10);
-  const admitClaim = async (targetKey: string, limit: number) => {
+  const admitClaim = async (claimer: string, targetKey: string, limit: number) => {
     const result = await env.YINWYR_ACCOUNTS.prepare(
       `INSERT INTO key_package_claim_limits(claimer_hash, target_device_id, day_utc, claim_count)
        VALUES(?, ?, ?, 1)
        ON CONFLICT(claimer_hash, target_device_id, day_utc) DO UPDATE SET claim_count = claim_count + 1
        WHERE key_package_claim_limits.claim_count < ?`
-    ).bind(claimerHash, targetKey, dayUtc, limit).run();
+    ).bind(claimer, targetKey, dayUtc, limit).run();
     if ((result.meta?.changes ?? 0) !== 1)
       throw new ApiError(429, "claim_limit", "Too many KeyPackage claims today; try again tomorrow.",
         Math.max(1, 86400 - (nowSec % 86400)));
   };
-  const refundClaim = async (targetKey: string) => {
+  const refundClaim = async (claimer: string, targetKey: string) => {
     await env.YINWYR_ACCOUNTS.prepare(
       "UPDATE key_package_claim_limits SET claim_count = MAX(claim_count - 1, 0) WHERE claimer_hash = ? AND target_device_id = ? AND day_utc = ?"
-    ).bind(claimerHash, targetKey, dayUtc).run();
+    ).bind(claimer, targetKey, dayUtc).run();
   };
   // A per-target daily total as well, so many claimers together still cannot
-  // drain one device's packages in a day. Keyed by a hash of the device id and
-  // admitted only once an unspent package was actually selected, so probing a
-  // device with no packages spends none of the three counters.
+  // drain one device's packages in a day. All claimers share this row, keyed by
+  // a hash of the device id. It is admitted only once an unspent package was
+  // actually selected, so probing a device with no packages spends none of the
+  // three counters.
   const targetHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-package-target-v1:${targetDevHex}`)));
-  await admitClaim(targetDevHex, 8);
-  try { await admitClaim("*", 200); } catch (error) { await refundClaim(targetDevHex); throw error; }
+  await admitClaim(claimerHash, targetDevHex, 8);
+  try { await admitClaim(claimerHash, "*", 200); } catch (error) { await refundClaim(claimerHash, targetDevHex); throw error; }
   let targetAdmitted = false;
   // Both counters were admitted above. Any later failure, including an unexpected
   // database error, returns them before the error leaves this function.
@@ -320,7 +321,7 @@ export async function handlePackageClaim(
 
     if (!candidate) throw new ApiError(404, "no_packages", "No unspent KeyPackages available for device.");
 
-    await admitClaim(targetHash, 32);
+    await admitClaim("*", targetHash, 32);
     targetAdmitted = true;
 
     const claimRes = await env.YINWYR_ACCOUNTS.prepare(
@@ -337,9 +338,9 @@ export async function handlePackageClaim(
 
     return encodeCbor(new Map<number, CborValue>([[1, new Uint8Array(candidate.package_bytes)]]));
   } catch (error) {
-    await refundClaim(targetDevHex);
-    await refundClaim("*");
-    if (targetAdmitted) await refundClaim(targetHash);
+    await refundClaim(claimerHash, targetDevHex);
+    await refundClaim(claimerHash, "*");
+    if (targetAdmitted) await refundClaim("*", targetHash);
     throw error;
   }
 }
