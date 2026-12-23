@@ -32,7 +32,8 @@ public sealed class MessagingEngine
     internal enum GroupRosterStatus
     {
         Exact = 0,
-        MissingActiveDevice = 1,
+        // A device still has to be added or taken out. Nothing may be sealed until then.
+        Changing = 1,
         UnauthorizedOrInvalid = 2
     }
 
@@ -587,6 +588,7 @@ public sealed class MessagingEngine
                 !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
                 return 0;
 
+            SealWaitingReceipts(groupId, account, ownChain, peerChain, ownProof, peerProof, nowUnixSeconds);
             pending = vault.GetPendingOutboxAttempts(contact.AccountId, nowUnixSeconds)
                 .Where(a => a.GroupId.AsSpan().SequenceEqual(groupId) &&
                     (a.IsSibling?ownChain:peerChain).ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(a.TargetDeviceId)))
@@ -601,6 +603,21 @@ public sealed class MessagingEngine
         if (pending.Length > 0)
             await DispatchOutboxAttemptsAsync(pending, ownChain, peerChain, ownProof, peerProof, nowUnixSeconds, ct).ConfigureAwait(false);
         return pending.Length;
+    }
+
+    // Receipts for messages that arrived while the group was changing.
+    private void SealWaitingReceipts(byte[] groupId, StoredAccountState account, ControlChainState ownChain,
+        ControlChainState peerChain, FreshnessDecision ownProof, FreshnessDecision peerProof, long nowUnixSeconds)
+    {
+        var waiting = vault.ReadReceiptsWithoutAttempts(Convert.ToHexString(groupId));
+        if (waiting.Count == 0) return;
+        using var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
+        if (loaded is null || loaded.Session.IsOwnApplicationSenderExhausted) return;
+        var attempts = waiting.SelectMany(receipt => SealReceipt(loaded.Session, ownChain, peerChain,
+            account.OwnDeviceId, receipt.EventId, receipt.TargetEventId, nowUnixSeconds)).ToArray();
+        vault.CommitReceiptAttempts(attempts, waiting.Count, loaded.Session, nowUnixSeconds, new DirectAuthorityGuard(
+            account.AccountId, ownChain.HeadDigest, peerChain.AccountId, peerChain.HeadDigest,
+            peerChain.RecoveryPublicKey, ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), loaded.Token);
     }
 
     public async Task<int> ReceivePendingAsync(
@@ -630,7 +647,7 @@ public sealed class MessagingEngine
         ControlChainState ownChain, ControlChainState peerChain, FreshnessDecision ownProof,
         FreshnessDecision peerProof, long nowUnixSeconds, CancellationToken ct) =>
         ReceiveInboxCoreAsync(ownChain, [new PeerMessagingContext(chatId, groupId, peerChain, peerProof)],
-            ownProof, 0, false, nowUnixSeconds, ct, maxPages: MaxPagesBeforeAdvance);
+            ownProof, 0, false, nowUnixSeconds, ct, maxPages: MaxPagesBeforeAdvance, beforeAdvance: true);
 
     public Task<InboxDrainResult> ReceiveInboxAsync(
         ControlChainState ownChain,
@@ -655,7 +672,8 @@ public sealed class MessagingEngine
         bool quarantineUnknownGroups,
         long nowUnixSeconds,
         CancellationToken ct,
-        int maxPages = MaxPagesPerDrain)
+        int maxPages = MaxPagesPerDrain,
+        bool beforeAdvance = false)
     {
         if (nowUnixSeconds < 0)
             return new InboxDrainResult(0, 0, 0);
@@ -898,15 +916,6 @@ public sealed class MessagingEngine
                         AddAckIfMissing(ackIds, env.DeliveryId);
                         quarantined++;
                         if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                        continue;
-                    }
-
-                    if (rosterStatus == GroupRosterStatus.MissingActiveDevice)
-                    {
-                        // Hold in-flight traffic until the newly linked device is admitted rather
-                        // than discarding it or sealing a receipt into an incomplete roster.
-                        sawSkippedDeferred = true;
-                        deferred++;
                         continue;
                     }
 
@@ -1179,7 +1188,10 @@ public sealed class MessagingEngine
                             continue;
                         }
 
-                        if (session.IsOwnApplicationSenderExhausted)
+                        // Later steps can make this message unreadable, so it is stored now. Its receipt waits for
+                        // the last step, because nothing sealed for an earlier one is sent.
+                        bool canSealReceipt = !beforeAdvance && rosterStatus == GroupRosterStatus.Exact;
+                        if (canSealReceipt && session.IsOwnApplicationSenderExhausted)
                         {
                             vault.RecordReceiveGap(envGroupId, session.GroupContext.Epoch, session.OwnLeafIndex,
                                 ReceiveGapKind.GenerationExhausted, uint.MaxValue, uint.MaxValue, 0,
@@ -1217,15 +1229,9 @@ public sealed class MessagingEngine
                         (StoredChatEvent, List<StoredOutboxAttempt>) SealCurrentEpochReceipt(MlsGroupSession activeSession)
                         {
                             string receiptId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-                            var receipt = new AuthenticatedAppEvent(receiptId, envGroupId, ownAcctId,
-                                ownDevId, nowUnixSeconds, ApplicationEventKind.DeliveryReceipt,
-                                "", targetEventId, nowUnixSeconds, null, null);
-                            byte[] encoded = receipt.Encode();
-                            byte[] bytes;
-                            try { bytes = activeSession.SealBucketedApplicationMessage(encoded); }
-                            finally { CryptographicOperations.ZeroMemory(encoded); }
-                            var receiptAttempts = AddressToEveryDevice(ownChain, peerCtx.PeerChain, ownDevId,
-                                receiptId, envGroupId, bytes, SHA384.HashData(bytes), nowUnixSeconds);
+                            var receiptAttempts = canSealReceipt
+                                ? SealReceipt(activeSession, ownChain, peerCtx.PeerChain, ownDevId, receiptId, targetEventId, nowUnixSeconds)
+                                : [];
                             var hidden = new StoredChatEvent(
                                 receiptId, chatId, ownAcctId, ownDevId,
                                 nowUnixSeconds, "receipt", "", targetEventId, MessageDeliveryState.Queued,
@@ -1322,6 +1328,7 @@ public sealed class MessagingEngine
         out string? errorReason)
     {
         errorReason = null;
+        bool holdsRemovedDevice = false;
         var expectedDevices = new HashSet<string>(StringComparer.Ordinal);
         foreach (var d in ownChain.ActiveDevices)
             expectedDevices.Add(Convert.ToHexString(d.DeviceId));
@@ -1345,7 +1352,10 @@ public sealed class MessagingEngine
             if (!authorized)
             {
                 errorReason = "Group contains an unauthorized or revoked device leaf; removal Commit required before sending.";
-                return GroupRosterStatus.UnauthorizedOrInvalid;
+                if (!ownChain.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) &&
+                    !peerChain.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity))
+                    return GroupRosterStatus.UnauthorizedOrInvalid;
+                holdsRemovedDevice = true;
             }
             if (!actualDevices.Add(Convert.ToHexString(leaf.Credential.Identity)))
             {
@@ -1354,10 +1364,11 @@ public sealed class MessagingEngine
             }
         }
 
+        if (holdsRemovedDevice) return GroupRosterStatus.Changing;
         if (!actualDevices.SetEquals(expectedDevices))
         {
             errorReason = "Group membership does not yet include all active authorized devices.";
-            return GroupRosterStatus.MissingActiveDevice;
+            return GroupRosterStatus.Changing;
         }
 
         return GroupRosterStatus.Exact;
@@ -1533,6 +1544,20 @@ public sealed class MessagingEngine
 
     // Each sealed message uses up one step of this device's key chain in the group. A device
     // that is left out counts the step as missing, and after 128 in a row it can't read on.
+    private static List<StoredOutboxAttempt> SealReceipt(MlsGroupSession session, ControlChainState ownChain,
+        ControlChainState peerChain, byte[] ownDeviceId, string receiptId, string targetEventId, long nowUnixSeconds)
+    {
+        byte[] groupId = session.GroupContext.GroupId;
+        var receipt = new AuthenticatedAppEvent(receiptId, groupId, ownChain.AccountId, ownDeviceId, nowUnixSeconds,
+            ApplicationEventKind.DeliveryReceipt, "", targetEventId, nowUnixSeconds, null, null);
+        byte[] encoded = receipt.Encode();
+        byte[] sealedBytes;
+        try { sealedBytes = session.SealBucketedApplicationMessage(encoded); }
+        finally { CryptographicOperations.ZeroMemory(encoded); }
+        return AddressToEveryDevice(ownChain, peerChain, ownDeviceId, receiptId, groupId, sealedBytes,
+            SHA384.HashData(sealedBytes), nowUnixSeconds);
+    }
+
     private static List<StoredOutboxAttempt> AddressToEveryDevice(ControlChainState ownChain, ControlChainState peerChain,
         byte[] ownDeviceId, string eventId, byte[] groupId, byte[] sealedBytes, byte[] digest, long nowUnixSeconds)
     {

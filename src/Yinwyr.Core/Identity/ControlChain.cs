@@ -8,6 +8,7 @@ public sealed class ControlChainState
 
     private readonly Dictionary<string, DeviceIdentityRecord> activeDevices = new(StringComparer.Ordinal);
     private readonly HashSet<string> historicalDeviceIds = new(StringComparer.Ordinal);
+    private readonly List<DeviceIdentityRecord> removedDevices = [];
     private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> seenDigests = new();
     private readonly Dictionary<(ulong Gen, ulong Seq), byte[]> acceptedSigners = new();
 
@@ -171,6 +172,7 @@ public sealed class ControlChainState
         if (historicalDeviceIds.Contains(replacementId))
             throw new InvalidDataException("Recovery requires a new device identity.");
         activeDevices.Clear();
+        removedDevices.Clear();
         historicalDeviceIds.Add(replacementId);
         activeDevices[replacementId] = verified.TargetDevice;
         AdminPublicKey = verified.AdminPublicKey.ToArray();
@@ -206,11 +208,12 @@ public sealed class ControlChainState
             case ControlRecordType.RevokeDevice:
                 byte[] revId = p.RevokedDeviceId ?? throw new InvalidDataException("RevokeDevice missing RevokedDeviceId.");
                 string revKey = Convert.ToHexString(revId);
-                if (!activeDevices.ContainsKey(revKey))
+                if (!activeDevices.TryGetValue(revKey, out var removed))
                     throw new InvalidDataException("Cannot revoke non-existent device.");
                 if (activeDevices.Count == 1)
                     throw new InvalidDataException("Cannot revoke last remaining device without account retirement.");
                 activeDevices.Remove(revKey);
+                removedDevices.Add(removed);
                 break;
 
             case ControlRecordType.TransferAdmin:
@@ -297,12 +300,22 @@ public sealed class ControlChainState
     public bool IsAuthorizedMlsLeaf(ReadOnlySpan<byte> mlsSignaturePublicKey, ReadOnlySpan<byte> credentialIdentity)
     {
         if (IsRetired || IsFrozenEquivocation) return false;
-        foreach (var d in activeDevices.Values)
-        {
+        return Contains(activeDevices.Values, mlsSignaturePublicKey, credentialIdentity);
+    }
+
+    // Also true for a device that was removed since the last recovery. A group's older steps can still contain it, but
+    // nothing may be sent to a group that does.
+    internal bool IsPastOrPresentMlsLeaf(ReadOnlySpan<byte> mlsSignaturePublicKey, ReadOnlySpan<byte> credentialIdentity) =>
+        IsAuthorizedMlsLeaf(mlsSignaturePublicKey, credentialIdentity) ||
+        (!IsRetired && !IsFrozenEquivocation && Contains(removedDevices, mlsSignaturePublicKey, credentialIdentity));
+
+    private static bool Contains(IEnumerable<DeviceIdentityRecord> devices, ReadOnlySpan<byte> mlsSignaturePublicKey,
+        ReadOnlySpan<byte> credentialIdentity)
+    {
+        foreach (var d in devices)
             if (d.MlsSigningMlDsa44PublicKey.AsSpan().SequenceEqual(mlsSignaturePublicKey) &&
                 d.DeviceId.AsSpan().SequenceEqual(credentialIdentity))
                 return true;
-        }
         return false;
     }
 

@@ -600,6 +600,7 @@ public sealed partial class EncryptedVault : IDisposable
 
             DROP INDEX IF EXISTS idx_events_chat_time;
             CREATE INDEX IF NOT EXISTS idx_events_chat_cursor ON events(chat_id, created_at, logical_seq, event_id);
+            CREATE INDEX IF NOT EXISTS idx_events_receipts ON events(chat_id) WHERE event_type = 'receipt';
 
             CREATE TABLE IF NOT EXISTS outbox_attempts (
                 attempt_id TEXT PRIMARY KEY,

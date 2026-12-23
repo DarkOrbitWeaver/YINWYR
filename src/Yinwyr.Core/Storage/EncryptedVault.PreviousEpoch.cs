@@ -1470,15 +1470,22 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
     }
 
-    private static bool AllLeavesAuthorized(MlsGroupSession session, ControlChainState own, ControlChainState? peer)
+    private static bool AllLeavesAuthorized(MlsGroupSession session, ControlChainState own, ControlChainState? peer) =>
+        AllLeaves(session, leaf => own.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
+            (peer?.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ?? false));
+
+    // Someone catching up passes through steps with devices that were removed since.
+    private static bool AllLeavesKnown(MlsGroupSession session, ControlChainState own, ControlChainState? peer) =>
+        AllLeaves(session, leaf => own.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
+            (peer?.IsPastOrPresentMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ?? false));
+
+    private static bool AllLeaves(MlsGroupSession session, Func<MlsLeafNode, bool> belongs)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < session.Tree.LeafCount; i++)
         {
             if (session.Tree.GetLeaf(i) is not { } leaf) continue;
-            bool authorized = own.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ||
-                              (peer?.IsAuthorizedMlsLeaf(leaf.SignatureKey, leaf.Credential.Identity) ?? false);
-            if (!authorized || !seen.Add(Convert.ToHexString(leaf.Credential.Identity)))
+            if (!belongs(leaf) || !seen.Add(Convert.ToHexString(leaf.Credential.Identity)))
                 return false;
         }
         return true;

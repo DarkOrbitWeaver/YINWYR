@@ -578,6 +578,88 @@ public sealed class FirstConversationTests
         Assert.Empty(phone.ChatWith(other)!.Messages);
     }
 
+    // Someone who was away sees every device change at once and has to follow each step in order, also those with
+    // devices that are gone by now. What was written in between belongs to them all the same.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFriendWhoWasAwayFollowsEveryDeviceChange(bool phoneRemovesPhone)
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await IntroduceAsync(other, pc, "hello");
+        await SyncAsync(pc, other);
+
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "with one device");
+        await using var phone = await LinkAsync(service, pc);
+        await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(phone, pc, other, otherIsAway: true);
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "with a phone");
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "without the phone");
+        await using var newPhone = await LinkAsync(service, pc);
+        await newPhone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(newPhone, pc, other, otherIsAway: true);
+        if (phoneRemovesPhone)
+        {
+            // The step that takes the last phone out is refused by nobody, whoever makes it.
+            await pc.Lifecycle.RevokeDeviceAsync(newPhone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+            await SyncOnceAsync(pc);
+        }
+
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "I was away");
+        await SyncAsync(other, pc);
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "welcome back");
+        await SyncAsync(other, pc);
+        string[] texts = ["hello", "with one device", "with a phone", "without the phone", "I was away", "welcome back"];
+        Assert.Equal(texts.Order(), pc.ChatWith(other)!.Messages.Select(m => m.Body).Order());
+        Assert.Equal(texts.Order(), other.ChatWith(pc)!.Messages.Select(m => m.Body).Order());
+        Assert.All(pc.ChatWith(other)!.Messages, m => Assert.Equal(MessageDeliveryState.Delivered, m.Delivery));
+    }
+
+    // The message was on its way when the phone was removed. It comes from a device that stays.
+    [Fact]
+    public async Task AMessageSentBeforeADeviceWasRemovedStillArrives()
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await using var phone = await JoinedPhoneAsync(service, pc, other);
+
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "on its way");
+        await phone.Lifecycle.SendDirectTextAsync(other.Id, "from the lost phone");
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        await SyncAsync(pc, other);
+        AssertTexts(pc, other, "hello", "on its way");
+        AssertTexts(other, pc, "hello", "on its way");
+        Assert.Equal(MessageDeliveryState.Delivered, other.ChatWith(pc)!.Messages[^1].Delivery);
+    }
+
+    // The step was stored on this device but never reached the service, and by then the device list had changed again.
+    [Fact]
+    public async Task AStoredStepIsStillOfferedAfterTheDeviceListChanged()
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await using var phone = await JoinedPhoneAsync(service, pc, other);
+
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        service.FailPath = "/v1/groups/advance";
+        await SyncOnceAsync(pc);
+        await Assert.ThrowsAnyAsync<Exception>(() => pc.Lifecycle.RepairDirectGroupAsync(other.Id));
+        service.FailPath = null;
+        await pc.Lifecycle.SetDiscoveryModeAsync(true, new ContactServiceFixture.PlainKeyProtector());
+
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "after all that");
+        await SyncAsync(other, pc);
+        AssertTexts(other, pc, "hello", "after all that");
+    }
+
     // The usual way to replace a phone: remove the old one, link the new one, and only then open the chat.
     [Fact]
     public async Task ANewPhoneCanTakeThePlaceOfARemovedOne()
@@ -706,12 +788,13 @@ public sealed class FirstConversationTests
         return phone;
     }
 
-    private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other)
+    private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other, bool otherIsAway = false)
     {
         byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);
         byte[] welcome = await pc.Lifecycle.AcceptDirectDeviceRequestAsync(other.Id, request);
         await phone.Lifecycle.CompleteDirectDeviceAdmissionAsync(other.Id, welcome);
-        await SyncAsync(pc, other, phone);
+        if (otherIsAway) await SyncAsync(pc, phone);
+        else await SyncAsync(pc, other, phone);
     }
 
     [Fact]

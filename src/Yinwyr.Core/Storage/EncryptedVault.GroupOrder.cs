@@ -4,7 +4,7 @@ using Yinwyr.Core.Mls;
 
 namespace Yinwyr.Core.Storage;
 
-internal sealed record PendingGroupAdvance(long ParentEpoch,byte[] ParentDigest,byte[] OwnHead,byte[]? PeerHead,
+internal sealed record PendingGroupAdvance(long ParentEpoch,byte[] ParentDigest,
     OrderedCommit Candidate,byte[] NextSnapshot):IDisposable
 {
     public void Dispose()=>CryptographicOperations.ZeroMemory(NextSnapshot);
@@ -24,13 +24,13 @@ public sealed partial class EncryptedVault
     {
         using var cmd=conn.CreateCommand();
         cmd.CommandText="""
-            SELECT parent_epoch,parent_digest,own_head,peer_head,request_id,transition_digest,commit_bytes,next_snapshot
+            SELECT parent_epoch,parent_digest,request_id,transition_digest,commit_bytes,next_snapshot
             FROM pending_group_advances WHERE group_id_hex=$gid;
             """;
         cmd.Parameters.AddWithValue("$gid",Convert.ToHexString(gid));
         using var r=cmd.ExecuteReader();
-        return !r.Read()?null:new PendingGroupAdvance(r.GetInt64(0),(byte[])r[1],(byte[])r[2],r.IsDBNull(3)?null:(byte[])r[3],
-            new OrderedCommit((byte[])r[4],(byte[])r[5],(byte[])r[6]),(byte[])r[7]);
+        return !r.Read()?null:new PendingGroupAdvance(r.GetInt64(0),(byte[])r[1],
+            new OrderedCommit((byte[])r[2],(byte[])r[3],(byte[])r[4]),(byte[])r[5]);
     });
 
     internal void StageGroupAdvance(MlsGroupSession parent,MlsGroupSession next,ControlChainState own,
@@ -111,7 +111,7 @@ public sealed partial class EncryptedVault
             ? OwnerGroupAdmission.GroupId(own)
             : PairingCeremony.DeriveCanonicalDirectGroupId(own.AccountId,peer.AccountId,own.RecoveryGeneration,peer.RecoveryGeneration);
         if(!parent.GroupContext.GroupId.AsSpan().SequenceEqual(expectedGroupId) ||
-            !AllLeavesAuthorized(next,own,peer))
+            !AllLeavesKnown(next,own,peer))
             throw new CryptographicException("Group identity or next roster does not match current authority.");
 
         string gid=Convert.ToHexString(parent.GroupContext.GroupId);

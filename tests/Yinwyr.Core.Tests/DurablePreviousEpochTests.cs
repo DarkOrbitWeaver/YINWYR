@@ -1287,7 +1287,7 @@ public sealed class DurablePreviousEpochTests
     }
 
     [Fact]
-    public async Task AdmissionDeferral_WelcomeJoin_Removal_Revocation_Reset_And_AuthorityChanges()
+    public async Task Admission_WelcomeJoin_Removal_Revocation_Reset_And_AuthorityChanges()
     {
         using var dir = new TempDir();
         using var alice = new Persona("alice");
@@ -1324,19 +1324,23 @@ public sealed class DurablePreviousEpochTests
         }
         relay.Inject(bob.Account.OwnDeviceId, RandomNumberGenerator.GetBytes(16), inFlightE1);
 
-        // Bob links Bob2; Bob1 updates control log and Alice updates peer directory (no removal -> keep Carol & defer inFlightE1).
+        // Bob links Bob2; Bob1 updates control log and Alice updates peer directory (no removal -> keep Carol).
         long tLink = BaseTime + 10;
         var bob2Acct = bob.AddDevice("Phone", tLink);
         b1v.ApplyWitnessedControlLog(bob.Log, Proof(bob.Chain, tLink), tLink);
         Assert.True(av.SaveWitnessedPeerDirectory(bob.Fingerprint, bob.Log, Proof(bob.Chain, tLink), tLink, allowNewPin: false));
 
-        var deferredDrain = await new MessagingEngine(b1v, relay).ReceiveInboxAsync(bob.Chain,
+        // Later steps could make the in-flight message unreadable, so it is stored while Bob2 is still missing.
+        // Nothing may be sealed for the incomplete group, so its receipt waits.
+        var drain = await new MessagingEngine(b1v, relay).ReceiveInboxAsync(bob.Chain,
             [new PeerMessagingContext(chatAB, gidAB, alice.Chain, Proof(alice.Chain, tLink))],
             Proof(bob.Chain, tLink), tLink);
-        Assert.Equal(0, deferredDrain.ProcessedCount);
-        Assert.Equal(0, deferredDrain.QuarantinedCount);
-        Assert.Equal(1, deferredDrain.DeferredCount);
-        Assert.Equal(1, relay.Count(bob.Account.OwnDeviceId));
+        Assert.Equal(1, drain.ProcessedCount);
+        Assert.Equal(0, drain.QuarantinedCount);
+        Assert.Equal(0, drain.DeferredCount);
+        Assert.Equal("before-link", b1v.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages.Single().Body);
+        Assert.Empty(b1v.GetPendingOutboxAttempts(alice.Account.AccountId));
+        Assert.Single(b1v.ReadReceiptsWithoutAttempts(chatAB));
 
         // Admit Bob2 via ordered Add commit (epoch 1 -> 2).
         using var bob2Kp = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
@@ -1357,11 +1361,13 @@ public sealed class DurablePreviousEpochTests
                 winner, Proof(alice.Chain, tLink), Proof(bob.Chain, tLink), tLink, [bob2Kp.Reference]);
         }
 
-        // Bob1 now receives the deferred epoch-1 message via retained state and seals receipt in epoch 2.
+        // Bob1 seals the waiting receipt in epoch 2, for Alice and for Bob2.
         Assert.True(b1v.HasPreviousReceiveState(gidAB));
-        Assert.Equal(1, await new MessagingEngine(b1v, relay).ReceivePendingAsync(chatAB, gidAB, bob.Chain, alice.Chain,
-            Proof(bob.Chain, tLink + 1), Proof(alice.Chain, tLink + 1), 0, tLink + 1));
-        Assert.Equal("before-link", b1v.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages.Single().Body);
+        Assert.Equal(2, await new MessagingEngine(b1v, relay).RetryPendingOutboxAsync(bob.Chain, alice.Chain,
+            Proof(bob.Chain, tLink + 1), Proof(alice.Chain, tLink + 1), tLink + 1));
+        Assert.Empty(b1v.ReadReceiptsWithoutAttempts(chatAB));
+        Assert.True(PrivateMessage.TryPeekGroupId(Assert.Single(relay.DrainRaw(alice.Account.OwnDeviceId)).Ciphertext, out _, out ulong receiptEpoch));
+        Assert.Equal(2UL, receiptEpoch);
 
         // Bob2 joins via Welcome and must NOT receive previous-epoch history access.
         using var b2v = EncryptedVault.OpenOrCreate(b2Path, b2Key);

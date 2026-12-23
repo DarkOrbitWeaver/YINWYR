@@ -78,6 +78,9 @@ public sealed partial class AccountLifecycle
                     throw new CryptographicException("Local group identity mismatch.");
                 bool Authorized(MlsLeafNode leaf,uint _)=>own.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)||
                     (peer?.Chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)??false);
+                // A device that was away takes every step in order, and a step can hold devices that were removed since.
+                bool PastOrPresent(MlsLeafNode leaf,uint _)=>own.Chain.IsPastOrPresentMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)||
+                    (peer?.Chain.IsPastOrPresentMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity)??false);
                 bool ExactRoster(MlsGroupSession group)=>peer is null
                     ?OwnerGroupAdmission.MatchesRoster(group,own.Chain,account.OwnDeviceId)
                     :MessagingEngine.ValidateGroupMembershipAgainstRosters(group,own.Chain,peer.Chain,out _) &&
@@ -112,14 +115,8 @@ public sealed partial class AccountLifecycle
                         // as it notices. A staged commit is offered again, because the answer to it may have been lost.
                         var (proposals,staying)=SplitLeaves(parent,Authorized);
                         if(!propose && pending is null && (proposals.Count==0||!staying.SetEquals(expected)))return false;
-                        if(pending is not null)
-                        {
-                            if(!pending.OwnHead.AsSpan().SequenceEqual(own.Chain.HeadDigest)||
-                                (peer is null?pending.PeerHead is not null:pending.PeerHead is null||
-                                    !pending.PeerHead.AsSpan().SequenceEqual(peer.Chain.HeadDigest)))
-                                throw new CryptographicException("Pending commit authority changed; reconcile before retrying.");
-                        }
-                        else
+                        // The device list may have changed since; the next step then corrects this one.
+                        if(pending is null)
                         {
                             if(parent.HasPendingProposals)throw new InvalidOperationException("Unresolved MLS proposals.");
                             if(expected.Count!=own.Chain.ActiveDevices.Count+(peer?.Chain.ActiveDevices.Count??0))
@@ -173,14 +170,13 @@ public sealed partial class AccountLifecycle
                                 commit.Proposals.Count(p=>p.Proposal?.Type==ProposalType.Add)>1)
                                 throw new CryptographicException("Unsupported ordered MLS transition.");
                             uint sender=opened.Content.Sender.LeafIndex!.Value;
-                            if(parent.Tree.GetLeaf(checked((int)sender)) is not { } member||!Authorized(member,sender))
-                                throw new CryptographicException("Ordered commit sender is no longer authorized.");
+                            if(parent.Tree.GetLeaf(checked((int)sender)) is not { } member||!PastOrPresent(member,sender))
+                                throw new CryptographicException("Ordered commit sender does not belong to this group.");
                             foreach(var entry in commit.Proposals)
                                 if(entry.Proposal?.AddKeyPackage is { } package)
                                     addedReferences.Add(package.Reference(MlsCipherSuite.PqHybrid0x0020));
-                            next=parent.ProcessCommit(opened,nowUnixSeconds:checked((ulong)now),rosterValidator:Authorized);
+                            next=parent.ProcessCommit(opened,nowUnixSeconds:checked((ulong)now),rosterValidator:PastOrPresent);
                         }
-                        if(!ExactRoster(next))throw new CryptographicException("Ordered group roster mismatch.");
                         ct.ThrowIfCancellationRequested();
                         vault.CommitOrderedAdvance(parent,next,own.Chain,peer?.Chain,winner,own.Freshness,peer?.Freshness,
                             DateTimeOffset.UtcNow.ToUnixTimeSeconds(),addedReferences,

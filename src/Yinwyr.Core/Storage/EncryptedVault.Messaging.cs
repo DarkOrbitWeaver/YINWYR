@@ -424,6 +424,39 @@ public sealed partial class EncryptedVault
         }
     }
 
+    internal IReadOnlyList<(string EventId, string TargetEventId)> ReadReceiptsWithoutAttempts(string groupIdHex) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT e.event_id, e.reply_to_id FROM events e JOIN conversations c ON c.chat_id = e.chat_id
+            WHERE c.group_id_hex = $gid AND e.event_type = 'receipt'
+              AND NOT EXISTS (SELECT 1 FROM outbox_attempts o WHERE o.event_id = e.event_id)
+            LIMIT 64;
+            """;
+        cmd.Parameters.AddWithValue("$gid", groupIdHex);
+        using var r = cmd.ExecuteReader();
+        var receipts = new List<(string, string)>();
+        while (r.Read()) receipts.Add((r.GetString(0), r.GetString(1)));
+        return receipts;
+    });
+
+    internal void CommitReceiptAttempts(IReadOnlyList<StoredOutboxAttempt> attempts, int receipts, MlsGroupSession updatedSession,
+        long nowUnixSeconds, DirectAuthorityGuard authority, MlsSessionToken token)
+    {
+        byte[] blob = updatedSession.ExportSnapshot();
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
+                foreach (var attempt in attempts) InsertAttempt(conn, tx, attempt);
+                PersistMlsSessionInTx(conn, tx, updatedSession, blob, null, receipts, nowUnixSeconds,
+                    Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp), token, requireNoPendingAdvance: true);
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(blob); }
+    }
+
     internal ReceivedCommitResult CommitReceivedEvent(
         byte[] deliveryId,
         byte[] digest,
@@ -523,7 +556,7 @@ public sealed partial class EncryptedVault
                     if (!InsertEventInternal(conn, tx, receipt))
                         throw new InvalidDataException("Conflicting receipt identity.");
                     foreach (var attempt in attempts) InsertAttempt(conn, tx, attempt);
-                    sentDelta = 1;
+                    if (attempts.Count > 0) sentDelta = 1;
                 }
 
                 activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
