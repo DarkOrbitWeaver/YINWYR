@@ -1518,8 +1518,7 @@ public sealed class MessagingEngine
                 else
                 {
                     anyPending |= contactDelivery;
-                    if (result.RetryAfterSeconds is long delay)
-                        retryAt = Math.Min(expiry, nowUnixSeconds + Math.Clamp(delay, 1, EnvelopeTtlSeconds));
+                    retryAt = ApplyRetryAfter(retryAt, expiry, nowUnixSeconds, result.RetryAfterSeconds);
                     if (attempt.Status == "Uncertain")
                     {
                         uncertain |= contactDelivery;
@@ -1541,6 +1540,13 @@ public sealed class MessagingEngine
         if (anyAccepted) return MessageDeliveryState.Sending;
         return MessageDeliveryState.Queued;
     }
+
+    // Retry-After is a floor, not a replacement. A full mailbox answers 60 seconds,
+    // and dropping the backoff there would retry every minute for seven days.
+    internal static long ApplyRetryAfter(long backoffRetryAt, long expiry, long nowUnixSeconds, long? retryAfterSeconds) =>
+        retryAfterSeconds is long delay
+            ? Math.Min(expiry, Math.Max(backoffRetryAt, nowUnixSeconds + Math.Clamp(delay, 1, EnvelopeTtlSeconds)))
+            : backoffRetryAt;
 
     public static long ComputeBackoffSeconds(int attempt)
     {
