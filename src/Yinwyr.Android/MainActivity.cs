@@ -518,6 +518,9 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         App.RecordStartup?.Invoke("activity-created");
 #endif
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
+        // Android 15 no longer makes the window smaller for the keyboard, so the text being typed would sit behind it.
+        if (OperatingSystem.IsAndroidVersionAtLeast(35))
+            FindViewById(global::Android.Resource.Id.Content)?.SetOnApplyWindowInsetsListener(new KeyboardRoom());
         RegisterNetworkMonitoring();
         RegisterPlatformPrivacyMonitoring();
         _ = Task.Run(() => AndroidMediaExport.ReconcilePendingOnce(this));
@@ -656,6 +659,17 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         host?.RestorePinGate();
         host?.OnNetworkAvailable();
         DeliverPendingCallAction();
+    }
+
+    private sealed class KeyboardRoom : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets)
+        {
+            // Avalonia already keeps clear of the navigation bar, which the keyboard's height includes.
+            int keyboard = insets.GetInsets(WindowInsets.Type.Ime()).Bottom - insets.GetInsets(WindowInsets.Type.NavigationBars()).Bottom;
+            view.SetPadding(0, 0, 0, Math.Max(0, keyboard));
+            return insets;
+        }
     }
 
     private void RegisterNetworkMonitoring()
