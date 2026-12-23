@@ -329,7 +329,7 @@ public sealed partial class AccountHost
         clearLinkPage=()=>{input.Text="";check.IsChecked=false;};
         join.Click+=(_,_)=>
         {
-            if(check.IsChecked!=true){error.Text="Confirm the record source.";return;}
+            if(check.IsChecked!=true){error.Text="Confirm where the code came from first.";return;}
             byte[]? record=ParseTransfer(input.Text,OwnerWelcomePrefix,128*1024);
             if(record is null){error.Text="Enter the full connection code.";return;}
             BeginWorkspace(async ct=>

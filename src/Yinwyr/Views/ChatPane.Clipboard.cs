@@ -117,8 +117,7 @@ internal sealed partial class ChatPane
             }
             composerBox.SelectedText = text;
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
-            NotSupportedException or ExternalException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || ClipboardText.IsFailure(ex))
         {
             if (current?.Id == chat.Id && !workspaceBusy) AttachmentError?.Invoke("Couldn't read the clipboard.");
         }

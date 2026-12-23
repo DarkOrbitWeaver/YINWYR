@@ -18,10 +18,13 @@ internal static class ClipboardText
             await clipboard.SetTextAsync(text);
             return true;
         }
-        catch (Exception ex) when (ex is TimeoutException or COMException or InvalidOperationException or NotSupportedException)
+        catch (Exception ex) when (IsFailure(ex))
         {
             System.Diagnostics.Trace.TraceWarning($"Copy failed ({ex.GetType().Name}).");
             return false;
         }
     }
+
+    internal static bool IsFailure(Exception ex) =>
+        ex is TimeoutException or ExternalException or InvalidOperationException or NotSupportedException;
 }

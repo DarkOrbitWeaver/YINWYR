@@ -16,9 +16,11 @@ public sealed partial class AccountHost
     private bool CanUseWorkspace()=>!stopped && !stopping && operation is null && locking is null &&
         shell is not null && vault is not null && lifecycle is not null;
 
-    private bool CanUseContacts()=>CanUseWorkspace() && AccountAvailability.CanInviteContacts && HasServiceSession();
+    private bool CanUseContacts()=>CanUseWorkspace() && CanFindPeople();
 
     // Lookups run beside the operation slot, so an upload in progress doesn't stop them.
+    private bool CanFindPeople()=>AccountAvailability.CanInviteContacts && HasServiceSession();
+
     private bool HasServiceSession()=>!stopped && !stopping && locking is null && shell is not null && vault is not null &&
         lifecycle?.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -120,7 +122,7 @@ public sealed partial class AccountHost
 
     private async Task<(AddFriendView.Person? Person, string Problem)> FindPersonAsync(string text, CancellationToken ct)
     {
-        if (!HasServiceSession()) return (null, "Sign in to add friends.");
+        if (!CanFindPeople()) return (null, "Sign in to add friends.");
         Touch();
         text = text.TrimStart('@');
         bool invite = InviteCodeCodec.TryDecode(text, out _, out byte[] invited);
@@ -172,7 +174,7 @@ public sealed partial class AccountHost
 
     private async Task<string> OpenChatWithPersonAsync(AddFriendView.Person person, CancellationToken ct)
     {
-        if (!HasServiceSession()) return "Sign in to message people.";
+        if (!CanFindPeople()) return "Sign in to message people.";
         Touch();
         long generation = fence.CurrentGeneration;
         try
@@ -193,7 +195,7 @@ public sealed partial class AccountHost
 
     private async Task<(string? Code, string Problem)> CreateInviteAsync(CancellationToken ct)
     {
-        if (!HasServiceSession()) return (null, "Sign in to create an invite code.");
+        if (!CanFindPeople()) return (null, "Sign in to create an invite code.");
         Touch();
         try { return (await lifecycle!.CreateInviteCodeAsync(7, 1, ct), ""); }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or

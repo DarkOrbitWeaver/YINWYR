@@ -1048,7 +1048,7 @@ public sealed partial class AccountHost
         if (lockMode == AppLockMode.RequireUnlockKey || !Store().CanUseDeviceUnlock)
         {
             var protector = new ExternalSecretVaultKeyProtector(
-                token => PromptAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", null, ParseSecret, token),
+                token => PromptForKeyAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", token),
                 hardware("vault"));
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
             return true;

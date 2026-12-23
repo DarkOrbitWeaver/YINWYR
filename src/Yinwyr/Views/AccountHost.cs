@@ -1525,29 +1525,44 @@ public sealed partial class AccountHost : UserControl
     }
 
     private Task<byte[]> RequestSecretAsync(string purpose, CancellationToken ct) =>
-        PromptAsync(purpose == "vault" ? "Unlock" : "Confirm account access",
-            purpose == "vault" ? "Enter your saved unlock key." : "Enter your saved administrator key.", null, ParseSecret, ct);
+        PromptForKeyAsync(purpose == "vault" ? "Unlock" : "Confirm account access",
+            purpose == "vault" ? "Enter your saved unlock key." : "Enter your saved administrator key.", ct);
 
-    private Task<byte[]> ConfirmSecretAsync(string purpose, ReadOnlyMemory<byte> secret, CancellationToken ct) =>
-        PromptAsync(purpose == "vault" ? "Save your unlock key" : "Save your administrator key",
-            purpose == "vault"
-                ? "Store this key somewhere safe. It unlocks your local chats when quick unlock is unavailable. Losing it can make them unrecoverable."
-                : "Store this key somewhere safe. It authorizes device changes. It is not stored in YINWYR.",
-            UnlockSecretText.Format(secret.Span), text =>
-            {
-                byte[]? parsed = ParseSecret(text);
-                if (parsed is null) return null;
-                if (CryptographicOperations.FixedTimeEquals(parsed, secret.Span)) return parsed;
-                CryptographicOperations.ZeroMemory(parsed);
-                return null;
-            }, ct);
+    // Reads the key back from the text the person saved, so a key that can't be typed in again is never used.
+    private async Task<byte[]> ConfirmSecretAsync(string purpose, ReadOnlyMemory<byte> secret, CancellationToken ct)
+    {
+        bool vaultKey = purpose == "vault";
+        string record = UnlockSecretText.Format(secret.Span);
+        byte[] parsed = ParseSecret(record) ?? throw new CryptographicException("The key can't be written down.");
+        if (!CryptographicOperations.FixedTimeEquals(parsed, secret.Span))
+        {
+            CryptographicOperations.ZeroMemory(parsed);
+            throw new CryptographicException("The key can't be written down.");
+        }
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => ShowKeyAsync(vaultKey ? "Save your unlock key" : "Save your administrator key",
+                vaultKey
+                    ? "Store this key somewhere safe. It unlocks your local chats when quick unlock is unavailable. Losing it can make them unrecoverable."
+                    : "Store this key somewhere safe. It authorizes device changes. It is not stored in YINWYR.",
+                vaultKey ? "unlock key" : "administrator key", record, ct));
+            return parsed;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(parsed);
+            throw;
+        }
+    }
 
     private async Task<bool> ConfirmRecoveryAsync(string record, CancellationToken ct)
     {
 #if DEBUG
         if (debugHooks?.AutoConfirmRecovery == true) return true;
 #endif
-        return await Dispatcher.UIThread.InvokeAsync(() => ShowRecoveryKeyAsync(record, ct));
+        await Dispatcher.UIThread.InvokeAsync(() => ShowKeyAsync("Save your recovery key",
+            "Use it to reset your password or recover your account. It won't be shown again.", "recovery key", record, ct));
+        return true;
     }
 
     private async Task CopySensitiveTextAsync(string text)
@@ -1572,13 +1587,14 @@ public sealed partial class AccountHost : UserControl
         }
     }
 
-    private async Task<bool> ShowRecoveryKeyAsync(string record, CancellationToken ct)
+    // Returns once the person says the key is saved. Leaving the page any other way cancels.
+    private async Task ShowKeyAsync(string title, string description, string name, string record, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (stopped || stopping || locking is not null || clearPrompt is not null)
             throw new OperationCanceledException();
 
-        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var key = new TextBox
         {
             Text = record,
@@ -1592,9 +1608,9 @@ public sealed partial class AccountHost : UserControl
             MaxHeight = 180
         };
         key.Classes.Add("login");
-        AutomationProperties.SetName(key, "Recovery key");
+        AutomationProperties.SetName(key, char.ToUpperInvariant(name[0]) + name[1..]);
 
-        var copy = new Button { Content = "Copy recovery key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+        var copy = new Button { Content = $"Copy {name}", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
         copy.Classes.Add("secondary");
         var warning = Note("Copying puts this key on the clipboard. Other apps, clipboard history and sync tools can keep their own copy that YINWYR can't remove. Paste it somewhere safe, then clear the clipboard.");
         warning.Foreground = Palette.WarningText;
@@ -1607,23 +1623,20 @@ public sealed partial class AccountHost : UserControl
                 await CopySensitiveTextAsync(record);
                 copy.Content = "Copied";
                 status.Text = "Copied to clipboard. Clear it after pasting.";
-                status.IsVisible = true;
             }
-            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+            catch (Exception ex) when (ClipboardText.IsFailure(ex))
             {
                 status.Text = "Couldn't copy automatically. Select the key and copy it yourself.";
-                status.IsVisible = true;
             }
+            status.IsVisible = true;
         };
 
-        var saved = ConfirmCheck("I saved my recovery key somewhere safe.");
+        var saved = ConfirmCheck($"I saved my {name} somewhere safe.");
         var proceed = Primary("Continue");
         proceed.IsEnabled = false;
         saved.IsCheckedChanged += (_, _) => proceed.IsEnabled = saved.IsChecked == true;
         var cancel = Link("Cancel");
-        var panel = Page("Save your recovery key",
-            "Use it to reset your password or recover your account. It won't be shown again.",
-            key, copy, warning, status, saved, proceed, cancel);
+        var panel = Page(title, description, key, copy, warning, status, saved, proceed, cancel);
 
         void Clear()
         {
@@ -1643,7 +1656,7 @@ public sealed partial class AccountHost : UserControl
         proceed.Click += (_, _) =>
         {
             Clear();
-            result.TrySetResult(true);
+            result.TrySetResult();
         };
         cancel.Click += (_, _) => Cancel();
         key.KeyDown += (_, e) =>
@@ -1657,127 +1670,32 @@ public sealed partial class AccountHost : UserControl
         Touch();
         key.Focus();
         key.SelectAll();
-        try { return await result.Task; }
+        try { await result.Task; }
         finally
         {
             Clear();
             clearPrompt = null;
+            if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "", Progress(), LinkCancel());
             LeaveSensitiveSurface();
         }
     }
+
     private static byte[]? ParseSecret(string text) =>
         UnlockSecretText.TryParse(text.AsSpan(), out byte[] secret) ? secret : null;
-    private Task<T> PromptAsync<T>(string title, string description, string? record,
-        Func<string, T?> parse, CancellationToken ct, string? placeholder = null) where T : class =>
-        Dispatcher.UIThread.InvokeAsync(() => ShowPromptAsync(title, description, record, parse, ct, placeholder));
+    private Task<byte[]> PromptForKeyAsync(string title, string description, CancellationToken ct) =>
+        Dispatcher.UIThread.InvokeAsync(() => ShowKeyPromptAsync(title, description, ct));
 
-    private async Task<T> ShowPromptAsync<T>(string title, string description, string? record,
-        Func<string, T?> parse, CancellationToken ct, string? placeholder = null) where T : class
+    private async Task<byte[]> ShowKeyPromptAsync(string title, string description, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (stopped || stopping || locking is not null || clearPrompt is not null)
             throw new OperationCanceledException();
 
-        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (record is not null)
-        {
-            var shown = new TextBox
-            {
-                Text = record,
-                IsReadOnly = true,
-                IsUndoEnabled = false,
-                AcceptsReturn = true,
-                TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("monospace"),
-                FontSize = 14,
-                MinHeight = 112,
-                MaxHeight = 180
-            };
-            shown.Classes.Add("login");
-            AutomationProperties.SetName(shown, "Key");
-            var copy = new Button { Content = "Copy key", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
-            copy.Classes.Add("secondary");
-            var warning = Note("Copying puts this key on the clipboard. Other apps, clipboard history and sync tools can keep their own copy that YINWYR can't remove. Paste it somewhere safe, then clear the clipboard.");
-            warning.Foreground = Palette.WarningText;
-            var notice = Note("");
-            notice.IsVisible = false;
-            copy.Click += async (_, _) =>
-            {
-                try
-                {
-                    await CopySensitiveTextAsync(record);
-                    copy.Content = "Copied";
-                    notice.Text = "Copied to clipboard. Clear it after pasting.";
-                    notice.IsVisible = true;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
-                {
-                    notice.Text = "Couldn't copy automatically. Select the key and copy it yourself.";
-                    notice.IsVisible = true;
-                }
-            };
-            var saved = ConfirmCheck("I saved this key somewhere safe.");
-            var proceed = Primary("Continue");
-            proceed.IsEnabled = false;
-            saved.IsCheckedChanged += (_, _) => proceed.IsEnabled = saved.IsChecked == true;
-            var cancel = Link("Cancel");
-            var panel = Page(title, description, shown, copy, warning, notice, saved, proceed, cancel);
-
-            void Clear()
-            {
-                shown.Text = "";
-                saved.IsChecked = false;
-                notice.Text = "";
-                notice.IsVisible = false;
-                _ = ClearOwnedSensitiveClipboardAsync();
-            }
-
-            void Cancel()
-            {
-                Clear();
-                result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
-            }
-
-            clearPrompt = Cancel;
-            proceed.Click += (_, _) =>
-            {
-                T? value = parse(record);
-                if (value is null)
-                {
-                    notice.Text = "Couldn't confirm this key.";
-                    notice.IsVisible = true;
-                    return;
-                }
-                Clear();
-                if (!result.TrySetResult(value) && value is byte[] bytes)
-                    CryptographicOperations.ZeroMemory(bytes);
-            };
-            cancel.Click += (_, _) => Cancel();
-            shown.KeyDown += (_, e) =>
-            {
-                if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
-            };
-
-            using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
-            EnterSensitiveSurface();
-            Content = panel;
-            Touch();
-            shown.Focus();
-            shown.SelectAll();
-            try { return await result.Task; }
-            finally
-            {
-                Clear();
-                clearPrompt = null;
-                if (ReferenceEquals(Content, panel)) Content = Page("Please wait", "", Progress(), LinkCancel());
-                LeaveSensitiveSurface();
-            }
-        }
-
+        var result = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var input = new TextBox
         {
             PasswordChar = '●', IsUndoEnabled = false, MaxLength = 1024,
-            PlaceholderText = placeholder ?? "Enter your key"
+            PlaceholderText = "Enter your key"
         };
         input.Classes.Add("login");
         TextInputOptions.SetIsSensitive(input, true);
@@ -1808,7 +1726,7 @@ public sealed partial class AccountHost : UserControl
         continueButton.Click += (_, _) =>
         {
             if (ct.IsCancellationRequested) { CancelInput(); return; }
-            T? value = parse(input.Text ?? "");
+            byte[]? value = ParseSecret(input.Text ?? "");
             input.Text = "";
             if (value is null)
             {
@@ -1816,8 +1734,7 @@ public sealed partial class AccountHost : UserControl
                 input.Focus();
                 return;
             }
-            if (!result.TrySetResult(value) && value is byte[] bytes)
-                CryptographicOperations.ZeroMemory(bytes);
+            if (!result.TrySetResult(value)) CryptographicOperations.ZeroMemory(value);
         };
         back.Click += (_, _) => CancelInput();
         input.KeyDown += (_, e) =>
