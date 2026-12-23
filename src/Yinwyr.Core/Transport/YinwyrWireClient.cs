@@ -291,42 +291,6 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         resp.EnsureSuccessStatusCode();
     }
 
-    public async Task<(bool Accepted, byte[]? HeadDigest)> SubmitControlAsync(
-        byte[] accountId,
-        byte[] expectedHeadDigest,
-        byte[] coseRecordBytes,
-        byte[] requestId,
-        CancellationToken ct = default)
-    {
-        using var w = new CborCanonicalWriter();
-        w.WriteCanonicalMap([
-            (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(accountId)),
-            (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeBytes(expectedHeadDigest)),
-            (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeBytes(coseRecordBytes)),
-            (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(requestId)),
-        ]);
-
-        using var req = BuildCborPost("/v1/control", w.ToArray(), includeSession: true);
-        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        if (resp.StatusCode == HttpStatusCode.Conflict)
-            return (false, null);
-
-        ThrowIfServiceBusy(resp);
-        resp.EnsureSuccessStatusCode();
-        byte[] body = await ReadBoundedBytesAsync(resp.Content, MaxControlBytes, ct).ConfigureAwait(false);
-        var r = new CborCanonicalReader(body);
-        int fields = r.ReadMapHeader(4);
-        byte[]? head = null;
-        for (int i = 0; i < fields; i++)
-        {
-            long k = r.ReadInt64();
-            if (k == 1) head = r.ReadBytes(64).ToArray();
-            else throw new InvalidDataException("Unknown control response key.");
-        }
-        r.EnsureConsumed();
-        return (true, head);
-    }
-
     public async Task<bool> StageObjectAsync(byte[] accountId, byte[] objectId, ulong generation, byte[] ciphertext, byte[] digest, CancellationToken ct = default)
     {
         using var w = new CborCanonicalWriter();
