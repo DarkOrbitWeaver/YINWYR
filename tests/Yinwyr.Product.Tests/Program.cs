@@ -3407,6 +3407,27 @@ internal static partial class Program
             "The open download menu stays open while it is read.");
         gallery.Close();
 
+        var host = new FixtureVideoHost();
+        using var clip = new AttachmentImageView([new AttachmentGalleryItem("clip", "clip.mp4", null, AttachmentKind.Video)], 0,
+            (_, _, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+            cachedFrameLoader: (_, _) => Task.FromResult<DecodedAttachmentImage?>(null),
+            videoLoader: (_, _, ct) => Task.FromResult<VideoPlayerView?>(
+                new VideoPlayerView("clip.mp4", host, [1, 2, 3], ct, playOnOpen: true)));
+        window.SetView(clip);
+        await SettleAsync(window);
+        for (int i = 0; i < 50 && (host.Sessions.Count == 0 || !host.Sessions[0].IsPlaying); i++) await Task.Delay(20);
+        clip.Focus();
+        Press(Key.Space);
+        Require(!host.Sessions[0].IsPlaying, "Space pauses the video.");
+        Press(Key.Space);
+        Require(host.Sessions[0].IsPlaying, "Space plays it again.");
+        for (int i = 0; i < 8 && Focused() is not Button { Name: null } focused || AutomationProperties.GetName(Focused()!) == "Pause video"; i++)
+            Press(Key.Tab);
+        Require(Focused() is Button, "Tab reaches the buttons of a video.");
+        Press(Key.Space);
+        Require(host.Sessions[0].IsPlaying, "Space on a button chosen with Tab leaves the video alone.");
+        clip.Close();
+
         var shell = new AppShellView(WorkspaceSnapshot.Empty with
         {
             AccountHandle = "preview",

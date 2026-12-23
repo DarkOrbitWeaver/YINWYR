@@ -465,6 +465,7 @@ internal sealed class AttachmentImageView : UserControl, IDisposable
             }
             if (items[index].Kind == AttachmentKind.Video && activeVideo is { } video)
             {
+                if (e.Key == Key.Space && tabbing && e.Source is Button) return;
                 if (e.Key == Key.Space) { _ = video.TogglePlaybackAsync(); e.Handled = true; }
                 else if (e.Key == Key.Left) { _ = video.SeekRelativeAsync(-5); e.Handled = true; }
                 else if (e.Key == Key.Right) { _ = video.SeekRelativeAsync(5); e.Handled = true; }
