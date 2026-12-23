@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.TextInput;
+using Avalonia.Media;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;

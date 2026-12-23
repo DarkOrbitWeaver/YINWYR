@@ -135,6 +135,7 @@ public sealed partial class AccountLifecycle
             RequireServiceSession();
             if (id.Length != 16) throw new ArgumentException("Invalid attachment ID.", nameof(objectId));
             await wire.DeleteAttachmentAsync(id, token).ConfigureAwait(false);
+            return true;
         }, ct);
     }
 

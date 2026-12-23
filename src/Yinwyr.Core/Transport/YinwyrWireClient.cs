@@ -154,7 +154,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
     internal static string? ReadServiceErrorCode(ReadOnlySpan<byte> body)
     {
         if (body.IsEmpty) return null;
-        string text = Encoding.UTF8.GetString(body[..Math.Min(body.Length, 8192)]);
+        string text = System.Text.Encoding.UTF8.GetString(body[..Math.Min(body.Length, 8192)]);
         int key = text.IndexOf("\"error\"", StringComparison.Ordinal);
         if (key < 0) return null;
         int colon = text.IndexOf(':', key + 7);
@@ -165,7 +165,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         if (end <= start + 1 || end - start > 65) return null;
         string code = text[(start + 1)..end];
         foreach (char c in code)
-            if (!(char.IsAsciiLower(c) || char.IsAsciiDigit(c) || c == '_')) return null;
+            if (!(char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_')) return null;
         return code;
     }
 

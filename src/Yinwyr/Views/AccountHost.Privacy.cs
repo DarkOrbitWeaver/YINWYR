@@ -309,9 +309,9 @@ public sealed partial class AccountHost
                         return;
                     }
                 }
-                int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
-                if (remaining > 0)
-                    view.ShowError($"Couldn't check your PIN. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left.");
+                int attemptsLeft = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
+                if (attemptsLeft > 0)
+                    view.ShowError($"Couldn't check your PIN. {attemptsLeft} {(attemptsLeft == 1 ? "attempt" : "attempts")} left.");
                 else
                     RequestSignOutCore("Too many PIN attempts. You were signed out and this device's local vault was cleared. Recover your account or link this device again.", destroyLocalVault: true);
             }

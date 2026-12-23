@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
@@ -30,9 +31,9 @@ public sealed partial class AccountLifecycle
     private async Task<SendOutcome> IntroduceCoreAsync(CancellationToken token, byte[] peerId, byte[]? fingerprint, string body)
     {
             if (peerId.Length != 32)
-                throw new ArgumentException("Invalid peer account.", nameof(peerAccountId));
+                throw new ArgumentException("Invalid peer account.", nameof(peerId));
             if (body.Length == 0)
-                throw new ArgumentException("Message is empty.", nameof(bodyText));
+                throw new ArgumentException("Message is empty.", nameof(body));
             RequireServiceSession();
             var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
             if (!own.OwnDeviceActive)
@@ -49,7 +50,7 @@ public sealed partial class AccountLifecycle
             {
                 byte[] expected = fingerprint ??
                     (contact is null
-                        ? throw new ArgumentException("A verified fingerprint is required for a new contact.", nameof(verifiedFingerprint))
+                        ? throw new ArgumentException("A verified fingerprint is required for a new contact.", nameof(fingerprint))
                         : RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey));
                 peer = await FetchPeerDirectoryAsync(peerId, expected, false, token, newPersonPin: true).ConfigureAwait(false);
             }

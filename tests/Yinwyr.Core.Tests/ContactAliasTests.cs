@@ -77,14 +77,18 @@ public sealed class ContactAliasTests
         try
         {
             using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             Assert.Null(vault.ReadPendingContactLink(peer));
-            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", 10);
+            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", now);
             Assert.Equal(new PendingContactLink(false, "invite-code"), vault.ReadPendingContactLink(peer));
-            vault.SavePendingContactLink(peer, replyReady: true, "reply-code", 20);
+            vault.SavePendingContactLink(peer, replyReady: true, "reply-code", now + 1);
             Assert.Equal(new PendingContactLink(true, "reply-code"), vault.ReadPendingContactLink(peer));
             Assert.True(vault.ClearPendingContactLink(peer));
             Assert.Null(vault.ReadPendingContactLink(peer));
             Assert.False(vault.ClearPendingContactLink(peer));
+            // A link older than a week is dead and reads as absent.
+            vault.SavePendingContactLink(peer, replyReady: false, "stale-code", now - 8 * 24 * 3600);
+            Assert.Null(vault.ReadPendingContactLink(peer));
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
@@ -97,10 +101,11 @@ public sealed class ContactAliasTests
         try
         {
             using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             vault.UpsertContact(new StoredContact(peer, RandomNumberGenerator.GetBytes(32), "handle", "Profile", FriendTrustState.Verified, null, null, "fingerprint", null, 1));
             vault.UpsertContact(new StoredContact(other, RandomNumberGenerator.GetBytes(32), "other", "Other", FriendTrustState.Verified, null, null, "fingerprint", null, 1));
-            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", 10);
-            vault.SavePendingContactLink(other, replyReady: true, "reply-code", 10);
+            vault.SavePendingContactLink(peer, replyReady: false, "invite-code", now);
+            vault.SavePendingContactLink(other, replyReady: true, "reply-code", now);
             Assert.True(vault.SetContactFriend(peer, true, 2));
             Assert.NotNull(vault.ReadPendingContactLink(peer));
             Assert.True(vault.SetContactFriend(peer, false, 3));
