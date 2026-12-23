@@ -3406,6 +3406,24 @@ internal static partial class Program
         Require(Named("More options").Flyout!.IsOpen && Named("More options").IsEffectivelyVisible,
             "The open download menu stays open while it is read.");
         gallery.Close();
+
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            Conversations = [MakeChat("chat", "Mira", [new("m1", "x", "Hello", "14:21", false, false, MessageDeliveryState.Delivered)])]
+        });
+        window.SetView(shell);
+        await SettleAsync(window);
+        var row = shell.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("list-row") && b.IsEffectivelyVisible);
+        row.Focus();
+        using var single = new AttachmentImageView("First photo", AttachmentImageDecoder.Decode(png, default));
+        Task shown = shell.ShowViewerAsync(single, single.WaitForCloseAsync, default);
+        await SettleAsync(window);
+        Require(single.IsFocused, "The opened viewer has the keyboard.");
+        Press(Key.Escape);
+        await shown;
+        await SettleAsync(window);
+        Require(row.IsFocused, "Closing the viewer gives the keyboard back to where it was opened.");
     }
 
     private static async Task ExerciseViewerStateAsync(MainWindow window, string? captures)

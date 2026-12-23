@@ -54,6 +54,7 @@ public sealed partial class AppShellView : UserControl
     {
         ct.ThrowIfCancellationRequested();
         if (closed || mediaViewer.Child is not null) throw new InvalidOperationException("Viewer unavailable.");
+        var opener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         mediaViewer.Child = view;
         try
         {
@@ -66,6 +67,8 @@ public sealed partial class AppShellView : UserControl
             mediaViewer.IsVisible = false;
             mediaViewer.Child = null;
             rootOverlayGrid.IsVisible = true;
+            if (opener is not null && (!OperatingSystem.IsAndroid() || opener is not TextBox))
+                Dispatcher.UIThread.Post(() => opener.Focus());
         }
     }
 
