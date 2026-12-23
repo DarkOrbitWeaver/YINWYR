@@ -35,7 +35,7 @@ function open() {
 
 function seedAccount(db, handle, now) {
   const account = bytes(32), device = bytes(16);
-  db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
     toHex(account), handle, bytes(32), bytes(32), now
   );
   db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
@@ -172,7 +172,9 @@ it("addresses in one IPv6 /64 map to the same bucket however they are written", 
 
 it("IPv4 addresses and requests without an address keep their own bucket", () => {
   expect(clientBucket(from("203.0.113.7"))).toBe("203.0.113.7");
-  expect(clientBucket(from("::ffff:203.0.113.7"))).toBe("::ffff:203.0.113.7");
+  // Dotted-quad IPv6 is expanded first, so it shares one /64 bucket instead of
+  // keeping a separate one per written form.
+  expect(clientBucket(from("::ffff:203.0.113.7"))).toBe("0:0:0:0::/64");
   expect(clientBucket(new Request("https://yinwyr.test/"))).toBe("local");
 });
 
@@ -196,6 +198,8 @@ it("sign-up attempts from one address stop at its own limit, not at the shared b
   expect(refused.status).toBe(429);
   expect(refused.headers.get("Retry-After")).toBe("60");
   const shared = () => db.prepare("SELECT SUM(request_count) AS n FROM daily_quotas WHERE length(day_utc) = 10").get().n;
-  expect(shared()).toBe(20);
+  // Junk submissions never reach the shared enrollment charge, so the shared
+  // row stays empty; only the per-address allowance was spent.
+  expect(shared() ?? 0).toBe(0);
   expect((await create("192.0.2.2")).status).toBe(400);
 });

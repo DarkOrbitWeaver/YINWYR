@@ -15,7 +15,7 @@ function bytes(value: unknown, min: number, max = min): Uint8Array {
   return value;
 }
 
-export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: number, recovery = false): Promise<Uint8Array> {
+export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: number, recovery = false, admit?: () => Promise<void>): Promise<Uint8Array> {
   const ceremony = recovery ? "recover" : "register";
   if (recovery ? env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true" : env.YINWYR_ENABLE_ENROLLMENT !== "true")
     throw new ApiError(503, "enrollment_unavailable", "Enrollment is not enabled.");
@@ -33,12 +33,25 @@ export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: num
       !isPasswordKey(passwordKey) || !isPasswordSalt(passwordSalt) || !isPasswordIterations(passwordIterations))
     invalid();
 
-  const binding = await sha384(encodeCbor(recovery ? ["yinwyr-recovery-v1", genesis, capHash] : [genesis, capHash]));
+  // Binding v2 also covers the password fields, like password reset does, so a
+  // challenge cannot be replayed with a different password credential. The v1
+  // binding (genesis + capability hash only) is still accepted for challenges
+  // started by older clients; new clients always start v2.
+  const bindingV1 = await sha384(encodeCbor(recovery ? ["yinwyr-recovery-v1", genesis, capHash] : [genesis, capHash]));
+  const bindingV2 = await sha384(encodeCbor([recovery ? "yinwyr-recovery-v2" : "yinwyr-enrollment-v2",
+    genesis, capHash, passwordSalt, passwordIterations, passwordKey]));
   const challenge = await env.YINWYR_ACCOUNTS.prepare(
     "SELECT account_id, nonce, registration_binding FROM challenges WHERE challenge_id = ? AND ceremony = ? AND used = 0 AND expires_at > ?"
   ).bind(challengeId, ceremony, nowSec).first<{ account_id: string; nonce: ArrayBuffer; registration_binding: ArrayBuffer | null }>();
-  if (!challenge?.registration_binding || !constantTimeEqual(new Uint8Array(challenge.registration_binding), binding))
+  if (!challenge?.registration_binding) {
     throw new ApiError(401, "invalid_challenge", "Enrollment challenge expired or does not match this account.");
+  }
+  const storedBinding = new Uint8Array(challenge.registration_binding);
+  const binding = constantTimeEqual(storedBinding, bindingV2) ? bindingV2 :
+    constantTimeEqual(storedBinding, bindingV1) ? bindingV1 : null;
+  if (!binding) {
+    throw new ApiError(401, "invalid_challenge", "Enrollment challenge expired or does not match this account.");
+  }
 
   const parsed = recovery ? await verifyRecoveryReset(genesis) : await verifyAccountGenesis(genesis);
   const account = toHex(parsed.accountId);
@@ -50,13 +63,17 @@ export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: num
   if (!await verifyP256Signature(device.servicePub, proofMessage, deviceProof))
     throw new ApiError(401, "invalid_device_pop", "Enrollment device proof failed.");
 
+  // The shared enrollment row is charged only after the device proof verifies,
+  // so junk submissions spend only their small per-address allowance.
+  await admit?.();
+
   const verifier = await passwordVerifier(passwordSalt, passwordIterations, passwordKey);
   const head = await sha384(genesis);
   const headHex = toHex(head);
   const db = env.YINWYR_ACCOUNTS;
 
   if (recovery) return completeRecovery(env, db, account, deviceHex, parsed, genesis, capHash, passwordSalt,
-    passwordIterations, verifier, headHex, challengeId, nowSec);
+    passwordIterations, verifier, headHex, challengeId, nowSec, binding);
 
   // If the previous registration committed but its reply was lost, the same
   // signed genesis, device key and password can finish the pending enrollment.
@@ -92,6 +109,15 @@ export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: num
     if ((consumed.meta?.changes ?? 0) !== 1) throw new ApiError(401, "invalid_challenge", "Challenge already consumed.");
     const session = await createSession(env, account, deviceHex, nowSec);
     return encodeCbor(new Map<number, CborValue>([[1, head], [2, session.token], [3, session.expiresAt]]));
+  }
+
+  // A handle released by a rename stays on hold (see handleControlAdvance),
+  // so genesis cannot claim it the moment it frees up.
+  const held = await db.prepare(
+    "SELECT released_at FROM released_handles WHERE handle = ?"
+  ).bind(parsed.handle).first<{ released_at: number }>();
+  if (held && held.released_at + LIMITS.handleCooldownSeconds > nowSec) {
+    throw new ApiError(409, "handle_on_hold", "That username is not available yet.");
   }
 
   try {
@@ -134,7 +160,8 @@ async function completeRecovery(
   verifier: Uint8Array,
   headHex: string,
   challengeId: string,
-  nowSec: number
+  nowSec: number,
+  binding: Uint8Array
 ): Promise<Uint8Array> {
   const device = parsed.targetDevice!;
   const existing = await db.prepare(
@@ -211,7 +238,7 @@ async function completeRecovery(
         VALUES((SELECT a.account_id FROM accounts a JOIN challenges c ON c.account_id=a.account_id
           WHERE a.account_id=? AND a.head_digest=? AND a.is_retired=0 AND c.challenge_id=?
           AND c.ceremony='recover' AND c.used=0 AND c.expires_at>? AND c.registration_binding=?),?,0,?,?,?)`)
-        .bind(account, current.head_digest, challengeId, nowSec, await sha384(encodeCbor(["yinwyr-recovery-v1", genesis, capHash])),
+        .bind(account, current.head_digest, challengeId, nowSec, binding,
           parsed.recoveryGeneration, headHex, genesis, nowSec),
       db.prepare("UPDATE accounts SET admin_pub=?,recovery_generation=?,sequence=0,head_digest=?,deletion_floor=?,sync_enabled=0,updated_at=? WHERE account_id=? AND head_digest=?")
         .bind(parsed.adminPub, parsed.recoveryGeneration, headHex, parsed.deletionFloor, nowSec, account, current.head_digest),

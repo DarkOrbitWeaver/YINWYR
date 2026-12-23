@@ -83,6 +83,7 @@ describe("Control parsing and admission quota shedding", () => {
       } as unknown as D1Database,
       YINWYR_INBOX: {} as DurableObjectNamespace,
       YINWYR_HISTORY: {} as DurableObjectNamespace,
+      YINWYR_INTRODUCTIONS: {} as DurableObjectNamespace,
       YINWYR_MAX_DAILY_REQUESTS: "1000",
       YINWYR_ENABLE_HISTORY: "false",
     });
@@ -104,6 +105,7 @@ describe("Control parsing and admission quota shedding", () => {
       } as unknown as D1Database,
       YINWYR_INBOX: {} as DurableObjectNamespace,
       YINWYR_HISTORY: {} as DurableObjectNamespace,
+      YINWYR_INTRODUCTIONS: {} as DurableObjectNamespace,
       YINWYR_MAX_DAILY_REQUESTS: "45000",
       YINWYR_ENABLE_HISTORY: "false",
     } satisfies Env;

@@ -16,6 +16,7 @@ const deliverySeconds = 7 * 24 * 3600;
 const daySeconds = 24 * 3600;
 const maxOperations = 4000;
 const maxAccountOperations = 512;
+const maxDailyAccountBytes = 32 * 1024 * 1024;
 
 type ObjectRow = {
   account_id: string;
@@ -50,6 +51,9 @@ export class AttachmentStore extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS attachment_budget (
         id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER NOT NULL, count INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS attachment_daily_bytes (
+        account_id TEXT PRIMARY KEY, day INTEGER NOT NULL, bytes INTEGER NOT NULL
+      );
       INSERT OR IGNORE INTO attachment_budget VALUES(1, 0, 0);
     `);
     this.schemaReady = true;
@@ -63,11 +67,11 @@ export class AttachmentStore extends DurableObject<Env> {
       const device = request.headers.get("X-Device");
       if (request.method !== "POST" || !account || !/^[0-9a-f]{64}$/.test(account) ||
           !device || !/^[0-9a-f]{32}$/.test(device) ||
-          !["/reserve", "/put", "/complete", "/read", "/cancel"].includes(route))
+          !["/reserve", "/put", "/complete", "/read", "/cancel", "/delete"].includes(route))
         throw new ApiError(403, "attachment_authority", "Linked device required.");
 
       const now = Math.floor(Date.now() / 1000);
-      this.charge(account, now, route === "/cancel");
+      this.charge(account, now, route === "/cancel" || route === "/delete");
       const fields = decodeCborIntMap(new Uint8Array(await request.arrayBuffer()));
       const id = fieldBytes(fields, 1, 16);
       if (id.every(b => b === 0)) throw new ApiError(400, "attachment_id", "Invalid attachment ID.");
@@ -99,6 +103,10 @@ export class AttachmentStore extends DurableObject<Env> {
         case "/cancel":
           if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
           this.cancel(objectId, account, device, now);
+          break;
+        case "/delete":
+          if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
+          this.removeOwned(objectId, account, device, now);
           break;
       }
       await this.scheduleExpiry();
@@ -168,6 +176,16 @@ export class AttachmentStore extends DurableObject<Env> {
           owned.bytes + storedBytes > maxAccountBytes || owned.count >= maxAccountObjects ||
           pending.count >= maxPendingObjects)
         throw new ApiError(507, "attachment_full", "Attachment storage quota reached.");
+      // Per-account daily byte allowance, separate from the standing storage
+      // caps, so one account cannot churn the whole store every day.
+      const day = Math.floor(now / daySeconds);
+      const daily = sql.exec<{ day: number; bytes: number }>(
+        "SELECT day,bytes FROM attachment_daily_bytes WHERE account_id=?", account).toArray()[0];
+      const dailyBytes = daily && daily.day === day ? daily.bytes : 0;
+      if (dailyBytes + storedBytes > maxDailyAccountBytes)
+        throw new ApiError(429, "attachment_daily_limit", "Daily attachment byte limit reached for this account.");
+      sql.exec(`INSERT INTO attachment_daily_bytes VALUES(?,?,?)
+        ON CONFLICT(account_id) DO UPDATE SET day=excluded.day, bytes=excluded.bytes`, account, day, dailyBytes + storedBytes);
       sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
         id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);
     });
@@ -220,6 +238,20 @@ export class AttachmentStore extends DurableObject<Env> {
       "SELECT ciphertext FROM attachment_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
     if (!chunk) throw new ApiError(404, "attachment_missing", "Attachment chunk unavailable.");
     return new Uint8Array(chunk.ciphertext);
+  }
+
+  // Owner delete: the owning device can remove its object at any time,
+  // including after completion (cancel only covers unfinished uploads).
+  // Bytes and chunks go now; the row stays as a short-lived tombstone so a
+  // delayed retry cannot recreate the same ID.
+  private removeOwned(id: string, account: string, device: string, now: number): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.owner(id, account, device, now, true);
+      if (row.state === 2) return;
+      sql.exec("DELETE FROM attachment_chunks WHERE id=?", id);
+      sql.exec("UPDATE attachments SET state=2,byte_count=0,descriptor=X'',expires_at=? WHERE id=?", now + 3600, id);
+    });
   }
 
   private cancel(id: string, account: string, device: string, now: number): void {

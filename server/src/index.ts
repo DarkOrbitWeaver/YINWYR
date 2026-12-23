@@ -1,5 +1,4 @@
 import {
-  handleAccountGenesis,
   handleControlAdvance,
   handleLookup,
   handlePackageClaim,
@@ -7,17 +6,19 @@ import {
 } from "./accounts.js";
 import { completeLinkEnrollment } from "./link.js";
 import { completeEnrollment } from "./enrollment.js";
-import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, requireSession } from "./auth.js";
+import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute } from "./calls.js";
-import { admitAddressDaily, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
+import { handleInviteCreate, handleInviteResolve, handleInviteRevoke } from "./invites.js";
+import { admitAddressDaily, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
+export { IntroductionMailbox } from "./introductions.js";
 export { HistoryArchive } from "./history.js";
 export { AttachmentStore } from "./attachments.js";
 
@@ -117,53 +118,132 @@ export default {
           // spending the row that every other sign-in shares.
           responseBytes = await handleAuthStart(request, env, body, nowSec, async () => { await admitAddressDaily(env, request, "auth", nowSec); await charge("unauthenticated"); });
           break;
-        case "/v1/auth/finish":
+        case "/v1/auth/finish": {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
-          await charge("unauthenticated");
-          responseBytes = await handlePasswordSignIn(env, body, nowSec);
+          try {
+            responseBytes = await handlePasswordSignIn(env, body, nowSec, async () => { await charge("unauthenticated"); });
+          } catch (error) {
+            // Junk that never proves the registered device must not spend the
+            // sign-in row other people need; it spends the failed row instead.
+            if (error instanceof ApiError && error.status === 401) {
+              try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }
+            }
+            throw error;
+          }
           break;
-        case "/v1/auth/device":
+        }
+        case "/v1/auth/device": {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
-          await charge("unauthenticated");
-          responseBytes = await handleDeviceSession(env, body, nowSec);
+          try {
+            responseBytes = await handleDeviceSession(env, body, nowSec, async (accountId) => {
+              await checkAccountDailyBudget(env, accountId, nowSec);
+              await charge("device_renewal");
+            });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }
+            }
+            throw error;
+          }
           break;
+        }
         case "/v1/auth/password/reset":
           await enforceRouteRateLimit(env, request, "auth", nowSec);
           await charge("unauthenticated");
           responseBytes = await handlePasswordReset(env, body, nowSec);
           break;
-        case "/v1/auth/logout":
+        case "/v1/auth/logout": {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
-          await charge("unauthenticated");
-          responseBytes = await handleAuthLogout(request, env, body, nowSec);
+          responseBytes = await handleAuthLogout(request, env, body, nowSec, async (accountId) => {
+            await checkAccountDailyBudget(env, accountId, nowSec);
+            await charge();
+          });
           break;
+        }
         case "/v1/recovery/reset":
           await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
-          await charge("recovery");
-          responseBytes = await completeEnrollment(env, body, nowSec, true);
+          responseBytes = await completeEnrollment(env, body, nowSec, true, async () => { await charge("recovery"); });
           break;
         case "/v1/link/enroll":
           await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
-          await charge("recovery");
-          responseBytes = await completeLinkEnrollment(env, body, nowSec);
+          responseBytes = await completeLinkEnrollment(env, body, nowSec, async () => { await charge("recovery"); });
           break;
         case "/v1/accounts":
-          // Registration spends the shared row before the body is checked, so one address
-          // gets a small share of it first, the same burst limit as the recovery routes.
+          // One address gets a small allowance first (the route limit above);
+          // the shared registration row is charged inside enrollment only
+          // after the device proof verifies, so junk submissions from many
+          // addresses cannot empty it.
           await enforceRouteRateLimit(env, request, "registration", nowSec, 20);
-          await charge();
-          responseBytes = await handleAccountGenesis(env, body, nowSec);
+          responseBytes = await completeEnrollment(env, body, nowSec, false, async () => { await charge(); });
           break;
         case "/v1/control": {
           const session = await requireCriticalSession(request, env, nowSec, body);
           responseBytes = await handleControlAdvance(env, session, body, nowSec);
           break;
         }
-        case "/v1/lookup":
+        case "/v1/lookup": {
           await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
-          await charge("directory");
+          // Signed-in lookups charge the account row (and the shared row);
+          // only anonymous lookups spend the small directory row, so a few
+          // addresses cannot empty directory service for everyone.
+          const lookupSession = await trySession(request, env, nowSec, body);
+          if (lookupSession) await chargeSession(lookupSession.accountId);
+          else await charge("directory");
           responseBytes = await handleLookup(env, body);
           break;
+        }
+        case "/v1/invites/create": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleInviteCreate(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/invites/revoke": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleInviteRevoke(env, session, body);
+          break;
+        }
+        case "/v1/invites/resolve": {
+          await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
+          const inviteSession = await trySession(request, env, nowSec, body);
+          if (inviteSession) await chargeSession(inviteSession.accountId);
+          else await charge("directory");
+          responseBytes = await handleInviteResolve(env, body, nowSec);
+          break;
+        }
+        case "/v1/introductions/put": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          const introFields = decodeCborIntMap(body);
+          const recipient = introFields.get(1);
+          if (introFields.size !== 5 || !(recipient instanceof Uint8Array) || recipient.length !== 32) {
+            throw new ApiError(400, "invalid_introduction", "Missing recipient account.");
+          }
+          const recipientHex = toHex(recipient);
+          if (recipientHex === session.accountId) {
+            throw new ApiError(400, "invalid_introduction", "Cannot introduce to yourself.");
+          }
+          const target = await env.YINWYR_ACCOUNTS.prepare(
+            "SELECT account_id FROM accounts WHERE account_id = ? AND is_retired = 0"
+          ).bind(recipientHex).first();
+          if (!target) throw new ApiError(404, "not_found", "Account not found.");
+          await admitIntroductionRecipient(env, session.accountId, recipientHex, nowSec);
+          const introStub = env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(recipientHex));
+          return introStub.fetch(new Request("https://yinwyr-introductions/put", {
+            method: "POST", body,
+            headers: { "Content-Type": "application/cbor", "X-Account": session.accountId },
+          }));
+        }
+        case "/v1/introductions/list":
+        case "/v1/introductions/ack": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          const introStub = env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(session.accountId));
+          return introStub.fetch(new Request("https://yinwyr-introductions/" + url.pathname.split("/").at(-1), {
+            method: "POST", body,
+          }));
+        }
         case "/v1/packages/upload": {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
@@ -177,11 +257,16 @@ export default {
           break;
         }
         case "/v1/groups/advance":
-        case "/v1/groups/read":
+        case "/v1/groups/read": {
+          // Ordering slots are no longer anonymous: a signed-in session is
+          // required and each advance spends the caller's per-account daily
+          // row, so slots cannot be filled by unauthenticated requests.
           await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
-          await charge("directory");
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
           responseBytes=await handleGroupOrder(env,body,nowSec,url.pathname==="/v1/groups/advance");
           break;
+        }
         case "/v1/inbox/capability": {
           const session=await requireSession(request,env,nowSec,true,body);
           await chargeSession(session.accountId);
@@ -200,6 +285,9 @@ export default {
             throw new ApiError(400, "invalid_target", "Missing 16-byte destination_device_id.");
           }
           const destHex = toHex(destDev);
+          // Count the attempt per address before the capability D1 read, so a
+          // wrong-capability flood is bounded without paying the read each time.
+          await enforceInboxPutAddressLimit(env, request, nowSec);
           const devRow = await env.YINWYR_ACCOUNTS.prepare(
             "SELECT d.is_revoked,a.is_retired,c.capability_hash FROM devices d JOIN accounts a ON a.account_id=d.account_id LEFT JOIN mailbox_capabilities c ON c.device_id=d.device_id AND c.capability_hash=? AND c.is_active=1 AND ((? IS NULL AND c.source_device_id IS NULL) OR (c.source_device_id=? AND EXISTS(SELECT 1 FROM devices source JOIN sessions s ON s.device_id=source.device_id AND s.account_id=source.account_id WHERE source.device_id=c.source_device_id AND source.account_id=d.account_id AND source.is_revoked=0 AND s.token_hash=? AND s.scope='linked' AND s.expires_at>?))) WHERE d.device_id=?"
           ).bind(toHex(await sha256(capability)),source?.deviceId??null,source?.deviceId??null,source?.tokenHash??null,nowSec,destHex).first<{ capability_hash: string|null; is_revoked: number; is_retired:number }>();
@@ -210,6 +298,9 @@ export default {
 
           if(!devRow.capability_hash) throw new ApiError(403,"invalid_capability","Mailbox write capability rejected.");
           if (source) await checkAccountDailyBudget(env, source.accountId, nowSec);
+          // Per-destination daily row: one mailbox cannot be filled within a
+          // day by many capabilities, only by the destination itself draining.
+          await enforceMailboxPutDailyLimit(env, destHex, nowSec);
           await enforceMailboxPutRateLimit(env, destHex, nowSec);
           await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(destHex));

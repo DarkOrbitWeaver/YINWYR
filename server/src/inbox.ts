@@ -48,6 +48,14 @@ export class InboxMailbox extends DurableObject<Env> {
         expires_at INTEGER NOT NULL
       );
     `);
+    // Pending-cap accounting per write capability (older rows have no hash and
+    // age out within the envelope TTL).
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM pragma_table_info('inbox_items')")
+      .toArray();
+    if (!columns.some(column => column.name === "cap_hash")) {
+      this.ctx.storage.sql.exec("ALTER TABLE inbox_items ADD COLUMN cap_hash TEXT");
+    }
     this.schemaReady = true;
   }
 
@@ -270,15 +278,31 @@ export class InboxMailbox extends DurableObject<Env> {
       throw new ApiError(503, "mailbox_bytes_full", "Recipient mailbox byte limit reached.", 60);
     }
 
+    // Per-capability pending cap: one sender (or one leaked capability) cannot
+    // fill the recipient's whole mailbox, including with future-epoch
+    // envelopes the client cannot acknowledge-process yet.
+    if (!owner && /^[0-9a-f]{64}$/.test(expectedCapHash)) {
+      const pending = this.ctx.storage.sql
+        .exec<{ cnt: number; bytes: number }>(
+          "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(ciphertext)),0) AS bytes FROM inbox_items WHERE cap_hash = ? AND expires_at > ?",
+          expectedCapHash, nowSec)
+        .one();
+      if (pending.cnt >= LIMITS.maxPendingPerCapability ||
+        pending.bytes + ciphertext.length > LIMITS.maxPendingBytesPerCapability) {
+        throw new ApiError(503, "mailbox_sender_full", "Too many undelivered messages from this sender.", 60);
+      }
+    }
+
     const seq = meta.next_sequence;
     this.ctx.storage.sql.exec(
-      "INSERT INTO inbox_items(sequence, delivery_id, digest, ciphertext, is_control, expires_at) VALUES(?, ?, ?, ?, ?, ?)",
+      "INSERT INTO inbox_items(sequence, delivery_id, digest, ciphertext, is_control, expires_at, cap_hash) VALUES(?, ?, ?, ?, ?, ?, ?)",
       seq,
       deliveryIdHex,
       digest,
       ciphertext,
       isControl ? 1 : 0,
-      boundedExpiry
+      boundedExpiry,
+      owner ? null : expectedCapHash
     );
     this.ctx.storage.sql.exec(
       "INSERT INTO delivery_dedup(delivery_id, digest, expires_at) VALUES(?, ?, ?)",

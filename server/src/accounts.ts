@@ -37,6 +37,16 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       !constantTimeEqual(capability, p.mailboxCapabilityHash)))
     throw new ApiError(400, "capability_mismatch", "Capability must match the signed record.");
 
+  // A handle another account released recently stays on hold, so renaming
+  // onto it cannot claim it the moment it frees up.
+  if (p.operation === 5) {
+    const held = await db.prepare(
+      "SELECT released_at FROM released_handles WHERE handle = ?"
+    ).bind(p.handle).first<{ released_at: number }>();
+    if (held && held.released_at + LIMITS.handleCooldownSeconds > nowSec)
+      throw new ApiError(409, "handle_on_hold", "That username is not available yet.");
+  }
+
   const digest = await sha384(cose), digestHex = toHex(digest);
   const nextFloor = p.operation === 8 ? Math.max(current.deletion_floor,current.sync_generation+1)
     : Math.max(current.deletion_floor,p.deletionFloor ?? 0);
@@ -57,6 +67,18 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       .bind(p.handle,p.newAdminPub ?? p.adminPub,p.sequence,digestHex,nextFloor,nextSyncGen,nextSyncEnabled,
         Number(p.operation===8),nowSec,accountHex,expectedHex)
   ];
+  if (p.operation === 10 && p.discoveryMode !== undefined) {
+    // Spliced ahead of the head update so its expected-head guard still holds
+    // inside the same batch.
+    statements.splice(1, 0, db.prepare(
+      "UPDATE accounts SET discovery_mode = ? WHERE account_id = ? AND head_digest = ?"
+    ).bind(p.discoveryMode, accountHex, expectedHex));
+  } else if (p.operation === 5) {
+    statements.push(db.prepare(
+      "INSERT INTO released_handles(handle, released_at) VALUES(?, ?)" +
+      " ON CONFLICT(handle) DO UPDATE SET released_at = excluded.released_at"
+    ).bind(current.handle, nowSec));
+  }
   if (p.operation === 2 && p.targetDevice && p.mailboxCapabilityHash) {
     const d = p.targetDevice;
     statements.push(db.prepare(`INSERT INTO devices(device_id,account_id,service_p256_pub,mls_pub,archive_pub,write_cap_hash,is_revoked,added_at)
@@ -103,22 +125,51 @@ export async function handleLookup(env: Env, body: Uint8Array): Promise<Uint8Arr
   const fields = decodeCborIntMap(body);
   const acctBytes = fields.get(1);
   const handle = fields.get(2);
+  // Optional paging for long control logs: field 3 is how many records the
+  // caller already holds, field 4 the page size (1..64). The caller still
+  // verifies the returned records form a prefix chain.
+  const after = fields.get(3);
+  const limitField = fields.get(4);
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) ||
+      limitField !== undefined && (typeof limitField !== "number" || !Number.isSafeInteger(limitField) || limitField < 1 || limitField > 64))
+    throw new ApiError(400, "invalid_lookup", "Invalid lookup paging fields.");
 
-  let row: { account_id: string; head_digest: string } | null = null;
+  let row: { account_id: string; head_digest: string; discovery_mode: number } | null = null;
+  let byHandle = false;
   if (acctBytes instanceof Uint8Array && acctBytes.length === 32) {
     row = await env.YINWYR_ACCOUNTS.prepare(
-      "SELECT account_id, head_digest FROM accounts WHERE account_id = ?"
+      "SELECT account_id, head_digest, discovery_mode FROM accounts WHERE account_id = ?"
     ).bind(toHex(acctBytes)).first();
   } else if (typeof handle === "string" && /^[a-z0-9_]{3,32}$/.test(handle)) {
+    byHandle = true;
     row = await env.YINWYR_ACCOUNTS.prepare(
-      "SELECT account_id, head_digest FROM accounts WHERE handle = ?"
+      "SELECT account_id, head_digest, discovery_mode FROM accounts WHERE handle = ?"
     ).bind(handle).first();
   } else {
     throw new ApiError(400, "invalid_lookup", "Supply exact 32-byte account_id or normalized handle.");
   }
 
-  if (!row) {
+  // "Only people with my invite" accounts answer handle lookups exactly like
+  // a missing handle. Account-ID lookups are unaffected: contacts who already
+  // know the ID keep working.
+  if (!row || (byHandle && row.discovery_mode === 1)) {
     throw new ApiError(404, "not_found", "Account not found.");
+  }
+
+  if (after !== undefined || limitField !== undefined) {
+    const offset = typeof after === "number" ? after : 0;
+    const limit = typeof limitField === "number" ? limitField : 32;
+    const page = await env.YINWYR_ACCOUNTS.prepare(
+      "SELECT cose_bytes FROM control_log WHERE account_id = ? ORDER BY recovery_generation ASC, sequence ASC LIMIT ? OFFSET ?"
+    ).bind(row.account_id, limit + 1, offset).all<{ cose_bytes: ArrayBuffer }>();
+    const fetched: Uint8Array[] = (page.results ?? []).map((r) => new Uint8Array(r.cose_bytes));
+    const hasMore = fetched.length > limit;
+    const records = hasMore ? fetched.slice(0, limit) : fetched;
+    return encodeCbor(new Map<number, CborValue>([
+      [1, records],
+      [2, offset + records.length],
+      [3, hasMore ? 1 : 0],
+    ]));
   }
 
   const log = await env.YINWYR_ACCOUNTS.prepare(
@@ -246,8 +297,14 @@ export async function handlePackageClaim(
       "UPDATE key_package_claim_limits SET claim_count = MAX(claim_count - 1, 0) WHERE claimer_hash = ? AND target_device_id = ? AND day_utc = ?"
     ).bind(claimerHash, targetKey, dayUtc).run();
   };
+  // A per-target daily total as well, so many claimers together still cannot
+  // drain one device's packages in a day. Keyed by a hash of the device id and
+  // admitted only once an unspent package was actually selected, so probing a
+  // device with no packages spends none of the three counters.
+  const targetHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-package-target-v1:${targetDevHex}`)));
   await admitClaim(targetDevHex, 8);
   try { await admitClaim("*", 200); } catch (error) { await refundClaim(targetDevHex); throw error; }
+  let targetAdmitted = false;
   // Both counters were admitted above. Any later failure, including an unexpected
   // database error, returns them before the error leaves this function.
   try {
@@ -262,6 +319,9 @@ export async function handlePackageClaim(
     ).bind(targetDevHex, nowSec).first<{ package_ref: string; package_bytes: ArrayBuffer }>();
 
     if (!candidate) throw new ApiError(404, "no_packages", "No unspent KeyPackages available for device.");
+
+    await admitClaim(targetHash, 32);
+    targetAdmitted = true;
 
     const claimRes = await env.YINWYR_ACCOUNTS.prepare(
       `UPDATE key_packages SET claimed_by_request = ?, claimed_at = ?
@@ -279,6 +339,7 @@ export async function handlePackageClaim(
   } catch (error) {
     await refundClaim(targetDevHex);
     await refundClaim("*");
+    if (targetAdmitted) await refundClaim(targetHash);
     throw error;
   }
 }

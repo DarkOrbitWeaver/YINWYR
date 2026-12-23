@@ -32,6 +32,10 @@ name = "YINWYR_INBOX"
 class_name = "InboxMailbox"
 
 [[durable_objects.bindings]]
+name = "YINWYR_INTRODUCTIONS"
+class_name = "IntroductionMailbox"
+
+[[durable_objects.bindings]]
 name = "YINWYR_HISTORY"
 class_name = "HistoryArchive"
 
@@ -46,3 +50,7 @@ new_sqlite_classes = ["InboxMailbox", "HistoryArchive"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AttachmentStore"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["IntroductionMailbox"]

@@ -92,6 +92,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
       durableObjects: {
         YINWYR_INBOX: { className: "TestInboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-inbox" },
         YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-hist" },
+        YINWYR_INTRODUCTIONS: { className: "IntroductionMailbox", useSQLite: true, unsafeUniqueKey: "yw-intro" },
         YINWYR_MEDIA: { className: "TestAttachmentStore", useSQLite: true, unsafeUniqueKey: "yw-media" }
       }
     }]
@@ -104,31 +105,31 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
   const decode = async response => decodeCbor(new Uint8Array(await response.arrayBuffer()));
   try {
     const db = await worker.getD1Database("YINWYR_ACCOUNTS", "yw-stage");
-    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql","0009_session_expiry_index.sql","0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql"]) {
+    for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql","0005_link_credentials.sql","0006_mailbox_capabilities.sql","0007_group_order.sql","0008_sibling_capabilities.sql","0009_session_expiry_index.sql","0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql", "0016_discovery_invites_introductions.sql"]) {
       const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
       for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
     }
     const orderSlot=bytes(32), orderCap=bytes(32), parent=bytes(48), left=bytes(256), right=bytes(256);
     const proposal=(payload)=>fields(orderSlot,orderCap,parent,bytes(16),hash("sha384",payload),payload);
-    expect((await post("groups/read",fields(orderSlot,orderCap,parent))).status).toBe(404);
-    expect((await post("groups/advance",fields(orderSlot,orderCap,parent,bytes(16),bytes(48),left))).status).toBe(400);
+    // Ordering slots now require a signed-in session; anonymous access is 401.
+    expect((await post("groups/read",fields(orderSlot,orderCap,parent))).status).toBe(401);
+    expect((await post("groups/advance",fields(orderSlot,orderCap,parent,bytes(16),bytes(48),left))).status).toBe(401);
+    // Every anonymous ordering attempt is refused before storage is touched.
     const candidates=await Promise.all([post("groups/advance",proposal(left)),post("groups/advance",proposal(right))]);
-    expect(candidates.map(r=>r.status)).toEqual([200,200]);
-    const winner=await decode(candidates[0]);
-    expect(await decode(candidates[1])).toEqual(winner);
-    expect(await decode(await post("groups/read",fields(orderSlot,orderCap,parent)))).toEqual(winner);
-    expect((await post("groups/read",fields(orderSlot,bytes(32),parent))).status).toBe(403);
-    expect((await post("groups/read",fields(orderSlot,orderCap,bytes(48)))).status).toBe(403);
+    expect(candidates.map(r=>r.status)).toEqual([401,401]);
+    const anonymous=bodies=>post("groups/" + bodies[0], fields(...bodies.slice(1)));
+    expect((await anonymous(["read",orderSlot,bytes(32),parent])).status).toBe(401);
+    expect((await anonymous(["read",orderSlot,orderCap,bytes(48)])).status).toBe(401);
     await db.prepare("UPDATE group_order_slots SET expires_at=0 WHERE slot_id=?").bind(hex(orderSlot)).run();
-    expect((await post("groups/read",fields(orderSlot,orderCap,parent))).status).toBe(410);
-    expect((await post("groups/advance",proposal(left))).status).toBe(410);
+    expect((await post("groups/read",fields(orderSlot,orderCap,parent))).status).toBe(401);
+    expect((await post("groups/advance",proposal(left))).status).toBe(401);
     const now = Math.floor(Date.now() / 1000);
     const seed = async (handle, salt = bytes(16)) => {
       const account = bytes(32), device = bytes(16), cap = bytes(32), secret = bytes(32);
       const service = await pair();
       const verifier = hash("sha256", encodeCbor(["yinwyr-password-v1", salt, 600000, secret]));
       await db.batch([
-        db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").bind(hex(account), handle, bytes(32), bytes(32), now),
+        db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").bind(hex(account), handle, bytes(32), bytes(32), now),
         db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, 0, ?)").bind(hex(device), hex(account), await pub(service), bytes(32), bytes(32), hex(hash("sha256", cap)), now),
         db.prepare("INSERT INTO password_credentials VALUES (?, ?, 600000, ?, ?)").bind(hex(account), salt, verifier, now)
       ]);
@@ -468,9 +469,9 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await authorized(charlie, charlieToken, "control", controlBody)).status).toBe(503);
     expect((await post("control", controlBody)).status).toBe(401);
     expect(await quotaUsed()).toBe(1000);
-    // Unauthenticated endpoints have their own small row (10% of the configured budget).
+    // Unauthenticated endpoints have their own small row (20% of the configured budget).
     const unauthRow = day + ":unauthenticated";
-    await db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,99,99) ON CONFLICT(day_utc) DO UPDATE SET request_count=99").bind(unauthRow).run();
+    await db.prepare("INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,199,199) ON CONFLICT(day_utc) DO UPDATE SET request_count=199").bind(unauthRow).run();
     expect((await post("auth/start", fields("login", b.account))).status).toBe(200);
     expect((await post("auth/start", fields("login", b.account))).status).toBe(503);
     expect(await quotaUsed()).toBe(1000);

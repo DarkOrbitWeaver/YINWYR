@@ -59,11 +59,12 @@ it("lookup draws from the directory row instead of the sign-in row", async () =>
   expect(spent(db)).toEqual([{ row: "directory", count: 1 }]);
 });
 
-it("recovery draws from its own row", async () => {
+it("recovery draws from its own row only after the device proof verifies", async () => {
   const { db, env } = open();
   const response = await api.fetch(post("/v1/recovery/reset"), env);
   expect(response.status).not.toBe(500);
-  expect(spent(db)).toEqual([{ row: "recovery", count: 1 }]);
+  // A malformed body never proves the device key, so nothing is charged.
+  expect(spent(db)).toEqual([]);
 });
 
 it("one account's daily cap blocks only that account", async () => {
@@ -80,7 +81,10 @@ it("a busy unauthenticated route is rate limited per address", async () => {
   for (let i = 0; i < 31; i++)
     statuses.push((await api.fetch(post("/v1/auth/finish", { "CF-Connecting-IP": "203.0.113.9" }), env)).status);
   expect(statuses[30]).toBe(429);
-  expect(spent(db)).toEqual([{ row: "unauthenticated", count: 30 }]);
+  // Junk that never proves the registered device spends only the per-address
+  // allowance; neither shared row is charged for malformed bodies, and the
+  // one 401 that parses spends the failed row (asserted elsewhere).
+  expect(spent(db).filter(row => row.row === "unauthenticated")).toEqual([]);
 });
 
 it("directory bursts past the per-address minute limit get 429 instead of a constraint error", async () => {

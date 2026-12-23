@@ -1,5 +1,5 @@
 import { sha256, toHex } from "./crypto.js";
-import { ApiError, Env } from "./types.js";
+import { ApiError, Env, LIMITS } from "./types.js";
 
 export type TrafficPriority =
   | "critical_revocation"
@@ -9,14 +9,26 @@ export type TrafficPriority =
   | "unauthenticated"
   | "failed_critical"
   | "directory"
+  | "device_renewal"
   | "recovery";
 
 // One IPv6 customer usually holds a whole /64, so every address in it shares a
 // bucket. Counting each address alone would let a client pick a fresh one per request.
 export function clientBucket(request: Request): string {
   const address = request.headers.get("CF-Connecting-IP") ?? "local";
-  if (!address.includes(":") || address.includes(".")) return address;
-  const [head, tail] = address.toLowerCase().split("::");
+  if (!address.includes(":")) return address;
+  // Expand a dotted-quad IPv6 form (::ffff:203.0.113.7) into hex groups first,
+  // so the same host cannot keep a separate bucket per written form.
+  let normalized = address;
+  if (address.includes(".")) {
+    const dotted = address.slice(address.lastIndexOf(":") + 1).split(".");
+    if (dotted.length === 4 && dotted.every(part => /^[0-9]+$/.test(part) && Number(part) <= 255)) {
+      const hi = ((Number(dotted[0]) << 8) | Number(dotted[1])).toString(16);
+      const lo = ((Number(dotted[2]) << 8) | Number(dotted[3])).toString(16);
+      normalized = address.slice(0, address.lastIndexOf(":") + 1) + hi + ":" + lo;
+    }
+  }
+  const [head, tail] = normalized.toLowerCase().split("::");
   const groups = head ? head.split(":") : [];
   if (tail !== undefined) {
     const rest = tail ? tail.split(":") : [];
@@ -119,6 +131,54 @@ export async function enforceMailboxPutRateLimit(env: Env, destDeviceHex: string
     "Too many mailbox writes; try again shortly.");
 }
 
+// A wrong capability used to cost a D1 read with nothing charged first. One window
+// row per client bucket bounds that before any capability lookup happens.
+export async function enforceInboxPutAddressLimit(env: Env, request: Request, nowSec: number): Promise<void> {
+  await admitWindow(env, "route_rate_limits", `yinwyr-inbox-put-addr-v1:${clientBucket(request)}`, nowSec, 300,
+    "Too many mailbox write attempts; try again shortly.");
+}
+
+async function reserveHashedDailyRow(env: Env, domain: string, keyMaterial: string, ceiling: number, nowSec: number): Promise<boolean> {
+  const configured = configuredBudget(env);
+  const boundedCeiling = Math.min(ceiling, configured);
+  const keyHash = toHex(await sha256(new TextEncoder().encode(`${domain}:${keyMaterial}`)));
+  return reserveDailyRow(env, `${utcDay(nowSec)}:${domain}:${keyHash}`, boundedCeiling);
+}
+
+// Per-destination daily cap on mailbox writes, so no single recipient mailbox can
+// be filled for the whole day from many senders (the old 300/minute window alone
+// allowed roughly the entire ordinary mailbox in a few hours). The row holds a
+// hash of the destination device id, never the raw id.
+export async function enforceMailboxPutDailyLimit(env: Env, destDeviceHex: string, nowSec: number): Promise<void> {
+  if (await reserveHashedDailyRow(env, "mailbox-daily", destDeviceHex, 10_000, nowSec)) return;
+  throw new ApiError(429, "mailbox_daily_limit", "This mailbox reached its daily delivery limit; try again tomorrow.",
+    secondsUntilUtcMidnight(nowSec));
+}
+
+// Daily cap on *new recipients* per sender for first-contact introductions,
+// keyed on hashes of both account IDs so the quota table learns nothing about
+// who is starting conversations with whom. A repeat recipient the sender
+// already contacted today is not charged again.
+export async function admitIntroductionRecipient(
+  env: Env, senderAccountHex: string, recipientAccountHex: string, nowSec: number
+): Promise<void> {
+  const day = utcDay(nowSec);
+  const senderHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-sender-v1:${senderAccountHex}`)));
+  const recipientHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-recipient-v1:${recipientAccountHex}`)));
+  const seen = await env.YINWYR_ACCOUNTS.prepare(
+    "SELECT 1 AS present FROM intro_recipients WHERE contacted_on = ? AND sender_hash = ? AND recipient_hash = ?"
+  ).bind(day, senderHash, recipientHash).first();
+  if (seen) return;
+  const admitted = await reserveHashedDailyRow(env, "intro-sender", senderHash, LIMITS.maxNewRecipientsPerDay, nowSec);
+  if (!admitted) {
+    throw new ApiError(429, "introduction_daily_limit",
+      "You have reached today's limit for starting new conversations.", secondsUntilUtcMidnight(nowSec));
+  }
+  await env.YINWYR_ACCOUNTS.prepare(
+    "INSERT OR IGNORE INTO intro_recipients(contacted_on, sender_hash, recipient_hash) VALUES(?, ?, ?)"
+  ).bind(day, senderHash, recipientHash).run();
+}
+
 export async function checkAndIncrementDailyBudget(
   env: Env,
   priority: TrafficPriority,
@@ -127,14 +187,21 @@ export async function checkAndIncrementDailyBudget(
   const configured = configuredBudget(env);
   const dayUtc = utcDay(nowSec);
   const percent = priority === "registration" ? 80 : priority === "bulk_sync" ? 90 :
-    priority === "ordinary" ? 95 : priority === "unauthenticated" ? 10 : priority === "failed_critical" ? 10 :
-    priority === "directory" ? 20 : priority === "recovery" ? 5 : 100;
+    priority === "ordinary" ? 95 : priority === "unauthenticated" ? 20 : priority === "failed_critical" ? 10 :
+    priority === "directory" ? 10 : priority === "device_renewal" ? 10 : priority === "recovery" ? 5 : 100;
   const ceiling = Math.floor(configured * percent / 100);
   // Each kind of traffic spends its own row: junk traffic, failed critical probes,
   // directory lookups and recovery cannot exhaust the budget for the others.
+  // The unauthenticated row is sized at 20% so the per-address auth allowance
+  // (30/day at pilot size) needs about seven addresses to empty it, not four.
+  // Device renewal has its own 10% row, charged per account after the device
+  // signature verifies, so junk renewals cannot starve sign-in either. The
+  // directory row now only carries anonymous lookups (signed-in lookups charge
+  // the account row and the shared row), so 10% is enough for it.
   const row = priority === "unauthenticated" ? `${dayUtc}:unauthenticated` :
     priority === "failed_critical" ? `${dayUtc}:failed_critical` :
     priority === "directory" ? `${dayUtc}:directory` :
+    priority === "device_renewal" ? `${dayUtc}:device_renewal` :
     priority === "recovery" ? `${dayUtc}:recovery` : dayUtc;
 
   // The decision and reservation must be one database statement. A separate

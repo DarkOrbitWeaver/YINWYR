@@ -3,7 +3,7 @@ import { constantTimeEqual, parseCoseControlStructure, sha384, toHex, verifyP256
 import { createSession } from "./auth.js";
 import { ApiError, type Env } from "./types.js";
 
-export async function completeLinkEnrollment(env: Env, body: Uint8Array, now: number): Promise<Uint8Array> {
+export async function completeLinkEnrollment(env: Env, body: Uint8Array, now: number, admit?: () => Promise<void>): Promise<Uint8Array> {
   if (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")
     throw new ApiError(503, "link_unavailable", "Device enrollment unavailable.");
 
@@ -55,6 +55,7 @@ export async function completeLinkEnrollment(env: Env, body: Uint8Array, now: nu
   if (!await verifyP256Signature(parsed.targetDevice.servicePub,
       encodeCbor(["yinwyr-link-device-v1", nonce, binding]), deviceProof))
     throw new ApiError(401, "invalid_device_pop", "Approved device key proof failed.");
+  await admit?.();
 
   const password = await db.prepare(
     "SELECT salt, iterations FROM password_credentials WHERE account_id = ?"

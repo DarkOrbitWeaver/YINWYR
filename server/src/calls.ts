@@ -105,7 +105,9 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
 
   const placeholders = inviteeHex.map(() => "?").join(",");
   const available = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT account_id FROM accounts WHERE is_retired = 0 AND account_id IN (${placeholders})`
+    `SELECT account_id FROM accounts a WHERE a.is_retired = 0
+       AND EXISTS (SELECT 1 FROM devices d WHERE d.account_id = a.account_id AND d.is_revoked = 0)
+       AND account_id IN (${placeholders})`
   ).bind(...inviteeHex).all<{ account_id: string }>();
   if ((available.results?.length ?? 0) !== inviteeHex.length)
     throw new ApiError(404, "invitee_unavailable", "One or more invitee accounts are unavailable.");
@@ -216,9 +218,12 @@ async function joinCall(env: Env, session: SessionContext, body: Uint8Array, now
 async function callState(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const callIdHex = readCallId(body, 1);
   const member = await loadMember(env, callIdHex, session.accountId);
-  if (!member) throw new ApiError(404, "call_not_found", "Call session was not found.");
+  // Declined and departed members lose call access entirely; answering like a
+  // non-member avoids confirming the call still exists.
+  if (!member || member.state === "declined" || member.state === "left")
+    throw new ApiError(404, "call_not_found", "Call session was not found.");
   const call = await requireUsableCall(env, callIdHex, nowSec);
-  return await encodeState(env, call);
+  return await encodeState(env, call, member.state === "joined" && member.device_id === session.deviceId);
 }
 
 async function declineCall(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
@@ -522,7 +527,7 @@ async function sfuRotateReceive(env: Env, sfu: SfuConfig, session: SessionContex
     [2, call.expires_at],
   ]));
 }
-async function encodeState(env: Env, call: CallRow): Promise<Uint8Array> {
+async function encodeState(env: Env, call: CallRow, includeMediaKeys = true): Promise<Uint8Array> {
   const members = await env.YINWYR_ACCOUNTS.prepare(
     `SELECT call_id, account_id, role, state, device_id, sfu_session_id, sfu_receive_session_id, joined_at, updated_at
        FROM call_members WHERE call_id = ? AND state = 'joined' ORDER BY joined_at, account_id`
@@ -548,14 +553,18 @@ async function encodeState(env: Env, call: CallRow): Promise<Uint8Array> {
   const participants: CborValue[] = [];
   for (const member of members.results ?? []) {
     if (!member.device_id) continue;
+    // SFU session IDs are media keys for the room: only a joined viewer on the
+    // joined device receives them (invited viewers get participant state only).
     const published: CborValue[] = [];
-    for (const [kind, publishSessionId] of tracksByDevice.get(member.device_id) ?? [])
-      published.push(new Map<number, CborValue>([[1, kind], [2, publishSessionId]]));
+    if (includeMediaKeys) {
+      for (const [kind, publishSessionId] of tracksByDevice.get(member.device_id) ?? [])
+        published.push(new Map<number, CborValue>([[1, kind], [2, publishSessionId]]));
+    }
     participants.push(new Map<number, CborValue>([
       [1, fromHex(member.account_id)],
       [2, fromHex(member.device_id)],
       [3, member.state],
-      [4, member.sfu_session_id ?? ""],
+      [4, includeMediaKeys ? (member.sfu_session_id ?? "") : ""],
       [5, published],
     ]));
   }

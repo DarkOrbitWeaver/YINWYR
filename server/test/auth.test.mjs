@@ -50,7 +50,7 @@ async function buildPopHeader(serviceKey, method, path, ts, nonceHex, bodyBytes,
 function loadDirectory(db) {
   for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
     "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql"]) {
+    "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql", "0016_discovery_invites_introductions.sql"]) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
     for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) db.exec(statement);
   }
@@ -70,7 +70,7 @@ it("password login consumes challenges once, enforces device PoP, limits failure
     ));
     const service = await pair(), rogueService = await pair();
     const verifier = await passwordVerifier(salt, PASSWORD_ITERATIONS, passwordKey);
-    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
       toHex(account), random(32), random(32), now
     );
     db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
@@ -176,7 +176,7 @@ it("recovery key resets the password only with the active device key", async () 
     const recoveryPub = new Uint8Array(await crypto.subtle.exportKey("raw-public", recovery.publicKey));
     const signRecovery = async data => new Uint8Array(await crypto.subtle.sign("ML-DSA-44", recovery.privateKey, data));
 
-    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
       toHex(account), recoveryPub, random(32), now
     );
     db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
@@ -239,7 +239,7 @@ it("serializes concurrent password failures into one lock window", async () => {
       { name: "ECDSA", hash: "SHA-256" }, service.privateKey, data
     ));
     const verifier = await passwordVerifier(salt, PASSWORD_ITERATIONS, passwordKey);
-    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+    db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
       toHex(account), random(32), random(32), now
     );
     db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
@@ -277,7 +277,7 @@ it("keeps concurrent KeyPackage uploads within the device cap and expires claim 
     const random = n => crypto.getRandomValues(new Uint8Array(n));
     const seedDevice = async handle => {
       const account = random(32), device = random(16);
-      db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+      db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
         toHex(account), handle, random(32), random(32), now
       );
       db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
@@ -331,7 +331,7 @@ it("keeps concurrent KeyPackage uploads within the device cap and expires claim 
 });
 
 async function seedAccount(db, handle, account, device, servicePub, now) {
-  db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)").run(
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)").run(
     toHex(account), handle, new Uint8Array(32), new Uint8Array(32), now
   );
   db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(

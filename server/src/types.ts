@@ -2,6 +2,7 @@ export interface Env {
   YINWYR_ACCOUNTS: D1Database;
   YINWYR_INBOX: DurableObjectNamespace;
   YINWYR_HISTORY: DurableObjectNamespace;
+  YINWYR_INTRODUCTIONS: DurableObjectNamespace;
   YINWYR_MEDIA?: DurableObjectNamespace;
   YINWYR_MAX_DAILY_REQUESTS: string;
   YINWYR_ENABLE_HISTORY: string;
@@ -47,6 +48,8 @@ export const LIMITS = {
   maxPullBytes: 524_288,
   maxMailboxItems: 1024,
   maxMailboxBytes: 8 * 1024 * 1024,
+  maxPendingPerCapability: 256,
+  maxPendingBytesPerCapability: 2 * 1024 * 1024,
   controlReserveRatio: 0.1,
   envelopeTtlSeconds: 7 * 24 * 3600,
   challengeTtlSeconds: 120,
@@ -55,4 +58,11 @@ export const LIMITS = {
   popNonceTtlSeconds: 180,
   maxPackagesPerDevice: 16,
   historyQuotaBytes: 32 * 1024 * 1024,
+  maxIntroductionBytes: 256 * 1024,
+  maxIntroductionsPerMailbox: 32,
+  maxIntroductionMailboxBytes: 4 * 1024 * 1024,
+  introductionTtlSeconds: 7 * 24 * 3600,
+  maxNewRecipientsPerDay: 20,
+  handleCooldownSeconds: 30 * 24 * 3600,
+  maxInviteLifetimeSeconds: 7 * 24 * 3600,
 } as const;

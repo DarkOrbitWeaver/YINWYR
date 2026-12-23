@@ -17,6 +17,7 @@ export interface CurrentAuthority {
   sync_generation: number;
   sync_enabled: number;
   is_retired: number;
+  discovery_mode: number;
 }
 
 export interface DirectoryDevice {
@@ -50,7 +51,7 @@ async function verify(publicKey: Uint8Array, signature: Uint8Array, message: Uin
 export async function verifyControlSuccessor(
   cose: Uint8Array, accountId: Uint8Array, expectedHead: Uint8Array,
   current: CurrentAuthority, devices: DirectoryDevice[]
-): Promise<ParsedControlEnvelope & { mailboxCapabilityHash?: Uint8Array }> {
+): Promise<ParsedControlEnvelope & { mailboxCapabilityHash?: Uint8Array; discoveryMode?: number }> {
   if (cose.length > 131072 || cose[0] !== 0xd2 || accountId.length !== 32 || expectedHead.length !== 48) invalid();
   const arr = decodeCbor(cose.subarray(1));
   if (!Array.isArray(arr) || arr.length !== 4) invalid();
@@ -63,10 +64,10 @@ export async function verifyControlSuccessor(
   // Recovery requires a distinct ceremony that proves possession of the new
   // device and registers a replacement device key. A linked session cannot substitute.
   if (op === 9) throw new ApiError(503, "recovery_unavailable", "Recovery ceremony unavailable.");
-  if (!natural(op) || op < 2 || op > 8) invalid();
+  if (!natural(op) || op < 2 || (op > 8 && op !== 10)) invalid();
 
   const required: Record<number, number[]> = {
-    2:[10,18], 3:[11], 4:[12,13], 5:[], 6:[14,15], 7:[14,15,16], 8:[]
+    2:[10,18], 3:[11], 4:[12,13], 5:[], 6:[14,15], 7:[14,15,16], 8:[], 10:[19]
   };
   const base = [1,2,3,4,5,6,7,8,9,17];
   const needed = [...base, ...required[op]!];
@@ -142,6 +143,11 @@ export async function verifyControlSuccessor(
     case 8:
       if (!Number.isSafeInteger(current.sync_generation+1)) invalid();
       break;
+    case 10: {
+      const mode = f.get(19);
+      if (mode !== 0 && mode !== 1) invalid();
+      return { ...parsed, discoveryMode: mode as number };
+    }
   }
   return parsed;
 }

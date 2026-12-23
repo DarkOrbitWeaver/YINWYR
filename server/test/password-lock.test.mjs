@@ -32,7 +32,7 @@ it("a stranger without the device key cannot lock an account out", async () => {
   const random = n => crypto.getRandomValues(new Uint8Array(n));
   const account = random(32), device = random(16), salt = random(PASSWORD_SALT_BYTES), passwordKey = random(32);
   const service = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?)")
+  db.prepare("INSERT INTO accounts VALUES (?, 'alice', ?, ?, 1, 0, 'head', 0, 0, 0, 0, ?, 0)")
     .run(toHex(account), random(1312), random(32), now);
   db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(toHex(device), toHex(account),
     new Uint8Array(await crypto.subtle.exportKey("raw", service.publicKey)), random(32), random(32), now);

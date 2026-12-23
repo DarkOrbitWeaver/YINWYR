@@ -56,7 +56,7 @@ export async function handleAuthStart(request: Request, env: Env, body: Uint8Arr
   );
 }
 
-export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: number, admit?: (accountId: string) => Promise<void>): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
   const accountId = fields.get(2);
@@ -96,6 +96,10 @@ export async function handlePasswordSignIn(env: Env, body: Uint8Array, nowSec: n
   if (!credential ||
       !await verifyP256Signature(new Uint8Array(credential.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_credentials", "Incorrect username or password.");
+
+  // The shared sign-in row is charged only now that the registered device
+  // proved itself; junk without the device key spends the failed row instead.
+  await admit?.(accountHex);
 
   // Count the attempt before checking the password. Otherwise parallel guesses all
   // pass the lock check above before any of their failures is recorded.
@@ -207,7 +211,7 @@ async function verifyMlDsa44(publicKey: Uint8Array, signature: Uint8Array, messa
 
 // A device that already signed in keeps its session by proving possession of
 // its registered P-256 key. Removing the session or revoking the device stops it.
-export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: number, admit?: (accountId: string) => Promise<void>): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
   const accountId = fields.get(2);
@@ -236,6 +240,11 @@ export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: nu
   const transcript = encodeCbor(["yinwyr-device-session-v1", nonce, accountId, deviceId, challengeId]);
   if (!await verifyP256Signature(new Uint8Array(device.service_p256_pub), transcript, deviceSig))
     throw new ApiError(401, "invalid_device_session", "Device session unavailable.");
+
+  // Device renewal spends its own daily row, charged per account only after the
+  // device signature verifies (B-P1-01), so junk renewals cannot empty the
+  // rows sign-in and directory lookups depend on.
+  await admit?.(accountHex);
 
   return issueSession(env, accountHex, deviceHex, nowSec);
 }
@@ -385,6 +394,23 @@ export async function requireSession(
   };
 }
 
+// Optional session for routes that work anonymously but charge a signed-in
+// caller to their account row (directory lookups, invite resolution). Any
+// failure means anonymous: the caller falls back to the small anonymous row.
+export async function trySession(
+  request: Request,
+  env: Env,
+  nowSec: number,
+  bodyBytes: Uint8Array = new Uint8Array(0)
+): Promise<SessionContext | null> {
+  if (!request.headers.get("Authorization")) return null;
+  try {
+    return await requireSession(request, env, nowSec, true, bodyBytes);
+  } catch {
+    return null;
+  }
+}
+
 function decodeBase64Url(input: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]{1,256}$/.test(input)) {
     throw new ApiError(401, "invalid_pop", "Invalid proof signature encoding.");
@@ -440,9 +466,10 @@ async function reservePasswordAttempt(env: Env, accountHex: string, nowSec: numb
   ).bind(accountHex, nowSec).first<{ failure_count: number; window_start: number }>();
 }
 
-export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handleAuthLogout(request: Request, env: Env, body: Uint8Array, nowSec: number, admit?: (accountId: string) => Promise<void>): Promise<Uint8Array> {
   if (decodeCborIntMap(body).size !== 0) throw new ApiError(400, "invalid_logout", "Expected empty logout request.");
   const session = await requireSession(request, env, nowSec, true, body);
+  await admit?.(session.accountId);
   const token = request.headers.get("Authorization")!.slice(7).trim();
   const tokenHash = toHex(await sha256(fromHex(token)));
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")

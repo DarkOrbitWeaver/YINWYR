@@ -29,7 +29,8 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
         YINWYR_MAX_DAILY_REQUESTS: "5000", YINWYR_ENABLE_HISTORY: "false" },
       d1Databases: { YINWYR_ACCOUNTS: "yw-enroll-db" },
       durableObjects: { YINWYR_INBOX: { className: "InboxMailbox", useSQLite: true, unsafeUniqueKey: "yw-enr-in" },
-        YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-enr-hi" } } }]
+        YINWYR_HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: "yw-enr-hi" },
+        YINWYR_INTRODUCTIONS: { className: "IntroductionMailbox", useSQLite: true, unsafeUniqueKey: "yw-enr-intro" } } }]
   });
   const worker = new Miniflare({ ...options, resourcePersistencePath: storage });
   const post = (path, body, headers = {}) => worker.dispatchFetch("https://yinwyr.test/v1/" + path, { method: "POST", body,
@@ -40,7 +41,7 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     const db = await worker.getD1Database("YINWYR_ACCOUNTS", "yw-enroll");
     for (const file of ["0001_accounts.sql", "0002_credentials.sql", "0003_pop_nonces.sql", "0004_enrollment.sql",
       "0005_link_credentials.sql", "0006_mailbox_capabilities.sql", "0007_group_order.sql",
-      "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql"]) {
+      "0008_sibling_capabilities.sql", "0009_session_expiry_index.sql", "0010_password_auth.sql", "0011_calls.sql", "0013_rate_limits_retention.sql", "0014_package_claim_limits.sql", "0015_route_rate_limits.sql", "0016_discovery_invites_introductions.sql"]) {
       const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8").replace(/^--.*$/gm, "");
       for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
     }

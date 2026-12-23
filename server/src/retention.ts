@@ -74,4 +74,18 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
        (SELECT bucket_hash FROM network_start_limits WHERE window_start <= ? - ${NETWORK_START_WINDOW_SECONDS}
         LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM invite_codes WHERE invite_hash IN
+       (SELECT invite_hash FROM invite_codes WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
+  await db.prepare(
+    `DELETE FROM intro_recipients WHERE rowid IN
+       (SELECT rowid FROM intro_recipients WHERE contacted_on < ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(claimDayCutoff).run();
+  // Released handles stay listed until the cooldown plus a day has passed.
+  const handleCutoff = nowSec - 31 * 24 * 3600;
+  await db.prepare(
+    `DELETE FROM released_handles WHERE handle IN
+       (SELECT handle FROM released_handles WHERE released_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(handleCutoff).run();
 }
