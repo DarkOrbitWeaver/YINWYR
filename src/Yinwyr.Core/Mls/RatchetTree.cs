@@ -289,10 +289,11 @@ public sealed class RatchetTree
         return matchCount == 1;
     }
 
+    // Lifetimes are checked where a KeyPackage is used. A member keeps that leaf until their first own
+    // commit, so checking it here would freeze the group once the package it came from has expired.
     public bool ValidateTree(
         MlsCipherSuite suite,
         byte[] groupId,
-        ulong? nowUnixSeconds = null,
         bool validateLeafSignatures = true)
     {
         var seenEncKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -313,10 +314,6 @@ public sealed class RatchetTree
                 if (!seenEncKeys.Add(Convert.ToHexString(leaf.EncryptionKey)))
                     return false;
                 if (!seenSigKeys.Add(Convert.ToHexString(leaf.SignatureKey)))
-                    return false;
-
-                if (leaf.Source == LeafNodeSource.KeyPackage && nowUnixSeconds.HasValue &&
-                    leaf.Lifetime is not null && !leaf.Lifetime.IsValidAt(nowUnixSeconds.Value))
                     return false;
 
                 if (!leaf.Capabilities.CipherSuites.Contains((ushort)suite.Id))

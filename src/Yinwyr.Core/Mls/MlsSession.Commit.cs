@@ -409,7 +409,7 @@ public sealed partial class MlsGroupSession
             commitSecret = currentPathSecret;
         }
 
-        if (!nextTree.ValidateTree(suite, GroupContext.GroupId, nowUnixSeconds))
+        if (!nextTree.ValidateTree(suite, GroupContext.GroupId))
             throw new InvalidDataException("Post-commit ratchet tree validation failed.");
 
         var (newConfirmedHash, newInterimHash) = TranscriptHashes.Advance(suite, interimTranscriptHash, commitContent);

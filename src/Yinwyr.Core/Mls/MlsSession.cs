@@ -349,7 +349,9 @@ public sealed partial class MlsGroupSession : IDisposable
         if (!CryptographicOperations.FixedTimeEquals(computedTreeHash, groupInfo.GroupContext.TreeHash))
             throw new InvalidDataException("Welcome tree_hash mismatch.");
 
-        if (!tree.ValidateTree(suite, groupInfo.GroupContext.GroupId, nowUnixSeconds))
+        if (nowUnixSeconds is { } now && myKeyPackage.KeyPackage.LeafNode.Lifetime?.IsValidAt(now) == false)
+            throw new InvalidDataException("This KeyPackage has expired.");
+        if (!tree.ValidateTree(suite, groupInfo.GroupContext.GroupId))
             throw new InvalidDataException("Welcome ratchet tree validation failed.");
 
         int? foundLeaf = null;
