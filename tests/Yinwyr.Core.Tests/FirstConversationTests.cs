@@ -27,7 +27,7 @@ public sealed class FirstConversationTests
         await SyncAsync(to);
 
         var sent = await IntroduceAsync(from, to, "hello");
-        Assert.Equal(MessageDeliveryState.Queued, sent.State);
+        Assert.Equal(MessageDeliveryState.WaitingProof, sent.State);
         var waiting = from.ChatWith(to)!;
         Assert.True(waiting.AwaitsFirstContact);
         Assert.Null(waiting.StatusNote);

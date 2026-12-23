@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Yinwyr.Core;
@@ -313,24 +314,24 @@ public sealed partial class AccountHost
         if (own.ActiveDevices.Count > 1)
         {
             var devices = new StackPanel { Spacing = 8 };
-            var admit = new Button { Content = "Admit another device" };
+            var admit = new Button { Content = "Add another device" };
             admit.Classes.Add("secondary");
-            admit.Click += (_, _) => ShowImportContactRecord(peerId, "Admit a device", DeviceRequestPrefix, 128 * 1024,
-                "Import a request addressed to this installation from another device of your account. This changes future conversation membership; it does not transfer history.", async (record, ct) =>
+            admit.Click += (_, _) => ShowImportContactRecord(peerId, "Request from your other device", DeviceRequestPrefix, 128 * 1024,
+                "Paste the request your other device shows. It can read this chat from then on, but not older messages.", async (record, ct) =>
                 {
                     byte[] response = await lifecycle!.AcceptDirectDeviceRequestAsync(peerId, record, ct);
                     ct.ThrowIfCancellationRequested();
                     await shell!.RefreshLocalWorkspaceAsync();
                     ShowContactRecord(peerId, "Code for your other device", DeviceWelcomePrefix, response,
-                        "Enter this code on that device only.");
+                        "Paste this on your other device under Your devices in this chat, Enter the code. It works on that device only.");
                 });
-            var join = new Button { Content = "Join this chat on another device" };
+            var join = new Button { Content = "Use this chat on this device" };
             join.Classes.Add("secondary");
             join.Click += (_, _) => ShowConversationDeviceRequest(peerId);
-            var finish = new Button { Content = "Finish connecting this device" };
+            var finish = new Button { Content = "Enter the code" };
             finish.Classes.Add("secondary");
-            finish.Click += (_, _) => ShowImportContactRecord(peerId, "Join conversation", DeviceWelcomePrefix, 128 * 1024,
-                "Enter the code from your other device.", async (record, ct) =>
+            finish.Click += (_, _) => ShowImportContactRecord(peerId, "Code from your other device", DeviceWelcomePrefix, 128 * 1024,
+                "Paste the code your other device showed after you gave it the request.", async (record, ct) =>
                 {
                     await lifecycle!.CompleteDirectDeviceAdmissionAsync(peerId, record, ct);
                     ct.ThrowIfCancellationRequested();
@@ -356,26 +357,27 @@ public sealed partial class AccountHost
         var current=vault.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Devices.SingleOrDefault(d=>d.IsCurrentDevice);
         if(current is null || !TryHex(current.Id,16,out var ownDevice)){ReturnToWorkspace();return;}
         var devices=chain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(ownDevice)).ToArray();
-        var choices=new ComboBox { ItemsSource=devices.Select(d=>d.Label+" · "+Convert.ToHexString(d.DeviceId)).ToArray() };
+        var choices=new ComboBox { ItemsSource=devices.Select(d=>d.Label+" · "+Convert.ToHexString(d.DeviceId)[..4]).ToArray() };
+        AutomationProperties.SetName(choices,"Your other devices");
         var error=ErrorNote();
         var next=Primary("Continue");
         var back=Link("Back");
         next.Click+=(_,_) =>
         {
             int selected=choices.SelectedIndex;
-            if(selected<0||selected>=devices.Length){error.Text="Select the device that already has this conversation.";return;}
+            if(selected<0||selected>=devices.Length){error.Text="Choose the device that already has this chat.";return;}
             byte[] target=devices[selected].DeviceId.ToArray();
             BeginWorkspace(async ct=>
             {
                 byte[] request=await lifecycle.CreateDirectDeviceRequestAsync(peerId,target,ct);
                 ct.ThrowIfCancellationRequested();
-                ShowContactRecord(peerId,"Conversation device request",DeviceRequestPrefix,request,
-                    "Transfer this request only to the selected installation. Import its Welcome here after it confirms the ordered change.");
+                ShowContactRecord(peerId,"Request for your other device",DeviceRequestPrefix,request,
+                    "Paste this on that device under Your devices in this chat, Add another device. Then enter the code it shows you here.");
             });
         };
         back.Click+=(_,_)=>ShowChatDevices(peerId);
         clearLinkPage=()=>{choices.ItemsSource=null;choices.SelectedIndex=-1;};
-        Content=Page("Join existing conversation","Choose a device that has this chat. Both devices must verify the contact. This will not restore older messages.",choices,error,next,back);
+        Content=Page("Use this chat on this device","Choose a device that already has this chat. Older messages stay on that device.",choices,error,next,back);
         Touch();
     }
 
@@ -467,6 +469,7 @@ public sealed partial class AccountHost
             var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,
                 stored:()=>Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored));
             if(!Current())return;
+            // Waiting for the other person or one of the devices is not a lost connection.
             if(result.State is MessageDeliveryState.Queued or MessageDeliveryState.Uncertain)
             {
                 workspace.SetConnectionState(false);

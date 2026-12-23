@@ -60,12 +60,14 @@ public sealed partial class AccountLifecycle
         {
             // The send ahead of this one may have taken it along.
             if (vault.ReadSendOutcome(queued.EventId) is { State: not MessageDeliveryState.Queued } settled) return settled;
+            bool reached=false;
             try
             {
                 RequireServiceSession();
                 var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
                 if (vault.LoadOutgoingIntroduction(peerId) is not null) await ReadIntroductionsAsync(own, token).ConfigureAwait(false);
                 await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
+                reached=true;
             }
             catch (SessionExpiredException)
             {
@@ -79,7 +81,9 @@ public sealed partial class AccountLifecycle
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
                 (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or OperationCanceledException)) { }
-            return vault.ReadSendOutcome(queued.EventId)??queued;
+            var outcome=vault.ReadSendOutcome(queued.EventId)??queued;
+            // Still queued although the service answered: it waits for the other person or for a device, not for a connection.
+            return reached && outcome.State==MessageDeliveryState.Queued ? outcome with { State=MessageDeliveryState.WaitingProof } : outcome;
         },ct).ConfigureAwait(false);
     }
 
