@@ -52,6 +52,11 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
             return packagesByDevice.TryGetValue(Hex(device), out var refs) ? refs.Count(r => packages[r].ClaimedBy is null) : 0;
     }
 
+    internal bool CanWrite(byte[] device)
+    {
+        lock (sync) return capabilities.Any(c => c.StartsWith(Hex(device), StringComparison.Ordinal));
+    }
+
     internal List<Introduction> Waiting(byte[] account)
     {
         lock (sync) return introductions.TryGetValue(Hex(account), out var list) ? [.. list] : [];

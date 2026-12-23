@@ -302,6 +302,29 @@ public sealed class FirstConversationTests
     }
 
     [Fact]
+    public async Task ABlockMadeOfflineReachesTheServiceLater()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+
+        service.Offline = true;
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "queued before the block");
+        Assert.True(await creator.Lifecycle.BlockContactAsync(requester.Id));
+        Assert.Equal(FriendTrustState.Blocked, creator.Vault.FindContact(requester.Id)!.Trust);
+        // Nothing can be sent to a blocked person, so the retry loop has nothing to do for them.
+        Assert.Null(creator.Vault.GetEarliestPendingRetryUnixSeconds(Now));
+        Assert.True(service.CanWrite(creator.DeviceId));
+
+        service.Offline = false;
+        await SyncOnceAsync(creator);
+        Assert.False(service.CanWrite(creator.DeviceId));
+    }
+
+    [Fact]
     public async Task AddingAFriendOnlyChangesTheFriendsList()
     {
         using var service = new ContactServiceFixture();

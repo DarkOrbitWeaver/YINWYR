@@ -224,6 +224,8 @@ public sealed partial class AccountLifecycle
                 changed |= received > 0 || pending > 0 || sealedPending;
             }).ConfigureAwait(false);
         }
+        foreach (byte[] peer in vault.LoadBlockedPeersWithGrant())
+            await TryStepAsync("one block", () => RevokeMailboxGrantAsync(peer, token)).ConfigureAwait(false);
         if (requestedPeers is null) await TryStepAsync("KeyPackages", () => TopUpKeyPackagesAsync(token)).ConfigureAwait(false);
         return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
     }

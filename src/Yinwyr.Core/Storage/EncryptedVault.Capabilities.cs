@@ -19,6 +19,21 @@ public sealed partial class EncryptedVault
         return r.Read()?new IssuedMailboxCapability((byte[])r[0],checked((ulong)r.GetInt64(1)),(byte[])r[2],r.GetInt64(3)==1,r.GetInt64(4)==1,checked((ulong)r.GetInt64(5))):null;
     });
 
+    // Blocked while the service couldn't be reached, so their grant still works there.
+    internal IReadOnlyList<byte[]> LoadBlockedPeersWithGrant() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT m.peer_account_id FROM issued_mailbox_capabilities m JOIN contacts c ON c.account_id=m.peer_account_id
+            WHERE c.trust_state=$blocked AND (m.is_active=1 OR m.is_confirmed=0);
+            """;
+        cmd.Parameters.AddWithValue("$blocked", (int)FriendTrustState.Blocked);
+        var peers = new List<byte[]>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) peers.Add((byte[])r[0]);
+        return peers;
+    });
+
     internal void StageIssuedCapability(byte[] peerId,IssuedMailboxCapability? prior,IssuedMailboxCapability next)
     {
         if(next.Confirmed || next.Id.Length!=16 || next.Secret.Length!=32 ||

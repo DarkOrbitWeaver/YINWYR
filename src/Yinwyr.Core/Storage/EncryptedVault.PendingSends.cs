@@ -516,29 +516,32 @@ public sealed partial class EncryptedVault
     // Earliest time pending outbound work should be tried again, or null when
     // nothing is pending. Queued text and attachment sends still need
     // processing, so they are due now, unless they wait for a new contact's
-    // answer. Attempts mirror the dispatchable statuses in
-    // GetPendingOutboxAttempts. This only times local retry loops. Send
-    // authority still comes from the engine checks when an attempt is
-    // actually tried.
+    // answer or for the user to lift a block or check a changed identity.
+    // Attempts mirror the dispatchable statuses in GetPendingOutboxAttempts.
+    // This only times local retry loops. Send authority still comes from the
+    // engine checks when an attempt is actually tried.
     public long? GetEarliestPendingRetryUnixSeconds(long nowUnixSeconds) => RunRead<long?>(conn =>
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            WITH unanswered AS (
-                SELECT peer_account_id FROM outgoing_introductions
-                WHERE peer_account_id NOT IN (SELECT peer_account_id FROM received_mailbox_capabilities)
+            WITH stopped AS (
+                SELECT account_id FROM contacts WHERE trust_state NOT IN ($verified,$pinned)
+            ), waiting AS (
+                SELECT account_id FROM stopped
+                UNION SELECT peer_account_id FROM outgoing_introductions
+                    WHERE peer_account_id NOT IN (SELECT peer_account_id FROM received_mailbox_capabilities)
             )
             SELECT MIN(due) FROM (
                 SELECT $now AS due WHERE EXISTS(SELECT 1 FROM pending_text_sends
-                          WHERE delivery_state != $failed AND peer_account_id NOT IN unanswered)
+                          WHERE delivery_state != $failed AND peer_account_id NOT IN waiting)
                       OR EXISTS(SELECT 1 FROM pending_attachment_sends
-                          WHERE delivery_state != $failed AND peer_account_id NOT IN unanswered)
+                          WHERE delivery_state != $failed AND peer_account_id NOT IN waiting)
                 UNION ALL
                 SELECT o.next_retry_at FROM outbox_attempts o JOIN events e ON e.event_id = o.event_id
-                    WHERE o.status IN ('Queued','WaitingProof','Sealed','Uncertain')
+                    WHERE o.status IN ('Queued','WaitingProof','Sealed','Uncertain') AND NOT EXISTS
+                        (SELECT 1 FROM conversations c WHERE c.chat_id = e.chat_id AND c.peer_account_id IN stopped)
                 UNION ALL
-                SELECT i.retry_at FROM outgoing_introductions i JOIN contacts c ON c.account_id = i.peer_account_id
-                    WHERE c.trust_state IN ($verified,$pinned)
+                SELECT retry_at FROM outgoing_introductions WHERE peer_account_id NOT IN stopped
             );
             """;
         cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);

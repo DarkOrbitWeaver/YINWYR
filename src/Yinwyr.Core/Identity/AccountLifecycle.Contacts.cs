@@ -161,27 +161,37 @@ public sealed partial class AccountLifecycle
         },ct);
     }
 
-    public Task<bool> BlockContactAsync(byte[] peerAccountId,CancellationToken ct=default)
+    // Blocking works without a connection. Until the service has revoked the mailbox grant this person
+    // holds, they can still fill our inbox, so the next sync finishes that part.
+    public Task<bool> BlockContactAsync(byte[] peerAccountId, CancellationToken ct = default)
     {
-        byte[] peerId=peerAccountId.ToArray();
-        return RunAsync(async token=>
+        byte[] peerId = peerAccountId.ToArray();
+        return RunAsync(async token =>
         {
-            // Local suppression must take effect even if the service is unreachable.
-            if(!vault.SetContactTrust(peerId,FriendTrustState.Blocked,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            if (!vault.SetContactTrust(peerId, FriendTrustState.Blocked, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
                 throw new InvalidOperationException("Unknown contact.");
-            using var prior=vault.LoadIssuedCapability(peerId);
-            if(prior is null || prior is {Active:false,Confirmed:true})return true;
-            RequireServiceSession();
-            var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            if(!own.OwnDeviceActive || !own.Freshness.IsCurrentFor(own.Chain,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-                throw new CryptographicException("Own device authority unavailable; blocked locally.");
-            if(!prior.Confirmed)await ConfirmCapabilityAsync(peerId,prior,token).ConfigureAwait(false);
-            if(!prior.Active)return true;
-            using var revoked=new IssuedMailboxCapability(prior.Id,checked(prior.Generation+1),prior.Secret.ToArray(),false,false,prior.PeerRecoveryGeneration);
-            vault.StageIssuedCapability(peerId,prior with {Confirmed=true},revoked);
-            await ConfirmCapabilityAsync(peerId,revoked,token).ConfigureAwait(false);
+            try { await RevokeMailboxGrantAsync(peerId, token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or SessionExpiredException or CryptographicException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Blocked here; the service is told at the next sync ({ex.GetType().Name}).");
+            }
             return true;
-        },ct);
+        }, ct);
+    }
+
+    private async Task RevokeMailboxGrantAsync(byte[] peerId, CancellationToken token)
+    {
+        using var prior = vault.LoadIssuedCapability(peerId);
+        if (prior is null or { Active: false, Confirmed: true }) return;
+        RequireServiceSession();
+        var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+        if (!own.OwnDeviceActive || !own.Freshness.IsCurrentFor(own.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            throw new CryptographicException("Own device authority unavailable; blocked locally.");
+        if (!prior.Confirmed) await ConfirmCapabilityAsync(peerId, prior, token).ConfigureAwait(false);
+        if (!prior.Active) return;
+        using var revoked = new IssuedMailboxCapability(prior.Id, checked(prior.Generation + 1), prior.Secret.ToArray(), false, false, prior.PeerRecoveryGeneration);
+        vault.StageIssuedCapability(peerId, prior with { Confirmed = true }, revoked);
+        await ConfirmCapabilityAsync(peerId, revoked, token).ConfigureAwait(false);
     }
 
     // Lifting a block re-proves the pinned identity and issues the next active mailbox
