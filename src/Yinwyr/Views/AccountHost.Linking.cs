@@ -294,7 +294,7 @@ public sealed partial class AccountHost
         });
         cancel.Click+=(_,_)=>{ ClearLinkPage(); ShowShellContent(); };
         Content=Page("Remove "+target.Label+"?",
-            "This device will lose account access. Copies it already received remain. Some chats may need to reconnect.",
+            "This device will lose account access. Copies it already received remain.",
             remove,cancel);
         Touch();
     }

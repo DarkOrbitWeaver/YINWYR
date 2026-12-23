@@ -231,8 +231,9 @@ public sealed partial class AccountLifecycle
                 vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now));
                 break;
             case IntroductionKind.Grant:
-                // They sign a bare grant only after joining, so a Welcome of ours has been answered.
-                if (creator) vault.DeleteOutgoingIntroduction(peerId);
+                // They sign a bare grant only after joining, so a Welcome of ours has been answered. A grant this
+                // device still has to send is something else.
+                if (creator && vault.LoadOutgoingIntroduction(peerId) is { GrantOnly: false }) vault.DeleteOutgoingIntroduction(peerId);
                 break;
             default:
                 throw new InvalidDataException("Introduction does not fit this account's role.");

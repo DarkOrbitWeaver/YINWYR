@@ -549,6 +549,55 @@ public sealed class FirstConversationTests
         AssertTexts(other, third, "hello from a third person");
     }
 
+    // Removing a lost phone must not stop the chats it was in, on either side.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatsGoOnAfterADeviceIsRemoved(bool friendWritesFirst)
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await using var phone = await JoinedPhoneAsync(service, pc, other);
+
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        var (writer, reader) = friendWritesFirst ? (other, pc) : (pc, other);
+        // The step that takes the phone out is stored, and then its answer is lost.
+        service.FailPath = "/v1/groups/advance";
+        service.FailAfterStore = true;
+        await writer.Lifecycle.SendDirectTextAsync(reader.Id, "after the phone was removed");
+        service.FailPath = null;
+        await SyncAsync(writer, reader);
+        await reader.Lifecycle.SendDirectTextAsync(writer.Id, "still here");
+        await SyncAsync(writer, reader);
+
+        string[] texts = ["hello", "after the phone was removed", "still here"];
+        Assert.Equal(texts, pc.ChatWith(other)!.Messages.Select(m => m.Body));
+        Assert.Equal(texts, other.ChatWith(pc)!.Messages.Select(m => m.Body));
+        Assert.Empty(phone.ChatWith(other)!.Messages);
+    }
+
+    // The usual way to replace a phone: remove the old one, link the new one, and only then open the chat.
+    [Fact]
+    public async Task ANewPhoneCanTakeThePlaceOfARemovedOne()
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await using var phone = await JoinedPhoneAsync(service, pc, other);
+
+        await pc.Lifecycle.RevokeDeviceAsync(phone.DeviceId, new ContactServiceFixture.PlainKeyProtector());
+        await using var newPhone = await LinkAsync(service, pc);
+        await newPhone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(newPhone, pc, other);
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "to the new phone");
+        await SyncAsync(newPhone, other, pc);
+        Assert.Contains("to the new phone", newPhone.ChatWith(other)!.Messages.Select(m => m.Body));
+        Assert.Contains("to the new phone", pc.ChatWith(other)!.Messages.Select(m => m.Body));
+    }
+
     // The app notifies for what a sync pass reports, so that has to be new messages and nothing else.
     [Fact]
     public async Task ASyncReportsNewMessagesOnly()
@@ -728,6 +777,17 @@ public sealed class FirstConversationTests
     {
         if (from.Vault.LoadOutgoingIntroduction(to.Id) is { } waiting)
             from.Vault.SaveOutgoingIntroduction(to.Id, waiting with { RetryAtUnixSeconds = 0 });
+    }
+
+    private static async Task<TestAccount> JoinedPhoneAsync(ContactServiceFixture service, TestAccount pc, TestAccount other)
+    {
+        await IntroduceAsync(other, pc, "hello");
+        await SyncAsync(pc, other);
+        var phone = await LinkAsync(service, pc);
+        await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(phone, pc, other);
+        await SyncAsync(phone, other, pc);
+        return phone;
     }
 
     private static Task SyncOnceAsync(TestAccount account) => account.Lifecycle.SyncDirectInboxesAsync();

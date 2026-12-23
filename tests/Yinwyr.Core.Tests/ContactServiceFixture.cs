@@ -425,7 +425,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     }
 
     // Tests need a protector that can hold the administrator key; this one is not custody.
-    private sealed class PlainKeyProtector : IVaultKeyProtector
+    internal sealed class PlainKeyProtector : IVaultKeyProtector
     {
         public PlatformQualificationReport ProbeQualification() => new(KeyProtectionKind.ExternalSecret, false, false, "Test fixture", true, true);
         public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct) => Task.FromResult(secretKey.ToArray());

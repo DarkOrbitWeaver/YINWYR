@@ -11,13 +11,6 @@ public sealed partial class AccountLifecycle
 {
     // Lab candidate: service ordering resolves races, not malicious-server forks.
     // Independent epoch consistency and rollback qualification remain release gates.
-    public Task<bool> RepairOwnerGroupAsync(CancellationToken ct=default)=>RunAsync(async token=>
-    {
-        RequireServiceSession();
-        var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-        return await AdvanceOrderedGroupAsync(OwnerGroupAdmission.GroupId(own.Chain),own,null,true,token).ConfigureAwait(false);
-    },ct);
-
     public Task<bool> RepairDirectGroupAsync(byte[] peerAccountId,CancellationToken ct=default)
     {
         byte[] peerId=peerAccountId.ToArray();
@@ -33,13 +26,6 @@ public sealed partial class AccountLifecycle
             return await AdvanceOrderedGroupAsync(gid,own,peer,true,token).ConfigureAwait(false);
         },ct);
     }
-
-    public Task<bool> ReconcileOwnerGroupAsync(CancellationToken ct=default)=>RunAsync(async token=>
-    {
-        RequireServiceSession();
-        var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-        return await AdvanceOrderedGroupAsync(OwnerGroupAdmission.GroupId(own.Chain),own,null,false,token).ConfigureAwait(false);
-    },ct);
 
     private async Task<int> DrainBeforeAdvanceAsync(byte[] gid,WitnessedDirectory own,WitnessedContact peer,CancellationToken ct)
     {
@@ -98,6 +84,9 @@ public sealed partial class AccountLifecycle
                      group.Tree.GetLeaf(checked((int)group.OwnLeafIndex)) is { } local &&
                      local.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId);
 
+                var expected=own.Chain.ActiveDevices.Concat(peer?.Chain.ActiveDevices??[])
+                    .Select(d=>Convert.ToHexString(d.DeviceId)).ToHashSet(StringComparer.Ordinal);
+
                 using var slot=parent.DeriveOrderSlot();
                 using var pending=vault.LoadPendingGroupAdvance(gid);
                 if(pending is not null && (pending.ParentEpoch!=checked((long)parent.GroupContext.Epoch)||
@@ -115,12 +104,14 @@ public sealed partial class AccountLifecycle
                 }
                 OrderedCommit? localCandidate=pending?.Candidate;
                 MlsCommitResult? generated=null;
-                bool generatedRemoval=false;
                 try
                 {
                     if(winner is null)
                     {
-                        if(!propose)return false;
+                        // Nothing can be sent while a removed device is in the group, so either side takes it out as soon
+                        // as it notices. A staged commit is offered again, because the answer to it may have been lost.
+                        var (proposals,staying)=SplitLeaves(parent,Authorized);
+                        if(!propose && pending is null && (proposals.Count==0||!staying.SetEquals(expected)))return false;
                         if(pending is not null)
                         {
                             if(!pending.OwnHead.AsSpan().SequenceEqual(own.Chain.HeadDigest)||
@@ -131,26 +122,10 @@ public sealed partial class AccountLifecycle
                         else
                         {
                             if(parent.HasPendingProposals)throw new InvalidOperationException("Unresolved MLS proposals.");
-                            var expected=own.Chain.ActiveDevices.Concat(peer?.Chain.ActiveDevices??[])
-                                .Select(d=>Convert.ToHexString(d.DeviceId)).ToHashSet(StringComparer.Ordinal);
                             if(expected.Count!=own.Chain.ActiveDevices.Count+(peer?.Chain.ActiveDevices.Count??0))
                                 throw new CryptographicException("Ambiguous device identity.");
-                            var seen=new HashSet<string>(StringComparer.Ordinal);
-                            var proposals=new List<Proposal>();
-                            for(int i=0;i<parent.Tree.LeafCount;i++)
-                            {
-                                if(parent.Tree.GetLeaf(i) is not { } leaf)continue;
-                                string id=Convert.ToHexString(leaf.Credential.Identity);
-                                if(!seen.Add(id))throw new CryptographicException("Duplicate MLS device.");
-                                if(!Authorized(leaf,(uint)i))
-                                {
-                                    if(expected.Contains(id))throw new CryptographicException("Active device key changed.");
-                                    proposals.Add(new Proposal(ProposalType.Remove,RemoveLeaf:checked((uint)i)));
-                                }
-                            }
-                            if(!expected.IsSubsetOf(seen))
+                            if(!staying.SetEquals(expected))
                                 throw new InvalidOperationException("Missing devices require fresh MLS admission.");
-                            generatedRemoval=proposals.Any(p=>p.Type==ProposalType.Remove);
                             generated=parent.CreateCommit(proposals,forcePath:true,nowUnixSeconds:checked((ulong)now),rosterValidator:Authorized);
                             if(!ExactRoster(generated.NextSession))throw new CryptographicException("Tentative group roster mismatch.");
                             localCandidate=OrderedCommit.Create(generated.CommitPrivateMessageBytes);
@@ -168,14 +143,10 @@ public sealed partial class AccountLifecycle
                     }
                     MlsGroupSession? next=null;
                     var addedReferences=new List<byte[]>();
-                    bool containsRemoval=false;
                     try
                     {
                         if(localCandidate is not null&&localCandidate.Matches(winner))
-                        {
-                            containsRemoval=generated is not null && generatedRemoval;
                             next=generated is not null?generated.NextSession:MlsGroupSession.ImportSnapshot(pending!.NextSnapshot);
-                        }
                         else
                         {
                             var open=parent.TryOpenPrivateMessageForReceive(winner.Bytes,now:null,maxAdditionalSkippedKeys:null);
@@ -204,7 +175,6 @@ public sealed partial class AccountLifecycle
                             uint sender=opened.Content.Sender.LeafIndex!.Value;
                             if(parent.Tree.GetLeaf(checked((int)sender)) is not { } member||!Authorized(member,sender))
                                 throw new CryptographicException("Ordered commit sender is no longer authorized.");
-                            containsRemoval=commit.Proposals.Any(p=>p.Proposal?.Type==ProposalType.Remove);
                             foreach(var entry in commit.Proposals)
                                 if(entry.Proposal?.AddKeyPackage is { } package)
                                     addedReferences.Add(package.Reference(MlsCipherSuite.PqHybrid0x0020));
@@ -214,7 +184,9 @@ public sealed partial class AccountLifecycle
                         ct.ThrowIfCancellationRequested();
                         vault.CommitOrderedAdvance(parent,next,own.Chain,peer?.Chain,winner,own.Freshness,peer?.Freshness,
                             DateTimeOffset.UtcNow.ToUnixTimeSeconds(),addedReferences,
-                            allowPreviousReceiveRetention:peer is not null && !containsRemoval);
+                            allowPreviousReceiveRetention:peer is not null &&
+                                Enumerable.Range(0,parent.Tree.LeafCount).Select(parent.Tree.GetLeaf).All(leaf=>
+                                    leaf is null || next.TryFindLeafForDevice(leaf.Credential.Identity,out uint _)));
                         return true;
                     }
                     finally{if(next is not null&&!ReferenceEquals(next,generated?.NextSession))next.Dispose();}
@@ -224,5 +196,21 @@ public sealed partial class AccountLifecycle
             finally{ClearAccountSecrets(account);}
         }
         finally{vault.MessagingGate.Release();}
+    }
+
+    // A removal for every device that no longer belongs in the group, and the devices that stay.
+    private static (List<Proposal> Removals,HashSet<string> Staying) SplitLeaves(MlsGroupSession group,
+        Func<MlsLeafNode,uint,bool> authorized)
+    {
+        var removals=new List<Proposal>();
+        var staying=new HashSet<string>(StringComparer.Ordinal);
+        for(uint i=0;i<group.Tree.LeafCount;i++)
+        {
+            if(group.Tree.GetLeaf(checked((int)i)) is not { } leaf)continue;
+            if(!authorized(leaf,i))removals.Add(new Proposal(ProposalType.Remove,RemoveLeaf:i));
+            else if(!staying.Add(Convert.ToHexString(leaf.Credential.Identity)))
+                throw new CryptographicException("Duplicate MLS device.");
+        }
+        return (removals,staying);
     }
 }

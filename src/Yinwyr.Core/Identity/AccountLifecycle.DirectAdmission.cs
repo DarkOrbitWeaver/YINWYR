@@ -106,16 +106,15 @@ public sealed partial class AccountLifecycle
                         if(expected.Count!=own.Chain.ActiveDevices.Count+peer.Chain.ActiveDevices.Count)
                             throw new CryptographicException("Ambiguous device identity.");
                         expected.Remove(Convert.ToHexString(admission.DeviceId));
-                        var seen=new HashSet<string>(StringComparer.Ordinal);
-                        for(int i=0;i<parent.Tree.LeafCount;i++)
-                            if(parent.Tree.GetLeaf(i) is { } leaf &&
-                                (!Authorized(leaf,(uint)i)||!seen.Add(Convert.ToHexString(leaf.Credential.Identity))))
-                                throw new CryptographicException("Remove revoked or duplicate leaves before admission.");
-                        if(!seen.SetEquals(expected) ||
+                        // The new device often replaces one that was just removed. Both have to happen in one step,
+                        // because a removal alone is refused while a current device is missing.
+                        var (proposals,staying)=SplitLeaves(parent,Authorized);
+                        proposals.Add(new Proposal(ProposalType.Add,AddKeyPackage:package));
+                        if(!staying.SetEquals(expected) ||
                             parent.Tree.GetLeaf(checked((int)parent.OwnLeafIndex)) is not { } local ||
                             !local.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId))
                             throw new CryptographicException("Conversation roster does not match existing active devices.");
-                        using var commit=parent.CreateCommit([new Proposal(ProposalType.Add,AddKeyPackage:package)],
+                        using var commit=parent.CreateCommit(proposals,
                             forcePath:true,nowUnixSeconds:checked((ulong)now),rosterValidator:Authorized);
                         if(!MessagingEngine.ValidateGroupMembershipAgainstRosters(commit.NextSession,own.Chain,peer.Chain,out _))
                             throw new CryptographicException("Tentative conversation roster mismatch.");

@@ -114,19 +114,16 @@ public sealed partial class AccountLifecycle
                     throw new CryptographicException("Invalid fresh owner package.");
                 var expected=chain.ActiveDevices.Select(d=>Convert.ToHexString(d.DeviceId)).ToHashSet(StringComparer.Ordinal);
                 expected.Remove(Convert.ToHexString(target));
-                var current=new HashSet<string>(StringComparer.Ordinal);
-                for(int i=0;i<parent.Tree.LeafCount;i++)
-                    if(parent.Tree.GetLeaf(i) is { } leaf &&
-                        (!chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity) ||
-                         !current.Add(Convert.ToHexString(leaf.Credential.Identity))))
-                        throw new CryptographicException("Remove revoked or duplicate leaves before admission.");
-                if(!current.SetEquals(expected) ||
+                bool Authorized(MlsLeafNode leaf,uint _)=>chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity);
+                // As in a chat, the device that was removed and its replacement change places in one step.
+                var (proposals,staying)=SplitLeaves(parent,Authorized);
+                proposals.Add(new Proposal(ProposalType.Add,AddKeyPackage:package));
+                if(!staying.SetEquals(expected) ||
                     parent.Tree.GetLeaf(checked((int)parent.OwnLeafIndex)) is not { } ownLeaf ||
                     !ownLeaf.Credential.Identity.AsSpan().SequenceEqual(account.OwnDeviceId))
                     throw new CryptographicException("Owner group does not match the existing active devices.");
-                using var commit=parent.CreateCommit([new Proposal(ProposalType.Add,AddKeyPackage:package)],
-                    forcePath:true,nowUnixSeconds:checked((ulong)now),
-                    rosterValidator:(leaf,_)=>chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity));
+                using var commit=parent.CreateCommit(proposals,forcePath:true,nowUnixSeconds:checked((ulong)now),
+                    rosterValidator:Authorized);
                 if(!OwnerGroupAdmission.MatchesRoster(commit.NextSession,chain,account.OwnDeviceId))
                     throw new CryptographicException("Tentative owner roster mismatch.");
                 byte[] record=OwnerGroupAdmission.Sign(chain,admission,target,reference,
