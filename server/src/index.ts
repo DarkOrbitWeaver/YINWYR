@@ -14,7 +14,7 @@ import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
 import { handleCallRoute, wakeAccounts } from "./calls.js";
 import { handleInviteCreate, handleInviteResolve, handleInviteRevoke } from "./invites.js";
-import { admitAddressDaily, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
+import { admitAddressDaily, admitGroupAdvance, admitIntroductionRecipient, checkAccountDailyBudget, checkAndIncrementDailyBudget, enforceInboxPutAddressLimit, enforceMailboxPutDailyLimit, enforceMailboxPutRateLimit, enforceRouteRateLimit, TrafficPriority } from "./quota.js";
 import { ApiError, Env, LIMITS, type SessionContext } from "./types.js";
 
 export { InboxMailbox } from "./inbox.js";
@@ -266,7 +266,9 @@ export default {
           await enforceRouteRateLimit(env, request, "directory", nowSec, 120);
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
-          responseBytes=await handleGroupOrder(env,body,nowSec,url.pathname==="/v1/groups/advance");
+          const advance = url.pathname === "/v1/groups/advance";
+          if (advance) await admitGroupAdvance(env, session.accountId, body.length, nowSec);
+          responseBytes=await handleGroupOrder(env,body,nowSec,advance);
           break;
         }
         case "/v1/inbox/capability": {

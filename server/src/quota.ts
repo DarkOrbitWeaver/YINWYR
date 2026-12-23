@@ -87,12 +87,12 @@ export async function enforceNetworkStartRateLimit(
     "Too many authentication starts; try again shortly.");
 }
 
-async function reserveDailyRow(env: Env, row: string, ceiling: number): Promise<boolean> {
+async function reserveDailyRow(env: Env, row: string, ceiling: number, cost = 1): Promise<boolean> {
   const result = await env.YINWYR_ACCOUNTS.prepare(
-    `INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,1,1)
-      ON CONFLICT(day_utc) DO UPDATE SET request_count=request_count+1,write_count=write_count+1
-      WHERE daily_quotas.request_count < ?`
-  ).bind(row, ceiling).run();
+    `INSERT INTO daily_quotas(day_utc,request_count,write_count) VALUES(?,?,1)
+      ON CONFLICT(day_utc) DO UPDATE SET request_count=request_count+excluded.request_count,write_count=write_count+1
+      WHERE daily_quotas.request_count + excluded.request_count <= ?`
+  ).bind(row, cost, ceiling).run();
   return (result.meta?.changes ?? 0) === 1;
 }
 
@@ -152,6 +152,17 @@ async function reserveHashedDailyRow(env: Env, domain: string, keyMaterial: stri
 export async function enforceMailboxPutDailyLimit(env: Env, destDeviceHex: string, nowSec: number): Promise<void> {
   if (await reserveHashedDailyRow(env, "mailbox-daily", destDeviceHex, 10_000, nowSec)) return;
   throw new ApiError(429, "mailbox_daily_limit", "This mailbox reached its daily delivery limit; try again tomorrow.",
+    secondsUntilUtcMidnight(nowSec));
+}
+
+// Ordering slots share one table of 64 MiB, kept for a week. A daily total per
+// account, counted in 16 KiB steps, keeps one account from filling it and
+// stopping device changes for everyone.
+export async function admitGroupAdvance(env: Env, accountHex: string, bodyBytes: number, nowSec: number): Promise<void> {
+  const accountHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-group-advance-v1:${accountHex}`)));
+  const cost = Math.max(1, Math.ceil(bodyBytes / 16384));
+  if (await reserveDailyRow(env, `${utcDay(nowSec)}:group-advance:${accountHash}`, LIMITS.maxGroupAdvanceUnitsPerDay, cost)) return;
+  throw new ApiError(429, "group_advance_daily_limit", "You have changed devices in too many chats today; try again tomorrow.",
     secondsUntilUtcMidnight(nowSec));
 }
 

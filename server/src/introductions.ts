@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
-import { sha384, toHex } from "./crypto.js";
+import { fromHex, sha384, toHex } from "./crypto.js";
 import { ApiError, type Env, LIMITS } from "./types.js";
 
 // One pending introduction per sending device and recipient, in a mailbox
@@ -139,10 +139,10 @@ export class IntroductionMailbox extends DurableObject<Env> {
       nowSec, LIMITS.maxIntroductionsPerMailbox).toArray();
     const list: CborValue[] = rows.map(row => new Map<number, CborValue>([
       [1, new Uint8Array(row.record)],
-      [2, unhex(row.delivery_id)],
+      [2, fromHex(row.delivery_id)],
       [3, new Uint8Array(row.digest)],
       [4, row.expires_at],
-      [5, unhex(row.sender_id)],
+      [5, fromHex(row.sender_id)],
     ]));
     return encodeCbor(list);
   }
@@ -167,8 +167,4 @@ export class IntroductionMailbox extends DurableObject<Env> {
     }
     return encodeCbor(new Map<number, number>([[1, removed]]));
   }
-}
-
-function unhex(value: string): Uint8Array {
-  return Uint8Array.from(value.match(/../g) ?? [], x => parseInt(x, 16));
 }

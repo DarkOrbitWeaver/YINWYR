@@ -76,8 +76,8 @@ describe("Control parsing and admission quota shedding", () => {
     const makeEnv = (used: number): Env => ({
       YINWYR_ACCOUNTS: {
         prepare: () => ({
-          bind: (_day:string,ceiling:number) => ({
-            run: async () => ({ meta: { changes: used<ceiling?1:0 } }),
+          bind: (_day:string,cost:number,ceiling:number) => ({
+            run: async () => ({ meta: { changes: used+cost<=ceiling?1:0 } }),
           }),
         }),
       } as unknown as D1Database,

@@ -7,7 +7,7 @@ import { handleGroupOrder } from "../src/group-order.js";
 import { purgeStaleRows } from "../src/retention.js";
 import { encodeCbor } from "../src/cbor.js";
 import { sha256, sha384, toHex } from "../src/crypto.js";
-import { checkAndIncrementDailyBudget, clientBucket, enforceRouteRateLimit } from "../src/quota.js";
+import { admitGroupAdvance, checkAndIncrementDailyBudget, clientBucket, enforceRouteRateLimit } from "../src/quota.js";
 
 const bytes = n => crypto.getRandomValues(new Uint8Array(n));
 
@@ -152,6 +152,28 @@ it("daily quota refusals advertise the seconds to UTC midnight", async () => {
     .rejects.toMatchObject({ status: 503, code: "pilot_admission_paused", retryAfterSeconds: 300 });
   await expect(checkAndIncrementDailyBudget(env, "bulk_sync", now))
     .rejects.toMatchObject({ status: 503, code: "sync_shed", retryAfterSeconds: 300 });
+});
+
+it("keeps one account from filling the shared ordering table", async () => {
+  const env = { YINWYR_ACCOUNTS: directory(open()) };
+  const now = 1700000000, account = "a".repeat(64);
+  for (let i = 0; i < 16; i++) await admitGroupAdvance(env, account, 128 * 1024, now);
+  await expect(admitGroupAdvance(env, account, 100, now)).rejects.toMatchObject({ status: 429, code: "group_advance_daily_limit" });
+  await admitGroupAdvance(env, "b".repeat(64), 128 * 1024, now);
+  await admitGroupAdvance(env, account, 100, now + 86400);
+});
+
+it("retention forgets a call once it has expired", async () => {
+  const db = open();
+  const now = 1700000000;
+  for (const [id, expires] of [["a", now - 1], ["b", now + 60]]) {
+    db.prepare("INSERT INTO call_sessions VALUES (?, ?, 'caller', 'device', 'ringing', 1, ?, NULL)").run(id.repeat(64), "c".repeat(64), expires);
+    db.prepare("INSERT INTO call_members(call_id, account_id, role, state, updated_at) VALUES (?, 'invitee', 'invitee', 'invited', 1)").run(id.repeat(64));
+    db.prepare("INSERT INTO call_tracks VALUES (?, 'device', 1, 'track', 1)").run(id.repeat(64));
+  }
+  await purgeStaleRows({ YINWYR_ACCOUNTS: directory(db) }, now);
+  for (const table of ["call_sessions", "call_members", "call_tracks"])
+    expect(db.prepare(`SELECT call_id FROM ${table}`).all().map(row => row.call_id)).toEqual(["b".repeat(64)]);
 });
 
 it("retention removes yesterday's daily quota and claim-limit rows", async () => {

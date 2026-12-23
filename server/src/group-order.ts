@@ -1,5 +1,5 @@
 import { decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
-import { constantTimeEqual, sha256, sha384, toHex } from "./crypto.js";
+import { constantTimeEqual, fromHex, sha256, sha384, toHex } from "./crypto.js";
 import { ApiError, type Env } from "./types.js";
 
 const maxCommitBytes = 128 * 1024;
@@ -15,10 +15,6 @@ function bytes(fields:Map<number,CborValue>, id:number, length:number):Uint8Arra
   if(!(value instanceof Uint8Array) || value.length!==length)
     throw new ApiError(400,"invalid_group_order","Invalid ordering field.");
   return value;
-}
-
-function unhex(value:string):Uint8Array {
-  return Uint8Array.from(value.match(/../g)??[],x=>parseInt(x,16));
 }
 
 // Ordering is deliberately not authorization. Members authenticate the private
@@ -65,9 +61,9 @@ export async function handleGroupOrder(env:Env, body:Uint8Array, now:number, adv
     }
     throw new ApiError(404,"group_order_missing","No ordered transition.");
   }
-  if(!constantTimeEqual(unhex(stored.capability_hash),capHash)||stored.parent_digest!==parentHex)
+  if(!constantTimeEqual(fromHex(stored.capability_hash),capHash)||stored.parent_digest!==parentHex)
     throw new ApiError(403,"group_order_authority","Ordering capability rejected.");
   if(stored.expires_at<=now)throw new ApiError(410,"group_order_expired","Ordering slot expired; rejoin required.");
-  return encodeCbor(new Map<number,CborValue>([[1,slot],[2,parent],[3,unhex(stored.request_id)],
-    [4,unhex(stored.transition_digest)],[5,new Uint8Array(stored.payload)]]));
+  return encodeCbor(new Map<number,CborValue>([[1,slot],[2,parent],[3,fromHex(stored.request_id)],
+    [4,fromHex(stored.transition_digest)],[5,new Uint8Array(stored.payload)]]));
 }
