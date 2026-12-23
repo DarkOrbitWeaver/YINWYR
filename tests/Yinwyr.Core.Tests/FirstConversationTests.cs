@@ -4,6 +4,7 @@ using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
+using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;
 using Xunit;
 using TestAccount = Yinwyr.Core.Tests.ContactServiceFixture.TestAccount;
@@ -882,6 +883,32 @@ public sealed class FirstConversationTests
         await requester.Lifecycle.SendDirectTextAsync(creator.Id, "found you", expectedChatId: chat);
         await SyncAsync(creator, requester);
         AssertTexts(creator, requester, "found you");
+    }
+
+    [Fact]
+    public async Task ReconnectingAStoppedChatLetsBothSidesWriteAgain()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        string chat = creator.ChatWith(requester)!.Id;
+        byte[] group = Convert.FromHexString(chat);
+        using (var session = creator.Vault.LoadMlsGroupSession(group)!)
+            creator.Vault.RecordReceiveGap(group, session.GroupContext.Epoch, 0, ReceiveGapKind.HandshakeGap,
+                0, 0, 1, requiresRejoin: true, isAuthenticated: true, Now);
+        var waiting = await creator.Lifecycle.SendDirectTextAsync(requester.Id, "waits");
+        Assert.Equal(MessageDeliveryState.WaitingProof, waiting.State);
+
+        Assert.True(await creator.Lifecycle.RepairDirectGroupAsync(requester.Id));
+
+        await SyncAsync(creator, requester);
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "good");
+        await SyncAsync(creator);
+        AssertTexts(creator, requester, "hello", "waits", "good");
+        AssertTexts(requester, creator, "hello", "waits", "good");
     }
 
     [Fact]
