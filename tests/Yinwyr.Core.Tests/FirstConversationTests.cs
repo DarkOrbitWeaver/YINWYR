@@ -549,6 +549,35 @@ public sealed class FirstConversationTests
         AssertTexts(other, third, "hello from a third person");
     }
 
+    // The app notifies for what a sync pass reports, so that has to be new messages and nothing else.
+    [Fact]
+    public async Task ASyncReportsNewMessagesOnly()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "hi back");
+
+        var arrived = await requester.Lifecycle.SyncDirectInboxesAsync();
+        Assert.Equal(1, Assert.Single(arrived.Received).Count);
+        // Only the receipt for "hi back" is waiting now.
+        var receipt = await creator.Lifecycle.SyncDirectInboxesAsync();
+        Assert.True(receipt.Changed);
+        Assert.Empty(receipt.Received);
+
+        // The message is stored and acknowledged, then the connection drops within the same pass.
+        await creator.Lifecycle.SendDirectTextAsync(requester.Id, "are you there?");
+        service.FailPath = "/v1/groups/read";
+        var interrupted = await requester.Lifecycle.SyncDirectInboxesAsync();
+        service.FailPath = null;
+        Assert.True(interrupted.Changed);
+        Assert.Equal("are you there?", Assert.Single(interrupted.Received).Preview);
+        Assert.Empty((await requester.Lifecycle.SyncDirectInboxesAsync()).Received);
+    }
+
     // Recovering an account keeps the person but replaces every device, so their contacts are warned and
     // nothing is exchanged until the safety codes were compared. After that the chat has to work again.
     [Theory]

@@ -4,6 +4,30 @@ public readonly record struct NotificationPreferences(bool Enabled, bool Sound, 
 
 public sealed partial class EncryptedVault
 {
+    // Messages stored since the last report, by chat. A sync pass that fails halfway has often stored some
+    // already, so they are counted here and not by the pass.
+    private readonly Dictionary<string, int> newMessages = [];
+
+    private void NoteNewMessage(string chatId)
+    {
+        lock (newMessages) newMessages[chatId] = newMessages.GetValueOrDefault(chatId) + 1;
+    }
+
+    // Leaves out what was read or taken back in the meantime.
+    internal IReadOnlyList<InboxSyncChat> TakeNewMessages()
+    {
+        KeyValuePair<string, int>[] stored;
+        lock (newMessages)
+        {
+            stored = [.. newMessages];
+            newMessages.Clear();
+        }
+        return [.. stored.Select(chat => new InboxSyncChat(chat.Key,
+                Math.Min(chat.Value, RunRead(conn => CountUnreadMessages(conn, chat.Key))),
+                LoadConversation(chat.Key)?.IsMuted == true, ReadLatestIncomingPreview(chat.Key) ?? ""))
+            .Where(chat => chat.Count > 0)];
+    }
+
     public NotificationPreferences ReadNotificationPreferences() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

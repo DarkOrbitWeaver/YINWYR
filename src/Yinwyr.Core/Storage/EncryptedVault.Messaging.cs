@@ -445,7 +445,7 @@ public sealed partial class EncryptedVault
         byte[]? activeBlob = null;
         try
         {
-            return RunWriteTransaction((conn, tx) =>
+            var result = RunWriteTransaction((conn, tx) =>
             {
                 VerifyDirectAuthorityInTx(conn, tx, authority);
                 var existing = CheckDedupInTx(conn, tx, delivHex, gidHex, digest);
@@ -533,6 +533,9 @@ public sealed partial class EncryptedVault
                 TouchConversationInternal(conn, tx, chatEvent.ChatId, nowUnixSeconds);
                 return ReceivedCommitResult.Committed;
             });
+            if (result == ReceivedCommitResult.Committed && chatEvent is { IsUnread: true, EventType: "text" or "attachment" })
+                NoteNewMessage(chatEvent.ChatId);
+            return result;
         }
         finally
         {

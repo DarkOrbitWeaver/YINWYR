@@ -149,7 +149,7 @@ public sealed partial class AccountLifecycle
         {
             RequireServiceSession();
             var own=await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-            var (received,_,_,_)=await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
+            var (received,_,_)=await ReceiveFromPeerCoreAsync(own,peerId,token).ConfigureAwait(false);
             return received;
         },ct);
     }
@@ -178,7 +178,6 @@ public sealed partial class AccountLifecycle
         var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
         bool changed = false;
         long? busyRetryAfterSeconds = null;
-        var receivedChats = new List<InboxSyncChat>();
 
         // One unhealthy conversation must not block the others in this pass.
         async Task TryStepAsync(string step, Func<Task> action)
@@ -199,11 +198,18 @@ public sealed partial class AccountLifecycle
                 // Finish this pass, then carry the wait back to the caller.
                 if (ex.RetryAfterSeconds is long retryAfter)
                     busyRetryAfterSeconds = Math.Max(busyRetryAfterSeconds ?? 0, retryAfter);
-                System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
+                Skipped(ex);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException ||
                 UntrustedInput.IsRejection(ex))
             {
+                Skipped(ex);
+            }
+
+            void Skipped(Exception ex)
+            {
+                // It may have stored something before it failed.
+                changed = true;
                 System.Diagnostics.Trace.TraceWarning($"Inbox sync skipped {step} ({ex.GetType().Name}).");
             }
         }
@@ -221,21 +227,19 @@ public sealed partial class AccountLifecycle
         {
             await TryStepAsync("one conversation", async () =>
             {
-                var (received, pending, sealedPending, chatId) =
+                var (received, pending, sealedPending) =
                     await ReceiveFromPeerCoreAsync(own, peer, token).ConfigureAwait(false);
-                if (received > 0)
-                    receivedChats.Add(new InboxSyncChat(chatId, received, vault.LoadConversation(chatId)?.IsMuted == true,
-                        vault.ReadLatestIncomingPreview(chatId) ?? ""));
                 changed |= received > 0 || pending > 0 || sealedPending;
             }).ConfigureAwait(false);
         }
         foreach (byte[] peer in vault.LoadBlockedPeersWithGrant())
             await TryStepAsync("one block", () => RevokeMailboxGrantAsync(peer, token)).ConfigureAwait(false);
         if (requestedPeers is null) await TryStepAsync("KeyPackages", () => TopUpKeyPackagesAsync(token)).ConfigureAwait(false);
-        return new InboxSyncResult(changed, receivedChats, busyRetryAfterSeconds);
+        var newMessages = vault.TakeNewMessages();
+        return new InboxSyncResult(changed || newMessages.Count > 0, newMessages, busyRetryAfterSeconds);
     }
 
-    private async Task<(int Received,int Pending,bool PendingSealed,string ChatId)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
+    private async Task<(int Received,int Pending,bool PendingSealed)> ReceiveFromPeerCoreAsync(WitnessedDirectory own,byte[] peerId,CancellationToken token)
     {
         var peer=await RefreshPeerDirectoryAsync(peerId,token).ConfigureAwait(false);
         EnsureContactProofs(own,peer);
@@ -243,7 +247,7 @@ public sealed partial class AccountLifecycle
         string gidHex=Convert.ToHexString(gid);
         bool sealedPending=vault.FailPendingSendsOutside(gidHex,peerId);
         await SendIntroductionAsync(peerId,gid,own,peer,token).ConfigureAwait(false);
-        if(!vault.HasMlsGroupSession(gid))return (0,0,sealedPending,gidHex);
+        if(!vault.HasMlsGroupSession(gid))return (0,0,sealedPending);
         int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
         var engine=new MessagingEngine(vault,wire);
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
@@ -333,7 +337,7 @@ public sealed partial class AccountLifecycle
         }
         int pendingOutbox=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
             now,token).ConfigureAwait(false);
-        return (count,pendingOutbox,sealedPending,gidHex);
+        return (count,pendingOutbox,sealedPending);
     }
 
     // Nothing can go out while a device on either side isn't part of the chat, so say whose it is.
