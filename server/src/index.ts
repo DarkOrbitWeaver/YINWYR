@@ -359,7 +359,8 @@ export default {
         case "/v1/attachments/put":
         case "/v1/attachments/complete":
         case "/v1/attachments/read":
-        case "/v1/attachments/cancel": {
+        case "/v1/attachments/cancel":
+        case "/v1/attachments/delete": {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           const media = env.YINWYR_MEDIA!;
@@ -438,7 +439,7 @@ function classifyPriority(pathname: string): TrafficPriority {
   if (pathname === "/v1/control" || pathname === "/v1/history/retire") return "critical_revocation";
   if (pathname === "/v1/accounts") return "registration";
   if (pathname.startsWith("/v1/history/")) return "bulk_sync";
-  if (pathname.startsWith("/v1/attachments/") && !pathname.endsWith("/cancel")) return "bulk_sync";
+  if (pathname.startsWith("/v1/attachments/") && !/\/(cancel|delete)$/.test(pathname)) return "bulk_sync";
   return "ordinary";
 }
 

@@ -202,6 +202,11 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
     expect((await media(b, bt, "reserve", fields(smallId, 16, [hash("sha384", small)]))).status).toBe(200);
     expect((await media(b, bt, "put", fields(smallId, 0, small))).status).toBe(200);
     expect((await media(b, bt, "complete", fields(smallId))).status).toBe(200);
+    // Only the uploader can delete a finished object; a repeat is accepted and the ID stays closed.
+    expect((await media(a, at, "delete", fields(smallId))).status).toBe(403);
+    expect((await media(b, bt, "delete", fields(smallId))).status).toBe(200);
+    expect((await media(b, bt, "delete", fields(smallId))).status).toBe(200);
+    expect((await media(b, bt, "read", fields(smallId, 0))).status).toBe(404);
     const id = bytes(16), ciphertext = bytes(1024), digest = hash("sha384", ciphertext);
     const slot=bytes(16), cap=bytes(32), capHash=hash("sha256",cap);
     const update=(generation,hash,active)=>authorized(b,bt,"inbox/capability",fields(slot,generation,hash,active));
