@@ -16,6 +16,8 @@ public sealed partial class AccountLifecycle
     private const long PackageLifetimeSeconds = 29 * 24 * 3600;
     private const long PackageStockCheckSeconds = 24 * 3600;
     private const int PackageBatch = 8;
+    // Read here already, but left in the mailbox for our other devices.
+    private readonly HashSet<string> sharedIntroductions = new(StringComparer.Ordinal);
 
     // Pins someone found by username or invite and opens their chat, which sends nothing yet.
     // They are not a friend until the user adds them.
@@ -67,7 +69,7 @@ public sealed partial class AccountLifecycle
             if (!joined && creator) await CreateWelcomeAsync(peerId, groupId, outgoing.DeliveryId, own, peer, token).ConfigureAwait(false);
             if (outgoing.Record is null)
             {
-                outgoing = outgoing with { Record = await BuildIntroductionAsync(peerId, own, creator, token).ConfigureAwait(false) };
+                outgoing = outgoing with { Record = await BuildIntroductionAsync(peerId, own, creator, outgoing.GrantOnly, token).ConfigureAwait(false) };
                 vault.SaveOutgoingIntroduction(peerId, outgoing);
             }
             await wire.PutIntroductionAsync(peerId, outgoing.DeliveryId, outgoing.Record, now + IntroductionLifetimeSeconds, token).ConfigureAwait(false);
@@ -108,41 +110,33 @@ public sealed partial class AccountLifecycle
             package.Reference(MlsCipherSuite.PqHybrid0x0020), group.NextSession, true, now);
     }
 
-    // Blocking revoked the grant this person had. A first contact still on its way is signed again with the new one.
-    private void QueueNewGrant(byte[] peerId, byte[] grant)
+    // Sends this person our mailbox grant alone, once there is a chat to use it in. A first contact still on its way
+    // carries a grant itself, so that one is signed again instead.
+    private void QueueGrant(byte[] peerId)
     {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (vault.LoadOutgoingIntroduction(peerId) is not null)
+        var next = NewIntroduction(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (vault.LoadOutgoingIntroduction(peerId) is { GrantOnly: false }) vault.SaveOutgoingIntroduction(peerId, next);
+        else
         {
-            vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now));
-            return;
+            using var setup = vault.LoadDirectSetup(peerId);
+            if (setup?.Completed == true) vault.SaveOutgoingIntroduction(peerId, next with { GrantOnly = true });
         }
-        using (var setup = vault.LoadDirectSetup(peerId))
-            if (setup?.Completed != true) return;
-        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
-        try
-        {
-            var own = ControlChainState.ReplayLog(vault.LoadControlLog());
-            byte[] record = DirectIntroductionRecordCodec.Create(IntroductionKind.Grant, own, peerId, account.OwnDeviceId, account.MlsSigningPrivateSeed, grant);
-            vault.SaveOutgoingIntroduction(peerId, NewIntroduction(now) with { Record = record });
-        }
-        finally { ClearAccountSecrets(account); }
     }
 
     // Every record carries our mailbox grant, so the other person can write back as soon as they have it.
-    private async Task<byte[]> BuildIntroductionAsync(byte[] peerId, WitnessedDirectory own, bool creator, CancellationToken token)
+    private async Task<byte[]> BuildIntroductionAsync(byte[] peerId, WitnessedDirectory own, bool creator, bool grantOnly, CancellationToken token)
     {
         byte[] grant = await IssueMailboxGrantBodyAsync(peerId, false, true, token).ConfigureAwait(false);
         var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
         try
         {
             using var setup = vault.LoadDirectSetup(peerId) ?? throw new InvalidOperationException("No conversation setup for this contact.");
-            var (kind, payloads) = (creator, setup.Completed) switch
+            var (kind, payloads) = setup switch
             {
-                (true, _) when DirectConversationHandshake.IsRequest(setup.Request) => (IntroductionKind.Response, new[] { setup.Response!, grant }),
-                (true, _) => (IntroductionKind.Welcome, [setup.Request, setup.Response!, grant]),
-                (false, true) => (IntroductionKind.Grant, [grant]),
-                (false, false) => (IntroductionKind.Request, [setup.Request, grant])
+                { Completed: false } => (IntroductionKind.Request, new[] { setup.Request, grant }),
+                _ when grantOnly || !creator => (IntroductionKind.Grant, [grant]),
+                _ when DirectConversationHandshake.IsRequest(setup.Request) => (IntroductionKind.Response, [setup.Response!, grant]),
+                _ => (IntroductionKind.Welcome, [setup.Request, setup.Response!, grant])
             };
             return DirectIntroductionRecordCodec.Create(kind, own.Chain, peerId, account.OwnDeviceId, account.MlsSigningPrivateSeed, payloads);
         }
@@ -160,6 +154,7 @@ public sealed partial class AccountLifecycle
         foreach (var item in await wire.ListIntroductionsAsync(token).ConfigureAwait(false))
         {
             token.ThrowIfCancellationRequested();
+            if (sharedIntroductions.Contains(Convert.ToHexString(item.DeliveryId))) continue;
             if (await ReadIntroductionAsync(item, own, token).ConfigureAwait(false)) finished.Add(item.DeliveryId);
         }
         if (finished.Count > 0) await wire.AckIntroductionsAsync(finished, token).ConfigureAwait(false);
@@ -195,7 +190,13 @@ public sealed partial class AccountLifecycle
         }
         try
         {
-            ApplyIntroduction(item.Record, own, peer);
+            // The mailbox belongs to the account. A grant is for each of our devices, so the others still need to
+            // find it there; the service drops it after a week.
+            if (ApplyIntroduction(item.Record, own, peer) == IntroductionKind.Grant && own.Chain.ActiveDevices.Count > 1)
+            {
+                sharedIntroductions.Add(Convert.ToHexString(item.DeliveryId));
+                return false;
+            }
         }
         catch (Exception ex) when (ex is InvalidDataException or CryptographicException or InvalidOperationException)
         {
@@ -204,7 +205,7 @@ public sealed partial class AccountLifecycle
         return true;
     }
 
-    private void ApplyIntroduction(byte[] encoded, WitnessedDirectory own, WitnessedContact peer)
+    private IntroductionKind ApplyIntroduction(byte[] encoded, WitnessedDirectory own, WitnessedContact peer)
     {
         var record = DirectIntroductionRecordCodec.ParseAndVerify(encoded, own.Chain.AccountId, peer.Chain);
         byte[] peerId = peer.Chain.AccountId;
@@ -232,7 +233,10 @@ public sealed partial class AccountLifecycle
             default:
                 throw new InvalidDataException("Introduction does not fit this account's role.");
         }
-        vault.ApplyVerifiedMailboxGrant(record.Payloads[^1], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
+        bool newDevice = vault.ApplyVerifiedMailboxGrant(record.Payloads[^1], own.Chain, peer.Chain, own.Freshness, peer.Freshness, now);
+        // A device they added later can only write to us once it has our grant too.
+        if (record.Kind == IntroductionKind.Grant && newDevice && peer.Chain.ActiveDevices.Count > 1) QueueGrant(peerId);
+        return record.Kind;
     }
 
     // Returns false when the group we already have is the one that counts.

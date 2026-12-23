@@ -6,8 +6,8 @@ namespace Yinwyr.Core.Storage;
 internal sealed record UploadedPackageMaterial(byte[] InitPrivate, byte[] LeafPrivate);
 
 // The next introduction record one person needs from us. Record is null until it can be signed;
-// after that every retry sends the same bytes under the same delivery ID.
-internal sealed record OutgoingIntroduction(byte[] DeliveryId, byte[]? Record, long RetryAtUnixSeconds);
+// after that every retry sends the same bytes under the same delivery ID. GrantOnly leaves the handshake out.
+internal sealed record OutgoingIntroduction(byte[] DeliveryId, byte[]? Record, long RetryAtUnixSeconds, bool GrantOnly = false);
 
 public sealed partial class EncryptedVault
 {
@@ -73,24 +73,25 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO outgoing_introductions(peer_account_id,delivery_id,record,retry_at) VALUES($peer,$delivery,$record,$retry)
+            INSERT INTO outgoing_introductions(peer_account_id,delivery_id,record,retry_at,grant_only) VALUES($peer,$delivery,$record,$retry,$grant)
             ON CONFLICT(peer_account_id) DO UPDATE SET
-                delivery_id=excluded.delivery_id,record=excluded.record,retry_at=excluded.retry_at;
+                delivery_id=excluded.delivery_id,record=excluded.record,retry_at=excluded.retry_at,grant_only=excluded.grant_only;
             """;
         cmd.Parameters.AddWithValue("$peer", peerId);
         cmd.Parameters.AddWithValue("$delivery", outgoing.DeliveryId);
         cmd.Parameters.AddWithValue("$record", (object?)outgoing.Record ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$retry", outgoing.RetryAtUnixSeconds);
+        cmd.Parameters.AddWithValue("$grant", outgoing.GrantOnly ? 1 : 0);
         cmd.ExecuteNonQuery();
     });
 
     internal OutgoingIntroduction? LoadOutgoingIntroduction(byte[] peerId) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT delivery_id,record,retry_at FROM outgoing_introductions WHERE peer_account_id=$peer;";
+        cmd.CommandText = "SELECT delivery_id,record,retry_at,grant_only FROM outgoing_introductions WHERE peer_account_id=$peer;";
         cmd.Parameters.AddWithValue("$peer", peerId);
         using var r = cmd.ExecuteReader();
-        return r.Read() ? new OutgoingIntroduction((byte[])r[0], r.IsDBNull(1) ? null : (byte[])r[1], r.GetInt64(2)) : null;
+        return r.Read() ? new OutgoingIntroduction((byte[])r[0], r.IsDBNull(1) ? null : (byte[])r[1], r.GetInt64(2), r.GetBoolean(3)) : null;
     });
 
     internal void DeleteOutgoingIntroduction(byte[] peerId) => RunWriteTransaction((conn, tx) =>

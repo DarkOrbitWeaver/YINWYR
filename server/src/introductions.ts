@@ -3,9 +3,9 @@ import { decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
 import { sha384, toHex } from "./crypto.js";
 import { ApiError, type Env, LIMITS } from "./types.js";
 
-// One pending first-contact introduction per sender/recipient pair, in a mailbox
+// One pending introduction per sending device and recipient, in a mailbox
 // separate from ordinary chat delivery so strangers cannot starve existing
-// conversations. A newer record from the same sender replaces the one still
+// conversations. A newer record from the same device replaces the one still
 // waiting, so an out-of-date request never blocks its replacement or a reply.
 // Records are opaque signed client bytes; this store only bounds size, count,
 // duplicates and expiry (7 days).
@@ -22,12 +22,13 @@ export class IntroductionMailbox extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS introductions (
         delivery_id TEXT PRIMARY KEY,
         sender_id TEXT NOT NULL,
+        sender_device TEXT NOT NULL,
         record BLOB NOT NULL,
         digest BLOB NOT NULL,
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS introduction_sender ON introductions(sender_id);
+      CREATE INDEX IF NOT EXISTS introduction_sender ON introductions(sender_id, sender_device);
     `);
     this.schemaReady = true;
   }
@@ -44,8 +45,9 @@ export class IntroductionMailbox extends DurableObject<Env> {
       let out: Uint8Array;
       if (url.pathname === "/put") {
         const senderId = request.headers.get("X-Account") ?? "";
-        if (!/^[0-9a-f]{64}$/.test(senderId)) throw new ApiError(403, "introduction_authority", "Signed-in sender required.");
-        out = await this.handlePut(body, nowSec, senderId);
+        const senderDevice = request.headers.get("X-Device") ?? "";
+        if (!/^[0-9a-f]{64}$/.test(senderId) || !/^[0-9a-f]{32}$/.test(senderDevice)) throw new ApiError(403, "introduction_authority", "Signed-in sender required.");
+        out = await this.handlePut(body, nowSec, senderId, senderDevice);
       } else if (url.pathname === "/list") {
         out = this.handleList(nowSec);
       } else if (url.pathname === "/ack") {
@@ -82,7 +84,7 @@ export class IntroductionMailbox extends DurableObject<Env> {
     if (existing === null || candidate < existing) await this.ctx.storage.setAlarm(candidate);
   }
 
-  private async handlePut(body: Uint8Array, nowSec: number, senderId: string): Promise<Uint8Array> {
+  private async handlePut(body: Uint8Array, nowSec: number, senderId: string, senderDevice: string): Promise<Uint8Array> {
     const fields = decodeCborIntMap(body);
     const deliveryId = fields.get(2);
     const digest = fields.get(3);
@@ -116,16 +118,17 @@ export class IntroductionMailbox extends DurableObject<Env> {
     }
 
     const totals = sql.exec<{ cnt: number; bytes: number }>(
-      "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(record)), 0) AS bytes FROM introductions WHERE sender_id <> ?", senderId).one();
+      "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(record)), 0) AS bytes FROM introductions WHERE sender_id <> ? OR sender_device <> ?",
+      senderId, senderDevice).one();
     if (totals.cnt >= LIMITS.maxIntroductionsPerMailbox ||
       totals.bytes + record.length > LIMITS.maxIntroductionMailboxBytes) {
       throw new ApiError(503, "introduction_mailbox_full", "Recipient introduction queue is full.", 3600);
     }
 
-    sql.exec("DELETE FROM introductions WHERE sender_id = ?", senderId);
+    sql.exec("DELETE FROM introductions WHERE sender_id = ? AND sender_device = ?", senderId, senderDevice);
     sql.exec(
-      "INSERT INTO introductions(delivery_id, sender_id, record, digest, expires_at, created_at) VALUES(?, ?, ?, ?, ?, ?)",
-      deliveryHex, senderId, record, digest, boundedExpiry, nowSec);
+      "INSERT INTO introductions(delivery_id, sender_id, sender_device, record, digest, expires_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+      deliveryHex, senderId, senderDevice, record, digest, boundedExpiry, nowSec);
     return encodeCbor(new Map<number, number>([[1, 1]]));
   }
 

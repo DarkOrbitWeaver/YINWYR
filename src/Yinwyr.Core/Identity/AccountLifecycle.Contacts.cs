@@ -211,7 +211,7 @@ public sealed partial class AccountLifecycle
                 // A recovery reset during the directory refresh flips trust to IdentityChanged; never overwrite that.
                 if (vault.FindContact(peerId)?.Trust != FriendTrustState.Blocked)
                     throw new CryptographicException("Contact requires explicit identity resolution.");
-                QueueNewGrant(peerId, grant);
+                QueueGrant(peerId);
                 if (!vault.SetContactTrust(peerId, FriendTrustState.Pinned, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
                     throw new InvalidOperationException("Unknown contact.");
                 return true;

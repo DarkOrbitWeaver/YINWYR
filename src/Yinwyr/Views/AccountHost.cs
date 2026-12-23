@@ -1452,6 +1452,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
                 closingShell.RevokeDeviceRequested -= ShowRevokeDevice;
                 closingShell.AddFriendActions = null;
+                usedInvite = null;
                 closingShell.DeleteUpload = null;
                 closingShell.ChatDevicesRequested -= ShowChatDevices;
                 closingShell.CompareCodesRequested -= ShowSafetyCodes;

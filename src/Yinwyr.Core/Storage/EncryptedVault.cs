@@ -389,7 +389,8 @@ public sealed partial class EncryptedVault : IDisposable
                 peer_account_id BLOB PRIMARY KEY NOT NULL REFERENCES contacts(account_id) ON DELETE CASCADE,
                 delivery_id BLOB NOT NULL,
                 record BLOB NULL,
-                retry_at INTEGER NOT NULL
+                retry_at INTEGER NOT NULL,
+                grant_only INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS contact_aliases (

@@ -1190,7 +1190,7 @@ public sealed partial class EncryptedVault
                         Convert.ToInt32(cr["is_muted"]) != 0,
                         Convert.ToInt32(cr["is_archived"]) != 0,
                         isSaved ? FriendTrustState.Verified : peer?.Trust ?? FriendTrustState.PendingVerification,
-                        BuildGapStatusNote(conn, (string)cr["group_id_hex"]),
+                        BuildGapStatusNote(conn, (string)cr["group_id_hex"]) ?? messages.LastOrDefault(m => m.IsPendingSend && m.Delivery == MessageDeliveryState.Queued)?.DeliveryNote,
                         messages,
                         peerKey,
                         MessageText.Normalize(cr["draft_text"] as string), attachmentDrafts[chatId].ToArray(), peer?.DisplayName,

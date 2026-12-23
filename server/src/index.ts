@@ -232,7 +232,7 @@ export default {
           const introStub = env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(recipientHex));
           const stored = await introStub.fetch(new Request("https://yinwyr-introductions/put", {
             method: "POST", body,
-            headers: { "Content-Type": "application/cbor", "X-Account": session.accountId },
+            headers: { "Content-Type": "application/cbor", "X-Account": session.accountId, "X-Device": session.deviceId },
           }));
           if (stored.ok) await wakeAccounts(env, [recipientHex]);
           return stored;

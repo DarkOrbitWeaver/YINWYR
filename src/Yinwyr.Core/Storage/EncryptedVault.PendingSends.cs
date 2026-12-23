@@ -461,6 +461,18 @@ public sealed partial class EncryptedVault
             return cmd.ExecuteNonQuery() > 0;
         });
 
+    // Says why queued texts are waiting. Returns true when that changed.
+    internal bool SetPendingSendNote(string chatId, string? note) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE pending_text_sends SET reason=$note WHERE chat_id=$chat AND delivery_state=$queued AND reason IS NOT $note;";
+        cmd.Parameters.AddWithValue("$note", (object?)note ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+        return cmd.ExecuteNonQuery() > 0;
+    });
+
     internal SendOutcome? ReadSendOutcome(string eventId) => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

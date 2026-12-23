@@ -79,7 +79,8 @@ public sealed partial class EncryptedVault
         if(cmd.ExecuteNonQuery()!=1)throw new InvalidDataException("Capability confirmation mismatch.");
     });
 
-    public void ApplyVerifiedMailboxGrant(byte[] signedGrant,ControlChainState own,ControlChainState peer,
+    // Returns true for the first grant from that device.
+    public bool ApplyVerifiedMailboxGrant(byte[] signedGrant,ControlChainState own,ControlChainState peer,
         FreshnessDecision ownProof,FreshnessDecision peerProof,long now)
     {
         if(!ownProof.IsCurrentFor(own,now)||!peerProof.IsCurrentFor(peer,now))
@@ -87,7 +88,7 @@ public sealed partial class EncryptedVault
         var grant=MailboxCapabilityGrant.Verify(signedGrant,peer,own.AccountId,own.RecoveryGeneration);
         try
         {
-            RunWriteTransaction((conn,tx)=>
+            return RunWriteTransaction((conn,tx)=>
             {
                 using var check=conn.CreateCommand();
                 check.Transaction=tx;
@@ -103,6 +104,12 @@ public sealed partial class EncryptedVault
                     !((byte[])r[3]).AsSpan().SequenceEqual(own.HeadDigest)||r.GetInt64(4)!=0||r.GetInt64(5)!=0)
                     throw new CryptographicException("Mailbox grant does not match the pinned contact.");
                 r.Close();
+                using var known=conn.CreateCommand();
+                known.Transaction=tx;
+                known.CommandText="SELECT 1 FROM received_mailbox_capabilities WHERE peer_account_id=$peer AND peer_device_id=$device;";
+                known.Parameters.AddWithValue("$peer",peer.AccountId);
+                known.Parameters.AddWithValue("$device",grant.IssuerDeviceId);
+                bool first=known.ExecuteScalar() is null;
                 using var cmd=conn.CreateCommand();
                 cmd.Transaction=tx;
                 // Same generation is accepted only for the same capability bytes.
@@ -125,6 +132,7 @@ public sealed partial class EncryptedVault
                 cmd.Parameters.AddWithValue("$cap",grant.Capability);
                 cmd.Parameters.AddWithValue("$digest",SHA384.HashData(signedGrant));
                 if(cmd.ExecuteNonQuery()!=1)throw new CryptographicException("Mailbox capability rollback or slot conflict.");
+                return first;
             });
         }
         finally{CryptographicOperations.ZeroMemory(grant.Capability);}

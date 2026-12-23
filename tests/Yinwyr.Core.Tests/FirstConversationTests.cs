@@ -30,6 +30,7 @@ public sealed class FirstConversationTests
         Assert.Equal(MessageDeliveryState.Queued, sent.State);
         var waiting = from.ChatWith(to)!;
         Assert.True(waiting.AwaitsFirstContact);
+        Assert.Null(waiting.StatusNote);
         Assert.True(Assert.Single(waiting.Messages).IsPendingSend);
         await from.Lifecycle.SendDirectTextAsync(to.Id, "are you there?");
 
@@ -435,6 +436,45 @@ public sealed class FirstConversationTests
         var gone = await Assert.ThrowsAsync<HttpRequestException>(() => creator.Lifecycle.OpenDirectAttachmentAsync(chat, sent.EventId));
         Assert.Equal(System.Net.HttpStatusCode.NotFound, gone.StatusCode);
         Assert.Equal(content, await requester.Lifecycle.OpenDirectAttachmentAsync(chat, sent.EventId));
+    }
+
+    // Linking a device stops every chat until that device has joined it and exchanged mailbox grants.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASecondDeviceJoinsAChatAndMessagesFlowAgain(bool creatorLinks)
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        var (pc, other) = creatorLinks ? (creator, requester) : (requester, creator);
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+
+        await using var phone = await service.LinkDeviceAsync(pc);
+        for (int i = 0; i < 3; i++)
+            foreach (var device in new[] { pc, phone }) await device.Lifecycle.SynchronizeSiblingGrantsAsync();
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "sent while linking");
+        await pc.Lifecycle.SendDirectTextAsync(other.Id, "from the first device");
+        await SyncAsync(other, pc);
+        Assert.Contains("adding another device", other.ChatWith(pc)!.StatusNote);
+        Assert.Contains("isn't in this chat yet", pc.ChatWith(other)!.StatusNote);
+
+        string chat = await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);
+        byte[] welcome = await pc.Lifecycle.AcceptDirectDeviceRequestAsync(other.Id, request);
+        await phone.Lifecycle.CompleteDirectDeviceAdmissionAsync(other.Id, welcome);
+        await SyncAsync(pc, other, phone);
+        await phone.Lifecycle.SendDirectTextAsync(other.Id, "from the phone", expectedChatId: chat);
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "to both");
+        await SyncAsync(phone, other, pc);
+
+        string[] texts = ["from the first device", "from the phone", "sent while linking", "to both"];
+        foreach (var (device, peer) in new[] { (pc, other), (phone, other), (other, pc) })
+            Assert.Equal(texts, device.ChatWith(peer)!.Messages.Select(m => m.Body).Where(b => b != "hello").Order(StringComparer.Ordinal));
+        Assert.Null(other.ChatWith(pc)!.StatusNote);
+        Assert.Null(pc.ChatWith(other)!.StatusNote);
     }
 
     [Fact]

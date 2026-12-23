@@ -189,6 +189,8 @@ public sealed partial class AccountLifecycle
                 token.ThrowIfCancellationRequested();
                 vault.CommitDirectSetup(own.Chain,peer.Chain,pending.Request,response,bundle.Reference,joined,false,
                     DateTimeOffset.UtcNow.ToUnixTimeSeconds(),orderedAdmission:true);
+                // The other person holds a message back until every device of ours has given them a grant.
+                QueueGrant(peerId);
                 return true;
             }
             finally{ClearAccountSecrets(account);}

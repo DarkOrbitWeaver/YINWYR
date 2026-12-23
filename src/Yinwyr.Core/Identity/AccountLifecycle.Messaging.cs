@@ -244,6 +244,7 @@ public sealed partial class AccountLifecycle
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
         EnsureContactProofs(own,peer);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        sealedPending|=vault.HasPendingSends(gidHex)&&vault.SetPendingSendNote(gidHex,DescribeMissingDevice(gid,own,peer));
         foreach(var intent in vault.LoadPendingTextSends(chatId:gidHex,peerAccountId:peerId,includeFailed:false))
         {
             token.ThrowIfCancellationRequested();
@@ -328,6 +329,25 @@ public sealed partial class AccountLifecycle
         int pendingOutbox=await engine.RetryPendingOutboxAsync(own.Chain,peer.Chain,own.Freshness,peer.Freshness,
             now,token).ConfigureAwait(false);
         return (count,pendingOutbox,sealedPending,gidHex);
+    }
+
+    // Nothing can go out while a device on either side isn't part of the chat, so say whose it is.
+    private string? DescribeMissingDevice(byte[] gid,WitnessedDirectory own,WitnessedContact peer)
+    {
+        using var group=vault.LoadMlsGroupSession(gid);
+        if(group is null) return null;
+        bool Joined(byte[] device) => group.TryFindLeafForDevice(device,out _);
+        if(!own.Chain.ActiveDevices.All(d=>Joined(d.DeviceId)))
+            return "One of your devices isn't in this chat yet. Add it from Your devices in this chat.";
+        // With one device, a missing grant only means they haven't answered a first message yet.
+        if(peer.Chain.ActiveDevices.Count==1) return null;
+        foreach(var device in peer.Chain.ActiveDevices)
+        {
+            byte[]? grant=vault.ReadPeerMailboxCapability(peer.Chain.AccountId,device.DeviceId,peer.Chain.RecoveryGeneration);
+            if(grant is not null) CryptographicOperations.ZeroMemory(grant);
+            if(grant is null || !Joined(device.DeviceId)) return "They are adding another device. Your messages send once it's ready.";
+        }
+        return null;
     }
 
     public Task<bool> CancelPendingTextSendAsync(string chatId,string eventId,CancellationToken ct=default) =>

@@ -154,7 +154,7 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
     expect((await authorized(visible, at, "introductions/put", encodeCbor(new Map([
       [1, hidden.account], [2, delivery], [3, hash("sha384", altered)], [4, now + 3600], [5, altered],
     ])))).status).toBe(409);
-    // A newer introduction from the same sender replaces the waiting one, so there is never more than one.
+    // A newer introduction from the same device replaces the waiting one, so there is never more than one.
     const newer = bytes(16);
     expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, newer))).status).toBe(200);
     // Cannot introduce to yourself; unknown recipients look like missing accounts.
@@ -187,6 +187,14 @@ test("discovery privacy, invite IDs, introductions and paged lookup", async () =
     expect((await authorized(visible, at, "introductions/put", introBody(hidden.account, bytes(16)))).status).toBe(200);
     expect(await wake).toBe("wake");
     socket.close(1000);
+
+    // Another device of the same account has its own place, so neither overwrites the other.
+    const tablet = { ...visible, device: bytes(16), service: await pair() };
+    await db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, 0, ?)")
+      .bind(hex(tablet.device), hex(tablet.account), await pub(tablet.service), bytes(32), bytes(32), hex(hash("sha256", bytes(32))), now).run();
+    const tabletToken = await login(tablet);
+    expect((await authorized(tablet, tabletToken, "introductions/put", introBody(hidden.account, bytes(16)))).status).toBe(200);
+    expect(await decode(await authorized(hidden, bt, "introductions/list", encodeCbor(new Map())))).toHaveLength(2);
 
     const carol = await seed("carol_paging", 0);
     const ct = await login(carol);

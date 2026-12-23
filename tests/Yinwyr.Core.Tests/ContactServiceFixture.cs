@@ -10,16 +10,17 @@ using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Tests;
 
-// In-memory stand-in for the Worker routes a first conversation uses, plus the
-// witness. It keeps the rules that matter to a client: which routes need a
-// session, single-use KeyPackages, one waiting introduction per sender (the
-// newest) and write-once delivery IDs. The Worker's own tests cover the real service.
+// In-memory stand-in for the Worker routes that contacts, chats and linked devices
+// use, plus the witness. It keeps the rules that matter to a client: which routes
+// need a session, single-use KeyPackages, one waiting introduction per sending
+// device (the newest), write-once delivery IDs and one winner per group change.
+// The Worker's own tests cover the real service.
 internal sealed class ContactServiceFixture : HttpMessageHandler
 {
     internal const string Origin = "https://api.yinwyr.test";
     private static readonly Uri WitnessUri = new("https://witness.yinwyr.test");
 
-    internal sealed record Introduction(byte[] Record, byte[] DeliveryId, byte[] Digest, long ExpiresAt, byte[] Sender);
+    internal sealed record Introduction(byte[] Record, byte[] DeliveryId, byte[] Digest, long ExpiresAt, byte[] Sender, string SenderDevice = "");
     private sealed record Envelope(byte[] DeliveryId, long Sequence, byte[] Ciphertext, byte[] Digest, long ExpiresAt);
     private sealed record Session(string Account, string Device);
 
@@ -36,6 +37,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private readonly HashSet<string> capabilities = [];
     private readonly Dictionary<string, List<Envelope>> inboxes = [];
     private readonly Dictionary<string, (string Device, SortedDictionary<long, byte[]> Chunks)> uploads = [];
+    private readonly Dictionary<string, Dictionary<long, object>> groupOrder = [];
     private long sequence;
 
     internal ContactServiceFixture() => (witnessSeed, witnessKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
@@ -83,6 +85,23 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId);
     }
 
+    // A second device of the same account, through the whole link exchange.
+    internal async Task<TestAccount> LinkDeviceAsync(TestAccount approver)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-linked-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+        var wire = new YinwyrWireClient(new Uri(Origin), this);
+        var lifecycle = new AccountLifecycle(vault, wire, Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+        byte[] request = await lifecycle.BeginDeviceLinkAsync(approver.Id, "Second device");
+        var approval = await approver.Lifecycle.ApproveDeviceRequestAsync(request, new PlainKeyProtector());
+        byte[] welcome = await approver.Lifecycle.CreateOwnerGroupWelcomeAsync(request, new PlainKeyProtector());
+        await lifecycle.CompleteDeviceLinkAsync(approval.ApprovalReturn);
+        await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome);
+        var account = vault.LoadAccountState()!;
+        return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId);
+    }
+
     // The account with the lower ID creates the group and claims a KeyPackage;
     // the other one sends a request and waits for the reply.
     internal async Task<(TestAccount Creator, TestAccount Requester)> CreatePairAsync()
@@ -111,7 +130,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     {
         var fields = body.Length == 0 ? [] : (Dictionary<long, object>)Decode(body);
         var session = token is not null && sessions.TryGetValue(token, out var found) ? found : null;
-        bool anonymous = path is "/v1/auth/start" or "/v1/accounts" or "/v1/auth/device" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
+        bool anonymous = path is "/v1/auth/start" or "/v1/accounts" or "/v1/auth/device" or "/v1/link/enroll" or "/v1/lookup" or "/v1/invites/resolve" or "/v1/inbox/put";
         if (!anonymous && session is null) return Error(HttpStatusCode.Unauthorized, "missing_auth");
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         switch (path)
@@ -127,7 +146,22 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 byte[] genesis = (byte[])fields[2];
                 var chain = ControlChainState.FromGenesis(genesis);
                 logs[Hex(chain.AccountId)] = [genesis];
-                return Ok(Map((1, SHA384.HashData(genesis)), (2, NewSession(chain)), (3, now + 900)));
+                return Ok(Map((1, SHA384.HashData(genesis)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
+            }
+            case "/v1/link/enroll":
+            {
+                var chain = ControlChainState.ReplayLog(logs[Hex(fields[2])]);
+                byte[] device = (byte[])fields[3];
+                if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(device))) return Error(HttpStatusCode.Forbidden, "device_denied");
+                return Ok(Map((1, NewSession(chain, device)), (2, "linked"), (3, now + 900),
+                    (4, new byte[AccountPassword.SaltLength]), (5, (long)AccountPassword.KdfIterations)));
+            }
+            case "/v1/control":
+            {
+                byte[] record = (byte[])fields[3];
+                ControlChainState.ReplayLog(logs[session!.Account]).ApplySuccessor(record);
+                logs[session.Account].Add(record);
+                return Ok(Map((1, SHA384.HashData(record))));
             }
             case "/v1/lookup":
             {
@@ -166,8 +200,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 if (waiting.FirstOrDefault(i => i.DeliveryId.AsSpan().SequenceEqual(delivery)) is { } same)
                     return Hex(same.Sender) == session!.Account && same.Digest.AsSpan().SequenceEqual(digest)
                         ? Ok(Map((1, 1L))) : Error(HttpStatusCode.Conflict, "delivery_conflict");
-                waiting.RemoveAll(i => Hex(i.Sender) == session!.Account);
-                waiting.Add(new Introduction(record, delivery, digest, Math.Min((long)fields[4], now + 7 * 24 * 3600), Convert.FromHexString(session!.Account)));
+                waiting.RemoveAll(i => Hex(i.Sender) == session!.Account && i.SenderDevice == session.Device);
+                waiting.Add(new Introduction(record, delivery, digest, Math.Min((long)fields[4], now + 7 * 24 * 3600), Convert.FromHexString(session!.Account), session.Device));
                 return Ok(Map((1, 1L)));
             }
             case "/v1/introductions/list":
@@ -197,22 +231,23 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 else capabilities.Remove(session!.Device + Hex(fields[3]));
                 return Ok(fields.ToDictionary());
             case "/v1/inbox/put":
+            case "/v1/inbox/sibling-put":
             {
                 string device = Hex(fields[1]);
                 if (!capabilities.Contains(device + Hex(SHA256.HashData((byte[])fields[2])))) return Error(HttpStatusCode.Forbidden, "invalid_capability");
-                if (!inboxes.TryGetValue(device, out var inbox)) inboxes[device] = inbox = [];
-                byte[] delivery = (byte[])fields[3];
-                if (!inbox.Any(e => e.DeliveryId.AsSpan().SequenceEqual(delivery)))
-                    inbox.Add(new Envelope(delivery, ++sequence, (byte[])fields[4], (byte[])fields[5], (long)fields[6]));
-                return Ok(Map((1, 1L)));
+                return Store(device, fields[3], fields[4], fields[5], fields[6]);
             }
+            case "/v1/owner/put":
+                return Store("owner:" + Hex(fields[1]), fields[2], fields[3], fields[4], fields[5]);
             case "/v1/inbox/pull":
-                return Ok((inboxes.GetValueOrDefault(session!.Device) ?? []).Where(e => e.Sequence > (long)fields[2]).Take((int)(long)fields[3])
+            case "/v1/owner/pull":
+                return Ok((inboxes.GetValueOrDefault(Inbox(path, session!)) ?? []).Where(e => e.Sequence > (long)fields[2]).Take((int)(long)fields[3])
                     .Select(object (e) => Map((1, e.DeliveryId), (2, e.Sequence), (3, e.Ciphertext), (4, e.Digest), (5, e.ExpiresAt))).ToList());
             case "/v1/inbox/ack":
+            case "/v1/owner/ack":
             {
                 var ids = ((List<object>)fields[2]).Select(Hex).ToHashSet();
-                int removed = inboxes.GetValueOrDefault(session!.Device)?.RemoveAll(e => ids.Contains(Hex(e.DeliveryId))) ?? 0;
+                int removed = inboxes.GetValueOrDefault(Inbox(path, session!))?.RemoveAll(e => ids.Contains(Hex(e.DeliveryId))) ?? 0;
                 return Ok(Map((1, (long)removed)));
             }
             case "/v1/attachments/reserve":
@@ -233,16 +268,32 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 uploads.Remove(Hex(fields[1]));
                 return Ok(Map((1, 1L)));
             case "/v1/groups/read":
-                return GroupOrdering ? Error(HttpStatusCode.NotFound, "not_found") : Error(HttpStatusCode.ServiceUnavailable, "authority_unavailable");
+            case "/v1/groups/advance":
+            {
+                if (!GroupOrdering) return Error(HttpStatusCode.ServiceUnavailable, "authority_unavailable");
+                string slot = Hex(fields[1]) + Hex(fields[3]);
+                if (path == "/v1/groups/advance") groupOrder.TryAdd(slot, Map((1, fields[1]), (2, fields[3]), (3, fields[4]), (4, fields[5]), (5, fields[6])));
+                return groupOrder.TryGetValue(slot, out var winner) ? Ok(winner) : Error(HttpStatusCode.NotFound, "group_order_missing");
+            }
             default:
                 return Error(HttpStatusCode.NotFound, "not_found");
         }
     }
 
-    private string NewSession(ControlChainState chain)
+    private static string Inbox(string path, Session session) => (path.StartsWith("/v1/owner/", StringComparison.Ordinal) ? "owner:" : "") + session.Device;
+
+    private HttpResponseMessage Store(string box, object delivery, object ciphertext, object digest, object expiresAt)
+    {
+        if (!inboxes.TryGetValue(box, out var inbox)) inboxes[box] = inbox = [];
+        if (!inbox.Any(e => Hex(e.DeliveryId) == Hex(delivery)))
+            inbox.Add(new Envelope((byte[])delivery, ++sequence, (byte[])ciphertext, (byte[])digest, (long)expiresAt));
+        return Ok(Map((1, 1L)));
+    }
+
+    private string NewSession(ControlChainState chain, byte[] device)
     {
         string token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        sessions[token] = new Session(Hex(chain.AccountId), Hex(chain.ActiveDevices.Single().DeviceId));
+        sessions[token] = new Session(Hex(chain.AccountId), Hex(device));
         return token;
     }
 
