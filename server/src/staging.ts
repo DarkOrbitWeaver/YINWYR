@@ -1,7 +1,7 @@
 import api from "./index.js";
 import type { Env } from "./types.js";
 
-export { InboxMailbox, HistoryArchive, AttachmentStore } from "./index.js";
+export { InboxMailbox, IntroductionMailbox, HistoryArchive, AttachmentStore } from "./index.js";
 
 interface StagingEnv extends Env {
   YINWYR_STAGING_ACCESS_KEY?: string;

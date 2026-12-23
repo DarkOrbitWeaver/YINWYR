@@ -48,7 +48,7 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     const now = Math.floor(Date.now() / 1000);
     const count = async table => (await db.prepare("SELECT COUNT(*) AS n FROM " + table).first()).n;
 
-    const make = async handle => {
+    const make = async (handle, bindingMode = "v1") => {
       const account = bytes(32), device = bytes(16), cap = bytes(32), capHash = hash("sha256", cap);
       const recovery = await pq(), admin = await pq(), mls = await pq(), archive = await pq(), service = await p256();
       const salt = bytes(16), passwordKey = bytes(32);
@@ -59,7 +59,9 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
       const aad = new Uint8Array(49); aad.set(encoder.encode("yinwyr-control-v1")); aad.set(account, 17);
       const signature = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", recovery.privateKey, encodeCbor(["Signature1", header, aad, payload])));
       const genesis = new Uint8Array([0xd2, ...encodeCbor([header, new Map(), payload, signature])]);
-      const binding = hash("sha384", encodeCbor([genesis, capHash]));
+      const binding = bindingMode === "v2"
+        ? hash("sha384", encodeCbor(["yinwyr-enrollment-v2", genesis, capHash, salt, 600000, passwordKey]))
+        : hash("sha384", encodeCbor([genesis, capHash]));
 
       const proofFor = async (start) => {
         const nonce = start.get(2);
@@ -213,5 +215,22 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     }
     expect((await db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE device_id=?").bind(hex(newDevice)).first()).n).toBe(0);
     await must(await loginNew(), 401);
+
+    // Binding v2 covers the password fields: a challenge started for one
+    // password cannot be completed with a different one.
+    const v2user = await make("v2_user", "v2");
+    v2user.body = await v2user.makeBody();
+    await must(await post("accounts", encodeCbor(new Map(v2user.body).set(4, bytes(32)))), 401);
+    v2user.body = await v2user.makeBody();
+    await must(await post("accounts", encodeCbor(v2user.body)), 200);
+
+    // A released handle stays on hold at genesis until the cooldown passes.
+    await db.prepare("INSERT INTO released_handles(handle,released_at) VALUES(?,?)").bind("held_handle", now).run();
+    const held = await make("held_handle");
+    held.body = await held.makeBody();
+    await must(await post("accounts", encodeCbor(held.body)), 409);
+    await db.prepare("UPDATE released_handles SET released_at=? WHERE handle=?").bind(now - 31 * 86400, "held_handle").run();
+    held.body = await held.makeBody();
+    await must(await post("accounts", encodeCbor(held.body)), 200);
   } finally { await worker.dispose(); rmSync(storage, { recursive: true, force: true }); }
 }, 30000);

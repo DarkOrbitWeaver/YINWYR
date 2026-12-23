@@ -21,7 +21,7 @@ test("isolated staging Worker runs real D1 and SQLite mailboxes with authenticat
   const bundle = await build({
     stdin: {
       contents: `
-        export { default, InboxMailbox, HistoryArchive } from "./src/staging.ts";
+        export { default, InboxMailbox, IntroductionMailbox, HistoryArchive } from "./src/staging.ts";
         import { InboxMailbox } from "./src/inbox.ts";
         import { AttachmentStore } from "./src/attachments.ts";
         export class TestInboxMailbox extends InboxMailbox {
