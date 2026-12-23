@@ -70,7 +70,7 @@ public sealed class MessageControlOrderingTests
     }
 
     [Fact]
-    public void FullPendingQueueRefusesNewTargetsWithoutDroppingExistingChanges()
+    public void FullPendingQueueDropsTheOldestReactionsBeforeAnyWithdrawal()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-control-limit-");
         byte[] key = RandomNumberGenerator.GetBytes(32), author = RandomNumberGenerator.GetBytes(32);
@@ -79,21 +79,35 @@ public sealed class MessageControlOrderingTests
             using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
             vault.RunWriteTransaction((conn, tx) =>
             {
-                for (int i = 0; i < 64; i++)
-                    EncryptedVault.ApplyMessageControlInTx(conn, tx, "chat", $"target-{i}", author,
-                        ApplicationEventKind.WithdrawMessage, "", 10, $"change-{i}", 100, true);
-            });
-            Assert.Throws<InvalidOperationException>(() => vault.RunWriteTransaction((conn, tx) =>
-                EncryptedVault.ApplyMessageControlInTx(conn, tx, "chat", "overflow", author,
-                    ApplicationEventKind.WithdrawMessage, "", 10, "overflow-change", 100, true)));
-            vault.RunWriteTransaction((conn, tx) =>
-            {
-                Assert.True(EncryptedVault.ApplyMessageControlInTx(conn, tx, "chat", "target-0", author,
-                    ApplicationEventKind.WithdrawMessage, "", 11, "newer", 100, true));
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = "SELECT COUNT(*) FROM pending_message_controls;";
-                Assert.Equal(64L, cmd.ExecuteScalar());
+                void Add(string chat, ApplicationEventKind kind, int first, int count)
+                {
+                    for (int i = first; i < first + count; i++)
+                        Assert.True(EncryptedVault.ApplyMessageControlInTx(conn, tx, chat, $"{kind}-{i}", author,
+                            kind, kind == ApplicationEventKind.Reaction ? "+" : "", 10, $"{chat}-{kind}-change-{i}", 100, true));
+                }
+                (long Count, string? Oldest) Waiting(string chat, ApplicationEventKind kind)
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "SELECT COUNT(*),(SELECT target_id FROM pending_message_controls WHERE chat_id=$chat AND kind=$kind ORDER BY rowid LIMIT 1) FROM pending_message_controls WHERE chat_id=$chat AND kind=$kind;";
+                    cmd.Parameters.AddWithValue("$chat", chat);
+                    cmd.Parameters.AddWithValue("$kind", (int)kind);
+                    using var row = cmd.ExecuteReader();
+                    Assert.True(row.Read());
+                    return (row.GetInt64(0), row.IsDBNull(1) ? null : row.GetString(1));
+                }
+
+                Add("chat", ApplicationEventKind.WithdrawMessage, 0, 1);
+                Add("chat", ApplicationEventKind.Reaction, 0, 70);
+                Assert.Equal((1L, "WithdrawMessage-0"), Waiting("chat", ApplicationEventKind.WithdrawMessage));
+                Assert.Equal((63L, "Reaction-7"), Waiting("chat", ApplicationEventKind.Reaction));
+                Add("chat", ApplicationEventKind.WithdrawMessage, 1, 70);
+                Assert.Equal((64L, "WithdrawMessage-7"), Waiting("chat", ApplicationEventKind.WithdrawMessage));
+                Assert.Equal((0L, null), Waiting("chat", ApplicationEventKind.Reaction));
+
+                for (int chat = 0; chat < 4; chat++) Add($"other-{chat}", ApplicationEventKind.WithdrawMessage, 0, 64);
+                Assert.Equal((0L, null), Waiting("chat", ApplicationEventKind.WithdrawMessage));
+                Assert.Equal((64L, "WithdrawMessage-0"), Waiting("other-0", ApplicationEventKind.WithdrawMessage));
             });
         }
         finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }

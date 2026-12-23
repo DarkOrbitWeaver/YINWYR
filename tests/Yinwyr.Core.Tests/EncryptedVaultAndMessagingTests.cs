@@ -1770,8 +1770,7 @@ public sealed class EncryptedVaultAndMessagingTests
                 .Single(m => m.Id == queuedTwice.EventId);
             Assert.Equal(["🔥"], bobTwice.Reactions);
 
-            // At the pending-controls bound for this chat, a deferred reaction
-            // returns the Failed outcome instead of throwing raw.
+            // Changes that wait for messages that never come don't refuse a new reaction.
             aliceVault.RunWriteTransaction((conn, tx) =>
             {
                 for (int i = 0; i < 64; i++)
@@ -1782,10 +1781,8 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.NotNull(queuedBound);
             var reactBound = await aliceEngine.EnqueueAndSendReactionAsync("chat-bob", group, bob.AccountId,
                 aliceChain, bobChain, aliceProof, bobProof, queuedBound!.EventId, "👍", t + 18);
-            Assert.Equal(MessageDeliveryState.Failed, reactBound.State);
-            Assert.Equal("", reactBound.EventId);
-            Assert.Equal("Too many pending message changes. Delivery remains unacknowledged.", reactBound.ErrorMessage);
-            Assert.Empty(aliceVault.GetPendingOutboxAttempts(bob.AccountId));
+            Assert.Equal(MessageDeliveryState.Queued, reactBound.State);
+            Assert.NotEqual("", reactBound.EventId);
         }
         finally
         {

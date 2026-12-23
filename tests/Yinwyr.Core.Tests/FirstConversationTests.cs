@@ -577,6 +577,34 @@ public sealed class FirstConversationTests
         AssertTexts(other, third, "hello from a third person");
     }
 
+    // A new phone doesn't have the older messages, so reactions to them can never be applied there.
+    [Fact]
+    public async Task ReactionsToMessagesANewPhoneNeverHadDoNotStopItsInbox()
+    {
+        const int Older = 70;
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await IntroduceAsync(other, pc, "hello");
+        await SyncAsync(pc, other);
+        for (int i = 0; i < Older; i++) await pc.Lifecycle.SendDirectTextAsync(other.Id, $"older {i}");
+        await SyncAsync(other, pc);
+        var older = other.ChatWith(pc)!.Messages.Where(m => m.Body.StartsWith("older", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(Older, older.Length);
+
+        await using var phone = await LinkAsync(service, pc);
+        await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(phone, pc, other);
+        foreach (var message in older)
+            Assert.Null((await other.Lifecycle.SendDirectReactionAsync(pc.Id, other.ChatWith(pc)!.Id, message.Id, "👍")).ErrorMessage);
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "after the reactions");
+        await SyncAsync(phone, pc, phone, pc);
+
+        Assert.Equal("after the reactions", pc.ChatWith(other)!.Messages[^1].Body);
+        AssertTexts(phone, other, "after the reactions");
+    }
+
     // Removing a lost phone must not stop the chats it was in, on either side.
     [Theory]
     [InlineData(true)]

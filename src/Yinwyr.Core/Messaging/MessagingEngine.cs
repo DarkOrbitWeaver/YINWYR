@@ -421,9 +421,6 @@ public sealed class MessagingEngine
                 if (!priorOrder.HasValue || priorOrder.Value >= 253402300799)
                     return new SendOutcome("", MessageDeliveryState.Failed, "This message is no longer available.");
                 logicalSeq = Math.Max(nowUnixSeconds, checked(priorOrder.Value + 1));
-                if (targetIsPending &&
-                    !vault.HasPendingReactionControlCapacity(chatId, targetEventId, account.AccountId))
-                    return new SendOutcome("", MessageDeliveryState.Failed, EncryptedVault.PendingControlsFullMessage);
             }
 
             var appEvent = new AuthenticatedAppEvent(

@@ -9,9 +9,6 @@ public sealed partial class EncryptedVault
     private const int MaxPendingControls = 256;
     private const int MaxPendingControlsPerChat = 64;
 
-    internal const string PendingControlsFullMessage =
-        "Too many pending message changes. Delivery remains unacknowledged.";
-
     internal MessageRevision? ReadEditRevision(string chatId, string targetId, byte[] author) =>
         RunRead(conn => ReadEditRevisionInTx(conn, null, chatId, targetId, author));
 
@@ -182,21 +179,8 @@ public sealed partial class EncryptedVault
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = """
-            SELECT EXISTS(SELECT 1 FROM pending_message_controls WHERE chat_id=$chat AND target_id=$target
-                AND author_id=$author AND kind=$kind), COUNT(*), COALESCE(SUM(chat_id=$chat),0)
-            FROM pending_message_controls;
-            """;
-        cmd.Parameters.AddWithValue("$chat", chatId);
-        cmd.Parameters.AddWithValue("$target", targetId);
-        cmd.Parameters.AddWithValue("$author", author);
-        cmd.Parameters.AddWithValue("$kind", (int)kind);
-        using (var row = cmd.ExecuteReader())
-        {
-            if (!row.Read()) throw new InvalidDataException("Could not check pending message controls.");
-            if (row.GetInt32(0) == 0 && (row.GetInt32(1) >= MaxPendingControls || row.GetInt32(2) >= MaxPendingControlsPerChat))
-                throw new InvalidOperationException(PendingControlsFullMessage);
-        }
+        // The message may never come: a new phone doesn't have the older ones. Refusing a change would stop the
+        // inbox, so the oldest make room, withdrawals last because their message could show after all.
         cmd.CommandText = """
             INSERT INTO pending_message_controls VALUES($chat,$target,$author,$kind,$body,$order,$mutation,$created)
             ON CONFLICT(chat_id,target_id,author_id,kind) DO UPDATE SET
@@ -204,7 +188,18 @@ public sealed partial class EncryptedVault
                 mutation_id=excluded.mutation_id,created_at=excluded.created_at
             WHERE excluded.control_order>pending_message_controls.control_order OR
                 (excluded.control_order=pending_message_controls.control_order AND excluded.mutation_id>pending_message_controls.mutation_id COLLATE BINARY);
+            DELETE FROM pending_message_controls WHERE rowid IN (SELECT rowid FROM pending_message_controls
+                WHERE chat_id=$chat ORDER BY kind=$withdraw DESC,rowid DESC LIMIT -1 OFFSET $chatLimit);
+            DELETE FROM pending_message_controls WHERE rowid IN (SELECT rowid FROM pending_message_controls
+                ORDER BY kind=$withdraw DESC,rowid DESC LIMIT -1 OFFSET $limit);
             """;
+        cmd.Parameters.AddWithValue("$withdraw", (int)ApplicationEventKind.WithdrawMessage);
+        cmd.Parameters.AddWithValue("$chatLimit", MaxPendingControlsPerChat);
+        cmd.Parameters.AddWithValue("$limit", MaxPendingControls);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$target", targetId);
+        cmd.Parameters.AddWithValue("$author", author);
+        cmd.Parameters.AddWithValue("$kind", (int)kind);
         cmd.Parameters.AddWithValue("$body", body);
         cmd.Parameters.AddWithValue("$order", order);
         cmd.Parameters.AddWithValue("$mutation", mutationId);
@@ -212,27 +207,6 @@ public sealed partial class EncryptedVault
         cmd.ExecuteNonQuery();
         return true;
     }
-
-    // Mirrors the capacity rule in SavePendingControl for the sender-side
-    // deferred-reaction path, which maps a full queue to a Failed outcome
-    // instead of the throw used inside a write transaction.
-    internal bool HasPendingReactionControlCapacity(string chatId, string targetId, byte[] authorAccountId) =>
-        RunRead(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT EXISTS(SELECT 1 FROM pending_message_controls WHERE chat_id=$chat AND target_id=$target
-                    AND author_id=$author AND kind=$kind), COUNT(*), COALESCE(SUM(chat_id=$chat),0)
-                FROM pending_message_controls;
-                """;
-            cmd.Parameters.AddWithValue("$chat", chatId);
-            cmd.Parameters.AddWithValue("$target", targetId);
-            cmd.Parameters.AddWithValue("$author", authorAccountId);
-            cmd.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.Reaction);
-            using var row = cmd.ExecuteReader();
-            return row.Read() && (row.GetInt32(0) != 0 ||
-                (row.GetInt32(1) < MaxPendingControls && row.GetInt32(2) < MaxPendingControlsPerChat));
-        });
 
     internal static void ResolvePendingControlsInTx(SqliteConnection conn, SqliteTransaction tx, string chatId, string targetId)
     {
