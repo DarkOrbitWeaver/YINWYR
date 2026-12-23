@@ -170,6 +170,41 @@ public sealed class EncryptedVaultAndMessagingTests
         CryptographicOperations.ZeroMemory(signed);
     }
 
+    [Fact]
+    public void AddingARemovedFriendAgainPutsThemBackInFriends()
+    {
+        var me = CreatePersona("mira", "Mira");
+        var them = CreatePersona("noah", "Noah");
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".vault");
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, RandomNumberGenerator.GetBytes(32));
+            vault.SaveInitialAccount(me.Account, [me.Genesis], me.Chain);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            byte[] id = them.Chain.AccountId;
+            long IsFriend() => vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT is_friend FROM contacts WHERE account_id=$id;";
+                cmd.Parameters.AddWithValue("$id", id);
+                return (long)cmd.ExecuteScalar()!;
+            });
+
+            PinPeer(vault, them.Chain, now, them.Genesis);
+            Assert.True(vault.SetContactFriend(id, false, now));
+            // A background refresh keeps the removal.
+            Assert.True(vault.SaveWitnessedPeerDirectory(RecoveryKeyCodec.ComputeRootFingerprint(them.Chain.RecoveryPublicKey),
+                [them.Genesis], IdentityAndFreshnessTests.SignedProof(them.Chain, now), now, allowNewPin: false));
+            Assert.Equal(0, IsFriend());
+            PinPeer(vault, them.Chain, now + 1, them.Genesis);
+            Assert.Equal(1, IsFriend());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static void PinPeer(EncryptedVault vault, ControlChainState chain, long now, params byte[][] log)
     {
         byte[] fingerprint = RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);

@@ -73,6 +73,15 @@ public sealed partial class EncryptedVault
                 insert.Parameters.AddWithValue("$now",now);
                 insert.ExecuteNonQuery();
             }
+            else if(allowNewPin)
+            {
+                // Only an explicit Add friend passes allowNewPin, so it also undoes Remove friend.
+                using var restore=conn.CreateCommand();
+                restore.Transaction=tx;
+                restore.CommandText="UPDATE contacts SET is_friend=1 WHERE account_id=$id;";
+                restore.Parameters.AddWithValue("$id",chain.AccountId);
+                restore.ExecuteNonQuery();
+            }
             using var prior=conn.CreateCommand();
             prior.Transaction=tx;
             prior.CommandText="SELECT head_digest,recovery_generation,sequence,deletion_floor,witness_timestamp FROM peer_authority WHERE account_id=$id;";
