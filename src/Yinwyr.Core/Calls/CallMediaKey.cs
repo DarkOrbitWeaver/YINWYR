@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Media;
 using Yinwyr.Core.Mls;

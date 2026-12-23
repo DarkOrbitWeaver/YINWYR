@@ -6,7 +6,6 @@ using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Yinwyr.Core;
-using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Views;
 

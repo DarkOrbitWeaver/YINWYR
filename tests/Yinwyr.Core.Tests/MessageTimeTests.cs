@@ -1,6 +1,5 @@
 using System.Globalization;
 using Xunit;
-using Yinwyr.Core;
 
 namespace Yinwyr.Core.Tests;
 

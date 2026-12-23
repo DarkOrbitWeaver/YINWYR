@@ -6,7 +6,6 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
-using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 

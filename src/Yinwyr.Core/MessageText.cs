@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Yinwyr.Core;
 
 // One rule for message text and drafts: line feeds only, no whitespace at the edges,

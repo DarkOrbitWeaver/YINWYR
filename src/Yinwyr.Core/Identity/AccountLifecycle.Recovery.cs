@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
-using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
-using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Identity;
 

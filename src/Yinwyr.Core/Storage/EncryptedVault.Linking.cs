@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
-using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Core.Storage;
 

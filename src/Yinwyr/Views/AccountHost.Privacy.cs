@@ -1,11 +1,6 @@
-using System.Security.Cryptography;
 using System.Text;
-using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Input.TextInput;
-using Avalonia.Layout;
 using Avalonia.Threading;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Platform;

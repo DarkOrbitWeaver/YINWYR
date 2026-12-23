@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Cryptography;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Transport;
 

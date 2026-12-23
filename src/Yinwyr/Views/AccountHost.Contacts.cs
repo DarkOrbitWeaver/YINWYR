@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Media;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;

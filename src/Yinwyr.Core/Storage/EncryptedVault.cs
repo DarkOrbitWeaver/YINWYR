@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
-using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Storage;
 

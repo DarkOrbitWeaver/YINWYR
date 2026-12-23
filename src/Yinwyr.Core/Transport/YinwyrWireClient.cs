@@ -5,7 +5,6 @@ using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Threading.Channels;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;

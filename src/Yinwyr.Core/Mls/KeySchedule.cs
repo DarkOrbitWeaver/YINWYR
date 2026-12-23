@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;

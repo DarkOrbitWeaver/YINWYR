@@ -1,5 +1,3 @@
-using Yinwyr.Core.Identity;
-
 namespace Yinwyr.Core.Storage;
 
 public sealed record StoredAccountState(

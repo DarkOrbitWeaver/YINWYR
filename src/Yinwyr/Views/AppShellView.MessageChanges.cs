@@ -1,8 +1,5 @@
-using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;

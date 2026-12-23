@@ -1,6 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
-using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 using Xunit;

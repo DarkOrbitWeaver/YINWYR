@@ -1,12 +1,8 @@
-using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform.Storage;
 using System.Security.Cryptography;
-using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Media;

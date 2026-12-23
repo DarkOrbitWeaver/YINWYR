@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
-using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Mls;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Transport;

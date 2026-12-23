@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Yinwyr.Core.Identity;
 using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;

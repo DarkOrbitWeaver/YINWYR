@@ -1,4 +1,3 @@
-using System.Net.Http;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Messaging;
 

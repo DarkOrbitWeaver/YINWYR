@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;

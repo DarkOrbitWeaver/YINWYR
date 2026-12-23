@@ -1,5 +1,4 @@
-﻿using System.Security.Cryptography;
-using System.Diagnostics;
+﻿using System.Diagnostics;
 
 namespace Yinwyr.Core.Identity;
 

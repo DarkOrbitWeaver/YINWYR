@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Security.Cryptography;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
-using Avalonia.Threading;
 using Yinwyr.Core;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
