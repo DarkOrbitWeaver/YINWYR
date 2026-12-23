@@ -521,9 +521,7 @@ public sealed class FirstConversationTests
         await IntroduceAsync(requester, creator, "hello");
         await SyncAsync(creator, requester);
 
-        await using var phone = await service.LinkDeviceAsync(pc);
-        for (int i = 0; i < 3; i++)
-            foreach (var device in new[] { pc, phone }) await device.Lifecycle.SynchronizeSiblingGrantsAsync();
+        await using var phone = await LinkAsync(service, pc);
         await other.Lifecycle.SendDirectTextAsync(pc.Id, "sent while linking");
         await pc.Lifecycle.SendDirectTextAsync(other.Id, "from the first device");
         await SyncAsync(other, pc);
@@ -531,10 +529,7 @@ public sealed class FirstConversationTests
         Assert.Contains("isn't in this chat yet", pc.ChatWith(other)!.StatusNote);
 
         string chat = await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
-        byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);
-        byte[] welcome = await pc.Lifecycle.AcceptDirectDeviceRequestAsync(other.Id, request);
-        await phone.Lifecycle.CompleteDirectDeviceAdmissionAsync(other.Id, welcome);
-        await SyncAsync(pc, other, phone);
+        await JoinChatAsync(phone, pc, other);
         await phone.Lifecycle.SendDirectTextAsync(other.Id, "from the phone", expectedChatId: chat);
         await other.Lifecycle.SendDirectTextAsync(pc.Id, "to both");
         await SyncAsync(phone, other, pc);
@@ -552,6 +547,58 @@ public sealed class FirstConversationTests
         await IntroduceAsync(third, other, "hello from a third person");
         await SyncAsync(other, third);
         AssertTexts(other, third, "hello from a third person");
+    }
+
+    // Every device has to receive everything another device seals, receipts included.
+    // Otherwise the missing steps add up until the chat stops on the device that was left out.
+    [Fact]
+    public async Task ManyMessagesFromOneDeviceDontStopTheChatOnTheOther()
+    {
+        using var service = new ContactServiceFixture();
+        var (pc, other) = await service.CreatePairAsync();
+        await using var first = pc;
+        await using var second = other;
+        await IntroduceAsync(other, pc, "hello");
+        await SyncAsync(pc, other);
+        await using var phone = await LinkAsync(service, pc);
+        await phone.Lifecycle.OpenChatWithAsync(other.Id, Fingerprint(other));
+        await JoinChatAsync(phone, pc, other);
+
+        for (int i = 0; i < LeafRatchetChain.MaxForwardSkip + 2; i++)
+            await phone.Lifecycle.SendDirectTextAsync(other.Id, "from the phone");
+        await SyncAsync(other, phone, pc, other, phone);
+        await other.Lifecycle.SendDirectTextAsync(pc.Id, "still there?");
+        await SyncAsync(other, pc);
+
+        Assert.Equal("still there?", pc.ChatWith(other)!.Messages[^1].Body);
+        Assert.All(phone.ChatWith(other)!.Messages.Where(m => m.IsOwn), m => Assert.Equal(MessageDeliveryState.Delivered, m.Delivery));
+        byte[] group = Convert.FromHexString(pc.ChatWith(other)!.Id);
+        Assert.All(new[] { pc, phone, other }, device => Assert.Empty(device.Vault.GetReceiveGaps(group)));
+
+        // A receipt is forgotten once every device has it.
+        for (int i = 0; i < 3; i++) await SyncAsync(pc, phone, other);
+        Assert.All(new[] { pc, phone, other }, device => Assert.Equal(0, device.Vault.RunRead(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM events WHERE event_type = 'receipt';";
+            return Convert.ToInt32(command.ExecuteScalar());
+        })));
+    }
+
+    private static async Task<TestAccount> LinkAsync(ContactServiceFixture service, TestAccount pc)
+    {
+        var phone = await service.LinkDeviceAsync(pc);
+        for (int i = 0; i < 3; i++)
+            foreach (var device in new[] { pc, phone }) await device.Lifecycle.SynchronizeSiblingGrantsAsync();
+        return phone;
+    }
+
+    private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other)
+    {
+        byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);
+        byte[] welcome = await pc.Lifecycle.AcceptDirectDeviceRequestAsync(other.Id, request);
+        await phone.Lifecycle.CompleteDirectDeviceAdmissionAsync(other.Id, welcome);
+        await SyncAsync(pc, other, phone);
     }
 
     [Fact]

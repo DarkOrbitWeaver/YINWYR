@@ -430,7 +430,7 @@ public sealed partial class EncryptedVault
         long sequence,
         StoredConversation conversation,
         StoredChatEvent chatEvent,
-        Func<MlsGroupSession, (StoredChatEvent Receipt, StoredOutboxAttempt Attempt)>? sealReceipt,
+        Func<MlsGroupSession, (StoredChatEvent Receipt, List<StoredOutboxAttempt> Attempts)>? sealReceipt,
         MlsGroupSession updatedSession,
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
@@ -519,10 +519,10 @@ public sealed partial class EncryptedVault
                 int sentDelta = 0;
                 if (sealReceipt is not null)
                 {
-                    var (receipt, attempt) = sealReceipt(updatedSession);
+                    var (receipt, attempts) = sealReceipt(updatedSession);
                     if (!InsertEventInternal(conn, tx, receipt))
                         throw new InvalidDataException("Conflicting receipt identity.");
-                    InsertAttempt(conn, tx, attempt);
+                    foreach (var attempt in attempts) InsertAttempt(conn, tx, attempt);
                     sentDelta = 1;
                 }
 
@@ -965,6 +965,7 @@ public sealed partial class EncryptedVault
 
     public IReadOnlyList<StoredOutboxAttempt> GetPendingOutboxAttempts(byte[]? peerAccountId = null, long dueBy = long.MaxValue)
     {
+        // In the order they were sealed: a receiver can only read a limited number of steps ahead.
         return RunRead(conn =>
         {
             var list = new List<StoredOutboxAttempt>();
@@ -975,7 +976,7 @@ public sealed partial class EncryptedVault
                 JOIN conversations c ON c.chat_id = e.chat_id AND c.group_id_hex = hex(o.group_id)
                 WHERE o.status IN ('Queued', 'WaitingProof', 'Sealed', 'Uncertain')
                   AND o.next_retry_at <= $due AND ($peer IS NULL OR c.peer_account_id = $peer)
-                ORDER BY o.next_retry_at, o.attempt_id LIMIT 64;
+                ORDER BY o.next_retry_at, o.rowid LIMIT 64;
                 """;
             cmd.Parameters.AddWithValue("$peer", (object?)peerAccountId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$due", dueBy);

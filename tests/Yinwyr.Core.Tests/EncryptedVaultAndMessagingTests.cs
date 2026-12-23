@@ -1409,22 +1409,16 @@ public sealed class EncryptedVaultAndMessagingTests
 
             // Bob device 1 receives and sends receipt -> Alice must remain at Sent until Bob device 2 also acknowledges
             Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t));
-            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
-            // Hidden receipt event must be cleaned up immediately on Accepted
-            long bob1ReceiptRows = bob1Vault.RunRead(c =>
-            {
-                using var cmd = c.CreateCommand();
-                cmd.CommandText = "SELECT COUNT(*) FROM events WHERE event_type = 'receipt';";
-                return Convert.ToInt64(cmd.ExecuteScalar());
-            });
-            Assert.Equal(0, bob1ReceiptRows);
+            Assert.Equal(2, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
+            // Bob's devices have no grants for each other here, so only the copy for Bob's other device still waits.
+            Assert.Equal(bob2Acct.OwnDeviceId, Assert.Single(bob1Vault.GetPendingOutboxAttempts()).TargetDeviceId);
 
             Assert.Equal(1, await aliceEngine.ReceivePendingAsync("chat-bob", groupId, aliceChain, bobChain, aliceProof, bobProof, 0, t));
             Assert.Equal(MessageDeliveryState.Sent, aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Delivery);
 
             // Bob device 2 receives and sends receipt -> now Alice reaches Delivered
             Assert.Equal(1, await bob2Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t));
-            Assert.Equal(1, await bob2Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
+            Assert.Equal(2, await bob2Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t));
             Assert.Equal(1, await aliceEngine.ReceivePendingAsync("chat-bob", groupId, aliceChain, bobChain, aliceProof, bobProof, 0, t));
             Assert.Equal(MessageDeliveryState.Delivered, aliceVault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages.Single().Delivery);
 
@@ -1477,19 +1471,20 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.True(bob1Vault.DeleteLocalMessage("chat-alice", send2.EventId, t + 8));
             Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages); // Only withdrawn send1 remains
 
-            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 8));
-            Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId));
+            Assert.Equal(2, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 8));
+            Assert.DoesNotContain(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId), a => !a.IsSibling);
             Assert.True(bob1Vault.DeleteLocalConversation("chat-alice", t + 8));
             Assert.Empty(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations);
             var afterDelete = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId,
                 aliceChain, bobChain, aliceProof, bobProof, "New message", null, t + 9);
             Assert.Equal(1, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 9));
             Assert.Equal(afterDelete.EventId, Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages).Id);
-            Assert.Equal(1, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 9));
+            Assert.Equal(2, await bob1Engine.RetryPendingOutboxAsync(bobChain, aliceChain, bobProof, aliceProof, t + 9));
+            int waiting = bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId).Count;
             Assert.True(bob1Vault.SetContactTrust(aliceAcct.AccountId, FriendTrustState.Blocked, t + 10));
             var send3 = await aliceEngine.EnqueueAndSendTextAsync("chat-bob", groupId, bob1Acct.AccountId, aliceChain, bobChain, aliceProof, bobProof, "Blocked msg", null, t + 10);
             Assert.Equal(0, await bob1Engine.ReceivePendingAsync("chat-alice", groupId, bobChain, aliceChain, bobProof, aliceProof, 0, t + 10));
-            Assert.Empty(bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId)); // No receipt generated for blocked sender
+            Assert.Equal(waiting, bob1Vault.GetPendingOutboxAttempts(aliceAcct.AccountId).Count); // No receipt generated for blocked sender
             Assert.Single(bob1Vault.BuildWorkspaceSnapshot(true, false).Conversations[0].Messages);
         }
         finally

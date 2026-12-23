@@ -2250,8 +2250,10 @@ public sealed class DurablePreviousEpochTests
         var msg = b1v.BuildWorkspaceSnapshot(true, false).Conversations.Single().Messages.Single();
         Assert.Equal(MessageDeliveryState.Synced, msg.Delivery);
         Assert.False(msg.IsUnread);
-        var sibReceipt = Assert.Single(b1v.GetPendingOutboxAttempts());
-        Assert.True(sibReceipt.IsSibling);
+        var receipts = b1v.GetPendingOutboxAttempts();
+        Assert.Equal(2, receipts.Count);
+        var sibReceipt = Assert.Single(receipts, a => a.IsSibling);
+        Assert.Equal(alice.Account.OwnDeviceId, Assert.Single(receipts, a => !a.IsSibling).TargetDeviceId);
         Assert.True(PrivateMessage.TryPeekGroupId(sibReceipt.SealedBytes, out _, out ulong srEpoch));
         Assert.Equal(2UL, srEpoch);
 

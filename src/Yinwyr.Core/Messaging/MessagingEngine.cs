@@ -433,26 +433,7 @@ public sealed class MessagingEngine
             finally { CryptographicOperations.ZeroMemory(encodedEvent); }
             byte[] payloadDigest = SHA384.HashData(sealedBytes);
 
-            attempts = new List<StoredOutboxAttempt>();
-            foreach (var target in peerChain.ActiveDevices.Select(d=>(Device:d,Sibling:false))
-                .Concat(ownChain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(account.OwnDeviceId))
-                    .Select(d=>(Device:d,Sibling:true))))
-            {
-                byte[] deliveryId = RandomNumberGenerator.GetBytes(16);
-                string attemptId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                attempts.Add(new StoredOutboxAttempt(
-                    attemptId,
-                    eventId,
-                    groupId,
-                    target.Device.DeviceId,
-                    deliveryId,
-                    sealedBytes,
-                    payloadDigest,
-                    AttemptCount: 0,
-                    NextRetryUnixSeconds: nowUnixSeconds,
-                    Status: "Sealed",
-                    CreatedAtUnixSeconds: nowUnixSeconds,IsSibling:target.Sibling));
-            }
+            attempts = AddressToEveryDevice(ownChain, peerChain, account.OwnDeviceId, eventId, groupId, sealedBytes, payloadDigest, nowUnixSeconds);
 
             if (attempts.Count == 0)
                 return new SendOutcome("", MessageDeliveryState.WaitingProof, "No active peer devices.");
@@ -1230,11 +1211,10 @@ public sealed class MessagingEngine
                             peerCtx.ChatId, peerCtx.PeerChain.AccountId, envGroupId, false, false, false, nowUnixSeconds);
                         byte[] ownAcctId = currentAcct.AccountId;
                         byte[] ownDevId = currentAcct.OwnDeviceId;
-                        byte[] authorDevId = appEvent.AuthorDeviceId;
                         string targetEventId = appEvent.EventId;
                         string chatId = peerCtx.ChatId;
 
-                        (StoredChatEvent, StoredOutboxAttempt) SealCurrentEpochReceipt(MlsGroupSession activeSession)
+                        (StoredChatEvent, List<StoredOutboxAttempt>) SealCurrentEpochReceipt(MlsGroupSession activeSession)
                         {
                             string receiptId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
                             var receipt = new AuthenticatedAppEvent(receiptId, envGroupId, ownAcctId,
@@ -1244,15 +1224,13 @@ public sealed class MessagingEngine
                             byte[] bytes;
                             try { bytes = activeSession.SealBucketedApplicationMessage(encoded); }
                             finally { CryptographicOperations.ZeroMemory(encoded); }
-                            var attempt = new StoredOutboxAttempt(
-                                Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)),
-                                receiptId, envGroupId, authorDevId, RandomNumberGenerator.GetBytes(16),
-                                bytes, SHA384.HashData(bytes), 0, nowUnixSeconds, "Sealed", nowUnixSeconds, IsSibling: sibling);
+                            var receiptAttempts = AddressToEveryDevice(ownChain, peerCtx.PeerChain, ownDevId,
+                                receiptId, envGroupId, bytes, SHA384.HashData(bytes), nowUnixSeconds);
                             var hidden = new StoredChatEvent(
                                 receiptId, chatId, ownAcctId, ownDevId,
                                 nowUnixSeconds, "receipt", "", targetEventId, MessageDeliveryState.Queued,
                                 nowUnixSeconds, null, false, false);
-                            return (hidden, attempt);
+                            return (hidden, receiptAttempts);
                         }
 
                         var res = vault.CommitReceivedEvent(
@@ -1551,6 +1529,23 @@ public sealed class MessagingEngine
         if (anyAccepted && !anyPending) return MessageDeliveryState.Sent;
         if (anyAccepted) return MessageDeliveryState.Sending;
         return MessageDeliveryState.Queued;
+    }
+
+    // Each sealed message uses up one step of this device's key chain in the group. A device
+    // that is left out counts the step as missing, and after 128 in a row it can't read on.
+    private static List<StoredOutboxAttempt> AddressToEveryDevice(ControlChainState ownChain, ControlChainState peerChain,
+        byte[] ownDeviceId, string eventId, byte[] groupId, byte[] sealedBytes, byte[] digest, long nowUnixSeconds)
+    {
+        var attempts = new List<StoredOutboxAttempt>();
+        foreach (var device in peerChain.ActiveDevices) Add(device.DeviceId, sibling: false);
+        foreach (var device in ownChain.ActiveDevices)
+            if (!device.DeviceId.AsSpan().SequenceEqual(ownDeviceId)) Add(device.DeviceId, sibling: true);
+        return attempts;
+
+        void Add(byte[] deviceId, bool sibling) => attempts.Add(new StoredOutboxAttempt(
+            Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)), eventId, groupId, deviceId,
+            RandomNumberGenerator.GetBytes(16), sealedBytes, digest, AttemptCount: 0, NextRetryUnixSeconds: nowUnixSeconds,
+            Status: "Sealed", CreatedAtUnixSeconds: nowUnixSeconds, IsSibling: sibling));
     }
 
     // Retry-After is a floor, not a replacement. A full mailbox answers 60 seconds,
