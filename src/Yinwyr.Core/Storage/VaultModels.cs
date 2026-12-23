@@ -32,7 +32,12 @@ public sealed record StoredContact(
     string VerificationFingerprint,
     string? AddedNote,
     long UpdatedAtUnixSeconds,
-    bool IsNewPerson = false);
+    bool IsNewPerson = false)
+{
+    // Someone who wrote out of the blue can't ring until they have been added.
+    public static bool MayCall(FriendTrustState trust, bool isNewPerson) =>
+        trust == FriendTrustState.Verified || trust == FriendTrustState.Pinned && !isNewPerson;
+}
 
 public sealed record StoredConversation(
     string ChatId,

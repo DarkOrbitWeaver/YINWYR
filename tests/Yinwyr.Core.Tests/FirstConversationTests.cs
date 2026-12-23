@@ -405,6 +405,9 @@ public sealed class FirstConversationTests
         await IntroduceAsync(requester, creator, "hello");
         await SyncAsync(creator, requester);
         var before = creator.Vault.FindContact(requester.Id)!;
+        string chatId = creator.ChatWith(requester)!.Id;
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => creator.Lifecycle.StartDirectCallAsync(chatId));
+        Assert.Equal("Add this person as a friend to call them.", refused.Message);
 
         Assert.True(creator.Vault.SetContactFriend(requester.Id, true, Now));
         Assert.False(creator.ChatWith(requester)!.IsNewPerson);

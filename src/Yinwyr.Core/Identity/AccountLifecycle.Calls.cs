@@ -16,6 +16,7 @@ public sealed partial class AccountLifecycle
                 ?? throw new InvalidOperationException("Conversation is unavailable.");
             if (conversation.Kind != ConversationKind.Direct)
                 throw new InvalidOperationException("Calls are available only in direct conversations.");
+            RequireMayCall(conversation);
             byte[] peerId = conversation.PeerAccountId.ToArray();
             var (groupId, own, peer) = await PrepareDirectSendAsync(peerId, chatId, token).ConfigureAwait(false);
             if (!groupId.AsSpan().SequenceEqual(conversation.GroupId))
@@ -56,8 +57,7 @@ public sealed partial class AccountLifecycle
                     match = conversation;
                 }
                 if (match is null) continue;
-                StoredContact? contact = vault.FindContact(match.PeerAccountId);
-                if (contact is not ({ Trust: FriendTrustState.Verified } or { Trust: FriendTrustState.Pinned, IsNewPerson: false })) continue;
+                if (!MayCall(match)) continue;
                 using MlsGroupSession? group = vault.LoadMlsGroupSession(match.GroupId);
                 if (group is null || !group.TryFindLeafForDevice(pending.CallerDeviceId, out uint leaf) ||
                     leaf == group.OwnLeafIndex) continue;
@@ -74,6 +74,7 @@ public sealed partial class AccountLifecycle
                 ?? throw new InvalidOperationException("Conversation is unavailable.");
             if (conversation.Kind != ConversationKind.Direct)
                 throw new InvalidOperationException("Calls are available only in direct conversations.");
+            RequireMayCall(conversation);
             ValidatePendingCall(conversation, pending);
             var (groupId, own, peer) = await PrepareDirectSendAsync(conversation.PeerAccountId, chatId, token)
                 .ConfigureAwait(false);
@@ -104,7 +105,7 @@ public sealed partial class AccountLifecycle
             return true;
         }, ct);
 
-    public Task<CallSnapshot>RefreshCallStateAsync(DirectCallSession call, CancellationToken ct = default) =>
+    public Task<CallSnapshot> RefreshCallStateAsync(DirectCallSession call, CancellationToken ct = default) =>
         RunAsync(token =>
         {
             RequireServiceSession();
@@ -242,6 +243,14 @@ public sealed partial class AccountLifecycle
             throw new CryptographicException("Conversation membership changed; rebuild the call.");
         }
         return group;
+    }
+
+    private bool MayCall(StoredConversation conversation) =>
+        vault.FindContact(conversation.PeerAccountId) is { } contact && StoredContact.MayCall(contact.Trust, contact.IsNewPerson);
+
+    private void RequireMayCall(StoredConversation conversation)
+    {
+        if (!MayCall(conversation)) throw new InvalidOperationException("Add this person as a friend to call them.");
     }
 
     private void ValidatePendingCall(StoredConversation conversation, PendingCall pending)
