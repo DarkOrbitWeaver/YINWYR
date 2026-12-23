@@ -2140,12 +2140,12 @@ public sealed class DurablePreviousEpochTests
 
         var guard = new DirectAuthorityGuard(bob.Account.AccountId, bob.Chain.HeadDigest,
             alice.Account.AccountId, alice.Chain.HeadDigest, alice.Chain.RecoveryPublicKey, t, t);
-        bv.CommitEditMessage(RandomNumberGenerator.GetBytes(16), SHA384.HashData(e1a), 1, chatId,
-            alice.Account.AccountId, "missing", "a", t, l1.Session, o1.Metadata, t, guard, l1.Token);
+        bv.CommitMessageChange(RandomNumberGenerator.GetBytes(16), SHA384.HashData(e1a), 1, chatId,
+            alice.Account.AccountId, ApplicationEventKind.EditMessage, "missing", "a", t, "edit-a", t, l1.Session, o1.Metadata, t, guard, l1.Token);
         // Stale token l2 must fail instead of overwriting l1's consumed generation 0.
         Assert.Throws<InvalidOperationException>(() =>
-            bv.CommitEditMessage(RandomNumberGenerator.GetBytes(16), SHA384.HashData(e1b), 2, chatId,
-                alice.Account.AccountId, "missing", "b", t, l2.Session, o2.Metadata, t, guard, l2.Token));
+            bv.CommitMessageChange(RandomNumberGenerator.GetBytes(16), SHA384.HashData(e1b), 2, chatId,
+                alice.Account.AccountId, ApplicationEventKind.EditMessage, "missing", "b", t, "edit-b", t, l2.Session, o2.Metadata, t, guard, l2.Token));
 
         // In-flight peer authority change during PullInboxAsync defers the envelope without accepting or acking.
         var staleAliceChain = alice.Chain;

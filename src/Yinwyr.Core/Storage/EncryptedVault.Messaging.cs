@@ -564,109 +564,19 @@ public sealed partial class EncryptedVault
         }
     }
 
-    internal bool CommitEditMessage(
+    // An edit, withdrawal or reaction. Returns false when it changes nothing here.
+    internal bool CommitMessageChange(
         byte[] deliveryId,
         byte[] digest,
         long sequence,
         string chatId,
         byte[] authorAccountId,
+        ApplicationEventKind kind,
         string targetEventId,
-        string newBodyText,
-        long editedAtUnixSeconds,
-        MlsGroupSession updatedSession,
-        MlsReceiveMetadata metadata,
-        long nowUnixSeconds,
-        DirectAuthorityGuard authority,
-        MlsSessionToken token,
-        long order = -1, string? mutationId = null)
-    {
-        string delivHex = Convert.ToHexString(deliveryId);
-        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
-        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
-        try
-        {
-            return RunWriteTransaction((conn, tx) =>
-            {
-                VerifyDirectAuthorityInTx(conn, tx, authority);
-                if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
-                    return false;
-
-                bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
-                    ApplicationEventKind.EditMessage, newBodyText, order < 0 ? editedAtUnixSeconds : order,
-                    mutationId ?? delivHex, editedAtUnixSeconds, deferMissing: true);
-
-                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "edit" : "ignored_edit", nowUnixSeconds);
-                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
-                    nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
-                    token, requireNoPendingAdvance: true);
-                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
-                return applied;
-            });
-        }
-        finally
-        {
-            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
-            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
-        }
-    }
-
-    internal bool CommitWithdrawMessage(
-        byte[] deliveryId,
-        byte[] digest,
-        long sequence,
-        string chatId,
-        byte[] authorAccountId,
-        string targetEventId,
-        long withdrawnAtUnixSeconds,
-        MlsGroupSession updatedSession,
-        MlsReceiveMetadata metadata,
-        long nowUnixSeconds,
-        DirectAuthorityGuard authority,
-        MlsSessionToken token,
-        long order = -1, string? mutationId = null)
-    {
-        string delivHex = Convert.ToHexString(deliveryId);
-        string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
-        byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
-        byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
-        try
-        {
-            return RunWriteTransaction((conn, tx) =>
-            {
-                VerifyDirectAuthorityInTx(conn, tx, authority);
-                if (CheckDedupInTx(conn, tx, delivHex, gidHex, digest) != DeliveryDedupStatus.New)
-                    return false;
-
-                bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
-                    ApplicationEventKind.WithdrawMessage, "", order < 0 ? withdrawnAtUnixSeconds : order,
-                    mutationId ?? delivHex, withdrawnAtUnixSeconds, deferMissing: true);
-
-                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "withdraw" : "ignored_withdraw", nowUnixSeconds);
-                PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
-                    nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
-                    token, requireNoPendingAdvance: true);
-                ApplyReceiveMetadataGapsInTx(conn, tx, gidHex, metadata, nowUnixSeconds);
-                return applied;
-            });
-        }
-        finally
-        {
-            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
-            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
-        }
-    }
-
-    internal bool CommitReaction(
-        byte[] deliveryId,
-        byte[] digest,
-        long sequence,
-        string chatId,
-        byte[] authorAccountId,
-        string targetEventId,
-        string reactionText,
+        string text,
         long order,
         string mutationId,
+        long changedAtUnixSeconds,
         MlsGroupSession updatedSession,
         MlsReceiveMetadata metadata,
         long nowUnixSeconds,
@@ -675,6 +585,13 @@ public sealed partial class EncryptedVault
     {
         string delivHex = Convert.ToHexString(deliveryId);
         string gidHex = Convert.ToHexString(updatedSession.GroupContext.GroupId);
+        string status = kind switch
+        {
+            ApplicationEventKind.EditMessage => "edit",
+            ApplicationEventKind.WithdrawMessage => "withdraw",
+            ApplicationEventKind.Reaction => "reaction",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
         byte[]? activeBlob = updatedSession.ActiveStateChanged ? updatedSession.ExportSnapshot() : null;
         byte[]? prevBlob = updatedSession.PreviousReceiveChanged ? updatedSession.ExportPreviousReceiveState() : null;
         try
@@ -686,8 +603,8 @@ public sealed partial class EncryptedVault
                     return false;
 
                 bool applied = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
-                    ApplicationEventKind.Reaction, reactionText, order, mutationId, nowUnixSeconds, deferMissing: true);
-                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? "reaction" : "ignored_reaction", nowUnixSeconds);
+                    kind, text, order, mutationId, changedAtUnixSeconds, deferMissing: true);
+                TryInsertDedupInternal(conn, tx, delivHex, gidHex, digest, sequence, applied ? status : "ignored_" + status, nowUnixSeconds);
                 PersistMlsSessionInTx(conn, tx, updatedSession, activeBlob, prevBlob, sentDelta: 0,
                     nowUnixSeconds, Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp),
                     token, requireNoPendingAdvance: true);

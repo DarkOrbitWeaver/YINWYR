@@ -145,32 +145,7 @@ internal sealed partial class ChatPane
         mediaLibraryLoad = new CancellationTokenSource();
         mediaLibraryOffset = 0;
         mediaLibraryAtEnd = false;
-        mediaLibraryLoading = false;
-        mediaLibraryReady = false;
-        mediaLibraryItems.Clear();
-        mediaLibraryRows.Clear();
-        mediaLibrarySeenIds.Clear();
-        mediaLibraryKnownItems.Clear();
-        mediaLibraryAlbums.Clear();
-        mediaLibraryAlbumScroll.Clear();
-        mediaLibraryCurrentAlbumId = null;
-        mediaLibraryPendingScroll = null;
-        mediaLibraryLoadingAlbums = false;
-        if (mediaLibraryAlbumBox is not null)
-        {
-            mediaLibraryAlbumBox.SelectedItem = null;
-            mediaLibraryAlbumBox.IsVisible = false;
-        }
-        mediaLibrarySelection.Clear();
-        mediaLibrarySelectionOrder.Clear();
-        mediaLibraryItemDrafts.Clear();
-        mediaLibraryItemCaptions.Clear();
-        mediaLibrarySessionDrafts.Clear();
-        mediaLibraryActionBusy = false;
-        mediaLibraryGeneralCaption = "";
-        mediaLibraryMixedCaptions = false;
-        SetMediaLibraryCaptionText("");
-        ClearMediaLibraryThumbnails();
+        ClearMediaLibraryContents();
         UpdateMediaLibraryLimitedBar(limitedAccess);
         UpdateMediaLibraryFooter();
         SetMediaLibraryStatus("Loading photos and videos…", true);
@@ -1272,7 +1247,29 @@ internal sealed partial class ChatPane
         UpdateMobileReviewBusy();
     }
 
-    private void ClearMediaLibrarySelectionState()
+    private void ClearMediaLibraryContents()
+    {
+        mediaLibraryLoading = false;
+        mediaLibraryReady = false;
+        ClearMediaLibraryThumbnails();
+        mediaLibraryRows.Clear();
+        mediaLibraryItems.Clear();
+        mediaLibrarySeenIds.Clear();
+        mediaLibraryKnownItems.Clear();
+        mediaLibraryAlbums.Clear();
+        mediaLibraryAlbumScroll.Clear();
+        mediaLibraryCurrentAlbumId = null;
+        mediaLibraryPendingScroll = null;
+        mediaLibraryLoadingAlbums = false;
+        if (mediaLibraryAlbumBox is not null)
+        {
+            mediaLibraryAlbumBox.SelectedItem = null;
+            mediaLibraryAlbumBox.IsVisible = false;
+        }
+        ClearMediaLibrarySelection();
+    }
+
+    private void ClearMediaLibrarySelection()
     {
         mediaLibrarySelection.Clear();
         mediaLibrarySelectionOrder.Clear();
@@ -1283,6 +1280,11 @@ internal sealed partial class ChatPane
         mediaLibraryGeneralCaption = "";
         mediaLibraryMixedCaptions = false;
         SetMediaLibraryCaptionText("");
+    }
+
+    private void ClearMediaLibrarySelectionState()
+    {
+        ClearMediaLibrarySelection();
         UpdateMediaLibraryFooter();
         UpdateMobileReviewBusy();
     }
@@ -1353,32 +1355,7 @@ internal sealed partial class ChatPane
         mediaLibraryLoad = null;
         mediaLibraryLayer.IsVisible = false;
         chatSurface.IsEnabled = !mobileAttachmentReview.IsVisible;
-        mediaLibraryLoading = false;
-        mediaLibraryReady = false;
-        ClearMediaLibraryThumbnails();
-        mediaLibraryRows.Clear();
-        mediaLibraryItems.Clear();
-        mediaLibrarySeenIds.Clear();
-        mediaLibraryKnownItems.Clear();
-        mediaLibraryAlbums.Clear();
-        mediaLibraryAlbumScroll.Clear();
-        mediaLibraryCurrentAlbumId = null;
-        mediaLibraryPendingScroll = null;
-        mediaLibraryLoadingAlbums = false;
-        if (mediaLibraryAlbumBox is not null)
-        {
-            mediaLibraryAlbumBox.SelectedItem = null;
-            mediaLibraryAlbumBox.IsVisible = false;
-        }
-        mediaLibrarySelection.Clear();
-        mediaLibrarySelectionOrder.Clear();
-        mediaLibraryItemDrafts.Clear();
-        mediaLibraryItemCaptions.Clear();
-        mediaLibrarySessionDrafts.Clear();
-        mediaLibraryActionBusy = false;
-        mediaLibraryGeneralCaption = "";
-        mediaLibraryMixedCaptions = false;
-        SetMediaLibraryCaptionText("");
+        ClearMediaLibraryContents();
         mediaLibraryChatId = null;
         var previousFocus = mediaLibraryReturnFocus;
         mediaLibraryReturnFocus = null;

@@ -1134,37 +1134,14 @@ public sealed class MessagingEngine
                             continue;
                         }
 
-                        if (appEvent.Kind == ApplicationEventKind.EditMessage && appEvent.TargetEventId is not null)
+                        if (appEvent is { TargetEventId: not null, Kind: ApplicationEventKind.EditMessage or
+                                ApplicationEventKind.WithdrawMessage or ApplicationEventKind.Reaction })
                         {
-                            if (vault.CommitEditMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token,
-                                    appEvent.LogicalSequence, appEvent.EventId))
-                                processed++;
-                            if (meta.SkippedCount > 0) gaps++;
-                            AddAckIfMissing(ackIds, env.DeliveryId);
-                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                            continue;
-                        }
-
-                        if (appEvent.Kind == ApplicationEventKind.WithdrawMessage && appEvent.TargetEventId is not null)
-                        {
-                            if (vault.CommitWithdrawMessage(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId,
-                                    appEvent.CreatedAtUnixSeconds, session, meta, nowUnixSeconds, authority, token,
-                                    appEvent.LogicalSequence, appEvent.EventId))
-                                processed++;
-                            if (meta.SkippedCount > 0) gaps++;
-                            AddAckIfMissing(ackIds, env.DeliveryId);
-                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
-                            continue;
-                        }
-
-                        if (appEvent.Kind == ApplicationEventKind.Reaction && appEvent.TargetEventId is not null)
-                        {
-                            if (vault.CommitReaction(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
-                                    appEvent.AuthorAccountId, appEvent.TargetEventId, appEvent.BodyText,
-                                    Math.Max(appEvent.CreatedAtUnixSeconds, appEvent.LogicalSequence), appEvent.EventId,
+                            bool reaction = appEvent.Kind == ApplicationEventKind.Reaction;
+                            if (vault.CommitMessageChange(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    appEvent.AuthorAccountId, appEvent.Kind, appEvent.TargetEventId, appEvent.BodyText,
+                                    reaction ? Math.Max(appEvent.CreatedAtUnixSeconds, appEvent.LogicalSequence) : appEvent.LogicalSequence,
+                                    appEvent.EventId, reaction ? nowUnixSeconds : appEvent.CreatedAtUnixSeconds,
                                     session, meta, nowUnixSeconds, authority, token))
                                 processed++;
                             if (meta.SkippedCount > 0) gaps++;

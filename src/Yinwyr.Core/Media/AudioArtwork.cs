@@ -28,25 +28,8 @@ public static class AudioArtwork
     {
         if (depth > MaxDepth) return null;
         int offset = 0;
-        while (offset + 8 <= data.Length)
+        while (TryReadBox(data[offset..], out var type, out var payload, out int size))
         {
-            uint size32 = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4));
-            int header = 8;
-            long size;
-            if (size32 == 1)
-            {
-                if (offset + 16 > data.Length) return null;
-                ulong extended = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
-                if (extended > int.MaxValue) return null;
-                size = (long)extended;
-                header = 16;
-            }
-            else if (size32 == 0) size = data.Length - offset;
-            else size = size32;
-            if (size < header || size > data.Length - offset) return null;
-
-            var type = data.Slice(offset + 4, 4);
-            var payload = data.Slice(offset + header, (int)size - header);
             if (type.SequenceEqual("covr"u8))
             {
                 var cover = ReadCover(payload);
@@ -65,9 +48,30 @@ public static class AudioArtwork
                     if (nested is not null) return nested;
                 }
             }
-            offset += (int)size;
+            offset += size;
         }
         return null;
+    }
+
+    private static bool TryReadBox(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> type, out ReadOnlySpan<byte> payload, out int size)
+    {
+        type = payload = default;
+        size = 0;
+        if (data.Length < 8) return false;
+        int header = 8;
+        ulong length = BinaryPrimitives.ReadUInt32BigEndian(data);
+        if (length == 1)
+        {
+            if (data.Length < 16) return false;
+            length = BinaryPrimitives.ReadUInt64BigEndian(data[8..]);
+            header = 16;
+        }
+        else if (length == 0) length = (ulong)data.Length;
+        if (length < (ulong)header || length > (ulong)data.Length) return false;
+        size = (int)length;
+        type = data.Slice(4, 4);
+        payload = data[header..size];
+        return true;
     }
 
     private static byte[]? ReadCover(ReadOnlySpan<byte> data)
@@ -102,25 +106,8 @@ public static class AudioArtwork
     {
         if (depth > MaxDepth) return null;
         int offset = 0;
-        while (offset + 8 <= data.Length)
+        while (TryReadBox(data[offset..], out var type, out var payload, out int size))
         {
-            uint size32 = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4));
-            int header = 8;
-            long size;
-            if (size32 == 1)
-            {
-                if (offset + 16 > data.Length) return null;
-                ulong extended = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
-                if (extended > int.MaxValue) return null;
-                size = (long)extended;
-                header = 16;
-            }
-            else if (size32 == 0) size = data.Length - offset;
-            else size = size32;
-            if (size < header || size > data.Length - offset) return null;
-
-            var type = data.Slice(offset + 4, 4);
-            var payload = data.Slice(offset + header, (int)size - header);
             if (type.SequenceEqual("mvhd"u8))
             {
                 if (payload.Length < 20) return null;
@@ -140,7 +127,7 @@ public static class AudioArtwork
                 var found = FindMovieHeader(payload, depth + 1);
                 if (found is not null) return found;
             }
-            offset += (int)size;
+            offset += size;
         }
         return null;
     }
