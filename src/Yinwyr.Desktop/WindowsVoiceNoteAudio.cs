@@ -69,9 +69,8 @@ internal sealed unsafe partial class WindowsVoiceNoteAudio : IVoiceNoteAudio
             waveInReset(device);
             foreach (var buffer in buffers)
                 if (buffer?.Prepared == true) waveInUnprepareHeader(device, buffer.Header, (uint)sizeof(WaveHeader));
-            // The driver must release every buffer before its memory can be cleared or freed.
-            if (waveInClose(device) != 0) Environment.Exit(1);
-            foreach (var buffer in buffers) buffer?.Dispose();
+            if (Closed(waveInClose(device)))
+                foreach (var buffer in buffers) buffer?.Dispose();
         }
     }
 
@@ -106,8 +105,7 @@ internal sealed unsafe partial class WindowsVoiceNoteAudio : IVoiceNoteAudio
         {
             waveOutReset(device);
             if (buffer?.Prepared == true) waveOutUnprepareHeader(device, buffer.Header, (uint)sizeof(WaveHeader));
-            if (waveOutClose(device) != 0) Environment.Exit(1);
-            buffer?.Dispose();
+            if (Closed(waveOutClose(device))) buffer?.Dispose();
         }
     }
 
@@ -116,6 +114,15 @@ internal sealed unsafe partial class WindowsVoiceNoteAudio : IVoiceNoteAudio
         Format = 1, Channels = 1, SamplesPerSecond = VoiceNotePcm.SampleRate,
         BytesPerSecond = VoiceNotePcm.SampleRate * 2, BlockAlign = 2, BitsPerSample = 16
     };
+
+    // A headset pulled out mid-use can fail to close. Its driver may still touch the buffers, so they are
+    // left allocated until the app exits instead of being cleared and freed under it.
+    private static bool Closed(uint result)
+    {
+        if (result == 0) return true;
+        Trace.TraceWarning($"An audio device did not close ({result}).");
+        return false;
+    }
 
     private static void Check(uint result)
     {
