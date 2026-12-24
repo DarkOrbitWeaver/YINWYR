@@ -117,7 +117,7 @@ internal sealed class AndroidQrScanner
                 ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent)
         };
 
-        // Clean minimalist square viewfinder frame
+        // viewfinder frame
         var viewfinder = new global::Android.Views.View(activity);
         var frameBorder = new global::Android.Graphics.Drawables.GradientDrawable();
         frameBorder.SetColor(DColor.Transparent);

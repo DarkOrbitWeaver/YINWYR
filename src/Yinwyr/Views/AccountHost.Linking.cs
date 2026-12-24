@@ -154,7 +154,6 @@ public sealed partial class AccountHost
         clear?.Invoke();
     }
 
-    // ==================== NEW DEVICE: QR / SHORT CODE / REVERSE SCAN / MANUAL ====================
 
     private void ShowNewDeviceLink()
     {
@@ -311,7 +310,7 @@ public sealed partial class AccountHost
 
         var capturedCreds = resolvedCreds;
         var capturedAccountId = knownAccountId;
-        Content = Page("Linking device", "Connecting to your signed-in device...", Progress());
+        Content = Page("Linking device", "Connecting...", Progress());
         Touch();
 
         var scope = BeginLinkFlowScope();
@@ -463,7 +462,7 @@ public sealed partial class AccountHost
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
-                            status.Text = "Offline — will finish linking when connected.";
+                            status.Text = "Offline. Will finish when connected.";
                     });
                 }
 
@@ -509,7 +508,7 @@ public sealed partial class AccountHost
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || stopped || stopping) return;
-                Content = Page("Finishing setup", "Opening your account on this device...", Progress());
+                Content = Page("Finishing setup", "Opening account...", Progress());
                 Touch();
             });
 
@@ -541,7 +540,7 @@ public sealed partial class AccountHost
     {
         if (!CanLink() || origin is null || stopped || stopping || locking is not null) return;
         ClearLinkPage();
-        Content = Page("Show QR code", "Creating a secure link code...", Progress());
+        Content = Page("Show QR code", "Creating code...", Progress());
         Touch();
 
         var scope = BeginLinkFlowScope();
@@ -698,7 +697,7 @@ public sealed partial class AccountHost
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
-                            status.Text = "Offline — waiting to reconnect...";
+                            status.Text = "Offline. Waiting to reconnect...";
                     });
                 }
 
@@ -717,7 +716,6 @@ public sealed partial class AccountHost
         }
     }
 
-    // ==================== APPROVING DEVICE: QR OFFER / SCAN NEW DEVICE QR / MANUAL ====================
 
     private void ShowApproveDeviceLink()
     {
@@ -729,7 +727,7 @@ public sealed partial class AccountHost
         var scope = BeginLinkFlowScope();
         var activeLifecycle = lifecycle;
 
-        Content = Page("Link a device", "Generating a secure link code...", Progress());
+        Content = Page("Link a device", "Creating code...", Progress());
         Touch();
 
         _ = CreateAndShowApproverOfferAsync(activeLifecycle, scope);
@@ -875,7 +873,7 @@ public sealed partial class AccountHost
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
-                            status.Text = "Offline — waiting to reconnect...";
+                            status.Text = "Offline. Waiting to reconnect...";
                     });
                 }
 
@@ -995,7 +993,7 @@ public sealed partial class AccountHost
         }
 
         var creds = joinCreds;
-        Content = Page("Linking device", "Connecting to your new device...", Progress());
+        Content = Page("Linking device", "Connecting...", Progress());
         Touch();
 
         var scope = BeginLinkFlowScope();
@@ -1183,11 +1181,10 @@ public sealed partial class AccountHost
             UpdateServiceAccess();
             ShowShellContent();
         };
-        Content = Page("Device linked", $"{deviceLabel} is now linked to your account.", done);
+        Content = Page("Device linked", $"{deviceLabel} linked.", done);
         Touch();
     }
 
-    // ==================== SHARED QR & SAFETY CODE UI HELPERS ====================
 
     private Control BuildQrAndCodePanel(QrCodeView qrView, string formattedShortCode, long expiresAtUnixSeconds, TextBlock status)
     {
@@ -1370,7 +1367,6 @@ public sealed partial class AccountHost
         _ => fallback
     };
 
-    // ==================== MANUAL FALLBACK FLOWS (100% PRESERVED) ====================
 
     private void ShowNewDeviceLinkManual()
     {

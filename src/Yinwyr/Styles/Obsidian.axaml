@@ -387,6 +387,11 @@
   </Style>
   <Style Selector="Button.call-end:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="#C24B51"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+  </Style>
+  <Style Selector="Button.call-end:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="#8E2E33"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
   </Style>
 
   <!-- Slim monochrome ScrollBar -->
@@ -475,6 +480,15 @@
   </Style>
   <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="#C24B51"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+  </Style>
+  <Style Selector="Button.danger:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="#8E2E33"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+  </Style>
+  <Style Selector="Button.danger:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource DisabledSurfaceBrush}"/>
+    <Setter Property="Foreground" Value="{StaticResource DisabledTextBrush}"/>
   </Style>
   <Style Selector="Button.source-selected /template/ ContentPresenter">
     <Setter Property="BorderBrush" Value="{StaticResource SourceSelectedBorderBrush}"/>

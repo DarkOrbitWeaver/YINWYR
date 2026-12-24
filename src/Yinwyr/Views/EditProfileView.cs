@@ -12,9 +12,7 @@ using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
 
-// Unified, minimalist Edit Profile panel.
-// All editable profile fields (photo with pen overlay, display name, visibility) live here
-// with ONE single Save action. PC: clean window/card. Android: full-screen with top-left Back arrow.
+// Edit profile screen for photo, display name, username, and visibility.
 internal sealed class EditProfileView : UserControl
 {
     private readonly string accountHandle;
@@ -106,7 +104,6 @@ internal sealed class EditProfileView : UserControl
             catch { initialAvatarBitmap = null; }
         }
 
-        // --- Header ---
         saveButton = new Button
         {
             Content = "Save",
@@ -198,7 +195,6 @@ internal sealed class EditProfileView : UserControl
             header = headerGrid;
         }
 
-        // --- Avatar with crisp pencil badge overlay ---
         avatarImageView = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
         avatarInitials = new TextBlock
         {
@@ -344,7 +340,7 @@ internal sealed class EditProfileView : UserControl
                 renameInput,
                 new TextBlock
                 {
-                    Text = "3–32 letters, numbers or underscores. Previous usernames stay reserved for 30 days.",
+                    Text = "3-32 letters, numbers, or underscores. Old names held 30 days.",
                     FontSize = 12,
                     Foreground = Palette.Muted,
                     TextWrapping = TextWrapping.Wrap
@@ -417,7 +413,6 @@ internal sealed class EditProfileView : UserControl
             }
         };
 
-        // --- Display name field ---
         nameInput = new TextBox
         {
             Text = initialProfile.DisplayNameOverride ?? initialDisplayName,
@@ -444,7 +439,6 @@ internal sealed class EditProfileView : UserControl
             }
         };
 
-        // --- Profile visibility (Everyone / Contacts / Nobody) ---
         visEveryoneBtn = CreateSegmentButton("Everyone", "Everyone");
         visContactsBtn = CreateSegmentButton("Contacts", "Contacts");
         visNobodyBtn = CreateSegmentButton("Nobody", "Nobody");
@@ -586,10 +580,10 @@ internal sealed class EditProfileView : UserControl
         ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
         visibilityHint.Text = visibility switch
         {
-            ProfileVisibility.Everyone => "Your name and photo are visible.",
-            ProfileVisibility.ContactsOnly => "Visible to your contacts.",
-            ProfileVisibility.Nobody => "Only your @username is shown.",
-            _ => "Your name and photo are visible."
+            ProfileVisibility.Everyone => "Visible to everyone.",
+            ProfileVisibility.ContactsOnly => "Contacts only.",
+            ProfileVisibility.Nobody => "Username only.",
+            _ => "Visible to everyone."
         };
     }
 

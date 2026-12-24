@@ -656,8 +656,8 @@ public sealed partial class AppShellView : UserControl
             HorizontalAlignment = HorizontalAlignment.Center
         };
         railSignOutButton.Classes.Add("icon-btn");
-        AutomationProperties.SetName(railSignOutButton, "Sign out of this device");
-        ToolTip.SetTip(railSignOutButton, "Sign out of this device");
+        AutomationProperties.SetName(railSignOutButton, "Sign out");
+        ToolTip.SetTip(railSignOutButton, "Sign out");
         railSignOutButton.Click += (_, _) => SignOutRequested?.Invoke();
 
         railLockButton = new Button
@@ -1242,8 +1242,7 @@ public sealed partial class AppShellView : UserControl
     }
     internal void SetDeviceRemoved(bool removed) => settingsPane.SetDeviceRemoved(removed);
 
-    // Presents Edit Profile (PC clean centered dialog / Android full-screen w/ top-left Back arrow)
-    // and Android full-screen AvatarCropView (w/ top-left Back arrow & hardware Back support).
+    // Shows Edit Profile or AvatarCropView as a dialog on PC or full-screen on Android.
     internal async Task<T> ShowProfileOverlayAsync<T>(Func<Action<T>, Action, Control> buildControl)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);

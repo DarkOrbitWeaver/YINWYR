@@ -5,8 +5,7 @@ using Yinwyr.Core.Crypto;
 
 namespace Yinwyr.Controls;
 
-// Renders an ISO/IEC 18004 QR matrix from QrCodeCodec as crisp high-contrast modules
-// on a clean white surface so phone and desktop cameras scan reliably in every theme.
+// Draws a QR matrix on white so cameras scan it in both themes.
 public sealed class QrCodeView : Control
 {
     private static readonly SolidColorBrush PaperBrush = new(Color.FromRgb(255, 255, 255));

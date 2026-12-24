@@ -14,8 +14,7 @@ using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Views;
 
-// Super-simple, minimalist circular avatar cropper.
-// PC: opens in a clean centered window. Android: opens full-screen with a top-left Back arrow.
+// Circular avatar cropper (centered window on PC, full-screen on Android).
 internal sealed class AvatarCropView : UserControl
 {
     private const int OutputSize = 512;
@@ -264,7 +263,7 @@ internal sealed class AvatarCropView : UserControl
             byte[] cropped = RenderCroppedPng();
             Finish(cropped);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException)
         {
             Finish(null);
         }
@@ -274,7 +273,6 @@ internal sealed class AvatarCropView : UserControl
     {
         if (completed) return;
         completed = true;
-        canvas.Dispose();
         sourceBitmap.Dispose();
         onComplete(result);
     }
@@ -300,7 +298,7 @@ internal sealed class AvatarCropView : UserControl
         return AttachmentBitmap.Create(decoded);
     }
 
-    // Opens the cropper in a clean centered Window on PC, or full-screen with top-left Back arrow on Android.
+    // Opens in a window on PC or full-screen on Android.
     public static async Task<byte[]?> ShowAsync(
         Control owner,
         byte[] sourceBytes,
@@ -353,12 +351,12 @@ internal sealed class AvatarCropView : UserControl
             result =>
             {
                 tcs.TrySetResult(result);
-                try { dialog.Close(); } catch { }
+                try { dialog.Close(); } catch (InvalidOperationException) { }
             },
             () =>
             {
                 tcs.TrySetResult(null);
-                try { dialog.Close(); } catch { }
+                try { dialog.Close(); } catch (InvalidOperationException) { }
             });
 
         dialog.Content = view;
@@ -380,7 +378,7 @@ internal sealed class AvatarCropView : UserControl
         return await tcs.Task;
     }
 
-    private sealed class CropCanvas : Control, IDisposable
+    private sealed class CropCanvas : Control
     {
         private readonly WriteableBitmap bitmap;
         private double zoom = 1.0;
@@ -531,10 +529,9 @@ internal sealed class AvatarCropView : UserControl
                 new EllipseGeometry(aperture));
             context.DrawGeometry(Palette.Scrim, null, overlayGeo);
 
-            // Crisp circular crop ring
+            // crop ring
             context.DrawEllipse(null, new Pen(Brushes.White, 2), aperture.Center, ApertureRadius, ApertureRadius);
         }
 
-        public void Dispose() { }
     }
 }

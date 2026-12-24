@@ -105,7 +105,7 @@ public static class QrCodeCodec
         return padded;
     }
 
-    // Render a crisp grayscale image (white=255, black=0) with integer pixel scale and quiet zone.
+    // Render a grayscale image (white=255, black=0) with integer pixel scale and quiet zone.
     public static byte[] RenderLuminance(bool[,] modules, int scale, int quietModules, out int width, out int height)
     {
         if (scale < 1) throw new ArgumentOutOfRangeException(nameof(scale));

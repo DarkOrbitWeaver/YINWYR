@@ -30,7 +30,7 @@ public sealed partial class AccountLifecycle
                     false,
                     false,
                     SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    "Only your approving device can delete this account. On this device, sign out or erase this device instead."));
+                    "Use your approving device to delete this account."));
             if (!enrollment.IsConfirmed)
                 return Task.FromResult(new AccountDeletionEligibility(false, true, true, "Finish setting up this account first."));
             bool requiresSignIn = SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();

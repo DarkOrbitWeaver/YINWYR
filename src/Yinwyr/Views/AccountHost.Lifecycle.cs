@@ -14,9 +14,9 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
-    internal const string EraseDeviceButtonText = "Erase this device & revoke access";
-    internal const string SignOutKeepDataText = "Sign out (keep local data)";
-    internal const string SignOutAndEraseText = "Sign out & erase this device";
+    internal const string EraseDeviceButtonText = "Erase this device";
+    internal const string SignOutKeepDataText = "Sign out (keep data)";
+    internal const string SignOutAndEraseText = "Sign out & erase";
     internal const string DeleteAccountActionText = "Delete account";
 
     private static Button SecondaryAction(string text)
@@ -78,8 +78,8 @@ public sealed partial class AccountHost
 
         clearPrompt = ClosePrompt;
         Content = Page(
-            "Sign out of this device",
-            "Choose how you want to sign out of YINWYR on this device.",
+            "Sign out",
+            "",
             keepData,
             eraseDevice,
             cancel);
@@ -115,7 +115,7 @@ public sealed partial class AccountHost
         clearPrompt = ClosePrompt;
         Content = Page(
             "Erase this device?",
-            "Deletes all local chats, keys, and data on this device and revokes this device's server access if reachable. Cannot be undone.",
+            "Erases local data and revokes this device if online. Cannot be undone.",
             error,
             cancel,
             confirm);
@@ -217,8 +217,8 @@ public sealed partial class AccountHost
         shell = null;
         if (!cleared) Store().SetSignedOut(true);
         ShowEntry(cleared
-            ? "All local data on this device was erased."
-            : "Local data could not be fully cleared. Clear this app's storage before continuing.",
+            ? "Local data erased."
+            : "Couldn't clear all local data. Clear app storage before continuing.",
             allowAutoOpen: false);
     }
 
@@ -258,78 +258,11 @@ public sealed partial class AccountHost
 
         bool needsPassword = !AccountAvailability.CanSendMessages ||
             lifecycle.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        bool needsDeviceCheck = verifyDevice is not null && Store().CanUseDeviceUnlock &&
-            lockMode != AppLockMode.RequireUnlockKey;
-
         var error = ErrorNote();
         PasswordInput? passwordInput = needsPassword
             ? new PasswordInput("Password", AccountPassword.MaxLength, "Password", "Password to confirm")
             : null;
-
-        var cancel = Primary("Cancel");
-        var confirm = DangerAction(DeleteAccountActionText);
-
-        var details = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                Note("This permanently deletes your account from YINWYR."),
-                Note("Your messages, contacts, and devices are removed and cannot be recovered."),
-                Note("All local data on this device is erased.")
-            }
-        };
-        if (needsDeviceCheck)
-            details.Children.Add(Note("You will be asked to confirm your device identity once."));
-
-        void ClosePrompt()
-        {
-            clearPrompt = null;
-            passwordInput?.Clear();
-            LeaveSensitiveSurface();
-            ReturnToWorkspace();
-        }
-
-        cancel.Click += (_, _) => ClosePrompt();
-        if (passwordInput is not null)
-            passwordInput.OnKeyDown(Key.Enter, () => confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
-        confirm.Click += async (_, _) =>
-        {
-            confirm.IsEnabled = false;
-            cancel.IsEnabled = false;
-            passwordInput?.SetEnabled(false);
-            error.Text = "";
-            try
-            {
-                await ExecuteDeleteAccountAsync(passwordInput, error, CancellationToken.None);
-            }
-            finally
-            {
-                passwordInput?.Clear();
-                if (!stopped && !stopping && shell is not null && ReferenceEquals(Content, shell) == false && clearPrompt is not null)
-                {
-                    confirm.IsEnabled = true;
-                    cancel.IsEnabled = true;
-                    passwordInput?.SetEnabled(true);
-                }
-            }
-        };
-
-        var controls = new List<Control> { details };
-        if (passwordInput is not null) controls.Add(passwordInput);
-        controls.Add(error);
-        controls.Add(cancel);
-        controls.Add(confirm);
-
-        clearPrompt = () =>
-        {
-            passwordInput?.Clear();
-            ClosePrompt();
-        };
-        Content = Page("Delete account?", "", controls.ToArray());
-        if (passwordInput is not null) Dispatcher.UIThread.Post(() => passwordInput.FocusInput(), DispatcherPriority.Loaded);
-        else Dispatcher.UIThread.Post(() => cancel.Focus(), DispatcherPriority.Loaded);
-        Touch();
+        RenderDeleteAccountConfirmation(passwordInput, error);
     }
 
     private async Task ExecuteDeleteAccountAsync(PasswordInput? passwordInput, TextBlock error, CancellationToken ct)
@@ -370,7 +303,7 @@ public sealed partial class AccountHost
             bool cleared = true;
             try
             {
-                await Store().DestroyAsync(CancellationToken.None);
+                await Store().DestroyAsync(CancellationToken.None, eraseAllAppArtifacts: true);
                 if (erasePlatformArtifacts is not null)
                 {
                     try { await erasePlatformArtifacts(CancellationToken.None); }
@@ -388,15 +321,15 @@ public sealed partial class AccountHost
             lockMode = AppLockMode.Normal;
             signInNeeded = false;
             ShowEntry(cleared
-                ? "Account deleted and local data erased."
-                : "Account deleted. Local data could not be fully cleared; clear this app's storage.",
+                ? "Account deleted."
+                : "Account deleted. Clear app storage to finish erasing local data.",
                 allowAutoOpen: false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             if (passwordInput is not null) passwordInput.Clear();
-            // User cancelled OS biometric/device verification — restore the confirmation card.
-            ShowDeleteAccountConfirmationCardRestore(passwordInput, error);
+            // User cancelled OS device verification; put the prompt back.
+            RenderDeleteAccountConfirmation(passwordInput, error);
         }
         catch (UnauthorizedAccessException)
         {
@@ -416,27 +349,16 @@ public sealed partial class AccountHost
             error.Text = ex is DeviceVerificationUnavailableException
                 ? ex.Message
                 : "Account wasn't deleted. Check your connection and try again.";
-            ShowDeleteAccountConfirmationCardRestore(passwordInput, error);
+            RenderDeleteAccountConfirmation(passwordInput, error);
         }
     }
 
-    private void ShowDeleteAccountConfirmationCardRestore(PasswordInput? passwordInput, TextBlock error)
+    private void RenderDeleteAccountConfirmation(PasswordInput? passwordInput, TextBlock error)
     {
         if (stopped || stopping || shell is null || vault is null || lifecycle is null) return;
-        var confirmBtn = DangerAction(DeleteAccountActionText);
-        var cancelBtn = Primary("Cancel");
-        var details = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                Note("This permanently deletes your account from YINWYR."),
-                Note("Your messages, contacts, and devices are removed and cannot be recovered."),
-                Note("All local data on this device is erased.")
-            }
-        };
-        if (verifyDevice is not null && Store().CanUseDeviceUnlock && lockMode != AppLockMode.RequireUnlockKey)
-            details.Children.Add(Note("You will be asked to confirm your device identity once."));
+        var cancel = Primary("Cancel");
+        var confirm = DangerAction(DeleteAccountActionText);
+
         void ClosePrompt()
         {
             clearPrompt = null;
@@ -444,32 +366,47 @@ public sealed partial class AccountHost
             LeaveSensitiveSurface();
             ReturnToWorkspace();
         }
-        cancelBtn.Click += (_, _) => ClosePrompt();
-        confirmBtn.Click += async (_, _) =>
+
+        cancel.Click += (_, _) => ClosePrompt();
+        if (passwordInput is not null)
+            passwordInput.OnKeyDown(Key.Enter, () => confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
+        confirm.Click += async (_, _) =>
         {
-            confirmBtn.IsEnabled = false;
-            cancelBtn.IsEnabled = false;
+            confirm.IsEnabled = false;
+            cancel.IsEnabled = false;
             passwordInput?.SetEnabled(false);
             error.Text = "";
-            try { await ExecuteDeleteAccountAsync(passwordInput, error, CancellationToken.None); }
+            try
+            {
+                await ExecuteDeleteAccountAsync(passwordInput, error, CancellationToken.None);
+            }
             finally
             {
                 passwordInput?.Clear();
-                if (!stopped && !stopping && shell is not null && clearPrompt is not null)
+                if (!stopped && !stopping && shell is not null && !ReferenceEquals(Content, shell) && clearPrompt is not null)
                 {
-                    confirmBtn.IsEnabled = true;
-                    cancelBtn.IsEnabled = true;
+                    confirm.IsEnabled = true;
+                    cancel.IsEnabled = true;
                     passwordInput?.SetEnabled(true);
                 }
             }
         };
-        var controls = new List<Control> { details };
+
+        var controls = new List<Control>();
         if (passwordInput is not null) controls.Add(passwordInput);
         controls.Add(error);
-        controls.Add(cancelBtn);
-        controls.Add(confirmBtn);
-        clearPrompt = () => { passwordInput?.Clear(); ClosePrompt(); };
-        Content = Page("Delete account?", "", controls.ToArray());
+        controls.Add(cancel);
+        controls.Add(confirm);
+
+        clearPrompt = () =>
+        {
+            passwordInput?.Clear();
+            ClosePrompt();
+        };
+        Content = Page("Delete account?", "Permanently deletes your account and local data. Cannot be undone.", controls.ToArray());
+        if (passwordInput is not null) Dispatcher.UIThread.Post(() => passwordInput.FocusInput(), DispatcherPriority.Loaded);
+        else Dispatcher.UIThread.Post(() => cancel.Focus(), DispatcherPriority.Loaded);
+        Touch();
     }
 
     internal void RequestShowAccountNameOnLockScreen(bool enabled)
@@ -531,7 +468,8 @@ public sealed partial class AccountHost
             string path = LockScreenHandlePath();
             if (enabled && !string.IsNullOrWhiteSpace(accountHandle))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (Path.GetDirectoryName(path) is { } parent)
+                    Directory.CreateDirectory(parent);
                 File.WriteAllText(path, accountHandle);
             }
             else if (File.Exists(path))

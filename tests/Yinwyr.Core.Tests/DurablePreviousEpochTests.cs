@@ -207,7 +207,7 @@ public sealed class DurablePreviousEpochTests
             var replacement = new DeviceIdentityRecord(RandomNumberGenerator.GetBytes(16), "Recovered", svcPub, mlsPub, archPub, now);
             byte[] reset = ControlRecordCodec.SignRecoveryReset(
                 RecoveryPriv, RecoveryPub, Chain.AccountId, Chain.RecoveryGeneration + 1,
-                Chain.HeadDigest, newAdminPub, Chain.Handle, replacement, Chain.DeletionFloor + 1, now);
+                Chain.HeadDigest, newAdminPub, Chain.Handle, replacement, Math.Max(Chain.DeletionFloor, Chain.SyncGeneration) + 1, now);
             CryptographicOperations.ZeroMemory(AdminPriv);
             AdminPriv = newAdminPriv;
             AdminPub = newAdminPub;

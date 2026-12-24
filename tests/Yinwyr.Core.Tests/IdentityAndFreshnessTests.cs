@@ -105,13 +105,74 @@ public sealed class IdentityAndFreshnessTests
         var (admin3Priv, admin3Pub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
         var dev3 = MakeDevice(out _, out _, "RecoveryPhone");
         byte[] reset = ControlRecordCodec.SignRecoveryReset(
-            recPriv, recPub, acctId, nextRecoveryGeneration: 2, cleanChain.HeadDigest, admin3Pub, "alice_01", dev3, preservedDeletionFloor: 1, 1_700_000_100);
+            recPriv, recPub, acctId, nextRecoveryGeneration: 2, cleanChain.HeadDigest, admin3Pub, "alice_01", dev3, preservedDeletionFloor: Math.Max(cleanChain.DeletionFloor, cleanChain.SyncGeneration) + 1, 1_700_000_100);
         cleanChain.ApplySuccessor(reset);
         Assert.Equal(2UL, cleanChain.RecoveryGeneration);
         Assert.Equal(0UL, cleanChain.Sequence);
         Assert.Single(cleanChain.ActiveDevices);
         Assert.Equal(dev3.DeviceId, cleanChain.ActiveDevices.Single().DeviceId);
         _ = admin3Priv;
+    }
+
+    [Fact]
+    public void OnlineSync_OffByDefault_ForcedOnWhileMultiDevice()
+    {
+        var (recPriv, recPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        var (adminPriv, adminPub) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+        byte[] acctId = RandomNumberGenerator.GetBytes(32);
+        var dev1 = MakeDevice(out _, out _, "Desktop");
+        var dev2 = MakeDevice(out _, out _, "Phone");
+
+        byte[] genesis = ControlRecordCodec.SignGenesis(recPriv, recPub, acctId, adminPub, "noor_01", dev1, 1_700_000_000);
+        var chain = ControlChainState.FromGenesis(genesis);
+        Assert.False(chain.SyncEnabled);
+
+        byte[] enableSingle = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.SetSyncPolicy, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, null, null, null,
+            SyncEnabled: true, SyncGeneration: 1, DeletionFloor: 0, 1_700_000_005));
+        chain.ApplySuccessor(enableSingle);
+        Assert.True(chain.SyncEnabled);
+
+        byte[] disableSingle = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.SetSyncPolicy, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, null, null, null,
+            SyncEnabled: false, SyncGeneration: 1, DeletionFloor: 0, 1_700_000_006));
+        chain.ApplySuccessor(disableSingle);
+        Assert.False(chain.SyncEnabled);
+
+        byte[] add2 = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.AddDevice, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", dev2, null, null, null, null, null, null, 1_700_000_010,
+            RandomNumberGenerator.GetBytes(32)));
+        chain.ApplySuccessor(add2);
+        Assert.True(chain.SyncEnabled);
+        Assert.True(chain.SyncGeneration > chain.DeletionFloor);
+
+        byte[] disableMulti = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.SetSyncPolicy, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, null, null, null,
+            SyncEnabled: false, SyncGeneration: chain.SyncGeneration, DeletionFloor: chain.DeletionFloor, 1_700_000_015));
+        Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(disableMulti));
+
+        byte[] clearCloudMulti = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.AdvanceDeletionFloor, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, null, null, null,
+            SyncEnabled: false, SyncGeneration: chain.SyncGeneration + 1, DeletionFloor: chain.SyncGeneration + 1, 1_700_000_016));
+        Assert.Throws<InvalidDataException>(() => chain.ApplySuccessor(clearCloudMulti));
+
+        // Revoking back to one device allows turning online sync off again.
+        byte[] revoke2 = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.RevokeDevice, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, dev2.DeviceId, null, null, null, null, null, 1_700_000_020));
+        chain.ApplySuccessor(revoke2);
+        Assert.Single(chain.ActiveDevices);
+        byte[] disableAfterRevoke = ControlRecordCodec.SignAdminAction(adminPriv, new ControlPayload(
+            1, ControlRecordType.SetSyncPolicy, acctId, chain.RecoveryGeneration, chain.Sequence + 1,
+            chain.HeadDigest, 1, recPub, adminPub, "noor_01", null, null, null, null,
+            SyncEnabled: false, SyncGeneration: chain.SyncGeneration, DeletionFloor: chain.DeletionFloor, 1_700_000_025));
+        chain.ApplySuccessor(disableAfterRevoke);
+        Assert.False(chain.SyncEnabled);
     }
 
     [Fact]

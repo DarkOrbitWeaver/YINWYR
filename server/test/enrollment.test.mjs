@@ -135,7 +135,7 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
       return post("control", body, { Authorization: "Bearer " + token,
         "X-Yinwyr-Proof": [time, nonce, Buffer.from(await sign(a.service, proof)).toString("base64url")].join(".") });
     };
-    const readHead = async () => (await db.prepare("SELECT head_digest,sequence,handle FROM accounts WHERE account_id=?").bind(aid).first());
+    const readHead = async () => (await db.prepare("SELECT head_digest,sequence,handle,sync_enabled,sync_generation,deletion_floor FROM accounts WHERE account_id=?").bind(aid).first());
     const roster = async () => (await db.prepare("SELECT device_id,is_revoked,write_cap_hash FROM devices WHERE account_id=?").bind(aid).all()).results;
     const next = async (op, seq, head, extras = [], signer = a.admin, admin = a.admin, handle = "real_alice") => {
       const payload = encodeCbor(new Map([[1, op], [2, a.account], [3, 1], [4, seq], [5, head], [6, 1],
@@ -159,6 +159,11 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     expect((await decoded(await must(await control(add, head0), 200))).get(1)).toEqual(hash("sha384", add));
     expect((await roster()).find(d => d.device_id === hex(newDevice)).write_cap_hash).toBe(hex(cap2));
     const head1 = hash("sha384", add);
+    // multi-device automatically enables online sync and blocks turning it off
+    expect((await readHead()).sync_enabled).toBe(1);
+    expect((await readHead()).sync_generation).toBe(1);
+    await must(await control(await next(6, 2, head1, [[14, false], [15, 1]]), head1), 400);
+    await must(await control(await next(7, 2, head1, [[14, false], [15, 2], [16, 2]]), head1), 400);
 
     const linkBinding = hash("sha384", encodeCbor(["yinwyr-link-enrollment-v1", a.account, newDevice, head1]));
     const linkChallenge = await decoded(await must(await post("auth/start", fields("link", a.account, linkBinding)), 200));

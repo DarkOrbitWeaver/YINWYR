@@ -126,7 +126,7 @@ export async function purgeExpiredLinkDrops(env: Env, nowSec: number, accountHex
   }
 }
 
-// POST /v1/link/drop/create-offer - Approving device opens a 5-min E2EE drop (Steam-Guard / QR style).
+// POST /v1/link/drop/create-offer - approving device opens a 5-min encrypted drop.
 export async function handleLinkDropCreateOffer(
   env: Env,
   session: SessionContext,
@@ -165,7 +165,7 @@ export async function handleLinkDropCreateOffer(
   return encodeCbor(new Map<number, CborValue>([[1, expiresAt]]));
 }
 
-// POST /v1/link/drop/create-join - New unauthenticated device opens a 5-min E2EE drop (WhatsApp-Web style).
+// POST /v1/link/drop/create-join - new device opens a 5-min encrypted drop before sign-in.
 export async function handleLinkDropCreateJoin(
   env: Env,
   body: Uint8Array,
@@ -423,7 +423,8 @@ export async function handleLinkDropCancel(
   }
   const suppliedHash = await sha256(authToken);
   const authMatches = constantTimeEqual(suppliedHash, fromHex(drop.auth_hash));
-  const sessionMatches = session !== null && drop.account_id !== null && drop.account_id === session.accountId;
+  const sessionMatches = session !== null && drop.account_id !== null &&
+    drop.account_id === session.accountId && drop.approving_device_id === session.deviceId;
   if (!authMatches && !sessionMatches) {
     throw new ApiError(401, "invalid_drop_auth", "Invalid link drop credentials.");
   }

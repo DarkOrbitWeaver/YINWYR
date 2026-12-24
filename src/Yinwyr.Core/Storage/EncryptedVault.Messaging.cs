@@ -1168,6 +1168,16 @@ public sealed partial class EncryptedVault
                 }
             }
 
+            bool syncEnabled = devices.Count > 1;
+            if (!syncEnabled && ownAccountId is not null)
+            {
+                using var syncCmd = conn.CreateCommand();
+                syncCmd.CommandText = "SELECT enabled FROM sync_state WHERE account_id = $aid;";
+                syncCmd.Parameters.AddWithValue("$aid", ownAccountId);
+                object? enabledVal = syncCmd.ExecuteScalar();
+                syncEnabled = enabledVal is not null && enabledVal != DBNull.Value && Convert.ToInt32(enabledVal) != 0;
+            }
+
             return new WorkspaceSnapshot(
                 acctHandle,
                 acctDisplay,
@@ -1177,7 +1187,8 @@ public sealed partial class EncryptedVault
                 friends,
                 devices,
                 ownAccountId is null ? null : Convert.ToHexString(ownAccountId),
-                blocked);
+                blocked,
+                syncEnabled);
         });
     }
 

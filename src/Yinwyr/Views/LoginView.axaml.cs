@@ -50,11 +50,9 @@ public sealed partial class LoginView : UserControl
                 : "Get started";
         SignInPanel.IsVisible = hasLocalAccount;
         GuestPanel.IsVisible = !hasLocalAccount && !showRelink;
-        LocalVaultNotice.Text = hasLocalAccount
-            ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle)
-                ? ""
-                : "Enter your password to unlock.")
-            : (hasLocalVault && !showRelink ? "A saved account is on this device." : "");
+        LocalVaultNotice.Text = !hasLocalAccount && hasLocalVault && !showRelink
+            ? "Saved account on this device."
+            : "";
         LocalVaultNotice.IsVisible = !string.IsNullOrWhiteSpace(LocalVaultNotice.Text);
         AccessNotice.Text = message;
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);

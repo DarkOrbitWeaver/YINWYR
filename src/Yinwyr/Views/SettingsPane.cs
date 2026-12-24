@@ -302,7 +302,7 @@ internal sealed class SettingsPane : UserControl
         SettingsSection.Account => "Account",
         SettingsSection.Privacy => "Privacy",
         SettingsSection.Devices => "Devices",
-        SettingsSection.CloudSync => "Cloud sync",
+        SettingsSection.CloudSync => "Online sync",
         SettingsSection.Notifications => "Notifications",
         SettingsSection.Appearance => "Appearance",
         SettingsSection.Storage => "Storage",
@@ -492,30 +492,15 @@ internal sealed class SettingsPane : UserControl
             body.Children.Add(IconActionButton("Sign in again", Icons.Key, () => SignInRequested?.Invoke(), primary: true));
         }
 
-        if (!isApproving && !deviceRemoved)
-        {
-            body.Children.Add(new TextBlock
-            {
-                Text = "Manage devices and account deletion from your approving device.",
-                FontSize = 13,
-                LineHeight = 19,
-                Foreground = MutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 4)
-            });
-        }
-
-        // Clean, spacious account actions
         var actionsList = new StackPanel
         {
             Spacing = 10,
             Margin = new Thickness(0, 8, 0, 0)
         };
         actionsList.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
-        actionsList.Children.Add(IconActionButton("Sign out of this device", Icons.SignOut, () => SignOutRequested?.Invoke()));
+        actionsList.Children.Add(IconActionButton("Sign out", Icons.SignOut, () => SignOutRequested?.Invoke()));
         body.Children.Add(actionsList);
 
-        // Separated danger actions — clean, unmistakable, zero wordy slop
         body.Children.Add(new Border
         {
             Height = 1,
@@ -524,19 +509,17 @@ internal sealed class SettingsPane : UserControl
         });
 
         var dangerList = new StackPanel { Spacing = 10 };
-        dangerList.Children.Add(IconActionButton("Erase this device & revoke access", Icons.Trash, () => EraseDeviceRequested?.Invoke(), danger: true));
+        dangerList.Children.Add(IconActionButton(AccountHost.EraseDeviceButtonText, Icons.Trash, () => EraseDeviceRequested?.Invoke(), danger: true));
         if (isApproving)
         {
-            var deleteBtn = IconActionButton("Delete account", Icons.Trash, () => DeleteAccountRequested?.Invoke(), danger: true);
-            AutomationProperties.SetName(deleteBtn, "Delete account");
-            dangerList.Children.Add(deleteBtn);
+            dangerList.Children.Add(IconActionButton(AccountHost.DeleteAccountActionText, Icons.Trash, () => DeleteAccountRequested?.Invoke(), danger: true));
         }
         body.Children.Add(dangerList);
     }
 
     private Button IconActionButton(string text, string iconPath, Action action, bool primary = false, bool danger = false, bool compactPill = false)
     {
-        IBrush fg = primary ? Palette.PrimaryInk : danger ? Palette.WarningText : PrimaryBrush;
+        IBrush fg = primary ? Palette.PrimaryInk : danger ? Brushes.White : PrimaryBrush;
         var label = new TextBlock
         {
             Text = text,
@@ -645,7 +628,6 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.CleanMediaMetadata) CleanMediaMetadataRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle));
-        body.Children.Add(Note("Strips hidden location and camera metadata before sending."));
 
         var showNameOnLockToggle = new ToggleSwitch
         {
@@ -659,7 +641,6 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ShowAccountNameOnLockScreen) ShowAccountNameOnLockScreenRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Show username on lock screen", showNameOnLockToggle));
-        body.Children.Add(Note("Hidden by default."));
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {
@@ -675,9 +656,10 @@ internal sealed class SettingsPane : UserControl
                 FindableRequested?.Invoke(on);
             };
             body.Children.Add(SettingRow("Find me by username", findToggle));
-            body.Children.Add(Note(!canChange ? "Change this on your approving device."
-                : findable ? "People who know your exact username can message you."
-                : "Only people with your invite code can find you."));
+            if (!canChange)
+                body.Children.Add(Note("Approving device only."));
+            else if (!findable)
+                body.Children.Add(Note("Invite code only."));
         }
 
         var blocked = (snapshot.Blocked ?? snapshot.Friends.Where(f => f.Trust == FriendTrustState.Blocked))
@@ -823,7 +805,24 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildCloudSync()
     {
-        body.Children.Add(KeyValueRow("Cloud sync", "Off"));
+        bool multiDevice = snapshot.Devices.Count > 1;
+        bool syncOn = multiDevice || snapshot.SyncEnabled;
+        if (!AccountAvailability.CanSyncHistory && !multiDevice)
+        {
+            body.Children.Add(KeyValueRow("Online sync", syncOn ? "On" : "Off"));
+            return;
+        }
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = syncOn,
+            OnContent = "",
+            OffContent = "",
+            IsEnabled = false
+        };
+        AutomationProperties.SetName(toggle, "Online sync");
+        body.Children.Add(SettingRow("Online sync", toggle));
+        if (multiDevice)
+            body.Children.Add(Note("Always on with multiple devices."));
     }
 
     private void BuildNotifications()
@@ -1042,7 +1041,7 @@ internal sealed class SettingsPane : UserControl
     {
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("End-to-end encrypted. The relay can see IP and timing."));
+        body.Children.Add(Note("Encrypted messaging. Relay sees IP and timing."));
         if (!OperatingSystem.IsAndroid())
         {
             body.Children.Add(new Expander

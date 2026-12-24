@@ -116,7 +116,7 @@
                   MinHeight="44"
                   IsVisible="False"/>
           <Button x:Name="EraseDeviceButton"
-                  Content="Erase this device &amp; revoke access"
+                  Content="Erase this device"
                   Classes="danger"
                   HorizontalAlignment="Stretch"
                   MinHeight="42"

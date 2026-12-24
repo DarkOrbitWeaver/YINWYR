@@ -20,7 +20,7 @@ public sealed partial class AccountHost
         var snap = activeShell.CurrentSnapshot;
         if (string.IsNullOrWhiteSpace(snap.AccountHandle)) return;
 
-        bool isOnline = activeShell.CurrentSnapshot.IsOnline && !signInNeeded && !deviceRemoved && vault is not null;
+        bool isOnline = activeShell.CurrentSnapshot.IsOnline && !signInNeeded && !deviceRemoved;
         bool isApproving = snap.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
 
         _ = OpenEditProfileAsync(activeShell, activeVault, snap, isOnline, isApproving);
@@ -52,10 +52,11 @@ public sealed partial class AccountHost
                     onDone(true);
                 }
 
+                string accountHandle = snap.AccountHandle;
                 activeView = new EditProfileView(
-                    snap.AccountHandle!,
-                    snap.AccountId ?? snap.AccountHandle!,
-                    string.IsNullOrWhiteSpace(snap.AccountDisplayName) ? snap.AccountHandle! : snap.AccountDisplayName,
+                    accountHandle,
+                    snap.AccountId ?? accountHandle,
+                    string.IsNullOrWhiteSpace(snap.AccountDisplayName) ? accountHandle : snap.AccountDisplayName,
                     currentProfile,
                     isOnline,
                     pickPhotoAsync: async () => await PickProfilePhotoForCropAsync(),
@@ -75,7 +76,6 @@ public sealed partial class AccountHost
             activeView?.Cleanup();
             if (currentProfile.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
         }
-        _ = isApproving;
     }
 
     private async Task<(string FileName, byte[] Bytes)?> PickProfilePhotoForCropAsync()
@@ -176,7 +176,7 @@ public sealed partial class AccountHost
             return (newHandle, null);
         }
         catch (ReservedNameException ex) { return (null, ex.Message); }
-        catch (ArgumentException) { return (null, "Use 3–32 letters, numbers or underscores."); }
+        catch (ArgumentException) { return (null, "Use 3-32 letters, numbers, or underscores."); }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
             return (null, "That username is taken or still in its 30-day hold period.");

@@ -45,8 +45,12 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
   const digest = await sha384(cose), digestHex = toHex(digest);
   const nextFloor = p.operation === 8 ? Math.max(current.deletion_floor,current.sync_generation+1)
     : Math.max(current.deletion_floor,p.deletionFloor ?? 0);
-  const nextSyncGen = Math.max(current.sync_generation,p.syncGeneration ?? 0);
+  const becomesMultiDevice = p.operation === 2 && activeDevices.length + 1 > 1;
+  const nextSyncGen = becomesMultiDevice
+    ? Math.max(current.sync_generation, current.deletion_floor + 1)
+    : Math.max(current.sync_generation,p.syncGeneration ?? 0);
   const nextSyncEnabled = p.operation === 7 || p.operation === 8 ? 0
+    : becomesMultiDevice ? 1
     : (p.syncEnabled === undefined ? current.sync_enabled : Number(p.syncEnabled));
   // A missing predecessor or exact live session produces NULL in a NOT NULL
   // column, aborting the entire D1 batch before any roster or account mutation.

@@ -4872,7 +4872,7 @@ internal static partial class Program
         var accountTexts = settingsPane.GetVisualDescendants().OfType<TextBlock>()
             .Where(t => t.IsEffectivelyVisible).Select(t => t.Text ?? "").ToArray();
         Require(!accountButtons.Any(button => Equals(button.Content, "Sign in again") || AutomationProperties.GetName(button) == "Sign in again") &&
-                accountButtons.Any(button => AutomationProperties.GetName(button) == "Sign out of this device") &&
+                accountButtons.Any(button => AutomationProperties.GetName(button) == "Sign out") &&
                 accountButtons.Any(button => AutomationProperties.GetName(button) == "Lock app now"),
             "Offline account settings expose crisp Lock app now and Sign out actions without prompting service sign-in.");
         Require(!accountTexts.Any(text => text.Contains("only visible on this device", StringComparison.OrdinalIgnoreCase) ||
@@ -6580,7 +6580,7 @@ internal static partial class Program
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b =>
                         AutomationProperties.GetName(b) is "Sign in" or "Sign in again") &&
-                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out of this device") &&
+                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out") &&
                     shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Offline"),
                 "Offline Account settings with signInNeeded keeps local sign-out and single top Offline indicator without misleading Sign in.");
 
@@ -6694,16 +6694,16 @@ internal static partial class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Keep files intact")) &&
-                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault on this device")) &&
+                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault")) &&
                     host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                        (t.Text ?? "").Contains("does not delete your account online", StringComparison.OrdinalIgnoreCase)),
-                "Interrupted vault recovery clearly explains local-only scope and keeps erase behind explicit options.");
-            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase local vault on this device"))
+                        (t.Text ?? "").Contains("only removes local files", StringComparison.OrdinalIgnoreCase)),
+                "Interrupted vault recovery shows local-only scope and keeps erase behind explicit options.");
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase local vault"))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                    (t.Text ?? "").Contains("cannot be restored from the service", StringComparison.OrdinalIgnoreCase)),
-                "Erase confirmation warns that local history cannot be restored from the service.");
+                    (t.Text ?? "").Contains("Cannot be undone", StringComparison.OrdinalIgnoreCase)),
+                "Erase confirmation warns that local erase cannot be undone.");
             host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
@@ -6734,7 +6734,7 @@ internal static partial class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Check again")) &&
-                    !host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault on this device")),
+                    !host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault")),
                 "Unavailable storage recovery offers retry/back and never offers destructive local erase.");
             File.Delete(blockedPath);
             host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check again"))
@@ -7192,20 +7192,34 @@ internal static partial class Program
 
             // Desktop rail has both Lock now and Sign out of this device.
             Require(shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock now") &&
-                    shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out of this device"),
-                "Desktop rail exposes unmistakable Lock now and Sign out of this device buttons.");
+                    shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out"),
+                "Desktop rail exposes Lock now and Sign out buttons.");
 
-            // Settings -> Account on approving device: Lock app now, Sign out of this device, and Delete account (danger).
+            // Settings -> Account on approving device: Lock app now, Sign out, Erase this device, and Delete account.
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             var accountBtns = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
             Require(accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock app now") &&
-                    accountBtns.Any(b => AutomationProperties.GetName(b) == "Sign out of this device") &&
+                    accountBtns.Any(b => AutomationProperties.GetName(b) == "Sign out") &&
+                    accountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText) &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == "Delete account"),
-                "Approving device Account settings exposes Lock app now, Sign out of this device, and Delete account.");
+                "Approving device Account settings exposes Lock app now, Sign out, Erase this device, and Delete account.");
+            foreach (var dangerBtn in accountBtns.Where(b => b.Classes.Contains("danger")))
+            {
+                foreach (var tb in dangerBtn.GetVisualDescendants().OfType<TextBlock>())
+                {
+                    Require(tb.Foreground is ISolidColorBrush sb && sb.Color == Color.Parse("#FFFFFF"),
+                        $"Danger button '{tb.Text}' must use white foreground, not yellow/warning text.");
+                }
+            }
             Capture(window, captures, "m1-settings-account-approving.png");
+            UiTheme.Apply(UiTheme.Snow);
+            await SettleAsync(window);
+            Capture(window, captures, "m1-settings-account-approving-snow.png");
+            UiTheme.Apply(UiTheme.Obsidian);
+            await SettleAsync(window);
 
             // Delete account opens ONE minimal panic-readable confirmation (Cancel focused, Delete account danger, NO wall of warnings).
             accountBtns.Single(b => AutomationProperties.GetName(b) == "Delete account")
@@ -7230,7 +7244,7 @@ internal static partial class Program
                 "Cancelling Delete account preserves workspace and vault untouched.");
 
             // Sign out opens clean 3-choice sheet: keep local data / sign out & erase / Cancel.
-            shell.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Sign out of this device")
+            shell.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Sign out")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, AccountHost.SignOutKeepDataText)) &&
@@ -7336,8 +7350,11 @@ internal static partial class Program
                             inbox_write_capability,is_confirmed,stay_signed_in)
                         VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
                         INSERT INTO devices(device_id,label,service_pub,mls_pub,archive_pub,added_at,is_approving,pending_removal)
-                        VALUES($device,'Linked Phone',$zero,$zero,$zero,1,0,0);";
+                        VALUES($approving,'Desktop',$zero,$zero,$zero,1,1,0);
+                        INSERT INTO devices(device_id,label,service_pub,mls_pub,archive_pub,added_at,is_approving,pending_removal)
+                        VALUES($device,'Linked Phone',$zero,$zero,$zero,2,0,0);";
                     cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$approving", RandomNumberGenerator.GetBytes(16));
                     cmd.Parameters.AddWithValue("$device", RandomNumberGenerator.GetBytes(16));
                     cmd.Parameters.AddWithValue("$zero", zero);
                     cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
@@ -7388,6 +7405,13 @@ internal static partial class Program
                     linkedAccountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText),
                 "Linked device Account settings hides Delete account and shows Erase this device & revoke access.");
             Capture(window, captures, "m1-settings-account-linked.png");
+            linkedShell.SelectSettings(SettingsSection.CloudSync);
+            await SettleAsync(window);
+            var multiSyncToggle = linkedSettingsPane.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Single(t => AutomationProperties.GetName(t) == "Online sync");
+            Require(multiSyncToggle.IsChecked == true && !multiSyncToggle.IsEnabled,
+                "Online sync is ON and locked while multiple devices are linked.");
+            Capture(window, captures, "m1-settings-online-sync-multi.png");
 
             // Verify linked device AccountHost: signed-out password lock on linkedDir -> panic-clean EraseDeviceButton wipes linkedDir + welcome + platform artifact!
             linkedStore.SetSignedOut(true);

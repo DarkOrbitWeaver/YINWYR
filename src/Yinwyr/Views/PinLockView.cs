@@ -85,12 +85,12 @@ public sealed class PinLockView : UserControl
 
         eraseButton = new Button
         {
-            Content = "Erase this device & revoke access",
+            Content = AccountHost.EraseDeviceButtonText,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinHeight = 44
         };
         eraseButton.Classes.Add("danger");
-        AutomationProperties.SetName(eraseButton, "Erase this device & revoke access");
+        AutomationProperties.SetName(eraseButton, AccountHost.EraseDeviceButtonText);
         eraseButton.Click += (_, _) => ShowEraseConfirmation();
 
         lockPanel = new StackPanel
@@ -118,7 +118,7 @@ public sealed class PinLockView : UserControl
         };
         var confirmBody = new TextBlock
         {
-            Text = "Deletes all local chats, keys, and data on this device and revokes this device's server access if reachable. Cannot be undone.",
+            Text = "Erases local data and revokes this device if online. Cannot be undone.",
             FontSize = 13.5,
             LineHeight = 20,
             Foreground = Palette.Secondary,

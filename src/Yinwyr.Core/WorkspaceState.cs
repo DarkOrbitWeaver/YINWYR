@@ -165,7 +165,8 @@ public sealed record WorkspaceSnapshot(
     IReadOnlyList<DeviceEntry> Devices,
     string? AccountId = null,
     // Everyone blocked here, friend or not, so a block can always be lifted.
-    IReadOnlyList<FriendEntry>? Blocked = null)
+    IReadOnlyList<FriendEntry>? Blocked = null,
+    bool SyncEnabled = false)
 {
     public static WorkspaceSnapshot Empty { get; } = new(
         "",

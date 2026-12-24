@@ -122,7 +122,7 @@ public sealed partial class AccountLifecycle
         byte[]? AccountId,
         LinkDropReplyEnvelopePayload? Reply);
 
-    // --- 5-minute E2EE Link-Drop Protocol (QR / Steam-Guard / WhatsApp-Web) ---
+    // 5-minute encrypted link-drop helpers
 
     public Task<LinkDropCredentials> CreateDeviceLinkOfferAsync(bool useShortCode, CancellationToken ct = default) =>
         RunAsync(async token =>

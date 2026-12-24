@@ -290,7 +290,7 @@ internal static partial class Program
             .SingleOrDefault(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Find me by username");
         bool Shows(string text) => shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == text);
         Require(VisibleButton(shell, "Unblock noor") is not null, "Someone blocked without being a friend can still be unblocked.");
-        Require(Toggle() is { IsChecked: true, IsEnabled: false } && Shows("Change this on your approving device."),
+        Require(Toggle() is { IsChecked: true, IsEnabled: false } && Shows("Approving device only."),
             "A device that can't change it says where to.");
         vault.RunWriteTransaction((conn, tx) =>
         {
@@ -308,7 +308,7 @@ internal static partial class Program
         findable = false;
         shell.RefreshPrivacy();
         await SettleAsync(window);
-        Require(Toggle()!.IsChecked == false && Shows("Only people with your invite code can find you."),
+        Require(Toggle()!.IsChecked == false && Shows("Invite code only."),
             "A hidden account says who can still find it.");
         Capture(window, captures, "settings-find-me.png");
         shell.SetServiceAccess(false, false);

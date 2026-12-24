@@ -6,8 +6,8 @@ namespace Yinwyr.Core.Identity;
 
 public enum LinkDropMode
 {
-    Offer, // Steam-Guard / Matrix style: approving device creates drop, new device joins & submits request
-    Join   // WhatsApp-Web style: new device creates drop, approving device scans/claims & approves
+    Offer, // approving device creates the drop; new device submits its request
+    Join   // new device creates the drop; approving device claims and approves it
 }
 
 public enum NewDeviceDropPollState

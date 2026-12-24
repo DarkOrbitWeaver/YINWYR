@@ -105,6 +105,8 @@ export async function verifyControlSuccessor(
       const targetKey = await normalize(target.servicePub);
       for (const d of devices)
         if (constantTimeEqual(targetKey, await normalize(new Uint8Array(d.service_p256_pub)))) invalid();
+      if (activeDeviceCount + 1 > 1 && !Number.isSafeInteger(Math.max(current.sync_generation, current.deletion_floor + 1)))
+        invalid();
       return { ...parsed, mailboxCapabilityHash:cap };
     }
     case 3:
@@ -125,12 +127,14 @@ export async function verifyControlSuccessor(
       if (typeof f.get(14) !== "boolean" || !natural(f.get(15)) ||
           (f.has(16) && f.get(16) !== current.deletion_floor) ||
           parsed.syncGeneration! < current.sync_generation ||
-          (parsed.syncEnabled && parsed.syncGeneration! <= current.deletion_floor)) invalid();
+          (parsed.syncEnabled && parsed.syncGeneration! <= current.deletion_floor) ||
+          (!parsed.syncEnabled && activeDeviceCount > 1)) invalid();
       break;
     case 7:
       if (f.get(14) !== false || !natural(f.get(15)) || !natural(f.get(16)) ||
           parsed.deletionFloor! <= current.deletion_floor || parsed.deletionFloor! < current.sync_generation ||
-          parsed.syncGeneration !== parsed.deletionFloor) invalid();
+          parsed.syncGeneration !== parsed.deletionFloor ||
+          activeDeviceCount > 1) invalid();
       break;
     case 8:
       if (!Number.isSafeInteger(current.sync_generation+1)) invalid();

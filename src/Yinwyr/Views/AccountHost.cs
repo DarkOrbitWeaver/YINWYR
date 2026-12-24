@@ -695,11 +695,11 @@ public sealed partial class AccountHost : UserControl
         {
             Text = detail ?? presence switch
             {
-                VaultPresence.Unavailable => "YINWYR can't access this device's storage right now. Check storage permissions or free space and try again.",
-                VaultPresence.Interrupted => "This device has incomplete local vault files. Keep them intact unless you explicitly erase this device's local data.",
+                VaultPresence.Unavailable => "Can't access storage right now. Check permissions or free space.",
+                VaultPresence.Interrupted => "Incomplete local vault files found.",
                 _ => store.CanOpenExisting
-                    ? "An encrypted local vault is already stored on this device. Your saved chats, drafts, and attachments stay here and cannot be restored from the service."
-                    : "This device's existing local vault couldn't be unlocked because its device unlock key is unavailable. Without a saved unlock key, the encrypted local files cannot be opened, though they remain intact unless you explicitly erase them."
+                    ? "Saved vault found on this device."
+                    : "Can't open local vault without its unlock key."
             },
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13.5,
@@ -708,7 +708,7 @@ public sealed partial class AccountHost : UserControl
         };
         var note = new TextBlock
         {
-            Text = "Erasing a local vault only removes files on this device. It does not delete your account online.",
+            Text = "Erasing here only removes local files.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12.5,
             LineHeight = 18,
@@ -733,7 +733,7 @@ public sealed partial class AccountHost : UserControl
             var retry = new Button { Content = "Check again", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
             retry.Classes.Add("secondary");
             retry.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
-            var erase = new Button { Content = "Erase local vault on this device", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            var erase = new Button { Content = "Erase local vault", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
             erase.Classes.Add("danger");
             erase.Click += (_, _) => ShowConfirmEraseLocalVault(fromRecovery: true);
             buttons.Add(keep);
@@ -751,13 +751,13 @@ public sealed partial class AccountHost : UserControl
             }
             var keepIntact = new Button
             {
-                Content = presence == VaultPresence.Present && CanSignInLocal() ? "Keep vault intact" : "Keep vault intact and go back",
+                Content = "Keep vault",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MinHeight = 42
             };
             keepIntact.Classes.Add(buttons.Count == 0 ? "primary" : "secondary");
             keepIntact.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
-            var erase = new Button { Content = "Erase local vault on this device", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            var erase = new Button { Content = "Erase local vault", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
             erase.Classes.Add("danger");
             erase.Click += (_, _) => ShowConfirmEraseLocalVault(fromRecovery: true);
             buttons.Add(keepIntact);
@@ -774,7 +774,7 @@ public sealed partial class AccountHost : UserControl
         UiTheme.Apply(UiTheme.Obsidian);
         var warning = new TextBlock
         {
-            Text = "This permanently deletes the encrypted vault and all local chats, drafts, and attachments on this device. It does not delete your account online, and local history cannot be restored from the service.",
+            Text = "Deletes local chats and files on this device. Cannot be undone.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13.5,
             LineHeight = 20,
@@ -814,7 +814,7 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         if (store.Presence == VaultPresence.Absent)
-            ShowEntry("Local vault erased on this device. Your online account was not deleted.", allowAutoOpen: false);
+            ShowEntry("Local vault erased. Online account unchanged.", allowAutoOpen: false);
         else
             ShowLocalVaultRecovery("Some local vault files remain on this device. Check storage access and try again.");
     }

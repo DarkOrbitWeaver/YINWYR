@@ -203,6 +203,12 @@ public sealed class ControlChainState
                 EnsureNoRoleKeyReuse(dev);
                 historicalDeviceIds.Add(addKey);
                 activeDevices[addKey] = dev;
+                // multi-device keeps online sync on so linked devices stay in sync
+                if (activeDevices.Count > 1)
+                {
+                    SyncEnabled = true;
+                    SyncGeneration = Math.Max(SyncGeneration, checked(DeletionFloor + 1));
+                }
                 break;
 
             case ControlRecordType.RevokeDevice:
@@ -242,6 +248,8 @@ public sealed class ControlChainState
                     throw new InvalidDataException("Cannot enable sync at or below deletion floor.");
                 if (nextGen < SyncGeneration)
                     throw new InvalidDataException("SyncGeneration cannot regress.");
+                if (!enable && activeDevices.Count > 1)
+                    throw new InvalidDataException("Online sync stays on while multiple devices are linked.");
                 SyncEnabled = enable;
                 SyncGeneration = nextGen;
                 break;
@@ -250,6 +258,8 @@ public sealed class ControlChainState
                 ulong nextFloor = p.DeletionFloor ?? throw new InvalidDataException("AdvanceDeletionFloor missing DeletionFloor.");
                 if (nextFloor <= DeletionFloor || nextFloor < SyncGeneration)
                     throw new InvalidDataException("DeletionFloor must strictly advance past current sync generation.");
+                if (activeDevices.Count > 1)
+                    throw new InvalidDataException("Cannot turn off online sync while multiple devices are linked.");
                 DeletionFloor = nextFloor;
                 SyncGeneration = nextFloor;
                 SyncEnabled = false;
