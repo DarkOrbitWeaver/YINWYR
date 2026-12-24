@@ -128,7 +128,7 @@ public sealed partial class AccountLifecycle
         var targets = extraRecipientIds is { Count: > 0 }
             ? memberIds.Concat(extraRecipientIds).ToList()
             : memberIds;
-        return await FanOutToGroupMembersAsync(targets, ApplicationEventKind.GroupMeta, payload, ct).ConfigureAwait(false);
+        return await FanOutToGroupMembersAsync(chatId, targets, ApplicationEventKind.GroupMeta, payload, ct).ConfigureAwait(false);
     }
 
     public async Task<int> BroadcastGroupMessageAsync(
@@ -142,11 +142,67 @@ public sealed partial class AccountLifecycle
 
         var members = vault.LoadGroupMembers(chatId);
         byte[] payload = new GroupMessagePayload(groupId, eventId, bodyText, replyToId, sentAtUnixSeconds).Encode();
-        return await FanOutToGroupMembersAsync(members.Select(m => m.AccountId).ToList(),
+        return await FanOutToGroupMembersAsync(chatId, members.Select(m => m.AccountId).ToList(),
             ApplicationEventKind.GroupMessage, payload, ct).ConfigureAwait(false);
     }
 
+    public async Task<int> FlushPendingGroupSendsAsync(CancellationToken ct = default)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var due = vault.LoadDuePendingGroupSends(now);
+        if (due.Count == 0) return 0;
+
+        WitnessedDirectory own;
+        try { own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+        {
+            return 0;
+        }
+
+        int flushed = 0;
+        var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
+        foreach (var item in due)
+        {
+            if (ct.IsCancellationRequested) break;
+            var contact = vault.FindContact(item.TargetAccountId);
+            if (contact?.Trust is not FriendTrustState.Verified)
+            {
+                vault.DeletePendingGroupSend(item.QueueId);
+                continue;
+            }
+            var kind = (ApplicationEventKind)item.EventKind;
+            if (kind is not (ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage))
+            {
+                vault.DeletePendingGroupSend(item.QueueId);
+                continue;
+            }
+            try
+            {
+                var peer = await RefreshPeerDirectoryAsync(item.TargetAccountId, ct).ConfigureAwait(false);
+                byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
+                    own.Chain.AccountId, item.TargetAccountId, own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
+                if (await engine.SendEphemeralEventAsync(
+                    gid, item.TargetAccountId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
+                    kind, item.Payload, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
+                {
+                    vault.DeletePendingGroupSend(item.QueueId);
+                    flushed++;
+                }
+                else
+                {
+                    vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+            {
+                vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
+            }
+        }
+        return flushed;
+    }
+
     private async Task<int> FanOutToGroupMembersAsync(
+        string chatId,
         IReadOnlyList<byte[]> memberIds,
         ApplicationEventKind kind,
         byte[] payload,
@@ -155,15 +211,26 @@ public sealed partial class AccountLifecycle
         var acct = vault.LoadAccountState();
         if (acct is null) return 0;
         byte[] ownId = acct.AccountId.ToArray();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        WitnessedDirectory? own = null;
+        try { own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+
         int sent = 0;
-        var own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
-        var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var engine = own is not null ? AttachEngineCallbacks(new MessagingEngine(vault, wire)) : null;
         foreach (byte[] peerId in memberIds)
         {
             if (ct.IsCancellationRequested) break;
             if (peerId.Length != 32 || peerId.AsSpan().SequenceEqual(ownId)) continue;
+            if (!seen.Add(Convert.ToHexString(peerId))) continue;
             var contact = vault.FindContact(peerId);
             if (contact?.Trust is not FriendTrustState.Verified) continue;
+            if (own is null || engine is null)
+            {
+                vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
+                continue;
+            }
             try
             {
                 var peer = await RefreshPeerDirectoryAsync(peerId, ct).ConfigureAwait(false);
@@ -173,8 +240,13 @@ public sealed partial class AccountLifecycle
                     gid, peerId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
                     kind, payload, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
                     sent++;
+                else
+                    vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+            {
+                vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
+            }
         }
         return sent;
     }

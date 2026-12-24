@@ -436,6 +436,97 @@ public sealed partial class EncryptedVault
         return cmd.ExecuteNonQuery();
     }
 
+    public sealed record PendingGroupSendRecord(
+        string QueueId,
+        string ChatId,
+        byte[] TargetAccountId,
+        int EventKind,
+        byte[] Payload,
+        long CreatedAtUnixSeconds,
+        int Attempts,
+        long NextRetryAtUnixSeconds);
+
+    public const int MaxPendingGroupSendAttempts = 12;
+
+    public string EnqueuePendingGroupSend(string chatId, byte[] targetAccountId, int eventKind, byte[] payload, long nowUnixSeconds)
+    {
+        if (targetAccountId.Length != 32) throw new ArgumentException("Target account ID must be 32 bytes.", nameof(targetAccountId));
+        if (payload.Length == 0 || payload.Length > 32_768) throw new ArgumentException("Payload size out of bounds.", nameof(payload));
+        string queueId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO pending_group_sends(queue_id, chat_id, target_account_id, event_kind, payload, created_at, attempts, next_retry_at)
+                VALUES($id, $chat, $target, $kind, $payload, $now, 1, $next);
+                """;
+            cmd.Parameters.AddWithValue("$id", queueId);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$target", targetAccountId);
+            cmd.Parameters.AddWithValue("$kind", eventKind);
+            cmd.Parameters.AddWithValue("$payload", payload);
+            cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+            cmd.Parameters.AddWithValue("$next", nowUnixSeconds + 15);
+            cmd.ExecuteNonQuery();
+        });
+        return queueId;
+    }
+
+    public IReadOnlyList<PendingGroupSendRecord> LoadDuePendingGroupSends(long nowUnixSeconds, int limit = 32) => RunRead(conn =>
+    {
+        var list = new List<PendingGroupSendRecord>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT queue_id, chat_id, target_account_id, event_kind, payload, created_at, attempts, next_retry_at
+            FROM pending_group_sends
+            WHERE next_retry_at <= $now
+            ORDER BY created_at ASC
+            LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 128));
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new PendingGroupSendRecord(
+                r.GetString(0), r.GetString(1), r.GetFieldValue<byte[]>(2),
+                r.GetInt32(3), r.GetFieldValue<byte[]>(4),
+                r.GetInt64(5), r.GetInt32(6), r.GetInt64(7)));
+        }
+        return list;
+    });
+
+    public void DeletePendingGroupSend(string queueId) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM pending_group_sends WHERE queue_id = $id;";
+        cmd.Parameters.AddWithValue("$id", queueId);
+        cmd.ExecuteNonQuery();
+    });
+
+    public void ReschedulePendingGroupSend(string queueId, int currentAttempts, long nowUnixSeconds) => RunWriteTransaction((conn, tx) =>
+    {
+        int next = currentAttempts + 1;
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        if (next > MaxPendingGroupSendAttempts)
+        {
+            cmd.CommandText = "DELETE FROM pending_group_sends WHERE queue_id = $id;";
+            cmd.Parameters.AddWithValue("$id", queueId);
+        }
+        else
+        {
+            long delay = Math.Min(900L, 15L << Math.Min(6, currentAttempts));
+            cmd.CommandText = "UPDATE pending_group_sends SET attempts = $attempts, next_retry_at = $next WHERE queue_id = $id;";
+            cmd.Parameters.AddWithValue("$attempts", next);
+            cmd.Parameters.AddWithValue("$next", nowUnixSeconds + delay);
+            cmd.Parameters.AddWithValue("$id", queueId);
+        }
+        cmd.ExecuteNonQuery();
+    });
+
     private static string NormalizeGroupTitle(string title)
     {
         string trimmed = (title ?? "").Trim();

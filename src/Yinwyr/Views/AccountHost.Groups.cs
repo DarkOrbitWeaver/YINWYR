@@ -100,6 +100,7 @@ public sealed partial class AccountHost
         var now = DateTimeOffset.UtcNow;
         var snap = shell.CurrentSnapshot;
         if (!snap.IsOnline) return;
+        _ = Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync(CancellationToken.None));
         foreach (var friend in snap.Friends)
         {
             if (friend.Trust != FriendTrustState.Verified) continue;

@@ -51,7 +51,8 @@ internal static partial class Program
             int exitCode = 0;
             try
             {
-                await ExerciseAsync(window, captureDirectory, focus);
+                if (focus == "groups") await ExerciseGroupAndPresenceViewsAsync(window, captureDirectory);
+                else { await ExerciseAsync(window, captureDirectory, focus); if (focus is null) await ExerciseGroupAndPresenceViewsAsync(window, captureDirectory); }
                 Console.WriteLine(focus is null ? "Product interaction checks passed." : $"Product check '{focus}' passed.");
             }
             catch (Exception ex)
@@ -7883,5 +7884,82 @@ internal static partial class Program
         double light = Math.Max(Luminance(first), Luminance(second));
         double dark = Math.Min(Luminance(first), Luminance(second));
         return (light + 0.05) / (dark + 0.05);
+    }
+
+    private static async Task ExerciseGroupAndPresenceViewsAsync(MainWindow window, string? captureDirectory)
+    {
+        var friends = new List<FriendEntry>
+        {
+            new("AAAA", "Nadia", "nadia", "N", FriendTrustState.Verified, "1111", null, HasExistingChat: true),
+            new("BBBB", "Tariq", "tariq", "T", FriendTrustState.Verified, "2222", null, HasExistingChat: false)
+        };
+        var members = new List<GroupMemberEntry>
+        {
+            new("OWN1", "You", "owner", true),
+            new("AAAA", "Nadia", "nadia", false),
+            new("BBBB", "Tariq", "tariq", false)
+        };
+        var groupMsgs = new List<MessageEntry>
+        {
+            new("g1", "Nadia", "Packing snacks for Saturday.", "10:12", false, false, MessageDeliveryState.Delivered, "Today", SenderAccountId: "AAAA"),
+            new("g2", "Nadia", "Meeting at the gate at 9.", "10:12", false, false, MessageDeliveryState.Delivered, "Today", SenderAccountId: "AAAA"),
+            new("g3", "Tariq", "Bringing the thermos!", "10:14", false, false, MessageDeliveryState.Delivered, "Today", SenderAccountId: "BBBB"),
+            new("g4", "You", "Perfect, see you both there.", "10:15", true, false, MessageDeliveryState.Delivered, "Today")
+        };
+        var groupChat = new ConversationEntry(
+            "GRP1", "Atlas Trip", "3 members", "A", "Perfect, see you both there.", "10:15", 0,
+            false, false, false, FriendTrustState.Verified, null, groupMsgs, "OWN1", "",
+            Kind: ConversationKind.Group, MemberCount: 3, Members: members);
+        var snap = new WorkspaceSnapshot("owner", "You", true, false, [groupChat], friends, [], "OWN1", []);
+
+        // 1. NewGroupView (Obsidian)
+        UiTheme.Apply(UiTheme.Obsidian);
+        var newGroup = new NewGroupView(friends, (_, _) => { }, () => { });
+        window.Width = 520; window.Height = 560;
+        window.Content = new Border { Background = Palette.Canvas, Padding = new Thickness(24), Child = newGroup };
+        await SettleAsync(window);
+        if (captureDirectory is not null)
+        {
+            Directory.CreateDirectory(captureDirectory);
+            Capture(window, captureDirectory, "groups-new-obsidian.png");
+        }
+        var createBtn = newGroup.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Create group"));
+        Require(!createBtn.IsEnabled, "Create group must start disabled until name and member are selected.");
+
+        // 2. Group chat view with sender avatars/names and typing subtitle (Obsidian)
+        var shell = new AppShellView();
+        shell.LoadSnapshot(snap);
+        shell.SelectConversation("GRP1");
+        shell.SetPeerPresence("GRP1", "Nadia is typing...");
+        window.Width = 1040; window.Height = 680;
+        window.Content = shell;
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia is typing..."),
+            "Group chat header must show live typing subtitle.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia") &&
+                shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tariq"),
+            "Group chat bubbles must show sender names for incoming runs.");
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "groups-chat-obsidian.png");
+
+        // 3. Group info inspector (Obsidian & Snow) with crisp white ink on red Leave group button
+        var inspector = new ContactInspectorView();
+        inspector.ShowGroup(groupChat, friends, "OWN1");
+        window.Width = 520; window.Height = 680;
+        window.Content = inspector;
+        await SettleAsync(window);
+        var leaveBtn = inspector.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Leave group"));
+        Require(leaveBtn.Classes.Contains("danger"), "Leave group must use danger button style.");
+        Require(leaveBtn.Foreground is ISolidColorBrush sb && sb.Color == Color.Parse("#FFFFFF"),
+            "Leave group danger button must use crisp #FFFFFF ink.");
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "groups-info-obsidian.png");
+
+        UiTheme.Apply(UiTheme.Snow);
+        inspector.ShowGroup(groupChat, friends, "OWN1");
+        await SettleAsync(window);
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "groups-info-snow.png");
+        UiTheme.Apply(UiTheme.Obsidian);
     }
 }

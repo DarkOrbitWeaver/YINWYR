@@ -578,7 +578,7 @@ public sealed class ProtectedVaultTests
         {
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
             {
-                Assert.Equal(7, EncryptedVault.CurrentSchemaVersion);
+                Assert.Equal(8, EncryptedVault.CurrentSchemaVersion);
                 vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
                     RandomNumberGenerator.GetBytes(32), false, false, false, 1));
                 vault.SaveDraft("chat", "zero revision", 1);

@@ -223,6 +223,44 @@ public sealed class FeaturesSliceTests
         }
     }
 
+    [Fact]
+    public void PendingGroupSendsPersistRetryAndClear()
+    {
+        var dir = Directory.CreateTempSubdirectory("yinwyr-pending-group-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] payload = RandomNumberGenerator.GetBytes(64);
+        string queueId;
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                queueId = vault.EnqueuePendingGroupSend("GRP1", peer, (int)ApplicationEventKind.GroupMessage, payload, 1000);
+                Assert.Empty(vault.LoadDuePendingGroupSends(1010));
+                var due = vault.LoadDuePendingGroupSends(1015);
+                Assert.Single(due);
+                Assert.Equal(queueId, due[0].QueueId);
+                Assert.Equal(payload, due[0].Payload);
+
+                vault.ReschedulePendingGroupSend(queueId, due[0].Attempts, 1015);
+                Assert.Empty(vault.LoadDuePendingGroupSends(1030));
+            }
+            using (var reopened = EncryptedVault.OpenExisting(path, key))
+            {
+                var due = reopened.LoadDuePendingGroupSends(1060);
+                Assert.Single(due);
+                reopened.DeletePendingGroupSend(queueId);
+                Assert.Empty(reopened.LoadDuePendingGroupSends(2000));
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
     private static void SeedOwnAccount(EncryptedVault vault)
     {
         byte[] aid = RandomNumberGenerator.GetBytes(32);

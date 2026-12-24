@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 7;
+    internal const int CurrentSchemaVersion = 8;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -850,6 +850,17 @@ public sealed partial class EncryptedVault : IDisposable
                         PRIMARY KEY(chat_id, account_id)
                     );
                     CREATE INDEX IF NOT EXISTS idx_group_members_chat ON group_members(chat_id);
+                    CREATE TABLE IF NOT EXISTS pending_group_sends (
+                        queue_id TEXT PRIMARY KEY,
+                        chat_id TEXT NOT NULL,
+                        target_account_id BLOB NOT NULL,
+                        event_kind INTEGER NOT NULL,
+                        payload BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        next_retry_at INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_pending_group_sends_due ON pending_group_sends(next_retry_at);
                     """;
                 extra.ExecuteNonQuery();
             }
