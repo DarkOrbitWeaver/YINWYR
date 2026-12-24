@@ -123,6 +123,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
   }
   if (p.operation === 3 && p.revokedDeviceId) {
     await closeWakeSockets(env, accountHex, toHex(p.revokedDeviceId));
+    try { await db.prepare("DELETE FROM link_drops WHERE approving_device_id=? AND account_id=?").bind(toHex(p.revokedDeviceId), accountHex).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   } else if (p.operation === 8) {
     const revoked = await db.prepare("SELECT device_id FROM devices WHERE account_id=?").bind(accountHex)
       .all<{ device_id: string }>();
@@ -149,6 +150,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       tasks.push(env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:" + deviceId))
         .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })));
     }
+    tasks.push(env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE account_id=?").bind(accountHex).run());
     await Promise.allSettled(tasks);
   }
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));

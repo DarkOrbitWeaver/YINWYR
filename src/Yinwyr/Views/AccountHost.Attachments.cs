@@ -196,7 +196,13 @@ public sealed partial class AccountHost
 
     private static string AttachmentFailureMessage(Exception ex, string fallback) => ex switch
     {
-        InvalidDataException or InvalidOperationException => ex.Message,
+        LocalProfileException => ex.Message,
+        InvalidDataException => IsInternalStorageMessage(ex.Message)
+            ? "Couldn't read the saved attachment data. Remove the draft and try again."
+            : (string.IsNullOrWhiteSpace(ex.Message) ? fallback : ex.Message),
+        InvalidOperationException => IsInternalStorageMessage(ex.Message)
+            ? fallback
+            : (string.IsNullOrWhiteSpace(ex.Message) ? fallback : ex.Message),
         CryptographicException => "Couldn't check this contact with the service. Your draft is kept; try again in a moment.",
         HttpRequestException or System.Net.WebSockets.WebSocketException => "Couldn't reach the service. Your draft is kept; try again when you're online.",
         HttpIOException => "The connection was lost. Your draft is kept; try again when you're online.",
@@ -206,6 +212,17 @@ public sealed partial class AccountHost
             : "Windows didn't let YINWYR open that file.",
         _ => fallback
     };
+
+    private static bool IsInternalStorageMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return true;
+        return message.Contains("staged attachment", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("pasted text draft", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("Persisted ", StringComparison.Ordinal)
+            || message.Contains("SQLite", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("SQLCipher", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("chunk", StringComparison.OrdinalIgnoreCase);
+    }
 
     private void RequestAttachmentFiles(string chatId, IReadOnlyList<IStorageFile> files, IDisposable? clipboardData)
     {

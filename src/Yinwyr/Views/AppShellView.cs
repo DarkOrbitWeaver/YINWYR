@@ -95,6 +95,9 @@ public sealed partial class AppShellView : UserControl
     private readonly Border profileCard;
     private readonly Border sharedScrim;
     private readonly Border sharedCard;
+    private readonly Border fullScreenOverlayScrim;
+    private readonly Border fullScreenOverlayCard;
+    private Action? fullScreenOverlayDismiss;
     private Control? profileOpener;
     private Control? sharedOpener;
     private Control? sheetOpener;
@@ -166,6 +169,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string?>? LocalProfileDisplayNameRequested;
     internal event Action? LocalProfileAvatarRequested;
     internal event Action? LocalProfileAvatarRemoveRequested;
+    internal event Action? EditProfileRequested;
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
@@ -240,13 +244,13 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetNotificationsAvailable(enabled || AccountAvailability.CanSendMessages);
     }
 
-    public void SetServiceAccess(bool available, bool authenticated, bool signInNeeded = false)
+    public void SetServiceAccess(bool available, bool authenticated, bool signInNeeded = false, bool deviceRemoved = false)
     {
         serviceAvailable=available;
         serviceAuthenticated=available && authenticated;
         sessionExpired = available && !authenticated;
         this.signInNeeded = available && signInNeeded;
-        settingsPane.SetServiceAccess(available, authenticated, serviceConnected, this.signInNeeded);
+        settingsPane.SetServiceAccess(available, authenticated, serviceConnected, this.signInNeeded, deviceRemoved);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
         if (route == AppRoute.Friends) RefreshList();
@@ -257,7 +261,7 @@ public sealed partial class AppShellView : UserControl
         if (serviceConnected == connected) return;
         serviceConnected = connected;
         connectionBanner.IsVisible = !connected;
-        connectionBannerText.Text = connected ? "" : "Offline · drafts and messages stay on this device";
+        connectionBannerText.Text = connected ? "" : "Offline";
         AutomationProperties.SetName(connectionBanner, connectionBannerText.Text);
         settingsPane.SetConnectionState(connected);
     }
@@ -915,6 +919,29 @@ public sealed partial class AppShellView : UserControl
         };
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
 
+        bool isAndroidShell = OperatingSystem.IsAndroid();
+        fullScreenOverlayCard = new Border
+        {
+            Background = isAndroidShell ? CanvasBrush : PanelBrush,
+            BorderBrush = isAndroidShell ? Brushes.Transparent : StrokeBrush,
+            BorderThickness = new Thickness(isAndroidShell ? 0 : 1),
+            CornerRadius = new CornerRadius(isAndroidShell ? 0 : 16),
+            ClipToBounds = true,
+            Width = isAndroidShell ? double.NaN : 436,
+            MaxWidth = isAndroidShell ? double.PositiveInfinity : 440,
+            HorizontalAlignment = isAndroidShell ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
+            VerticalAlignment = isAndroidShell ? VerticalAlignment.Stretch : VerticalAlignment.Center,
+            Margin = isAndroidShell ? new Thickness(0) : new Thickness(24, 36)
+        };
+        fullScreenOverlayCard.PointerPressed += (_, e) => e.Handled = true;
+        fullScreenOverlayScrim = new Border
+        {
+            IsVisible = false,
+            Background = isAndroidShell ? CanvasBrush : Palette.Scrim,
+            Child = fullScreenOverlayCard
+        };
+        fullScreenOverlayScrim.PointerPressed += (_, _) => fullScreenOverlayDismiss?.Invoke();
+
         InitializeCallUi();
         InitializeMediaBar();
         statusBanner = CreateStatusBanner();
@@ -923,6 +950,7 @@ public sealed partial class AppShellView : UserControl
         rootOverlayGrid.Children.Add(sharedScrim);
         rootOverlayGrid.Children.Add(mediaPlayerOverlay);
         rootOverlayGrid.Children.Add(sheetScrim);
+        rootOverlayGrid.Children.Add(fullScreenOverlayScrim);
         rootOverlayGrid.Children.Add(statusBanner);
         rootOverlayGrid.Children.Add(callSurface);
         Content = new Grid { Children = { rootOverlayGrid, mediaViewer } };
@@ -1086,6 +1114,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
         settingsPane.CleanMediaMetadataRequested += enabled => CleanMediaMetadataRequested?.Invoke(enabled);
         settingsPane.ShowAccountNameOnLockScreenRequested += enabled => ShowAccountNameOnLockScreenRequested?.Invoke(enabled);
+        settingsPane.EditProfileRequested += () => EditProfileRequested?.Invoke();
         settingsPane.LocalProfileDisplayNameRequested += name => LocalProfileDisplayNameRequested?.Invoke(name);
         settingsPane.LocalProfileAvatarRequested += () => LocalProfileAvatarRequested?.Invoke();
         settingsPane.LocalProfileAvatarRemoveRequested += () => LocalProfileAvatarRemoveRequested?.Invoke();
@@ -1204,7 +1233,41 @@ public sealed partial class AppShellView : UserControl
         if (route == AppRoute.Settings) RefreshList();
     }
 
-    internal void SetLocalProfile(LocalProfile profile) => settingsPane.SetLocalProfile(profile);
+    internal LocalProfile CurrentLocalProfile => settingsPane.CurrentLocalProfile;
+    internal WorkspaceSnapshot CurrentSnapshot => snapshot;
+    internal void SetLocalProfile(LocalProfile profile)
+    {
+        settingsPane.SetLocalProfile(profile);
+        if (route == AppRoute.Settings) RefreshList();
+    }
+    internal void SetDeviceRemoved(bool removed) => settingsPane.SetDeviceRemoved(removed);
+
+    // Presents Edit Profile (PC clean centered dialog / Android full-screen w/ top-left Back arrow)
+    // and Android full-screen AvatarCropView (w/ top-left Back arrow & hardware Back support).
+    internal async Task<T> ShowProfileOverlayAsync<T>(Func<Action<T>, Action, Control> buildControl)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Control? previousChild = fullScreenOverlayScrim.IsVisible ? fullScreenOverlayCard.Child : null;
+        Action? previousDismiss = fullScreenOverlayDismiss;
+        bool completed = false;
+        void Finish(T value)
+        {
+            if (completed) return;
+            completed = true;
+            fullScreenOverlayDismiss = previousDismiss;
+            fullScreenOverlayCard.Child = previousChild;
+            fullScreenOverlayScrim.IsVisible = previousChild is not null;
+            tcs.TrySetResult(value);
+        }
+        T CancelValue() => typeof(T) == typeof(byte[]) ? (T)(object?)null!
+            : typeof(T) == typeof(bool) ? (T)(object)false
+            : default!;
+        Control view = buildControl(result => Finish(result), () => Finish(CancelValue()));
+        fullScreenOverlayCard.Child = view;
+        fullScreenOverlayScrim.IsVisible = true;
+        fullScreenOverlayDismiss = () => Finish(CancelValue());
+        return await tcs.Task;
+    }
 
     private bool AppLockEnabled => privacyMode == AppLockMode.Pin && privacyHasPin;
 
@@ -1528,6 +1591,7 @@ public sealed partial class AppShellView : UserControl
 
     public bool TryBack()
     {
+        if (fullScreenOverlayScrim.IsVisible) { fullScreenOverlayDismiss?.Invoke(); return true; }
         if (callSurface.IsVisible) { MinimizeCall(); return true; }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
         if (mediaPlayerOverlay.IsVisible)
@@ -2110,11 +2174,28 @@ public sealed partial class AppShellView : UserControl
         return rows;
     }
 
+    private string FormatAccountSidebarSubtitle()
+    {
+        if (string.IsNullOrWhiteSpace(snapshot.AccountHandle)) return "Not signed in";
+        if (localVault is not null)
+        {
+            var lp = settingsPane.CurrentLocalProfile;
+            if (lp.Visibility != Yinwyr.Core.Storage.ProfileVisibility.Nobody)
+            {
+                string name = string.IsNullOrWhiteSpace(lp.DisplayNameOverride)
+                    ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName)
+                    : lp.DisplayNameOverride;
+                return name;
+            }
+        }
+        return snapshot.AccountHandle;
+    }
+
     private List<ListRow> SettingsRows()
     {
         var sections = new List<(SettingsSection Section, string Icon, string Subtitle)>
         {
-            (SettingsSection.Account, Icons.Key, string.IsNullOrWhiteSpace(snapshot.AccountHandle) ? "Not signed in" : $"@{snapshot.AccountHandle}"),
+            (SettingsSection.Account, Icons.Key, FormatAccountSidebarSubtitle()),
             (SettingsSection.Privacy, Icons.ShieldCheck, ""),
             (SettingsSection.Devices, Icons.Devices, ""),
             (SettingsSection.Appearance, Icons.Sliders, ""),
@@ -2365,8 +2446,15 @@ public sealed partial class AppShellView : UserControl
         AttachListRowKeyboard(btn, c.Id);
         if (c.IsSelfConversation) return btn;
 
+        // Built lazily on first right-click/context request so large chat lists don't allocate menus per row.
+        btn.ContextRequested += (_, _) => btn.ContextMenu ??= BuildChatRowMenu(c);
+
+        return btn;
+    }
+
+    private ContextMenu BuildChatRowMenu(ConversationEntry c)
+    {
         var menu = new ContextMenu();
-        // Icons are built the first time the menu opens, not for every row in the list.
         var pendingIcons = new List<(MenuItem Item, string Icon)>();
         MenuItem ActionItem(string header, string icon)
         {
@@ -2403,9 +2491,7 @@ public sealed partial class AppShellView : UserControl
             foreach (var (item, icon) in pendingIcons)
                 item.Icon ??= Icons.Stroke(icon, 17, SecondaryBrush);
         };
-        btn.ContextMenu = menu;
-
-        return btn;
+        return menu;
     }
 
     private Button CreateFriendRow(FriendEntry f)
@@ -3075,19 +3161,57 @@ public sealed partial class AppShellView : UserControl
         byte[] id;
         try { id = Convert.FromHexString(friendId); }
         catch (FormatException) { return; }
-        var input = new TextBox { Text = friend.LocalAlias ?? "", MaxLength = 64, PlaceholderText = "Private nickname" };
+        var input = new TextBox
+        {
+            Text = friend.LocalAlias ?? "",
+            MaxLength = 64,
+            PlaceholderText = "Private nickname",
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(12, 10, 4, 10),
+            MinHeight = 42
+        };
         AutomationProperties.SetName(input, "Private nickname");
+
+        var saveCheck = new Button
+        {
+            Content = Icons.Stroke(Icons.Check, 17, Palette.Primary, 2.2),
+            Width = 36,
+            Height = 36,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 3, 0)
+        };
+        saveCheck.Classes.Add("icon-btn");
+        AutomationProperties.SetName(saveCheck, "Save nickname");
+        ToolTip.SetTip(saveCheck, "Save");
+
+        var inputGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        inputGrid.Children.Add(input);
+        Grid.SetColumn(saveCheck, 1);
+        inputGrid.Children.Add(saveCheck);
+
+        var inputFrame = new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Child = inputGrid
+        };
+
         var help = new TextBlock
         {
-            Text = "Only this device sees this nickname. It does not change the contact's identity or verification.",
-            Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+            Text = "Only you see this nickname.",
+            Foreground = MutedBrush,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap
         };
-        var body = new StackPanel { Spacing = 8, Children = { input, help } };
+        var body = new StackPanel { Spacing = 8, Children = { inputFrame, help } };
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
-        var save = new Button { Content = "Save" };
-        save.Classes.Add("primary");
         var reset = new Button { Content = "Remove nickname", IsVisible = friend.LocalAlias is not null };
         reset.Classes.Add("secondary");
         async Task SaveAlias(string? value)
@@ -3108,13 +3232,21 @@ public sealed partial class AppShellView : UserControl
         }
         input.TextChanged += (_, _) =>
         {
-            save.IsEnabled = EncryptedVault.TryNormalizeContactAlias(input.Text, out _);
-            help.Text = save.IsEnabled ? "Only this device sees this nickname. It does not change the contact's identity or verification."
+            saveCheck.IsEnabled = EncryptedVault.TryNormalizeContactAlias(input.Text, out _);
+            help.Text = saveCheck.IsEnabled ? "Only you see this nickname."
                 : "Use up to 64 characters without control characters.";
         };
-        save.Click += async (_, _) => await SaveAlias(input.Text);
+        input.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter && saveCheck.IsEnabled)
+            {
+                e.Handled = true;
+                await SaveAlias(input.Text);
+            }
+        };
+        saveCheck.Click += async (_, _) => await SaveAlias(input.Text);
         reset.Click += async (_, _) => await SaveAlias(null);
-        ShowSheet("Private nickname", body, cancel, reset, save);
+        ShowSheet("Private nickname", body, cancel, reset);
         input.Focus();
         input.CaretIndex = input.Text?.Length ?? 0;
     }

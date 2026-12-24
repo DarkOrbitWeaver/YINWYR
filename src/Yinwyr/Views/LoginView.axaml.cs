@@ -34,28 +34,34 @@ public sealed partial class LoginView : UserControl
     public event Action? RetryStorageRequested;
     public event Action? LocalRecoveryRequested;
     public event Action? EraseDeviceRequested;
+    public event Action? LinkAgainRequested;
 
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
         bool canLink = false, bool canRecover = false,
         bool hasLocalVault = false, bool canRetryStorage = false, bool canOpenLocalRecovery = false,
-        bool showAccountName = false, string? accountHandle = null)
+        bool showAccountName = false, string? accountHandle = null, bool showRelink = false)
     {
         savedAccountHandle = accountHandle;
         usernameRequired = hasLocalAccount && showAccountName;
-        Heading.Text = hasLocalAccount ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle) ? "Sign in" : "Unlock YINWYR") : "Get started";
+        Heading.Text = showRelink
+            ? "Device removed"
+            : hasLocalAccount
+                ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle) ? "Sign in" : "Unlock YINWYR")
+                : "Get started";
         SignInPanel.IsVisible = hasLocalAccount;
-        GuestPanel.IsVisible = !hasLocalAccount;
-        LocalVaultNotice.IsVisible = hasLocalVault;
+        GuestPanel.IsVisible = !hasLocalAccount && !showRelink;
         LocalVaultNotice.Text = hasLocalAccount
             ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle)
-                ? $"Unlock @{accountHandle} on this device."
-                : "Enter your password to unlock this device.")
-            : hasLocalVault ? "Your encrypted local vault is stored on this device." : "";
+                ? ""
+                : "Enter your password to unlock.")
+            : (hasLocalVault && !showRelink ? "A saved account is on this device." : "");
+        LocalVaultNotice.IsVisible = !string.IsNullOrWhiteSpace(LocalVaultNotice.Text);
         AccessNotice.Text = message;
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
         bool enabled = hasLocalAccount ? canSignIn : canCreate;
         SignInButton.Content = usernameRequired ? "Sign in" : "Unlock";
+        SignInButton.IsVisible = !showRelink || hasLocalAccount;
         SignInButton.IsEnabled = enabled;
         UsernameBox.IsVisible = usernameRequired;
         UsernameBox.IsEnabled = enabled && usernameRequired;
@@ -63,10 +69,13 @@ public sealed partial class LoginView : UserControl
             UsernameBox.Text = accountHandle;
         else if (!usernameRequired)
             UsernameBox.Text = "";
+        PasswordRow.IsVisible = !showRelink;
         PasswordBox.IsEnabled = enabled;
         RevealButton.IsEnabled = enabled;
-        ResetPasswordButton.IsVisible = hasLocalAccount;
+        ResetPasswordButton.IsVisible = hasLocalAccount && !showRelink;
         ResetPasswordButton.IsEnabled = enabled;
+        LinkAgainButton.IsVisible = showRelink && canLink;
+        LinkAgainButton.IsEnabled = showRelink && canLink;
         EraseDeviceButton.IsVisible = hasLocalVault;
         EraseDeviceButton.IsEnabled = hasLocalVault;
         CreateButton.IsEnabled = canCreate;
@@ -116,6 +125,7 @@ public sealed partial class LoginView : UserControl
         RetryStorageButton.Click += (_, _) => RetryStorageRequested?.Invoke();
         LocalRecoveryButton.Click += (_, _) => LocalRecoveryRequested?.Invoke();
         EraseDeviceButton.Click += (_, _) => EraseDeviceRequested?.Invoke();
+        LinkAgainButton.Click += (_, _) => LinkAgainRequested?.Invoke();
         RevealButton.Click += (_, _) =>
         {
             if (PasswordBox.IsFocused || PasswordBox.Focus())

@@ -4,7 +4,13 @@ import { expect, it } from "vitest";
 import { handleAuthStart, handlePasswordSignIn, handlePasswordReset, handleDeviceSession, requireSession } from "../src/auth.js";
 import { handlePackagesUpload, handlePackageClaim } from "../src/accounts.js";
 import { encodeCbor, decodeCborIntMap } from "../src/cbor.js";
-import { base64UrlEncode, sha256, sha384, toHex } from "../src/crypto.js";
+import { sha256, sha384, toHex } from "../src/crypto.js";
+
+function base64UrlEncode(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 import { PASSWORD_ITERATIONS, PASSWORD_SALT_BYTES, passwordVerifier } from "../src/password.js";
 
 function directory(db) {

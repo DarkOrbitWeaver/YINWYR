@@ -1,5 +1,5 @@
 import { decodeCborIntMap, encodeCbor } from "./cbor.js";
-import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyP256Signature } from "./crypto.js";
+import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyMlDsa44, verifyP256Signature } from "./crypto.js";
 import { clientBucket, enforceNetworkStartRateLimit } from "./quota.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
@@ -190,7 +190,8 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   refuseRemovedDevice(credential);
 
   if (!await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
-    encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]))) {
+    encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]),
+    "recovery_verifier_unavailable", "Recovery verification is unavailable.")) {
     await recordPasswordFailure(env, accountHex, nowSec);
     throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
   }
@@ -208,15 +209,6 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   await Promise.allSettled((resetDevices.results ?? []).map(device =>
     closeWakeSockets(env, accountHex, device.device_id)));
   return issueSession(env, accountHex, deviceHex, nowSec);
-}
-
-async function verifyMlDsa44(publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array): Promise<boolean> {
-  try {
-    const key = await crypto.subtle.importKey("raw-public", publicKey, "ML-DSA-44", false, ["verify"]);
-    return await crypto.subtle.verify("ML-DSA-44", key, signature, message);
-  } catch {
-    throw new ApiError(503, "recovery_verifier_unavailable", "Recovery verification is unavailable.");
-  }
 }
 
 // A device that already signed in keeps its session by proving possession of
@@ -485,6 +477,7 @@ export async function handleAuthLogout(request: Request, env: Env, body: Uint8Ar
   const tokenHash = toHex(await sha256(fromHex(token)));
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")
     .bind(tokenHash, session.accountId, session.deviceId).run();
+  try { await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE approving_device_id = ? AND account_id = ?").bind(session.deviceId, session.accountId).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   await closeWakeSockets(env, session.accountId, session.deviceId, tokenHash);
   return encodeCbor(new Map([[1, true]]));
 }
@@ -533,6 +526,7 @@ export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: numbe
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM linked_devices WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM route_rate_limits WHERE bucket_hash = ?").bind(`yinwyr-inbox-put-v1:${deviceHex}`),
   ]);
+  try { await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE approving_device_id = ? AND account_id = ?").bind(deviceHex, accountHex).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   await closeWakeSockets(env, accountHex, deviceHex);
   return encodeCbor(new Map([[1, true]]));
 }

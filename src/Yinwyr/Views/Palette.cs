@@ -36,8 +36,8 @@ internal static class Palette
     public static readonly SolidColorBrush FocusBorder = Brush("#4A4A4A");
     public static readonly SolidColorBrush WarningBorder = Brush("#594A2E");
     // Keep in sync with UiTheme's MutedBrush (and DisabledTextBrush in Obsidian).
-    public static readonly SolidColorBrush Muted = Brush("#8A8A8A");
-    public static readonly SolidColorBrush Meta = Brush("#969696");
+    public static readonly SolidColorBrush Muted = Brush("#888888");
+    public static readonly SolidColorBrush Meta = Brush("#B0B0B0");
     public static readonly SolidColorBrush SubtleText = Brush("#A8A8A8");
     public static readonly SolidColorBrush Secondary = Brush("#AAAAAA");
     public static readonly SolidColorBrush Waveform = Brush("#C5C5C5");
@@ -47,6 +47,7 @@ internal static class Palette
     public static readonly SolidColorBrush WarningText = Brush("#E6CF9E");
     public static readonly SolidColorBrush ErrorText = Brush("#F08B90");
     public static readonly SolidColorBrush Primary = Brush("#F5F5F5");
+    public static readonly SolidColorBrush PrimaryInk = Brush("#080808");
     public static readonly SolidColorBrush Recording = Brush("#FF8383");
     public static readonly SolidColorBrush Limit = Brush("#FF9A9A");
     public static readonly SolidColorBrush Overlay = new(Color.FromArgb(238, 21, 21, 21));
@@ -92,8 +93,8 @@ internal static class Palette
         Set(StrongBorder, snow ? "#9C9C96" : "#484848");
         Set(FocusBorder, snow ? "#777772" : "#4A4A4A");
         Set(WarningBorder, snow ? "#D8B469" : "#594A2E");
-        Set(Muted, snow ? "#6E6E6A" : "#8A8A8A");
-        Set(Meta, snow ? "#666662" : "#969696");
+        Set(Muted, snow ? "#6E6E6A" : "#888888");
+        Set(Meta, snow ? "#50504C" : "#B0B0B0");
         Set(SubtleText, snow ? "#5C5C58" : "#A8A8A8");
         Set(Secondary, snow ? "#575752" : "#AAAAAA");
         Set(Waveform, snow ? "#4A4A46" : "#C5C5C5");
@@ -103,6 +104,7 @@ internal static class Palette
         WarningText.Color = snow ? Color.Parse("#855C08") : Color.Parse("#E6CF9E");
         ErrorText.Color = snow ? Color.Parse("#B63B45") : Color.Parse("#F08B90");
         Primary.Color = snow ? Color.Parse("#1A1A19") : Color.Parse("#F5F5F5");
+        PrimaryInk.Color = snow ? Color.Parse("#FFFFFF") : Color.Parse("#080808");
         Recording.Color = snow ? Color.Parse("#C84747") : Color.Parse("#FF8383");
         Limit.Color = snow ? Color.Parse("#B3333D") : Color.Parse("#FF9A9A");
         Overlay.Color = snow ? Color.FromArgb(235, 255, 255, 255) : Color.FromArgb(238, 21, 21, 21);

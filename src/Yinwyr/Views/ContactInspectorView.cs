@@ -256,7 +256,7 @@ internal sealed class ContactInspectorView : UserControl
             body.Children.Add(new Border { Background = WarningFill, BorderBrush = WarningBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12),
                 Child = new StackPanel { Spacing = 6, Children = {
                     new TextBlock { Text = "Not in your friends", Foreground = WarningText, FontWeight = FontWeight.SemiBold },
-                    new TextBlock { Text = "Names and usernames can change. Make sure you know who this is before you share anything private.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
+                    new TextBlock { Text = "Confirm who this is before sharing anything private.", Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap } } } });
         }
         if (knownContact && localWorkspace)
         {

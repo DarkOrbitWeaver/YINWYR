@@ -14,6 +14,7 @@ using SkiaSharp;
 using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
+using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
@@ -200,7 +201,7 @@ internal static partial class Program
         Button Send() => shell.GetVisualDescendants().OfType<Button>()
             .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Send message");
         bool AsksForSignIn() => shell.GetVisualDescendants().OfType<TextBlock>()
-            .Any(t => t.IsEffectivelyVisible && t.Text == "Sign in to send — your draft is saved.");
+            .Any(t => t.IsEffectivelyVisible && t.Text == "Sign in to send");
         var sent = new List<string>();
         shell.SendTextRequested += (_, _, text, _, _) => sent.Add(text);
 
@@ -446,12 +447,12 @@ internal static partial class Program
         Require(Math.Abs(shell.TabIndicatorPosition - 2) < 0.02, "Reduced motion moves the active tab pill immediately.");
         shell.SetConnectionState(false);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Offline · drafts and messages stay on this device"),
-            "Losing the connection shows a quiet offline banner.");
+                t.IsEffectivelyVisible && t.Text == "Offline"),
+            "Losing the connection shows a clean single Offline banner.");
         shell.SetConnectionState(true);
         Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Offline · drafts and messages stay on this device"),
-            "Reconnecting clears the offline banner.");
+                t.IsEffectivelyVisible && t.Text == "Offline"),
+            "Reconnecting clears the Offline banner.");
         window.Width = 1040;
         window.Height = 720;
     }
@@ -1252,11 +1253,15 @@ internal static partial class Program
                 case "account-lifecycle":
                     await ExerciseMilestone1AccountLifecycleAsync(window, captures);
                     return;
+                case "qr-profile-ux":
+                    await ExerciseQrProfileAndAuditAsync(window, captures);
+                    return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
         }
         await ExerciseTabSwipeAsync(window, captures);
+        await ExerciseQrProfileAndAuditAsync(window, captures);
         await ExercisePagerCatchAsync(window);
         await ExerciseMomentumCatchAsync(window);
         await ExerciseSwipeDismissalAsync(window);
@@ -2009,7 +2014,9 @@ internal static partial class Program
         window.Height = 740;
         await SettleAsync(window);
         var chatRow = shell.GetVisualDescendants().OfType<Button>()
-            .First(b => AutomationProperties.GetName(b) == "Mira" && b.ContextMenu is not null);
+            .First(b => AutomationProperties.GetName(b) == "Mira");
+        chatRow.RaiseEvent(new ContextRequestedEventArgs());
+        Require(chatRow.ContextMenu is not null, "Requesting context menu builds it lazily.");
         var delete = chatRow.ContextMenu!.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Delete chat"));
         delete.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         await SettleAsync(window);
@@ -4820,7 +4827,7 @@ internal static partial class Program
         Require(cleanMetadataToggle.IsChecked == true, "Media metadata cleaning is enabled by default.");
         cleanMetadataToggle.IsChecked = false;
         Require(cleanMetadataRequested == false, "Changing media metadata cleaning requests persistence.");
-        Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
+        Require(buttons.Any(b => AutomationProperties.GetName(b) == "Change PIN"), "Change PIN is offered in PIN mode.");
         AppLockMode? requested = null;
         shell.LockModeRequested += mode => requested = mode;
         var pinToggle = toggles.Single(t => AutomationProperties.GetName(t) == "PIN lock");
@@ -4862,25 +4869,26 @@ internal static partial class Program
         shell.SetLocalProfile(new LocalProfile("Device-only name", null));
         await SettleAsync(window);
         var accountButtons = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
-        Require(!accountButtons.Any(button => Equals(button.Content, "Sign in")) &&
-                accountButtons.Any(button => Equals(button.Content, "Sign out of this device")),
-            "Offline account settings keep local sign-out distinct and do not ask for service sign-in.");
-        Require(settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(text =>
-                text.Text?.Contains("only visible on this device", StringComparison.Ordinal) == true) &&
-                accountButtons.Any(button => Equals(button.Content, "Change profile photo")),
-            "Profile editing is explicitly local-only and includes photo controls.");
-        string? localNameRequested = null;
-        shell.LocalProfileDisplayNameRequested += name => localNameRequested = name;
-        var nameEditor = settingsPane.GetVisualDescendants().OfType<TextBox>()
-            .Single(box => AutomationProperties.GetName(box) == "Display name on this device");
-        nameEditor.Text = "New local name";
-        accountButtons.Single(button => Equals(button.Content, "Save display name"))
+        var accountTexts = settingsPane.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.IsEffectivelyVisible).Select(t => t.Text ?? "").ToArray();
+        Require(!accountButtons.Any(button => Equals(button.Content, "Sign in again") || AutomationProperties.GetName(button) == "Sign in again") &&
+                accountButtons.Any(button => AutomationProperties.GetName(button) == "Sign out of this device") &&
+                accountButtons.Any(button => AutomationProperties.GetName(button) == "Lock app now"),
+            "Offline account settings expose crisp Lock app now and Sign out actions without prompting service sign-in.");
+        Require(!accountTexts.Any(text => text.Contains("only visible on this device", StringComparison.OrdinalIgnoreCase) ||
+                                         text.Contains("stored on this device", StringComparison.OrdinalIgnoreCase) ||
+                                         text.Contains("connected to the service", StringComparison.OrdinalIgnoreCase)) &&
+                !accountButtons.Any(button => Equals(button.Content, "Save display name")) &&
+                accountButtons.Any(button => AutomationProperties.GetName(button) == "Edit profile"),
+            "Account settings purge local-only/offline slop and expose a clean Edit profile entry.");
+        bool editProfileOpened = false;
+        shell.EditProfileRequested += () => editProfileOpened = true;
+        accountButtons.Single(button => AutomationProperties.GetName(button) == "Edit profile")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(localNameRequested == "New local name",
-            "Saving a profile name requests only a device-local update.");
+        Require(editProfileOpened, "Tapping Edit profile requests the unified Edit Profile panel.");
         shell.SetConnectionState(true);
-        Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(button => Equals(button.Content, "Sign in")),
-            "A refused service session offers sign-in again when connected.");
+        Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Sign in again"),
+            "A refused service session offers Sign in again when connected.");
         shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Normal, false), true, true);
         await SettleAsync(window);
         Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
@@ -6570,11 +6578,11 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign in")) &&
-                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign out of this device")) &&
-                    settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                        (t.Text ?? "").Contains("still on this device", StringComparison.OrdinalIgnoreCase)),
-                "Offline Account settings with signInNeeded keeps local sign-out and offline status without misleading Sign in.");
+            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b =>
+                        AutomationProperties.GetName(b) is "Sign in" or "Sign in again") &&
+                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out of this device") &&
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "Offline"),
+                "Offline Account settings with signInNeeded keeps local sign-out and single top Offline indicator without misleading Sign in.");
 
             shell.Navigate(AppRoute.Messages);
             shell.SelectConversation(directChatId);
@@ -6594,7 +6602,7 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
             settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Sign in"))
+            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Sign in again")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 60 && !shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
                      (t.Text ?? "").Contains("Couldn't reach YINWYR", StringComparison.OrdinalIgnoreCase)); i++)
@@ -6796,25 +6804,46 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            var nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
-                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
-            nameBox.Text = "My Local Alias";
+            settingsPane.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Edit profile")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
-            nameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            var nameBox = shell.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name");
+            Require(shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Save profile"),
+                "Edit Profile panel presents a single Save profile action.");
+            var changePhotoBtn = shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Change photo");
+            Require(!changePhotoBtn.IsEnabled,
+                "Offline mode cleanly disables profile photo changes.");
+            nameBox.Text = "My Local Alias";
+            shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Contacts")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Save profile")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 60 && host.DebugVault!.ReadLocalProfile().DisplayNameOverride != "My Local Alias"; i++)
             {
                 await Task.Delay(50);
                 await SettleAsync(window);
             }
-            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias",
-                "Pressing Enter in Settings saves the local display name override to the encrypted vault.");
+            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias" &&
+                    host.DebugVault!.ReadLocalProfile().Visibility == ProfileVisibility.ContactsOnly,
+                "Single Save in Edit Profile atomically persists display name and visibility in the encrypted vault.");
 
             // Reserved name shows error and preserves the previous valid local override.
-            nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
-                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
+            settingsPane.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Edit profile")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            nameBox = shell.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name");
             nameBox.Text = "admin";
             await SettleAsync(window);
-            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save display name"))
+            shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Save profile")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 60 && !shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
                      (t.Text ?? "").Contains("reserved", StringComparison.OrdinalIgnoreCase)); i++)
@@ -6825,22 +6854,27 @@ internal static partial class Program
             Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias" &&
                     shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
                         (t.Text ?? "").Contains("reserved", StringComparison.OrdinalIgnoreCase)),
-                "A reserved local profile name surfaces an inline error without overwriting the saved local name.");
+                "A reserved display name surfaces an inline error in Edit Profile without overwriting the saved name.");
 
-            // Clearing local display name restores null in the vault.
-            nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
-                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
+            // Clearing display name and resetting visibility back to Everyone restores defaults in the vault.
+            nameBox = shell.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name");
             nameBox.Text = "";
+            shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Everyone")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
-            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save display name"))
+            shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Save profile")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 60 && host.DebugVault!.ReadLocalProfile().DisplayNameOverride is not null; i++)
             {
                 await Task.Delay(50);
                 await SettleAsync(window);
             }
-            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride is null,
-                "Clearing the local display name resets the override back to the account name.");
+            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride is null &&
+                    host.DebugVault!.ReadLocalProfile().Visibility == ProfileVisibility.Everyone,
+                "Clearing the display name and visibility resets to Everyone with null override.");
             await host.StopAsync();
             host = null;
         }
@@ -7167,23 +7201,22 @@ internal static partial class Program
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             var accountBtns = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(accountBtns.Any(b => Equals(b.Content, "Lock app now")) &&
-                    accountBtns.Any(b => Equals(b.Content, "Sign out of this device")) &&
-                    accountBtns.Any(b => Equals(b.Content, "Delete account")),
+            Require(accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock app now") &&
+                    accountBtns.Any(b => AutomationProperties.GetName(b) == "Sign out of this device") &&
+                    accountBtns.Any(b => AutomationProperties.GetName(b) == "Delete account"),
                 "Approving device Account settings exposes Lock app now, Sign out of this device, and Delete account.");
             Capture(window, captures, "m1-settings-account-approving.png");
 
             // Delete account opens ONE minimal panic-readable confirmation (Cancel focused, Delete account danger, NO wall of warnings).
-            accountBtns.Single(b => Equals(b.Content, "Delete account"))
+            accountBtns.Single(b => AutomationProperties.GetName(b) == "Delete account")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 60 && !host.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Delete account?"); i++)
             {
                 await Task.Delay(25);
                 await SettleAsync(window);
             }
-            System.Diagnostics.Trace.Listeners.Add(new System.Diagnostics.ConsoleTraceListener());
-            var cancelDelete = host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"));
-            var confirmDelete = host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Delete account"));
+            var cancelDelete = host.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Cancel"));
+            var confirmDelete = host.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Delete account"));
             Require(cancelDelete.IsFocused || cancelDelete.IsKeyboardFocusWithin,
                 "Delete account confirmation focuses Cancel by default for panic safety.");
             Require(confirmDelete.Classes.Contains("danger"),
@@ -7197,7 +7230,7 @@ internal static partial class Program
                 "Cancelling Delete account preserves workspace and vault untouched.");
 
             // Sign out opens clean 3-choice sheet: keep local data / sign out & erase / Cancel.
-            shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Sign out of this device")
+            shell.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Sign out of this device")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, AccountHost.SignOutKeepDataText)) &&
@@ -7213,7 +7246,7 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Privacy);
             await SettleAsync(window);
             settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Lock app now")),
+            Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock app now"),
                 "Privacy settings offers Lock app now even when PIN is disabled.");
             Require(settingsPane.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
                     AutomationProperties.GetName(t) == "Show username on lock screen" && t.IsChecked == false),
@@ -7351,8 +7384,8 @@ internal static partial class Program
             await SettleAsync(window);
             var linkedSettingsPane = linkedShell.GetVisualDescendants().OfType<SettingsPane>().Single();
             var linkedAccountBtns = linkedSettingsPane.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(!linkedAccountBtns.Any(b => Equals(b.Content, "Delete account")) &&
-                    linkedAccountBtns.Any(b => Equals(b.Content, AccountHost.EraseDeviceButtonText)),
+            Require(!linkedAccountBtns.Any(b => AutomationProperties.GetName(b) == "Delete account") &&
+                    linkedAccountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText),
                 "Linked device Account settings hides Delete account and shows Erase this device & revoke access.");
             Capture(window, captures, "m1-settings-account-linked.png");
 
@@ -7688,6 +7721,121 @@ internal static partial class Program
 
         public Task<MediaLibraryThumbnail?> LoadThumbnailAsync(MediaLibraryItem item, int maxEdge, CancellationToken ct = default) =>
             Task.FromResult<MediaLibraryThumbnail?>(new MediaLibraryThumbnail(2, 2, Enumerable.Repeat((byte)255, 16).ToArray()));
+    }
+
+    private static async Task ExerciseQrProfileAndAuditAsync(MainWindow window, string? captures)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+
+        // 1. QrCodeView renders real ISO/IEC 18004 matrix from QrCodeCodec.Encode.
+        var qrPayload = QrCodeCodec.Encode("YWQR1:demo-device-link-token");
+        var qrView = new QrCodeView { Payload = "YWQR1:demo-device-link-token", Width = 220, Height = 220 };
+        window.SetView(qrView);
+        await SettleAsync(window);
+        Require(qrPayload.GetLength(0) >= 21 && qrPayload[0, 0] && qrPayload[6, 0],
+            "QrCodeCodec.Encode produces valid upright QR matrix for QrCodeView.");
+
+        // 2. LoginView removed-device state exposes Link this device again CTA + panic erase.
+        var relinkLogin = new LoginView();
+        bool relinkFired = false;
+        bool eraseFired = false;
+        relinkLogin.LinkAgainRequested += () => relinkFired = true;
+        relinkLogin.EraseDeviceRequested += () => eraseFired = true;
+        relinkLogin.SetAvailability(true, false, false, "This device was removed from your account.",
+            canLink: true, hasLocalVault: true, canOpenLocalRecovery: true, showRelink: true);
+        window.SetView(relinkLogin);
+        await SettleAsync(window);
+        var relinkHeading = relinkLogin.FindControl<TextBlock>("Heading")!.Text;
+        var passVis = relinkLogin.FindControl<TextBox>("PasswordBox")!.IsEffectivelyVisible;
+        var rowVis = relinkLogin.FindControl<Grid>("PasswordRow")!.IsVisible;
+        Require(relinkHeading == "Device removed" && !passVis && !rowVis,
+            $"Removed-device entry state: heading={relinkHeading}, passVis={passVis}, rowVis={rowVis}");
+        var relinkBtn = relinkLogin.FindControl<Button>("LinkAgainButton")!;
+        Require(relinkBtn.IsEffectivelyVisible && relinkBtn.IsEnabled,
+            "Removed-device entry exposes Link this device again CTA.");
+        relinkBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        relinkLogin.FindControl<Button>("EraseDeviceButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(relinkFired && eraseFired, "Removed-device Link again and Erase buttons fire their events.");
+
+        // 3. AvatarCropView decodes real PNG, zooms and renders clean 512x512 cropped PNG.
+        using var srcPngStream = new MemoryStream();
+        using (var srcBmp = new WriteableBitmap(new PixelSize(96, 96), new Vector(96, 96), Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul))
+        {
+            using (var fb = srcBmp.Lock())
+            {
+                byte[] row = new byte[fb.RowBytes];
+                for (int y = 0; y < 96; y++)
+                {
+                    for (int x = 0; x < 96; x++)
+                    {
+                        int o = x * 4;
+                        row[o] = (byte)((x * 255) / 95);
+                        row[o + 1] = (byte)((y * 255) / 95);
+                        row[o + 2] = 180;
+                        row[o + 3] = 255;
+                    }
+                    System.Runtime.InteropServices.Marshal.Copy(row, 0, IntPtr.Add(fb.Address, y * fb.RowBytes), fb.RowBytes);
+                }
+            }
+            srcBmp.Save(srcPngStream, PngBitmapEncoderOptions.Default);
+        }
+        byte[]? croppedPng = null;
+        var cropView = new AvatarCropView(srcPngStream.ToArray(), bytes => croppedPng = bytes, () => { });
+        window.SetView(cropView);
+        await SettleAsync(window);
+        cropView.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Zoom in")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        cropView.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Save photo")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(croppedPng is { Length: > 64 },
+            "AvatarCropView crops and saves a valid avatar PNG cleanly.");
+
+        // 4. AddFriendView Revoke Invite UI (RA-P2-01): creates invite, revokes it cleanly.
+        string? revokedCode = null;
+        var addFriend = new AddFriendView(new AddFriendView.Actions(
+            (_, _) => Task.FromResult<(AddFriendView.Person?, string)>((null, "")),
+            (_, _) => Task.FromResult(""),
+            _ => Task.FromResult<(string?, string)>(("INVITE-TEST-1234", "")),
+            _ => { },
+            (code, _) => { revokedCode = code; return Task.FromResult<(bool, string)>((true, "")); }));
+        window.SetView(addFriend);
+        await SettleAsync(window);
+        addFriend.GetVisualDescendants().OfType<Button>()
+            .Single(b => Equals(b.Content, "Create an invite code"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 30 && !addFriend.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Revoke invite code"); i++)
+        {
+            await Task.Delay(25);
+            await SettleAsync(window);
+        }
+        var revokeBtn = addFriend.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Revoke invite code");
+        Require(addFriend.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Copy code")),
+            "Created invite shows both Copy code and Revoke actions.");
+        revokeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 30 && !addFriend.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Invite code revoked."); i++)
+        {
+            await Task.Delay(25);
+            await SettleAsync(window);
+        }
+        Require(revokedCode == "INVITE-TEST-1234" &&
+                addFriend.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Invite code revoked."),
+            "Revoking an invite calls RevokeInvite and resets the invite section.");
+
+        // 5. Palette.Muted vs Palette.Meta contrast separation (RA-P3-01).
+        Palette.Apply(false);
+        Require(Palette.Muted.Color != Palette.Meta.Color,
+            "Dark theme separates Palette.Muted and Palette.Meta contrast.");
+        Palette.Apply(true);
+        Require(Palette.Muted.Color != Palette.Meta.Color,
+            "Snow theme separates Palette.Muted and Palette.Meta contrast.");
+        Palette.Apply(false);
+        if (captures is not null) Capture(window, captures, "qr-profile-audit-pass.png");
     }
 
     private static void Require(bool condition, string message)

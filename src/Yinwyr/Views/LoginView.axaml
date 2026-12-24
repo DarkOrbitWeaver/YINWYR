@@ -63,10 +63,9 @@
                    IsVisible="False"
                    TextWrapping="Wrap"
                    TextAlignment="Center"
-                   FontSize="13"
+                   FontSize="13.5"
                    LineHeight="19"
-                   Foreground="{StaticResource SecondaryBrush}"
-                   Text="An encrypted local vault is already stored on this device."/>
+                   Foreground="{StaticResource SecondaryBrush}"/>
 
         <StackPanel x:Name="SignInPanel" Spacing="12" IsVisible="False">
           <TextBox x:Name="UsernameBox"
@@ -76,7 +75,7 @@
                    Classes="login"
                    AutomationProperties.Name="Username"
                    IsVisible="False"/>
-          <Grid>
+          <Grid x:Name="PasswordRow">
             <TextBox x:Name="PasswordBox"
                      PlaceholderText="Password"
                      PasswordChar="●"
@@ -110,6 +109,12 @@
                   Classes="link"
                   HorizontalAlignment="Center"
                   IsVisible="False"/>
+          <Button x:Name="LinkAgainButton"
+                  Content="Link this device again"
+                  Classes="primary"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="44"
+                  IsVisible="False"/>
           <Button x:Name="EraseDeviceButton"
                   Content="Erase this device &amp; revoke access"
                   Classes="danger"
@@ -126,7 +131,7 @@
                   MinHeight="42"
                   IsVisible="False"/>
           <Button x:Name="LocalRecoveryButton"
-                  Content="Local vault options"
+                  Content="Device storage options"
                   Classes="link"
                   HorizontalAlignment="Center"
                   IsVisible="False"/>

@@ -20,7 +20,8 @@ internal sealed class AddFriendView : StackPanel
         Func<string, CancellationToken, Task<(Person? Person, string Problem)>> Find,
         Func<Person, CancellationToken, Task<string>> OpenChat,
         Func<CancellationToken, Task<(string? Code, string Problem)>> CreateInvite,
-        Action<Person> CompareCodes);
+        Action<Person> CompareCodes,
+        Func<string, CancellationToken, Task<(bool Ok, string Problem)>>? RevokeInvite = null);
 
     private readonly Actions actions;
     private readonly TextBox query;
@@ -165,20 +166,57 @@ internal sealed class AddFriendView : StackPanel
             var field = new TextBox { Text = code, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsUndoEnabled = false };
             field.Classes.Add("login");
             AutomationProperties.SetName(field, "Your invite code");
-            var copy = new Button { Content = "Copy code", MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Left };
+            var copy = new Button { Content = "Copy code", MinHeight = 44 };
             copy.Classes.Add("secondary");
             copy.Click += async (_, _) =>
             {
                 if (await ClipboardText.TryCopyAsync(this, code)) copy.Content = "Copied";
                 else ShowStatus(ClipboardText.Unavailable);
             };
+            var inviteButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            inviteButtons.Children.Add(copy);
+            if (actions.RevokeInvite is { } revokeInvite)
+            {
+                var revoke = new Button { Content = "Revoke", MinHeight = 44 };
+                revoke.Classes.Add("danger");
+                AutomationProperties.SetName(revoke, "Revoke invite code");
+                revoke.Click += async (_, _) =>
+                {
+                    if (running is not null) return;
+                    ShowStatus("");
+                    await RunAsync(revoke, "Revoking\u2026", async token =>
+                    {
+                        var (ok, revokeProblem) = await revokeInvite(code, token);
+                        if (token.IsCancellationRequested) return;
+                        if (!ok)
+                        {
+                            ShowStatus(string.IsNullOrWhiteSpace(revokeProblem) ? "Couldn't revoke that invite code." : revokeProblem);
+                            return;
+                        }
+                        ResetInviteSection("Invite code revoked.");
+                    });
+                };
+                inviteButtons.Children.Add(revoke);
+            }
             invite.Children.Clear();
-            invite.Children.Add(Text("Give this code to one person. It works once, for 7 days, even if your username can't be searched."));
+            invite.Children.Add(Text("Give this code to one person. It works once, for 7 days."));
             invite.Children.Add(field);
-            invite.Children.Add(copy);
+            invite.Children.Add(inviteButtons);
             UiTextScale.Apply(invite, UiTextScale.Current);
             copy.Focus();
         });
+    }
+
+    private void ResetInviteSection(string? confirmation = null)
+    {
+        var create = new Button { Content = "Create an invite code", MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(0) };
+        create.Classes.Add("link");
+        create.Click += (_, _) => CreateInvite(create);
+        invite.Children.Clear();
+        if (!string.IsNullOrWhiteSpace(confirmation))
+            invite.Children.Add(Text(confirmation));
+        invite.Children.Add(create);
+        UiTextScale.Apply(invite, UiTextScale.Current);
     }
 
     // One request at a time. The button says what is happening until it ends.

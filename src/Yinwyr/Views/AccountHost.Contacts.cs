@@ -115,7 +115,7 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private AddFriendView.Actions AddFriendActions => new(FindPersonAsync, OpenChatWithPersonAsync, CreateInviteAsync, ShowSafetyCodes);
+    private AddFriendView.Actions AddFriendActions => new(FindPersonAsync, OpenChatWithPersonAsync, CreateInviteAsync, ShowSafetyCodes, RevokeInviteAsync);
 
     // An invite code is used up by looking at it. Keep its answer, so closing the sheet doesn't waste it.
     private (string Code, byte[] AccountId)? usedInvite;
@@ -202,6 +202,22 @@ public sealed partial class AccountHost
             CryptographicException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException)
         {
             return (null, DescribeWorkspaceFailure(ex));
+        }
+    }
+
+    private async Task<(bool Ok, string Problem)> RevokeInviteAsync(string code, CancellationToken ct)
+    {
+        if (!CanFindPeople()) return (false, "Sign in to revoke an invite code.");
+        Touch();
+        try
+        {
+            await lifecycle!.RevokeInviteCodeAsync(code, ct);
+            return (true, "");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or
+            CryptographicException or ArgumentException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return (false, DescribeWorkspaceFailure(ex));
         }
     }
 

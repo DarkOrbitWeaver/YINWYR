@@ -928,6 +928,12 @@ public sealed class DurablePreviousEpochTests
             [new PeerMessagingContext(chatId, gid, alice.Chain, Proof(alice.Chain, t))],
             Proof(bob.Chain, t), t);
         Assert.Equal(EncryptedVault.MaxUnsupportedEventsPerGroup, bv.GetUnsupportedEvents(gid).Count);
+
+        // Verify BuildGapStatusNote surfaces unsupported_events on the conversation DeliveryNote (RA-P3-01).
+        var snapshot = bv.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, activeChatId: chatId);
+        var conv = snapshot.Conversations.Single(c => c.Id == chatId);
+        Assert.NotNull(conv.StatusNote);
+        Assert.Contains("unsupported message", conv.StatusNote, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

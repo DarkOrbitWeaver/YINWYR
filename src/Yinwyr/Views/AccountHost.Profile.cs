@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Yinwyr.Core;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
@@ -10,6 +12,186 @@ namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
+    private void RequestEditProfile()
+    {
+        if (!CanUseWorkspace() || shell is null || vault is null) return;
+        var activeShell = shell;
+        var activeVault = vault;
+        var snap = activeShell.CurrentSnapshot;
+        if (string.IsNullOrWhiteSpace(snap.AccountHandle)) return;
+
+        bool isOnline = activeShell.CurrentSnapshot.IsOnline && !signInNeeded && !deviceRemoved && vault is not null;
+        bool isApproving = snap.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+
+        _ = OpenEditProfileAsync(activeShell, activeVault, snap, isOnline, isApproving);
+    }
+
+    private async Task OpenEditProfileAsync(
+        AppShellView activeShell,
+        EncryptedVault activeVault,
+        WorkspaceSnapshot snap,
+        bool isOnline,
+        bool isApproving)
+    {
+        LocalProfile currentProfile;
+        try { currentProfile = await Task.Run(activeVault.ReadLocalProfile); }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            activeShell.ShowOperationError("Couldn't open your profile right now.");
+            return;
+        }
+
+        EditProfileView? activeView = null;
+        try
+        {
+            await activeShell.ShowProfileOverlayAsync<bool>((onDone, onDismiss) =>
+            {
+                void Close()
+                {
+                    activeView?.Cleanup();
+                    onDone(true);
+                }
+
+                activeView = new EditProfileView(
+                    snap.AccountHandle!,
+                    snap.AccountId ?? snap.AccountHandle!,
+                    string.IsNullOrWhiteSpace(snap.AccountDisplayName) ? snap.AccountHandle! : snap.AccountDisplayName,
+                    currentProfile,
+                    isOnline,
+                    pickPhotoAsync: async () => await PickProfilePhotoForCropAsync(),
+                    cropPhotoAsync: async bytes => await AvatarCropView.ShowAsync(
+                        activeShell,
+                        bytes,
+                        OperatingSystem.IsAndroid() ? builder => activeShell.ShowProfileOverlayAsync<byte[]?>(builder) : null),
+                    saveAsync: async edit => await CommitProfileEditAsync(activeVault, edit),
+                    closeRequested: Close,
+                    canChangeUsername: isApproving && !signInNeeded && lifecycle is not null,
+                    renameUsernameAsync: async (newHandle, ct) => await CommitUsernameRenameAsync(newHandle, ct));
+                return activeView;
+            });
+        }
+        finally
+        {
+            activeView?.Cleanup();
+            if (currentProfile.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+        }
+        _ = isApproving;
+    }
+
+    private async Task<(string FileName, byte[] Bytes)?> PickProfilePhotoForCropAsync()
+    {
+        if (signInNeeded || deviceRemoved || shell?.CurrentSnapshot.IsOnline == false)
+            throw new LocalProfileException("Connect to change your photo.");
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+            throw new InvalidOperationException("A local file picker is unavailable.");
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a profile photo",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("JPEG, PNG or WebP photos")
+                {
+                    Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp"]
+                }
+            ]
+        });
+        try
+        {
+            if (files.Count == 0) return null;
+            var file = files[0];
+            RequireScopedSource(file);
+            await using var source = await file.OpenReadAsync();
+            byte[] encoded = await ReadProfilePhotoAsync(source, CancellationToken.None);
+            if (!AttachmentMetadataCleaner.Supports(file.Name))
+            {
+                CryptographicOperations.ZeroMemory(encoded);
+                throw new LocalProfileException("Choose a JPEG, PNG or WebP photo.");
+            }
+            try
+            {
+                byte[] cleaned = await Task.Run(() => AttachmentMetadataCleaner.Clean(file.Name, encoded));
+                CryptographicOperations.ZeroMemory(encoded);
+                return ("avatar.png", cleaned);
+            }
+            catch (InvalidDataException)
+            {
+                CryptographicOperations.ZeroMemory(encoded);
+                throw new LocalProfileException("That profile photo could not be read. Choose a valid JPEG, PNG or WebP photo.");
+            }
+        }
+        finally
+        {
+            DisposeDocumentFiles(files);
+        }
+    }
+
+    private async Task<string?> CommitProfileEditAsync(EncryptedVault activeVault, EditProfileView.ProfileEditResult edit)
+    {
+        if (!CanUseWorkspace() || !ReferenceEquals(vault, activeVault))
+            return "Workspace is unavailable.";
+        if (edit.AvatarChanged && (signInNeeded || deviceRemoved || shell?.CurrentSnapshot.IsOnline == false))
+            return "Connect to change your photo.";
+
+        try
+        {
+            if (edit.AvatarChanged && edit.AvatarBytes is { Length: > 0 } rawAvatar)
+            {
+                using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(rawAvatar, CancellationToken.None, 256));
+                _ = decoded.Width;
+            }
+
+            await Task.Run(() => activeVault.SetLocalProfileBatch(
+                edit.DisplayName,
+                edit.AvatarChanged,
+                edit.AvatarFileName,
+                edit.AvatarBytes,
+                edit.Visibility));
+
+            var updated = await Task.Run(activeVault.ReadLocalProfile);
+            shell?.SetLocalProfile(updated);
+            shell?.RefreshAccountSummary();
+            return null;
+        }
+        catch (LocalProfileException ex) { return ex.Message; }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return "Couldn't save profile changes. Try again.";
+        }
+    }
+
+    private async Task<(string? NewHandle, string? Error)> CommitUsernameRenameAsync(string rawHandle, CancellationToken ct)
+    {
+        if (!CanUseWorkspace() || lifecycle is null || vault is null)
+            return (null, "Sign in on your approving device to change your username.");
+        Touch();
+        try
+        {
+            string normalized = HandleRules.NormalizeAndValidate(rawHandle);
+            if (string.Equals(normalized, vault.ReadAccountHandle(), StringComparison.Ordinal))
+                return (normalized, null);
+            var updated = await lifecycle.RenameAccountAsync(normalized, AdminProtector(), ct);
+            string newHandle = updated.Chain.Handle;
+            shell?.RefreshAccountSummary();
+            return (newHandle, null);
+        }
+        catch (ReservedNameException ex) { return (null, ex.Message); }
+        catch (ArgumentException) { return (null, "Use 3–32 letters, numbers or underscores."); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            return (null, "That username is taken or still in its 30-day hold period.");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        {
+            return (null, "Too many username changes. Try again later.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or
+            CryptographicException or OperationCanceledException or TimeoutException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return (null, DescribeWorkspaceFailure(ex));
+        }
+    }
+
     private void RequestLocalProfileDisplayName(string? displayName)
     {
         if (!CanUseWorkspace()) return;
@@ -25,12 +207,18 @@ public sealed partial class AccountHost
                 return;
             }
             shell.SetLocalProfile(profile);
+            shell.RefreshAccountSummary();
         });
     }
 
     private void RequestLocalProfileAvatar()
     {
         if (!CanUseWorkspace()) return;
+        if (signInNeeded)
+        {
+            shell?.ShowOperationError("Connect to change your photo.");
+            return;
+        }
         BeginWorkspace(async ct =>
         {
             if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)

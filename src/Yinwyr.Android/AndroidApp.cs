@@ -11,6 +11,8 @@ using Avalonia.Android;
 [assembly: UsesPermission(global::Android.Manifest.Permission.AccessNetworkState)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.UseBiometric)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.RecordAudio)]
+[assembly: UsesPermission(global::Android.Manifest.Permission.Camera)]
+[assembly: UsesFeature("android.hardware.camera", Required = false)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.PostNotifications)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundService)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundServiceRemoteMessaging)]

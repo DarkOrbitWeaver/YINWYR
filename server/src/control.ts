@@ -1,5 +1,5 @@
 import { decodeCbor, decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
-import { constantTimeEqual, parseCoseControlStructure, toHex, type ParsedControlEnvelope } from "./crypto.js";
+import { constantTimeEqual, parseCoseControlStructure, toHex, verifyMlDsa44, type ParsedControlEnvelope } from "./crypto.js";
 import { ApiError } from "./types.js";
 
 const header = encodeCbor(new Map<number, CborValue>([
@@ -40,15 +40,6 @@ function natural(value: CborValue | undefined): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-async function verify(publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array): Promise<boolean> {
-  try {
-    const key = await crypto.subtle.importKey("raw-public", publicKey, "ML-DSA-44", false, ["verify"]);
-    return await crypto.subtle.verify("ML-DSA-44", key, signature, message);
-  } catch {
-    throw new ApiError(503, "control_verifier_unavailable", "Control signature verification unavailable.");
-  }
-}
-
 export async function verifyControlSuccessor(
   cose: Uint8Array, accountId: Uint8Array, expectedHead: Uint8Array,
   current: CurrentAuthority, devices: DirectoryDevice[], activeDeviceCount = devices.length
@@ -87,7 +78,7 @@ export async function verifyControlSuccessor(
 
   const aad = new Uint8Array(49);
   aad.set(new TextEncoder().encode("yinwyr-control-v1")); aad.set(accountId,17);
-  if (!await verify(admin, signature, encodeCbor(["Signature1", protectedBytes, aad, payload])))
+  if (!await verifyMlDsa44(admin, signature, encodeCbor(["Signature1", protectedBytes, aad, payload]), "control_verifier_unavailable", "Control signature verification unavailable."))
     throw new ApiError(403, "invalid_control_signature", "Administrator signature rejected.");
 
   const roleKeys = [admin,recovery,...devices.flatMap(d => [new Uint8Array(d.mls_pub), new Uint8Array(d.archive_pub)])];
@@ -127,7 +118,7 @@ export async function verifyControlSuccessor(
         [1,"yinwyr-admin-accept-v1"],[2,accountId],[3,parsed.recoveryGeneration],
         [4,parsed.sequence],[5,expectedHead]
       ]));
-      if (!await verify(next, acceptance, message)) invalid();
+      if (!await verifyMlDsa44(next, acceptance, message, "control_verifier_unavailable", "Control signature verification unavailable.")) invalid();
       break;
     }
     case 6:

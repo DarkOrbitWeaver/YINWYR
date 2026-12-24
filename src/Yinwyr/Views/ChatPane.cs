@@ -3226,7 +3226,7 @@ internal sealed partial class ChatPane : UserControl
         else if (messagingSessionExpired && current is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null })
         {
             composerHintText.IsVisible = true;
-            composerHintText.Text = "Sign in to send — your draft is saved.";
+            composerHintText.Text = "Sign in to send";
         }
         else
         {
@@ -3300,4 +3300,3 @@ internal sealed partial class ChatPane : UserControl
         private bool IsMessagingEnabled() => previewMessagingAccess || messagingAccess;
 
 }
-

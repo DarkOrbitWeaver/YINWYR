@@ -53,6 +53,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
     private readonly IVideoPlaybackHost? videoPlaybackHost;
+    private readonly Func<CancellationToken, Task<string?>>? scanQrCamera;
     private IVaultKeyProtector? deviceProtectorInstance;
     private AppLockMode lockMode = AppLockMode.Normal;
     private PinLockView? pinLockView;
@@ -121,7 +122,8 @@ public sealed partial class AccountHost : UserControl
         IVideoPlaybackHost? videoPlaybackHost = null,
         bool videoCallsSupported = false,
         ISensitiveClipboard? sensitiveClipboard = null,
-        Func<CancellationToken, Task>? erasePlatformArtifacts = null
+        Func<CancellationToken, Task>? erasePlatformArtifacts = null,
+        Func<CancellationToken, Task<string?>>? scanQrCamera = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -148,6 +150,7 @@ public sealed partial class AccountHost : UserControl
         this.videoCallsSupported = videoCallsSupported;
         this.mediaPlaybackHost = mediaPlaybackHost;
         this.callMediaFactory = callMediaFactory;
+        this.scanQrCamera = scanQrCamera;
 #if DEBUG
         this.debugHooks = debugHooks;
 #endif
@@ -162,6 +165,7 @@ public sealed partial class AccountHost : UserControl
         login.RetryStorageRequested += () => ShowEntry(null, allowAutoOpen: false);
         login.LocalRecoveryRequested += () => ShowLocalVaultRecovery();
         login.EraseDeviceRequested += RequestLockedEraseAndRevoke;
+        login.LinkAgainRequested += ShowNewDeviceLink;
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
@@ -261,11 +265,24 @@ public sealed partial class AccountHost : UserControl
         if (presence != VaultPresence.Absent)
         {
             bool showAccountNameOnLockScreen = TryReadShowAccountNameOnLockScreen();
+            if (deviceRemoved)
+            {
+                login.SetAvailability(true, false, false, message ?? "This device was removed from your account.",
+                    canLink: CanLink(), canRecover: false, hasLocalVault: localPresent,
+                    canRetryStorage: canRetryStorage, canOpenLocalRecovery: canOpenLocalRecovery,
+                    showAccountName: false, accountHandle: null, showRelink: true);
+                Content = login;
+                ApplyPrivacySurfaces();
+#if DEBUG
+                debugHooks?.OnEntryShown?.Invoke(this);
+#endif
+                return;
+            }
             if (presence == VaultPresence.Present && store.IsSignedOut)
             {
                 bool canSignInAfterSignOut = CanSignInLocal();
                 login.SetAvailability(true, canSignInAfterSignOut, false,
-                    message ?? (canSignInAfterSignOut ? "" : "This device's existing vault could not be unlocked right now. Your saved data has not been erased or replaced."),
+                    message ?? (canSignInAfterSignOut ? "" : "This device couldn't be unlocked right now. Your saved data has not been erased or replaced."),
                     false, false, hasLocalVault: true, canRetryStorage: canRetryStorage, canOpenLocalRecovery: true,
                     showAccountName: showAccountNameOnLockScreen,
                     accountHandle: showAccountNameOnLockScreen ? TryReadOptionalLockScreenHandle() : null);
@@ -474,7 +491,13 @@ public sealed partial class AccountHost : UserControl
         }
         catch (DeviceRemovedException ex)
         {
-            if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
+            if (fence.IsStillValid(generation))
+            {
+                deviceRemoved = true;
+                shell?.SetDeviceRemoved(true);
+                UpdateServiceAccess();
+                await ReturnToEntryAsync(ex.Message);
+            }
         }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
         {
@@ -903,13 +926,16 @@ public sealed partial class AccountHost : UserControl
         catch { wire?.Dispose(); verifier?.Dispose(); throw; }
     }
 
-    private YinwyrWireClient CreateWire()
+    internal bool CanScanQrCamera => scanQrCamera is not null;
+
+    private YinwyrWireClient CreateWire(Uri? targetOrigin = null)
     {
-        if (origin is null) throw new InvalidOperationException("Account service is unavailable.");
+        Uri? endpoint = targetOrigin ?? origin;
+        if (endpoint is null) throw new InvalidOperationException("Account service is unavailable.");
 #if DEBUG
-        return new YinwyrWireClient(origin, debugHooks?.CreateWireHandler?.Invoke());
+        return new YinwyrWireClient(endpoint, debugHooks?.CreateWireHandler?.Invoke());
 #else
-        return new YinwyrWireClient(origin);
+        return new YinwyrWireClient(endpoint);
 #endif
     }
     private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false, bool authenticated = false)
@@ -932,6 +958,7 @@ public sealed partial class AccountHost : UserControl
         // authentication never becomes a claim of current identity or membership.
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
+        if (authenticated) deviceRemoved = false;
 #if DEBUG
         App.RecordStartup?.Invoke("workspace-load-start");
 #endif
@@ -1005,6 +1032,7 @@ public sealed partial class AccountHost : UserControl
         shell.ScreenProtectionRequested += RequestScreenProtection;
         shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
         shell.ShowAccountNameOnLockScreenRequested += RequestShowAccountNameOnLockScreen;
+        shell.EditProfileRequested += RequestEditProfile;
         shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
         shell.LocalProfileAvatarRequested += RequestLocalProfileAvatar;
         shell.LocalProfileAvatarRemoveRequested += RequestLocalProfileAvatarRemoval;
@@ -1412,12 +1440,13 @@ public sealed partial class AccountHost : UserControl
     private void UpdateServiceAccess()
     {
         shell?.SetServiceAccess(lifecycle is not null,
-            lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds(), signInNeeded);
+            lifecycle?.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds(), signInNeeded, deviceRemoved);
         UpdateCallAvailability();
     }
 
     // The session can only come back through a sign-in, not through a connection.
     private volatile bool signInNeeded;
+    private bool deviceRemoved;
 
     // The service answered and turned this device down, so it is not offline.
     private static bool IsRefusal(Exception ex) => ex is HttpRequestException
@@ -1487,7 +1516,12 @@ public sealed partial class AccountHost : UserControl
                 shell?.SetConnectionState(false);
             }
             ct.ThrowIfCancellationRequested();
-            if (!networkFailed && !signInNeeded) shell?.SetConnectionState(true);
+            if (!networkFailed && !signInNeeded)
+            {
+                deviceRemoved = false;
+                shell?.SetDeviceRemoved(false);
+                shell?.SetConnectionState(true);
+            }
             UpdateServiceAccess();
             ShowShellContent();
             if (networkFailed)
@@ -1495,7 +1529,12 @@ public sealed partial class AccountHost : UserControl
             else if (removed is null)
                 StartInboxSync();
             else
+            {
+                deviceRemoved = true;
+                shell?.SetDeviceRemoved(true);
+                UpdateServiceAccess();
                 shell?.ShowOperationError(removed);
+            }
         });
     }
 
@@ -1724,6 +1763,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
                 closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
                 closingShell.ShowAccountNameOnLockScreenRequested -= RequestShowAccountNameOnLockScreen;
+                closingShell.EditProfileRequested -= RequestEditProfile;
                 closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
                 closingShell.LocalProfileAvatarRequested -= RequestLocalProfileAvatar;
                 closingShell.LocalProfileAvatarRemoveRequested -= RequestLocalProfileAvatarRemoval;

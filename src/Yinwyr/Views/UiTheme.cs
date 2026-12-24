@@ -55,7 +55,7 @@ internal static class UiTheme
         SetBrush("StrongBorderBrush", "#484848");
         SetBrush("PrimaryBrush", "#F5F5F5");
         SetBrush("SecondaryBrush", "#AAAAAA");
-        SetBrush("MutedBrush", "#8A8A8A");
+        SetBrush("MutedBrush", "#888888");
         SetBrush("DisabledSurfaceBrush", "#1E1E1E");
         SetBrush("DisabledBorderBrush", "#2A2A2A");
         SetBrush("DisabledTextBrush", "#8A8A8A");

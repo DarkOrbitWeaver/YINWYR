@@ -1,6 +1,13 @@
 namespace Yinwyr.Core.Storage;
 
-public sealed record LocalProfile(string? DisplayNameOverride, byte[]? AvatarImage);
+public enum ProfileVisibility
+{
+    Everyone = 0,
+    ContactsOnly = 1,
+    Nobody = 2
+}
+
+public sealed record LocalProfile(string? DisplayNameOverride, byte[]? AvatarImage, ProfileVisibility Visibility = ProfileVisibility.Everyone);
 
 public sealed record StoredAccountState(
     byte[] AccountId,

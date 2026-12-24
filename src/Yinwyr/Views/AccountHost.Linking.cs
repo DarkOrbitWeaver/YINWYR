@@ -1,20 +1,31 @@
+using System.Net.WebSockets;
 using System.Security.Cryptography;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
+using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Identity;
+using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Views;
 
 public sealed partial class AccountHost
 {
     private Action? clearLinkPage;
-    private const string RequestPrefix="YW-LINK-REQUEST-2:";
-    private const string ReturnPrefix="YW-LINK-RETURN-2:";
-    private const string OwnerWelcomePrefix="YW-OWNER-WELCOME-2:";
+    private CancellationTokenSource? activeLinkFlowCts;
+    private LinkDropCredentials? activeApproverOfferCreds;
+    private const string RequestPrefix = "YW-LINK-REQUEST-2:";
+    private const string ReturnPrefix = "YW-LINK-RETURN-2:";
+    private const string OwnerWelcomePrefix = "YW-OWNER-WELCOME-2:";
     private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
+    private const int LinkDropPollIntervalMs = 2500;
 
     private bool CanLink() => platformReady && AccountAvailability.CanLinkDevices && origin is not null &&
 #if DEBUG
@@ -24,7 +35,44 @@ public sealed partial class AccountHost
 #endif
         Store().IsProtectionQualified;
 
-    private bool CanRecover()=>AccountAvailability.CanRecoverAccount && CanEnroll();
+    private bool CanRecover() => AccountAvailability.CanRecoverAccount && CanEnroll();
+
+    private CancellationTokenSource BeginLinkFlowScope()
+    {
+        CancelActiveLinkFlow(cancelRemoteOffer: false);
+        var cts = new CancellationTokenSource();
+        activeLinkFlowCts = cts;
+        return cts;
+    }
+
+    private void CancelActiveLinkFlow(bool cancelRemoteOffer)
+    {
+        var cts = activeLinkFlowCts;
+        activeLinkFlowCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
+        var offer = activeApproverOfferCreds;
+        activeApproverOfferCreds = null;
+        if (offer is not null)
+        {
+            if (cancelRemoteOffer && lifecycle is not null && !stopped && !stopping)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await lifecycle.CancelDeviceLinkDropAsync(offer, CancellationToken.None).ConfigureAwait(false); }
+                    catch { }
+                    finally { offer.Zero(); }
+                });
+            }
+            else
+            {
+                offer.Zero();
+            }
+        }
+    }
 
     private void ShowRecovery()
     {
@@ -97,14 +145,1234 @@ public sealed partial class AccountHost
         record.FocusInput();
         Touch();
     }
+
     private void ClearLinkPage()
     {
-        var clear=clearLinkPage;
-        clearLinkPage=null;
+        CancelActiveLinkFlow(cancelRemoteOffer: false);
+        var clear = clearLinkPage;
+        clearLinkPage = null;
         clear?.Invoke();
     }
 
+    // ==================== NEW DEVICE: QR / SHORT CODE / REVERSE SCAN / MANUAL ====================
+
     private void ShowNewDeviceLink()
+    {
+        if (!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
+        ClearLinkPage();
+        var input = new TextBox
+        {
+            PlaceholderText = "QR code or 10-character code",
+            MaxLength = 720,
+            IsUndoEnabled = false,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
+        };
+        TextInputOptions.SetShowSuggestions(input, false);
+        TextInputOptions.SetAutoCapitalization(input, false);
+        TextInputOptions.SetIsSensitive(input, true);
+        input.Classes.Add("login");
+        AutomationProperties.SetName(input, "QR code or 10-character code");
+
+        var error = ErrorNote();
+        var continueBtn = Primary("Continue");
+        continueBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+        var stack = new StackPanel { Spacing = 12 };
+        if (CanScanQrCamera)
+        {
+            var scanBtn = Primary("Scan QR code");
+            scanBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            scanBtn.Click += (_, _) => StartNewDeviceCameraScan();
+            stack.Children.Add(scanBtn);
+            continueBtn.Classes.Clear();
+            continueBtn.Classes.Add("secondary");
+        }
+
+        stack.Children.Add(input);
+        stack.Children.Add(error);
+        stack.Children.Add(continueBtn);
+
+        var showQr = SecondaryActionButton("Show QR code instead");
+        showQr.Click += (_, _) => ShowNewDeviceJoinQr();
+
+        var manual = Link("Use manual code instead");
+        manual.Click += (_, _) => ShowNewDeviceLinkManual();
+
+        var back = Link("Back");
+        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+
+        clearLinkPage = () => input.Text = "";
+
+        void SubmitCode()
+        {
+            string raw = input.Text?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                error.Text = CanScanQrCamera ? "Scan the QR code or enter the 10-character code." : "Enter the QR code or 10-character code.";
+                return;
+            }
+            input.Text = "";
+            StartNewDeviceOfferJoin(raw);
+        }
+
+        continueBtn.Click += (_, _) => SubmitCode();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) { SubmitCode(); e.Handled = true; }
+        };
+
+        var links = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { showQr, manual, back }
+        };
+        stack.Children.Add(links);
+
+        Content = Page("Link this device",
+            "Scan the QR code on your signed-in device, or enter its 10-character code.",
+            stack);
+        if (!CanScanQrCamera) input.Focus();
+        Touch();
+    }
+
+    private void StartNewDeviceCameraScan()
+    {
+        if (!CanLink() || scanQrCamera is null || stopped || stopping || locking is not null) return;
+        var scope = BeginLinkFlowScope();
+        _ = RunNewDeviceCameraScanAsync(scope);
+    }
+
+    private async Task RunNewDeviceCameraScanAsync(CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        string? scanned = null;
+        try
+        {
+            scanned = await scanQrCamera!(ct);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception)
+        {
+            if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                ShowNewDeviceLinkWithError("Camera couldn't scan a QR code. Enter the code instead.");
+            return;
+        }
+        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink()) return;
+        if (string.IsNullOrWhiteSpace(scanned)) return;
+        StartNewDeviceOfferJoin(scanned);
+    }
+
+    private void ShowNewDeviceLinkWithError(string message)
+    {
+        ShowNewDeviceLink();
+        if (Content is StackPanel p)
+        {
+            var note = ErrorNote();
+            note.Text = message;
+            p.Children.Insert(Math.Min(2, p.Children.Count), note);
+        }
+        Touch();
+    }
+
+    private void StartNewDeviceOfferJoin(string rawInput)
+    {
+        if (!CanLink() || origin is null || stopped || stopping || locking is not null) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        LinkDropCredentials resolvedCreds;
+        byte[]? knownAccountId = null;
+
+        if (rawInput.StartsWith(LinkDropProtocol.QrPrefix, StringComparison.Ordinal))
+        {
+            if (!LinkDropProtocol.TryDecodeQr(rawInput, now, out var payload, out var mode) || payload is null)
+            {
+                ShowNewDeviceLinkWithError("That QR code isn't valid or has expired. Show a fresh code and try again.");
+                return;
+            }
+            if (mode != LinkDropMode.Offer)
+            {
+                ShowNewDeviceLinkWithError("That code is meant to be scanned on your signed-in device.");
+                return;
+            }
+            resolvedCreds = new LinkDropCredentials(payload.ServiceOrigin, LinkDropMode.Offer,
+                payload.BoxId, payload.BoxAuthToken, payload.PairingSecret, payload.AccountId, payload.ExpiresAtUnixSeconds, null);
+            knownAccountId = payload.AccountId;
+        }
+        else
+        {
+            string serviceOrigin = origin.GetLeftPart(UriPartial.Authority);
+            if (!LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Offer, now, out var derived))
+            {
+                ShowNewDeviceLinkWithError("Enter the 10-character code shown on your signed-in device.");
+                return;
+            }
+            resolvedCreds = derived!;
+        }
+
+        var capturedCreds = resolvedCreds;
+        var capturedAccountId = knownAccountId;
+        Content = Page("Linking device", "Connecting to your signed-in device...", Progress());
+        Touch();
+
+        var scope = BeginLinkFlowScope();
+        _ = RunNewDeviceOfferSubmitAsync(capturedCreds, capturedAccountId, scope);
+    }
+
+    private async Task RunNewDeviceOfferSubmitAsync(LinkDropCredentials creds, byte[]? knownAccountId, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        try
+        {
+            using var wire = CreateWire(new Uri(creds.ServiceOrigin, UriKind.Absolute));
+            var initialPoll = await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
+                wire, creds, knownAccountId, null, consumeReply: false, ct).ConfigureAwait(false);
+            byte[]? accountId = knownAccountId ?? initialPoll.AccountId;
+            if (accountId is not { Length: 32 })
+            {
+                creds.Zero();
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                        ShowNewDeviceLinkWithError("Code not found or expired. Generate a new code and try again.");
+                });
+                return;
+            }
+
+            vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+            lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+            string deviceLabel = OperatingSystem.IsAndroid() ? "Android" : "Windows";
+            byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(accountId, deviceLabel, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var (safetyCode, requestCommitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
+                wire, creds, accountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                {
+                    creds.Zero();
+                    return;
+                }
+                ShowNewDeviceWaitingApproval(creds, accountId, requestCommitment, safetyCode, scope);
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            creds.Zero();
+        }
+        catch (Exception ex)
+        {
+            creds.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                    ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't reach your signed-in device. Check the code and try again."));
+            });
+        }
+    }
+
+    private void ShowNewDeviceWaitingApproval(
+        LinkDropCredentials creds, byte[] accountId, byte[] requestCommitment, string safetyCode, CancellationTokenSource previousScope)
+    {
+        ClearLinkPage();
+        if (ReferenceEquals(activeLinkFlowCts, previousScope))
+        {
+            activeLinkFlowCts = null;
+            try { previousScope.Cancel(); } catch (ObjectDisposedException) { }
+            previousScope.Dispose();
+        }
+        var pollCts = new CancellationTokenSource();
+        activeLinkFlowCts = pollCts;
+
+        var safetyCard = SafetyCodeCard(safetyCode, requestCommitment);
+        var status = Note("Waiting for approval on your other device...");
+        status.HorizontalAlignment = HorizontalAlignment.Center;
+        var cancel = Link("Cancel");
+        var lockNow = Link("Lock");
+
+        cancel.Click += (_, _) =>
+        {
+            ClearLinkPage();
+            _ = CancelDropBestEffortAsync(creds);
+            ShowNewDeviceLink();
+        };
+        lockNow.Click += (_, _) => _ = LockAsync();
+
+        var actions = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { cancel, lockNow }
+        };
+
+        Content = Page("Confirm on your other device",
+            "Make sure this code matches the one shown on your signed-in device.",
+            safetyCard, status, actions);
+        Touch();
+
+        _ = PollNewDeviceForApprovalAsync(creds, accountId, requestCommitment, status, pollCts);
+    }
+
+    private async Task PollNewDeviceForApprovalAsync(
+        LinkDropCredentials creds, byte[] accountId, byte[] requestCommitment, TextBlock status, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        using var wire = CreateWire(new Uri(creds.ServiceOrigin, UriKind.Absolute));
+        try
+        {
+            while (!ct.IsCancellationRequested && !stopped && !stopping)
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (now >= creds.ExpiresAtUnixSeconds)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ClearLinkPage();
+                        ShowNewDeviceLinkWithError("This link code expired. Generate a new code and try again.");
+                    });
+                    return;
+                }
+
+                try
+                {
+                    var outcome = await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
+                        wire, creds, accountId, requestCommitment, consumeReply: false, ct).ConfigureAwait(false);
+
+                    if (outcome.State == NewDeviceDropPollState.ReplyReady && outcome.Reply is { } reply)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        bool completed = await CompleteNewDeviceFromDropAsync(wire, creds, accountId, requestCommitment, reply, ct).ConfigureAwait(false);
+                        if (completed) return;
+                    }
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                                                     ex.StatusCode == System.Net.HttpStatusCode.Gone)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ClearLinkPage();
+                        ShowNewDeviceLinkWithError("This link request was cancelled or expired.");
+                    });
+                    return;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline — will finish linking when connected.";
+                    });
+                }
+
+                await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ClearLinkPage();
+                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device."));
+            });
+        }
+        finally
+        {
+            creds.Zero();
+            CryptographicOperations.ZeroMemory(accountId);
+            CryptographicOperations.ZeroMemory(requestCommitment);
+        }
+    }
+
+    private async Task<bool> CompleteNewDeviceFromDropAsync(
+        YinwyrWireClient wire, LinkDropCredentials creds, byte[] accountId, byte[] expectedCommitment,
+        LinkDropReplyEnvelopePayload reply, CancellationToken ct)
+    {
+        try
+        {
+            await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
+                wire, creds, accountId, expectedCommitment, consumeReply: true, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Gone ||
+                                             ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+        }
+
+        byte[] approval = reply.ApprovalReturn.ToArray();
+        byte[] welcome = reply.OwnerGroupWelcome.ToArray();
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping) return;
+                Content = Page("Finishing setup", "Opening your account on this device...", Progress());
+                Touch();
+            });
+
+            if (!CanLink()) throw new CryptographicException("Device linking is unavailable.");
+            vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+            lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+            await lifecycle.CompleteDeviceLinkAsync(approval, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
+            await Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping) return;
+                ClearLinkPage();
+                Store().SetSignedOut(false);
+                await OpenWorkspaceAsync(CancellationToken.None, authenticated: true);
+            });
+            return true;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(approval);
+            CryptographicOperations.ZeroMemory(welcome);
+        }
+    }
+
+    private void ShowNewDeviceJoinQr()
+    {
+        if (!CanLink() || origin is null || stopped || stopping || locking is not null) return;
+        ClearLinkPage();
+        Content = Page("Show QR code", "Creating a secure link code...", Progress());
+        Touch();
+
+        var scope = BeginLinkFlowScope();
+        _ = CreateAndShowNewDeviceJoinQrAsync(scope);
+    }
+
+    private async Task CreateAndShowNewDeviceJoinQrAsync(CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        string serviceOrigin = origin!.GetLeftPart(UriPartial.Authority);
+        string deviceLabel = OperatingSystem.IsAndroid() ? "Android" : "Windows";
+        LinkDropCredentials? creds = null;
+        try
+        {
+            using var wire = CreateWire(origin);
+            var session = await AccountLifecycle.CreateNewDeviceJoinDropAsync(
+                wire, serviceOrigin, deviceLabel, useShortCode: true, ct).ConfigureAwait(false);
+            creds = session.Credentials;
+            ct.ThrowIfCancellationRequested();
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                {
+                    creds.Zero();
+                    return;
+                }
+                var qrView = new QrCodeView { Payload = session.QrText };
+                AutomationProperties.SetName(qrView, "Link QR code");
+                string formattedCode = creds.ShortCode is { Length: 10 } raw ? LinkDropProtocol.FormatShortCode(raw) : "";
+
+                var status = Note("Waiting for your signed-in device to scan...");
+                status.HorizontalAlignment = HorizontalAlignment.Center;
+                var error = ErrorNote();
+                var cancel = Link("Cancel");
+                var lockNow = Link("Lock");
+
+                cancel.Click += (_, _) =>
+                {
+                    ClearLinkPage();
+                    _ = CancelDropBestEffortAsync(creds);
+                    ShowNewDeviceLink();
+                };
+                lockNow.Click += (_, _) => _ = LockAsync();
+
+                var body = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
+                var actions = new StackPanel
+                {
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children = { cancel, lockNow }
+                };
+                Content = Page("Scan to link this device",
+                    "Open Devices on your signed-in device and scan this QR code.",
+                    body, error, actions);
+                Touch();
+
+                _ = PollNewDeviceJoinQrAsync(creds, deviceLabel, status, scope);
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            creds?.Zero();
+        }
+        catch (Exception ex)
+        {
+            creds?.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                    ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't create a link code. Check your connection."));
+            });
+        }
+    }
+
+    private async Task PollNewDeviceJoinQrAsync(
+        LinkDropCredentials creds, string deviceLabel, TextBlock status, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        using var wire = CreateWire(new Uri(creds.ServiceOrigin, UriKind.Absolute));
+        byte[]? knownAccountId = null;
+        byte[]? requestCommitment = null;
+        bool submitted = false;
+
+        try
+        {
+            while (!ct.IsCancellationRequested && !stopped && !stopping)
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (now >= creds.ExpiresAtUnixSeconds)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ClearLinkPage();
+                        ShowNewDeviceLinkWithError("This QR code expired. Try again to generate a new code.");
+                    });
+                    return;
+                }
+
+                try
+                {
+                    var outcome = await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
+                        wire, creds, knownAccountId, requestCommitment, consumeReply: false, ct).ConfigureAwait(false);
+
+                    if (!submitted && outcome.State == NewDeviceDropPollState.ClaimedReadyForRequest &&
+                        outcome.AccountId is { Length: 32 } claimedAcctId)
+                    {
+                        knownAccountId = claimedAcctId.ToArray();
+                        vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+                        lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                        byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(knownAccountId, deviceLabel, ct).ConfigureAwait(false);
+                        var (safetyCode, commitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
+                            wire, creds, knownAccountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+                        requestCommitment = commitment;
+                        submitted = true;
+                        byte[] capturedAccount = knownAccountId;
+                        byte[] capturedCommitment = commitment;
+                        ct.ThrowIfCancellationRequested();
+
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                                return;
+                            ShowNewDeviceWaitingApproval(creds, capturedAccount, capturedCommitment, safetyCode, scope);
+                        });
+                        return;
+                    }
+                    else if (submitted && outcome.State == NewDeviceDropPollState.ReplyReady && outcome.Reply is { } reply)
+                    {
+                        if (knownAccountId is not null && requestCommitment is not null)
+                            await CompleteNewDeviceFromDropAsync(wire, creds, knownAccountId, requestCommitment, reply, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    else if (!submitted && outcome.State == NewDeviceDropPollState.WaitingForApproval &&
+                             outcome.AccountId is { Length: 32 } acctId && outcome.Reply is null)
+                    {
+                        if (knownAccountId is null) knownAccountId = acctId.ToArray();
+                    }
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                                                     ex.StatusCode == System.Net.HttpStatusCode.Gone)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ClearLinkPage();
+                        ShowNewDeviceLinkWithError("This link code was cancelled or expired.");
+                    });
+                    return;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline — waiting to reconnect...";
+                    });
+                }
+
+                await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ClearLinkPage();
+                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device."));
+            });
+        }
+    }
+
+    // ==================== APPROVING DEVICE: QR OFFER / SCAN NEW DEVICE QR / MANUAL ====================
+
+    private void ShowApproveDeviceLink()
+    {
+        if (!CanLink() || shell is null || lifecycle is null || vault is null ||
+            stopped || stopping || operation is not null || locking is not null) return;
+        ClearLinkPage();
+        EnterSensitiveSurface();
+
+        var scope = BeginLinkFlowScope();
+        var activeLifecycle = lifecycle;
+
+        Content = Page("Link a device", "Generating a secure link code...", Progress());
+        Touch();
+
+        _ = CreateAndShowApproverOfferAsync(activeLifecycle, scope);
+    }
+
+    private async Task CreateAndShowApproverOfferAsync(AccountLifecycle activeLifecycle, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        LinkDropCredentials? offerCreds = null;
+        try
+        {
+            offerCreds = await activeLifecycle.CreateDeviceLinkOfferAsync(useShortCode: true, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (!LinkDropProtocol.TryEncodeQr(offerCreds, out string qrText))
+                throw new CryptographicException("Could not encode QR code.");
+
+            var creds = offerCreds;
+            activeApproverOfferCreds = creds;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                {
+                    creds.Zero();
+                    return;
+                }
+
+                var qrView = new QrCodeView { Payload = qrText };
+                AutomationProperties.SetName(qrView, "Device link QR code");
+                string formattedCode = creds.ShortCode is { Length: 10 } raw ? LinkDropProtocol.FormatShortCode(raw) : "";
+
+                var status = Note("Waiting for the new device...");
+                status.HorizontalAlignment = HorizontalAlignment.Center;
+                var error = ErrorNote();
+
+                var scanNew = SecondaryActionButton(CanScanQrCamera ? "Scan new device's QR" : "Enter new device's code");
+                scanNew.Click += (_, _) => StartApproverScanJoinFlow(activeLifecycle);
+
+                var manual = Link("Use manual code instead");
+                manual.Click += (_, _) => ShowApproveDeviceLinkManual();
+
+                var back = Link("Back");
+                back.Click += (_, _) =>
+                {
+                    CancelActiveLinkFlow(cancelRemoteOffer: true);
+                    LeaveSensitiveSurface();
+                    ShowShellContent();
+                };
+
+                var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
+                var actions = new StackPanel
+                {
+                    Spacing = 10,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children = { scanNew, manual, back }
+                };
+
+                clearLinkPage = () => { LeaveSensitiveSurface(); };
+                Content = Page("Link a device",
+                    CanScanQrCamera
+                        ? "Scan this QR code from your new device, or scan the new device's QR code."
+                        : "Enter this 10-character code on your new device.",
+                    card, error, actions);
+                Touch();
+
+                _ = PollApproverOfferAsync(activeLifecycle, creds, status, error, scope);
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            offerCreds?.Zero();
+        }
+        catch (Exception ex)
+        {
+            offerCreds?.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                {
+                    var err = ErrorNote();
+                    err.Text = FriendlyLinkError(ex, "Couldn't create a link code. Check your connection.");
+                    var retry = Primary("Try again");
+                    retry.Click += (_, _) => ShowApproveDeviceLink();
+                    var manual = Link("Use manual code instead");
+                    manual.Click += (_, _) => ShowApproveDeviceLinkManual();
+                    var back = Link("Back");
+                    back.Click += (_, _) => { ClearLinkPage(); LeaveSensitiveSurface(); ShowShellContent(); };
+                    Content = Page("Link a device", "", err, retry, manual, back);
+                    Touch();
+                }
+            });
+        }
+    }
+
+    private async Task PollApproverOfferAsync(
+        AccountLifecycle activeLifecycle, LinkDropCredentials creds, TextBlock status, TextBlock error, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested && !stopped && !stopping)
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (now >= creds.ExpiresAtUnixSeconds)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        status.Text = "Code expired.";
+                        error.Text = "Generate a fresh code to link a device.";
+                    });
+                    return;
+                }
+
+                try
+                {
+                    var incoming = await activeLifecycle.PollIncomingDeviceLinkAsync(creds, ct).ConfigureAwait(false);
+                    if (incoming is not null)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                                return;
+                            activeApproverOfferCreds = null;
+                            ShowLinkDropConfirmation(activeLifecycle, creds, incoming);
+                        });
+                        return;
+                    }
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                                                     ex.StatusCode == System.Net.HttpStatusCode.Gone)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        status.Text = "Code expired or cancelled.";
+                    });
+                    return;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline — waiting to reconnect...";
+                    });
+                }
+
+                await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                error.Text = FriendlyLinkError(ex, "Couldn't check for the new device.");
+            });
+        }
+    }
+
+    private void StartApproverScanJoinFlow(AccountLifecycle activeLifecycle)
+    {
+        if (!CanLink() || stopped || stopping || locking is not null) return;
+        ClearLinkPage();
+
+        if (CanScanQrCamera)
+        {
+            var scope = BeginLinkFlowScope();
+            Content = Page("Scan QR code", "Point camera at the QR code on your new device.", Progress());
+            Touch();
+            _ = RunApproverCameraScanAsync(activeLifecycle, scope);
+            return;
+        }
+
+        var input = new TextBox
+        {
+            PlaceholderText = "QR code or 10-character code",
+            MaxLength = 720,
+            IsUndoEnabled = false,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
+        };
+        TextInputOptions.SetShowSuggestions(input, false);
+        TextInputOptions.SetAutoCapitalization(input, false);
+        TextInputOptions.SetIsSensitive(input, true);
+        input.Classes.Add("login");
+        AutomationProperties.SetName(input, "New device code");
+
+        var error = ErrorNote();
+        var connect = Primary("Continue");
+        var back = Link("Back");
+        clearLinkPage = () => input.Text = "";
+
+        connect.Click += (_, _) =>
+        {
+            string raw = input.Text?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(raw)) { error.Text = "Enter the QR code or 10-character code from the new device."; return; }
+            input.Text = "";
+            StartApproverClaimJoinDrop(activeLifecycle, raw);
+        };
+        back.Click += (_, _) => ShowApproveDeviceLink();
+
+        Content = Page("Link a device",
+            "Enter the QR code or 10-character code shown on your new device.",
+            input, error, connect, back);
+        input.Focus();
+        Touch();
+    }
+
+    private async Task RunApproverCameraScanAsync(AccountLifecycle activeLifecycle, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        string? scanned = null;
+        try { scanned = await scanQrCamera!(ct); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception)
+        {
+            if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                ShowApproveDeviceLink();
+            return;
+        }
+        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink()) return;
+        if (string.IsNullOrWhiteSpace(scanned))
+        {
+            ShowApproveDeviceLink();
+            return;
+        }
+        StartApproverClaimJoinDrop(activeLifecycle, scanned);
+    }
+
+    private void StartApproverClaimJoinDrop(AccountLifecycle activeLifecycle, string rawInput)
+    {
+        if (!CanLink() || origin is null || stopped || stopping || locking is not null) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        LinkDropCredentials joinCreds;
+
+        if (rawInput.StartsWith(LinkDropProtocol.QrPrefix, StringComparison.Ordinal))
+        {
+            if (!LinkDropProtocol.TryDecodeQr(rawInput, now, out var payload, out var mode) || payload is null)
+            {
+                ShowApproverScanError(activeLifecycle, "That QR code isn't valid or has expired.");
+                return;
+            }
+            if (mode != LinkDropMode.Join)
+            {
+                ShowApproverScanError(activeLifecycle, "Scan your new device's QR code, or have the new device scan this device's QR code.");
+                return;
+            }
+            joinCreds = new LinkDropCredentials(payload.ServiceOrigin, LinkDropMode.Join,
+                payload.BoxId, payload.BoxAuthToken, payload.PairingSecret, payload.AccountId, payload.ExpiresAtUnixSeconds, null);
+        }
+        else
+        {
+            string serviceOrigin = origin.GetLeftPart(UriPartial.Authority);
+            if (!LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Join, now, out var derived))
+            {
+                ShowApproverScanError(activeLifecycle, "Enter the 10-character code shown on your new device.");
+                return;
+            }
+            joinCreds = derived!;
+        }
+
+        var creds = joinCreds;
+        Content = Page("Linking device", "Connecting to your new device...", Progress());
+        Touch();
+
+        var scope = BeginLinkFlowScope();
+        _ = ClaimAndPollApproverJoinDropAsync(activeLifecycle, creds, scope);
+    }
+
+    private void ShowApproverScanError(AccountLifecycle activeLifecycle, string message)
+    {
+        var err = ErrorNote();
+        err.Text = message;
+        var retry = Primary("Try again");
+        retry.Click += (_, _) => StartApproverScanJoinFlow(activeLifecycle);
+        var back = Link("Back");
+        back.Click += (_, _) => ShowApproveDeviceLink();
+        Content = Page("Link a device", "", err, retry, back);
+        Touch();
+    }
+
+    private async Task ClaimAndPollApproverJoinDropAsync(
+        AccountLifecycle activeLifecycle, LinkDropCredentials joinCreds, CancellationTokenSource scope)
+    {
+        var ct = scope.Token;
+        try
+        {
+            var claimed = await activeLifecycle.ClaimDeviceLinkJoinAsync(joinCreds, ct).ConfigureAwait(false);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                Content = Page("Confirm on your new device",
+                    $"Waiting for {claimed.Init.DeviceLabel} to finish connecting...",
+                    Progress());
+                Touch();
+            });
+
+            while (!ct.IsCancellationRequested && !stopped && !stopping)
+            {
+                if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= joinCreds.ExpiresAtUnixSeconds)
+                {
+                    joinCreds.Zero();
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ShowApproverScanError(activeLifecycle, "The link code expired before linking finished.");
+                    });
+                    return;
+                }
+
+                try
+                {
+                    var incoming = await activeLifecycle.PollIncomingDeviceLinkAsync(joinCreds, ct).ConfigureAwait(false);
+                    if (incoming is not null)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                            {
+                                joinCreds.Zero();
+                                return;
+                            }
+                            ShowLinkDropConfirmation(activeLifecycle, joinCreds, incoming);
+                        });
+                        return;
+                    }
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                                                     ex.StatusCode == System.Net.HttpStatusCode.Gone)
+                {
+                    joinCreds.Zero();
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                        ShowApproverScanError(activeLifecycle, "The link code expired or was cancelled.");
+                    });
+                    return;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
+                {
+                }
+
+                await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            joinCreds.Zero();
+        }
+        catch (Exception ex)
+        {
+            joinCreds.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ShowApproverScanError(activeLifecycle, FriendlyLinkError(ex, "Couldn't connect to the new device."));
+            });
+        }
+    }
+
+    private void ShowLinkDropConfirmation(
+        AccountLifecycle activeLifecycle, LinkDropCredentials creds, AccountLifecycle.PendingIncomingDeviceLink pending)
+    {
+        ClearLinkPage();
+        activeApproverOfferCreds = creds;
+        string deviceLabel = string.IsNullOrWhiteSpace(pending.DeviceLabel) ? "New device" : pending.DeviceLabel;
+
+        var safetyCard = SafetyCodeCard(pending.SafetyCode, pending.RequestCommitment);
+        var matchCheck = ConfirmCheck("Codes match on both devices.");
+        var error = ErrorNote();
+        var approve = Primary("Approve device");
+        var deny = Link("Deny");
+        var cancel = Link("Cancel");
+
+        clearLinkPage = () =>
+        {
+            matchCheck.IsChecked = false;
+            LeaveSensitiveSurface();
+        };
+
+        approve.Click += (_, _) =>
+        {
+            if (matchCheck.IsChecked != true)
+            {
+                error.Text = "Check that both devices show the same code first.";
+                return;
+            }
+            activeApproverOfferCreds = null;
+            BeginWorkspace(async ct =>
+            {
+                try
+                {
+                    if (!CanLink() || !ReferenceEquals(lifecycle, activeLifecycle))
+                        throw new CryptographicException("Device linking unavailable.");
+                    await activeLifecycle.ApproveAndDeliverDeviceLinkAsync(creds, pending.Request, AdminProtector(), ct);
+                    ct.ThrowIfCancellationRequested();
+                    shell?.RefreshAccountSummary();
+                    UpdateServiceAccess();
+                    ShowDeviceLinkedSuccess(deviceLabel);
+                }
+                finally
+                {
+                    creds.Zero();
+                    CryptographicOperations.ZeroMemory(pending.Request);
+                    CryptographicOperations.ZeroMemory(pending.RequestCommitment);
+                }
+            });
+        };
+
+        deny.Click += (_, _) =>
+        {
+            CancelActiveLinkFlow(cancelRemoteOffer: true);
+            LeaveSensitiveSurface();
+            shell?.RefreshAccountSummary();
+            ShowShellContent();
+        };
+
+        cancel.Click += (_, _) =>
+        {
+            CancelActiveLinkFlow(cancelRemoteOffer: true);
+            LeaveSensitiveSurface();
+            ShowShellContent();
+        };
+
+        var footer = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { deny, cancel }
+        };
+
+        Content = Page("Confirm device",
+            $"New device: {deviceLabel}",
+            Note("Check that this code matches the one on your new device."),
+            safetyCard, matchCheck, error, approve, footer);
+        Touch();
+    }
+
+    private void ShowDeviceLinkedSuccess(string deviceLabel)
+    {
+        ClearLinkPage();
+        var done = Primary("Done");
+        done.Click += (_, _) =>
+        {
+            LeaveSensitiveSurface();
+            shell?.RefreshAccountSummary();
+            UpdateServiceAccess();
+            ShowShellContent();
+        };
+        Content = Page("Device linked", $"{deviceLabel} is now linked to your account.", done);
+        Touch();
+    }
+
+    // ==================== SHARED QR & SAFETY CODE UI HELPERS ====================
+
+    private Control BuildQrAndCodePanel(QrCodeView qrView, string formattedShortCode, long expiresAtUnixSeconds, TextBlock status)
+    {
+        var codeText = new TextBlock
+        {
+            Text = formattedShortCode,
+            FontFamily = new FontFamily("monospace"),
+            FontSize = 22,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Palette.Primary,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        AutomationProperties.SetName(codeText, "10-character link code");
+
+        var copyBtn = new Button
+        {
+            Content = "Copy code",
+            MinHeight = OperatingSystem.IsAndroid() ? 40 : 34,
+            Padding = new Thickness(14, 6),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        copyBtn.Classes.Add("secondary");
+        AutomationProperties.SetName(copyBtn, "Copy code");
+        string clipValue = formattedShortCode.Replace("-", "");
+        copyBtn.Click += async (_, _) =>
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
+            await clipboard.SetTextAsync(clipValue);
+            copyBtn.Content = "Copied";
+            var resetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            resetTimer.Tick += (_, _) => { resetTimer.Stop(); copyBtn.Content = "Copy code"; };
+            resetTimer.Start();
+        };
+
+        var codeBox = new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(20, 12),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Or enter this code",
+                        FontSize = 12,
+                        Foreground = Palette.Muted,
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    },
+                    codeText,
+                    copyBtn
+                }
+            }
+        };
+
+        var countdownText = new TextBlock
+        {
+            FontSize = 12.5,
+            Foreground = Palette.Muted,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        void UpdateCountdown()
+        {
+            long remaining = Math.Max(0, expiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            countdownText.Text = remaining > 0
+                ? $"Expires in {remaining / 60}:{remaining % 60:00}"
+                : "Expired";
+        }
+        UpdateCountdown();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_, _) =>
+        {
+            if (!qrView.IsAttachedToVisualTree()) { timer.Stop(); return; }
+            UpdateCountdown();
+        };
+        qrView.AttachedToVisualTree += (_, _) => { UpdateCountdown(); timer.Start(); };
+        qrView.DetachedFromVisualTree += (_, _) => timer.Stop();
+
+        return new StackPanel
+        {
+            Spacing = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { qrView, codeBox, status, countdownText }
+        };
+    }
+
+    private Control SafetyCodeCard(string safetyCode, byte[] requestCommitment)
+    {
+        var readable = new TextBlock
+        {
+            Text = safetyCode,
+            FontFamily = new FontFamily("monospace"),
+            FontSize = 28,
+            FontWeight = FontWeight.Bold,
+            Foreground = Palette.Primary,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        AutomationProperties.SetName(readable, $"Safety code {safetyCode}");
+
+        var fullHex = Convert.ToHexString(requestCommitment).ToLowerInvariant();
+        var hexText = new TextBox
+        {
+            Text = fullHex,
+            IsReadOnly = true,
+            FontFamily = new FontFamily("monospace"),
+            FontSize = 12,
+            MaxHeight = 64,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+        hexText.Classes.Add("login");
+        TextInputOptions.SetIsSensitive(hexText, true);
+
+        var toggle = Link("Show full code");
+        toggle.Click += (_, _) =>
+        {
+            hexText.IsVisible = !hexText.IsVisible;
+            toggle.Content = hexText.IsVisible ? "Hide full code" : "Show full code";
+        };
+
+        return new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(22, 16),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { readable, toggle, hexText }
+            }
+        };
+    }
+
+    private Button SecondaryActionButton(string text)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MinHeight = OperatingSystem.IsAndroid() ? 44 : 38,
+            Padding = new Thickness(16, 8)
+        };
+        btn.Classes.Add("secondary");
+        return btn;
+    }
+
+    private static async Task CancelDropBestEffortAsync(LinkDropCredentials creds)
+    {
+        try
+        {
+            using var wire = new YinwyrWireClient(new Uri(creds.ServiceOrigin, UriKind.Absolute));
+            await wire.CancelLinkDropAsync(creds.BoxId, creds.BoxAuthToken, includeSession: false, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { }
+        finally { creds.Zero(); }
+    }
+
+    private static string FriendlyLinkError(Exception ex, string fallback) => ex switch
+    {
+        HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone } =>
+            "This code was not found or has expired.",
+        HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } =>
+            "Too many active link codes. Wait a moment and try again.",
+        HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden } =>
+            "That code isn't valid or doesn't match this account.",
+        HttpRequestException or IOException or WebSocketException =>
+            "Couldn't reach YINWYR. Check your connection and try again.",
+        InvalidDataException => ex.Message,
+        _ => fallback
+    };
+
+    // ==================== MANUAL FALLBACK FLOWS (100% PRESERVED) ====================
+
+    private void ShowNewDeviceLinkManual()
     {
         if (!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
@@ -136,12 +1404,12 @@ public sealed partial class AccountHost
                 ShowPendingDeviceLink(request);
             });
         };
-        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        back.Click += (_, _) => { ClearLinkPage(); ShowNewDeviceLink(); };
         handle.KeyDown += (_, e) =>
         {
             if (e.Key == Avalonia.Input.Key.Enter) { next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
         };
-        Content = Page("Link this device",
+        Content = Page("Link this device (manual)",
             "Approve this device from YINWYR on a device you already use.", handle, error, next, back);
         handle.Focus();
         Touch();
@@ -155,6 +1423,7 @@ public sealed partial class AccountHost
         if (log.Count == 0) throw new InvalidDataException("Account not found.");
         return ControlChainState.ReplayLog(log).AccountId.ToArray();
     }
+
     private void ShowPendingDeviceLink(byte[] request)
     {
         ClearLinkPage();
@@ -208,7 +1477,7 @@ public sealed partial class AccountHost
         }
     }
 
-    private void ShowApproveDeviceLink()
+    private void ShowApproveDeviceLinkManual()
     {
         if (!CanLink() || shell is null || lifecycle is null || vault is null ||
             stopped || stopping || operation is not null || locking is not null) return;
@@ -236,23 +1505,23 @@ public sealed partial class AccountHost
             }
             ShowLinkConfirmation(request, description);
         };
-        back.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
-        Content = Page("Link a device", "Paste the link request shown on the new device.", input, error, review, back);
+        back.Click += (_, _) => { ClearLinkPage(); LeaveSensitiveSurface(); ShowShellContent(); };
+        Content = Page("Link a device (manual)", "Paste the link request shown on the new device.", input, error, review, back);
         Touch();
     }
 
-    private void ShowLinkConfirmation(byte[] request,string description)
+    private void ShowLinkConfirmation(byte[] request, string description)
     {
         ClearLinkPage();
-        var digest=TransferField("Safety code",Convert.ToHexString(PairingCeremony.ComputeRequestCommitment(request)).ToLowerInvariant(),true,96);
-        var check=ConfirmCheck("I checked this exact request directly with the device I want to link.");
-        var error=ErrorNote();
-        var approve=Primary("Approve");
-        var back=Link("Back");
-        clearLinkPage=()=>{digest.Text="";check.IsChecked=false;};
-        approve.Click+=(_,_) =>
+        var digest = TransferField("Safety code", Convert.ToHexString(PairingCeremony.ComputeRequestCommitment(request)).ToLowerInvariant(), true, 96);
+        var check = ConfirmCheck("I checked this exact request directly with the device I want to link.");
+        var error = ErrorNote();
+        var approve = Primary("Approve");
+        var back = Link("Back");
+        clearLinkPage = () => { digest.Text = ""; check.IsChecked = false; };
+        approve.Click += (_, _) =>
         {
-            if(check.IsChecked!=true){error.Text="Check the request on your new device first.";return;}
+            if (check.IsChecked != true) { error.Text = "Check the request on your new device first."; return; }
             Begin(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
@@ -265,36 +1534,36 @@ public sealed partial class AccountHost
                 ShowApprovalReturn(packed);
             });
         };
-        back.Click+=(_,_)=>ShowApproveDeviceLink();
-        Content=Page("Confirm device",description,digest,check,error,approve,back);
+        back.Click += (_, _) => ShowApproveDeviceLinkManual();
+        Content = Page("Confirm device", description, digest, check, error, approve, back);
         Touch();
     }
 
     private void ShowRevokeDevice(string deviceId)
     {
-        if(!CanLink() || shell is null || lifecycle is null || vault is null ||
+        if (!CanLink() || shell is null || lifecycle is null || vault is null ||
             stopped || stopping || operation is not null || locking is not null) return;
         byte[] id;
-        try { id=Convert.FromHexString(deviceId); }
-        catch(FormatException) { return; }
-        var chain=ControlChainState.ReplayLog(vault.LoadControlLog());
-        var target=chain.ActiveDevices.SingleOrDefault(d=>d.DeviceId.AsSpan().SequenceEqual(id));
-        if(target is null) return;
+        try { id = Convert.FromHexString(deviceId); }
+        catch (FormatException) { return; }
+        var chain = ControlChainState.ReplayLog(vault.LoadControlLog());
+        var target = chain.ActiveDevices.SingleOrDefault(d => d.DeviceId.AsSpan().SequenceEqual(id));
+        if (target is null) return;
         ClearLinkPage();
-        var remove=Primary("Remove device");
-        var cancel=Link("Cancel");
-        remove.Click+=(_,_)=>Begin(async ct=>
+        var remove = Primary("Remove device");
+        var cancel = Link("Cancel");
+        remove.Click += (_, _) => Begin(async ct =>
         {
-            if(!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
-            await lifecycle.RevokeDeviceAsync(id,AdminProtector(),ct);
+            if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
+            await lifecycle.RevokeDeviceAsync(id, AdminProtector(), ct);
             ct.ThrowIfCancellationRequested();
             shell?.RefreshAccountSummary();
             ShowShellContent();
         });
-        cancel.Click+=(_,_)=>{ ClearLinkPage(); ShowShellContent(); };
-        Content=Page("Remove "+target.Label+"?",
+        cancel.Click += (_, _) => { ClearLinkPage(); ShowShellContent(); };
+        Content = Page("Remove " + target.Label + "?",
             "This device will lose account access. Copies it already received remain.",
-            remove,cancel);
+            remove, cancel);
         Touch();
     }
 
@@ -307,6 +1576,7 @@ public sealed partial class AccountHost
         done.Click += (_, _) =>
         {
             ClearLinkPage();
+            LeaveSensitiveSurface();
             shell?.RefreshAccountSummary();
             UpdateServiceAccess();
             ShowShellContent();
@@ -318,61 +1588,68 @@ public sealed partial class AccountHost
 
     private void ShowJoinOwnerGroup()
     {
-        if(!CanLink()||!CanUseWorkspace())return;
+        if (!CanLink() || !CanUseWorkspace()) return;
         ClearLinkPage();
-        var input=TransferField("Device connection code","",false,180_000);
-        var check=ConfirmCheck("I received this code directly from my trusted device.");
-        var error=ErrorNote();
-        var join=Primary("Connect");
-        var back=Link("Back");
-        clearLinkPage=()=>{input.Text="";check.IsChecked=false;};
-        join.Click+=(_,_)=>
+        var input = TransferField("Device connection code", "", false, 180_000);
+        var check = ConfirmCheck("I received this code directly from my trusted device.");
+        var error = ErrorNote();
+        var join = Primary("Connect");
+        var back = Link("Back");
+        clearLinkPage = () => { input.Text = ""; check.IsChecked = false; };
+        join.Click += (_, _) =>
         {
-            if(check.IsChecked!=true){error.Text="Confirm where the code came from first.";return;}
-            byte[]? record=ParseTransfer(input.Text,OwnerWelcomePrefix,128*1024);
-            if(record is null){error.Text="Enter the full connection code.";return;}
-            BeginWorkspace(async ct=>
+            if (check.IsChecked != true) { error.Text = "Confirm where the code came from first."; return; }
+            byte[]? record = ParseTransfer(input.Text, OwnerWelcomePrefix, 128 * 1024);
+            if (record is null) { error.Text = "Enter the full connection code."; return; }
+            BeginWorkspace(async ct =>
             {
-                await lifecycle!.CompleteOwnerGroupAdmissionAsync(record,ct);
-                bool ready=await SynchronizeOwnDevicesAsync(ct);
+                await lifecycle!.CompleteOwnerGroupAdmissionAsync(record, ct);
+                bool ready = await SynchronizeOwnDevicesAsync(ct);
                 ct.ThrowIfCancellationRequested();
                 shell!.RefreshAccountSummary();
                 ReturnToWorkspace();
-                if(!ready)shell.ShowOperationError("Other devices still need to connect.");
+                if (!ready) shell.ShowOperationError("Other devices still need to connect.");
             });
         };
-        back.Click+=(_,_)=>ReturnToWorkspace();
-        Content=Page("Finish linking","Enter the connection code from your trusted device.",input,check,error,join,back);
+        back.Click += (_, _) => ReturnToWorkspace();
+        Content = Page("Finish linking", "Enter the connection code from your trusted device.", input, check, error, join, back);
         Touch();
     }
 
-    private static TextBox TransferField(string name,string text,bool readOnly,int limit)
+    private static TextBox TransferField(string name, string text, bool readOnly, int limit)
     {
-        var field=new TextBox
+        var field = new TextBox
         {
-            Text=text,PlaceholderText=name,IsReadOnly=readOnly,AcceptsReturn=true,
-            TextWrapping=TextWrapping.Wrap,MaxLength=limit,MaxHeight=150,MinHeight=64,IsUndoEnabled=false,
-            FontFamily=new FontFamily("monospace")
+            Text = text,
+            PlaceholderText = name,
+            IsReadOnly = readOnly,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLength = limit,
+            MaxHeight = 150,
+            MinHeight = 64,
+            IsUndoEnabled = false,
+            FontFamily = new FontFamily("monospace")
         };
         field.Classes.Add("login");
-        TextInputOptions.SetIsSensitive(field,true);
-        TextInputOptions.SetShowSuggestions(field,false);
-        TextInputOptions.SetAutoCapitalization(field,false);
-        AutomationProperties.SetName(field,name);
+        TextInputOptions.SetIsSensitive(field, true);
+        TextInputOptions.SetShowSuggestions(field, false);
+        TextInputOptions.SetAutoCapitalization(field, false);
+        AutomationProperties.SetName(field, name);
         return field;
     }
 
-    private static byte[]? ParseTransfer(string? text,string prefix,int maxBytes)
+    private static byte[]? ParseTransfer(string? text, string prefix, int maxBytes)
     {
-        text=text?.Trim();
-        if(text is null || !text.StartsWith(prefix,StringComparison.Ordinal) ||
-            text.Length>prefix.Length+4*((maxBytes+2)/3)) return null;
+        text = text?.Trim();
+        if (text is null || !text.StartsWith(prefix, StringComparison.Ordinal) ||
+            text.Length > prefix.Length + 4 * ((maxBytes + 2) / 3)) return null;
         try
         {
-            string value=text[prefix.Length..];
-            byte[] bytes=Convert.FromBase64String(value);
-            return bytes.Length is >0 && bytes.Length<=maxBytes && Convert.ToBase64String(bytes)==value?bytes:null;
+            string value = text[prefix.Length..];
+            byte[] bytes = Convert.FromBase64String(value);
+            return bytes.Length is > 0 && bytes.Length <= maxBytes && Convert.ToBase64String(bytes) == value ? bytes : null;
         }
-        catch(FormatException){return null;}
+        catch (FormatException) { return null; }
     }
 }

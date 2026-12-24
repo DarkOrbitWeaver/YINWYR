@@ -1,0 +1,756 @@
+using System.Security.Cryptography;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Yinwyr.Controls;
+using Yinwyr.Core.Storage;
+
+namespace Yinwyr.Views;
+
+// Unified, minimalist Edit Profile panel.
+// All editable profile fields (photo with pen overlay, display name, visibility) live here
+// with ONE single Save action. PC: clean window/card. Android: full-screen with top-left Back arrow.
+internal sealed class EditProfileView : UserControl
+{
+    private readonly string accountHandle;
+    private readonly string accountId;
+    private readonly string initialDisplayName;
+    private readonly ProfileVisibility initialVisibility;
+    private readonly bool isOnline;
+
+    private readonly Func<Task<(string FileName, byte[] Bytes)?>> pickPhotoAsync;
+    private readonly Func<byte[], Task<byte[]?>> cropPhotoAsync;
+    private readonly Func<ProfileEditResult, Task<string?>> saveAsync;
+    private readonly Action closeRequested;
+    private readonly bool canChangeUsername;
+    private readonly Func<string, CancellationToken, Task<(string? NewHandle, string? Error)>>? renameUsernameAsync;
+    private readonly TextBlock handleText;
+    private readonly StackPanel renamePanel;
+    private readonly TextBox renameInput;
+    private readonly TextBlock renameError;
+    private string currentHandle;
+    private CancellationTokenSource? renameCts;
+
+    private readonly TextBox nameInput;
+    private readonly Border avatarCircle;
+    private readonly ContentControl avatarContentHost;
+    private readonly TextBlock avatarInitials;
+    private readonly Image avatarImageView;
+    private readonly Button saveButton;
+    private readonly Button changePhotoBtn;
+    private readonly Button removePhotoBtn;
+    private readonly TextBlock photoHint;
+    private readonly TextBlock visibilityHint;
+    private readonly TextBlock errorNote;
+    private readonly Button visEveryoneBtn;
+    private readonly Button visContactsBtn;
+    private readonly Button visNobodyBtn;
+
+    private ProfileVisibility selectedVisibility;
+    private bool avatarChanged;
+    private byte[]? stagedAvatarBytes;
+    private WriteableBitmap? stagedAvatarBitmap;
+    private WriteableBitmap? initialAvatarBitmap;
+    private bool busy;
+    private bool disposed;
+
+    internal sealed record ProfileEditResult(
+        string? DisplayName,
+        bool AvatarChanged,
+        string? AvatarFileName,
+        byte[]? AvatarBytes,
+        ProfileVisibility Visibility);
+
+    public EditProfileView(
+        string accountHandle,
+        string accountId,
+        string initialDisplayName,
+        LocalProfile initialProfile,
+        bool isOnline,
+        Func<Task<(string FileName, byte[] Bytes)?>> pickPhotoAsync,
+        Func<byte[], Task<byte[]?>> cropPhotoAsync,
+        Func<ProfileEditResult, Task<string?>> saveAsync,
+        Action closeRequested,
+        bool canChangeUsername = false,
+        Func<string, CancellationToken, Task<(string? NewHandle, string? Error)>>? renameUsernameAsync = null)
+    {
+        this.accountHandle = accountHandle;
+        this.currentHandle = accountHandle;
+        this.accountId = accountId;
+        this.initialDisplayName = initialDisplayName;
+        this.initialVisibility = initialProfile.Visibility;
+        this.selectedVisibility = initialProfile.Visibility;
+        this.isOnline = isOnline;
+        this.pickPhotoAsync = pickPhotoAsync;
+        this.cropPhotoAsync = cropPhotoAsync;
+        this.saveAsync = saveAsync;
+        this.closeRequested = closeRequested;
+        this.canChangeUsername = canChangeUsername;
+        this.renameUsernameAsync = renameUsernameAsync;
+
+        bool isAndroid = OperatingSystem.IsAndroid();
+        Background = isAndroid ? Palette.Canvas : Palette.Panel;
+
+        if (initialProfile.AvatarImage is { Length: > 0 } existingBytes)
+        {
+            try
+            {
+                using var decoded = AttachmentImageDecoder.DecodeThumbnail(existingBytes, CancellationToken.None, 256);
+                initialAvatarBitmap = AttachmentBitmap.Create(decoded);
+            }
+            catch { initialAvatarBitmap = null; }
+        }
+
+        // --- Header ---
+        saveButton = new Button
+        {
+            Content = "Save",
+            MinHeight = isAndroid ? 40 : 38,
+            MinWidth = isAndroid ? 76 : 104,
+            Padding = new Thickness(18, 6),
+            HorizontalAlignment = isAndroid ? HorizontalAlignment.Right : HorizontalAlignment.Stretch
+        };
+        saveButton.Classes.Add("primary");
+        AutomationProperties.SetName(saveButton, "Save profile");
+        saveButton.Click += async (_, _) => await SubmitSaveAsync();
+
+        Control header;
+        if (isAndroid)
+        {
+            var backBtn = new Button
+            {
+                Content = Icons.Stroke(Icons.ChevronLeft, 20, Palette.Primary),
+                Width = 44,
+                Height = 44,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            backBtn.Classes.Add("icon-btn");
+            AutomationProperties.SetName(backBtn, "Back");
+            backBtn.Click += (_, _) => RequestClose();
+
+            var titleText = new TextBlock
+            {
+                Text = "Edit profile",
+                FontSize = 17,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Palette.Primary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 8,
+                Margin = new Thickness(12, 10, 14, 10)
+            };
+            grid.Children.Add(backBtn);
+            Grid.SetColumn(titleText, 1);
+            grid.Children.Add(titleText);
+            Grid.SetColumn(saveButton, 2);
+            grid.Children.Add(saveButton);
+
+            header = new Border
+            {
+                Background = Palette.Chrome,
+                BorderBrush = Palette.Divider,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                MinHeight = 58,
+                Child = grid
+            };
+        }
+        else
+        {
+            var closeBtn = new Button
+            {
+                Content = Icons.Stroke(Icons.Close, 16, Palette.Secondary),
+                Width = 34,
+                Height = 34,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            closeBtn.Classes.Add("icon-btn");
+            AutomationProperties.SetName(closeBtn, "Close");
+            closeBtn.Click += (_, _) => RequestClose();
+
+            var headerGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Edit profile",
+                        FontSize = 19,
+                        FontWeight = FontWeight.SemiBold,
+                        Foreground = Palette.Primary,
+                        VerticalAlignment = VerticalAlignment.Center
+                    },
+                    closeBtn
+                }
+            };
+            Grid.SetColumn(closeBtn, 1);
+            header = headerGrid;
+        }
+
+        // --- Avatar with crisp pencil badge overlay ---
+        avatarImageView = new Image { Stretch = Stretch.UniformToFill, IsVisible = false };
+        avatarInitials = new TextBlock
+        {
+            FontSize = 34,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = AvatarVisual.Foreground(accountId),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        avatarContentHost = new ContentControl
+        {
+            Content = avatarInitials,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch
+        };
+        avatarCircle = new Border
+        {
+            Width = 96,
+            Height = 96,
+            CornerRadius = new CornerRadius(48),
+            Background = AvatarVisual.Background(accountId),
+            ClipToBounds = true,
+            Child = avatarContentHost
+        };
+
+        var penBadge = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Background = Palette.Primary,
+            BorderBrush = isAndroid ? Palette.Canvas : Palette.Panel,
+            BorderThickness = new Thickness(2.5),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = Icons.Stroke(Icons.Edit, 14, Palette.Canvas, 2.1)
+        };
+
+        var avatarGrid = new Grid
+        {
+            Width = 100,
+            Height = 100,
+            Children = { avatarCircle, penBadge }
+        };
+        var avatarButton = new Button
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = avatarGrid
+        };
+        AutomationProperties.SetName(avatarButton, "Change profile photo");
+        avatarButton.Click += async (_, _) => await ChangePhotoAsync();
+
+        changePhotoBtn = new Button
+        {
+            Content = "Change photo",
+            Padding = new Thickness(12, 5),
+            MinHeight = 34,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            IsEnabled = isOnline
+        };
+        changePhotoBtn.Classes.Add("secondary");
+        AutomationProperties.SetName(changePhotoBtn, "Change photo");
+        changePhotoBtn.Click += async (_, _) => await ChangePhotoAsync();
+
+        removePhotoBtn = new Button
+        {
+            Content = "Remove",
+            Padding = new Thickness(12, 5),
+            MinHeight = 34,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            IsVisible = initialAvatarBitmap is not null
+        };
+        removePhotoBtn.Classes.Add("secondary");
+        AutomationProperties.SetName(removePhotoBtn, "Remove photo");
+        removePhotoBtn.Click += (_, _) => RemovePhoto();
+
+        photoHint = new TextBlock
+        {
+            Text = isOnline ? "" : "Connect to change your photo.",
+            FontSize = 12.5,
+            Foreground = Palette.Muted,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            IsVisible = !isOnline
+        };
+
+        handleText = new TextBlock
+        {
+            Text = "@" + accountHandle,
+            FontSize = 13.5,
+            Foreground = Palette.Secondary,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        renameInput = new TextBox
+        {
+            Text = accountHandle,
+            PlaceholderText = "New username",
+            MaxLength = 32,
+            MinHeight = 40
+        };
+        renameInput.Classes.Add("login");
+        AutomationProperties.SetName(renameInput, "New username");
+
+        renameError = new TextBlock
+        {
+            Foreground = Palette.ErrorText,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+
+        var applyRenameBtn = new Button
+        {
+            Content = "Update username",
+            MinHeight = 36,
+            Padding = new Thickness(14, 6)
+        };
+        applyRenameBtn.Classes.Add("primary");
+        AutomationProperties.SetName(applyRenameBtn, "Update username");
+        applyRenameBtn.Click += async (_, _) => await SubmitRenameAsync(applyRenameBtn);
+
+        var cancelRenameBtn = new Button
+        {
+            Content = "Cancel",
+            MinHeight = 36,
+            Padding = new Thickness(12, 6)
+        };
+        cancelRenameBtn.Classes.Add("secondary");
+        cancelRenameBtn.Click += (_, _) => { renamePanel!.IsVisible = false; renameError.IsVisible = false; };
+
+        renamePanel = new StackPanel
+        {
+            Spacing = 8,
+            IsVisible = false,
+            Children =
+            {
+                renameInput,
+                new TextBlock
+                {
+                    Text = "3–32 letters, numbers or underscores. Previous usernames stay reserved for 30 days.",
+                    FontSize = 12,
+                    Foreground = Palette.Muted,
+                    TextWrapping = TextWrapping.Wrap
+                },
+                renameError,
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children = { applyRenameBtn, cancelRenameBtn }
+                }
+            }
+        };
+
+        Control handleHeader;
+        if (canChangeUsername && isOnline && renameUsernameAsync is not null)
+        {
+            var changeHandleBtn = new Button
+            {
+                Content = "Change",
+                Padding = new Thickness(8, 2),
+                MinHeight = 28,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = Palette.Secondary,
+                FontSize = 13
+            };
+            AutomationProperties.SetName(changeHandleBtn, "Change username");
+            changeHandleBtn.Click += (_, _) =>
+            {
+                renameInput.Text = currentHandle;
+                renameError.IsVisible = false;
+                renamePanel.IsVisible = !renamePanel.IsVisible;
+                if (renamePanel.IsVisible) renameInput.Focus();
+            };
+            handleHeader = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { handleText, changeHandleBtn }
+            };
+        }
+        else
+        {
+            handleText.HorizontalAlignment = HorizontalAlignment.Center;
+            handleHeader = handleText;
+        }
+
+        var photoActionsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { changePhotoBtn, removePhotoBtn }
+        };
+
+        var avatarSection = new StackPanel
+        {
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, isAndroid ? 12 : 4, 0, 8),
+            Children =
+            {
+                avatarButton,
+                handleHeader,
+                renamePanel,
+                photoActionsRow,
+                photoHint
+            }
+        };
+
+        // --- Display name field ---
+        nameInput = new TextBox
+        {
+            Text = initialProfile.DisplayNameOverride ?? initialDisplayName,
+            PlaceholderText = "Your name",
+            MaxLength = 64,
+            MinHeight = isAndroid ? 48 : 44
+        };
+        nameInput.Classes.Add("login");
+        AutomationProperties.SetName(nameInput, "Display name");
+
+        var nameSection = new StackPanel
+        {
+            Spacing = 7,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Display name",
+                    FontSize = 13,
+                    FontWeight = FontWeight.Medium,
+                    Foreground = Palette.Secondary
+                },
+                nameInput
+            }
+        };
+
+        // --- Profile visibility (Everyone / Contacts / Nobody) ---
+        visEveryoneBtn = CreateSegmentButton("Everyone", "Everyone");
+        visContactsBtn = CreateSegmentButton("Contacts", "Contacts");
+        visNobodyBtn = CreateSegmentButton("Nobody", "Nobody");
+        visEveryoneBtn.Click += (_, _) => SetVisibility(ProfileVisibility.Everyone);
+        visContactsBtn.Click += (_, _) => SetVisibility(ProfileVisibility.ContactsOnly);
+        visNobodyBtn.Click += (_, _) => SetVisibility(ProfileVisibility.Nobody);
+
+        visibilityHint = new TextBlock
+        {
+            FontSize = 12.5,
+            Foreground = Palette.Muted,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var segmentBorder = new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(3),
+            Child = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*,*"),
+                ColumnSpacing = 4,
+                Children = { visEveryoneBtn, visContactsBtn, visNobodyBtn }
+            }
+        };
+        Grid.SetColumn(visContactsBtn, 1);
+        Grid.SetColumn(visNobodyBtn, 2);
+
+        var visibilitySection = new StackPanel
+        {
+            Spacing = 7,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Profile visibility",
+                    FontSize = 13,
+                    FontWeight = FontWeight.Medium,
+                    Foreground = Palette.Secondary
+                },
+                segmentBorder,
+                visibilityHint
+            }
+        };
+
+        errorNote = new TextBlock
+        {
+            Foreground = Palette.ErrorText,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+
+        var formBody = new StackPanel
+        {
+            Spacing = 20,
+            MaxWidth = 440,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = isAndroid ? new Thickness(22, 16, 22, 28) : new Thickness(24, 18, 24, 22),
+            Children = { avatarSection, nameSection, visibilitySection, errorNote }
+        };
+
+        if (isAndroid)
+        {
+            var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+            root.Children.Add(header);
+            var scroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                Content = formBody
+            };
+            Grid.SetRow(scroll, 1);
+            root.Children.Add(scroll);
+            Content = root;
+        }
+        else
+        {
+            var cancelBtn = new Button
+            {
+                Content = "Cancel",
+                MinHeight = 42,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            cancelBtn.Classes.Add("secondary");
+            cancelBtn.Click += (_, _) => RequestClose();
+
+            var footer = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                ColumnSpacing = 10,
+                Children = { cancelBtn, saveButton }
+            };
+            Grid.SetColumn(saveButton, 1);
+            formBody.Children.Add(footer);
+
+            Content = new StackPanel { Spacing = 6, Children = { header, formBody } };
+        }
+
+        SetVisibility(selectedVisibility);
+        RefreshAvatarPreview();
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !busy)
+            {
+                RequestClose();
+                e.Handled = true;
+            }
+        };
+    }
+
+    private static Button CreateSegmentButton(string label, string automationName)
+    {
+        var btn = new Button
+        {
+            Content = label,
+            MinHeight = 36,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(8, 4),
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = Palette.Secondary,
+            FontSize = 13.5
+        };
+        AutomationProperties.SetName(btn, automationName);
+        return btn;
+    }
+
+    private void SetVisibility(ProfileVisibility visibility)
+    {
+        selectedVisibility = visibility;
+        ApplySegmentStyle(visEveryoneBtn, visibility == ProfileVisibility.Everyone);
+        ApplySegmentStyle(visContactsBtn, visibility == ProfileVisibility.ContactsOnly);
+        ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
+        visibilityHint.Text = visibility switch
+        {
+            ProfileVisibility.Everyone => "Your name and photo are visible.",
+            ProfileVisibility.ContactsOnly => "Visible to your contacts.",
+            ProfileVisibility.Nobody => "Only your @username is shown.",
+            _ => "Your name and photo are visible."
+        };
+    }
+
+    private static void ApplySegmentStyle(Button btn, bool active)
+    {
+        btn.Background = active ? Palette.Selected : Brushes.Transparent;
+        btn.Foreground = active ? Palette.Primary : Palette.Secondary;
+        btn.FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal;
+    }
+
+    private void RefreshAvatarPreview()
+    {
+        var bitmap = avatarChanged ? stagedAvatarBitmap : initialAvatarBitmap;
+        string name = string.IsNullOrWhiteSpace(nameInput.Text) ? accountHandle : nameInput.Text.Trim();
+        avatarInitials.Text = AvatarVisual.Initials(name, accountHandle);
+        avatarInitials.Foreground = AvatarVisual.Foreground(accountId);
+        avatarCircle.Background = AvatarVisual.Background(accountId);
+
+        if (bitmap is not null)
+        {
+            avatarImageView.Source = bitmap;
+            avatarImageView.IsVisible = true;
+            avatarContentHost.Content = avatarImageView;
+        }
+        else
+        {
+            avatarImageView.Source = null;
+            avatarImageView.IsVisible = false;
+            avatarContentHost.Content = avatarInitials;
+        }
+
+        changePhotoBtn.Content = bitmap is null ? "Add photo" : "Change photo";
+        removePhotoBtn.IsVisible = bitmap is not null;
+    }
+
+    private async Task ChangePhotoAsync()
+    {
+        if (busy || !isOnline) return;
+        errorNote.IsVisible = false;
+        try
+        {
+            var picked = await pickPhotoAsync();
+            if (picked is null) return;
+            byte[] cropped = await cropPhotoAsync(picked.Value.Bytes) ?? [];
+            if (cropped.Length == 0) return;
+
+            using var decoded = AttachmentImageDecoder.DecodeThumbnail(cropped, CancellationToken.None, 256);
+            if (stagedAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(stagedAvatarBitmap);
+            stagedAvatarBitmap = AttachmentBitmap.Create(decoded);
+            if (stagedAvatarBytes is not null) CryptographicOperations.ZeroMemory(stagedAvatarBytes);
+            stagedAvatarBytes = cropped;
+            avatarChanged = true;
+            RefreshAvatarPreview();
+        }
+        catch (LocalProfileException ex)
+        {
+            errorNote.Text = ex.Message;
+            errorNote.IsVisible = true;
+        }
+        catch (Exception)
+        {
+            errorNote.Text = "Couldn't open that photo. Choose a JPEG, PNG or WebP image.";
+            errorNote.IsVisible = true;
+        }
+    }
+
+    private void RemovePhoto()
+    {
+        if (busy) return;
+        if (stagedAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(stagedAvatarBitmap);
+        stagedAvatarBitmap = null;
+        if (stagedAvatarBytes is not null) CryptographicOperations.ZeroMemory(stagedAvatarBytes);
+        stagedAvatarBytes = null;
+        avatarChanged = true;
+        RefreshAvatarPreview();
+    }
+
+    private async Task SubmitSaveAsync()
+    {
+        if (busy) return;
+        busy = true;
+        saveButton.IsEnabled = false;
+        errorNote.IsVisible = false;
+        try
+        {
+            string? typed = nameInput.Text?.Trim();
+            string? effectiveName = string.IsNullOrWhiteSpace(typed) || string.Equals(typed, accountHandle, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : typed;
+            var result = new ProfileEditResult(
+                effectiveName,
+                avatarChanged,
+                avatarChanged && stagedAvatarBytes is not null ? "avatar.png" : null,
+                avatarChanged ? stagedAvatarBytes : null,
+                selectedVisibility);
+            string? err = await saveAsync(result);
+            if (!string.IsNullOrEmpty(err))
+            {
+                errorNote.Text = err;
+                errorNote.IsVisible = true;
+                return;
+            }
+            closeRequested();
+        }
+        finally
+        {
+            busy = false;
+            saveButton.IsEnabled = true;
+        }
+    }
+
+    private async Task SubmitRenameAsync(Button button)
+    {
+        if (renameUsernameAsync is null || busy) return;
+        string candidate = (renameInput.Text ?? "").Trim().TrimStart('@');
+        if (string.IsNullOrWhiteSpace(candidate)) return;
+        renameCts?.Cancel();
+        renameCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        renameCts = cts;
+        button.IsEnabled = false;
+        renameError.IsVisible = false;
+        try
+        {
+            var (newHandle, err) = await renameUsernameAsync(candidate, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            if (!string.IsNullOrEmpty(err) || string.IsNullOrWhiteSpace(newHandle))
+            {
+                renameError.Text = err ?? "Couldn't update username.";
+                renameError.IsVisible = true;
+                return;
+            }
+            currentHandle = newHandle;
+            handleText.Text = "@" + newHandle;
+            RefreshAvatarPreview();
+            renamePanel.IsVisible = false;
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    public void Cleanup()
+    {
+        if (disposed) return;
+        disposed = true;
+        renameCts?.Cancel();
+        renameCts?.Dispose();
+        renameCts = null;
+        if (stagedAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(stagedAvatarBitmap);
+        if (initialAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(initialAvatarBitmap);
+        if (stagedAvatarBytes is not null) CryptographicOperations.ZeroMemory(stagedAvatarBytes);
+        stagedAvatarBitmap = null;
+        initialAvatarBitmap = null;
+        stagedAvatarBytes = null;
+    }
+
+    private void RequestClose()
+    {
+        if (busy) return;
+        closeRequested();
+    }
+}

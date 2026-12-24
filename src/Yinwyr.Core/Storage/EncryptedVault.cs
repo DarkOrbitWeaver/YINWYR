@@ -250,7 +250,8 @@ public sealed partial class EncryptedVault : IDisposable
             CREATE TABLE IF NOT EXISTS local_profile (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 display_name_override TEXT NULL,
-                avatar_image BLOB NULL CHECK (avatar_image IS NULL OR length(avatar_image) <= 1048576)
+                avatar_image BLOB NULL CHECK (avatar_image IS NULL OR length(avatar_image) <= 1048576),
+                profile_visibility INTEGER NOT NULL DEFAULT 0 CHECK (profile_visibility IN (0, 1, 2))
             );
 
             CREATE TABLE IF NOT EXISTS local_privacy (
@@ -812,6 +813,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");
+            EnsureColumn(conn, tx, "local_profile", "profile_visibility", "INTEGER NOT NULL DEFAULT 0 CHECK (profile_visibility IN (0, 1, 2))");
             using (var dropLegacyTables = conn.CreateCommand())
             {
                 dropLegacyTables.Transaction = tx;

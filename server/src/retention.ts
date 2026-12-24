@@ -91,6 +91,14 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
          (SELECT call_id FROM call_sessions WHERE expires_at <= ? ORDER BY expires_at LIMIT ${SWEEP_BATCH_LIMIT})`
     ).bind(nowSec).run();
   }
+  try {
+    await db.prepare(
+      `DELETE FROM link_drops WHERE box_id IN
+         (SELECT box_id FROM link_drops WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
+    ).bind(nowSec).run();
+  } catch (err) {
+    if (!(err instanceof Error && /no such table/i.test(err.message))) throw err;
+  }
   // Released handles stay listed until the cooldown plus a day has passed.
   const handleCutoff = nowSec - 31 * 24 * 3600;
   await db.prepare(

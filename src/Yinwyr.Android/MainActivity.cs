@@ -26,9 +26,12 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private const int MicrophoneRequest = 7421;
     private const int NotificationRequest = 7422;
     private const int MediaRequest = 7423;
+    private const int CameraRequest = 7424;
     private TaskCompletionSource<bool>? microphonePermission;
     private TaskCompletionSource<bool>? notificationPermission;
     private TaskCompletionSource<bool>? mediaPermission;
+    private TaskCompletionSource<bool>? cameraPermission;
+    private AndroidQrScanner? qrScanner;
     private AndroidNotificationPresenter? notificationPresenter;
     private AndroidSensitiveClipboard? sensitiveClipboard;
     private global::Android.Net.ConnectivityManager? connectivityManager;
@@ -116,6 +119,55 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             if (ReferenceEquals(notificationPermission, request)) notificationPermission = null;
             throw new IOException("Couldn't request notification access.", ex);
         }
+    }
+
+    internal bool HasCameraPermission() =>
+        CheckSelfPermission(global::Android.Manifest.Permission.Camera) == Permission.Granted;
+
+    internal Task<bool> RequestCameraPermissionAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<bool>(ct);
+        if (Looper.MyLooper() != Looper.MainLooper)
+        {
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunOnUiThread(() => { _ = CompleteCameraAccessAsync(completion, ct); });
+            return completion.Task;
+        }
+        return RequestCameraAccessCoreAsync(ct);
+    }
+
+    private async Task CompleteCameraAccessAsync(TaskCompletionSource<bool> completion, CancellationToken ct)
+    {
+        try { completion.TrySetResult(await RequestCameraAccessCoreAsync(ct)); }
+        catch (System.OperationCanceledException) { completion.TrySetCanceled(ct); }
+        catch (Exception ex) { completion.TrySetException(ex); }
+    }
+
+    private async Task<bool> RequestCameraAccessCoreAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string permission = global::Android.Manifest.Permission.Camera;
+        if (CheckSelfPermission(permission) == Permission.Granted) return true;
+        if (cameraPermission is not null) return false;
+        var request = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        cameraPermission = request;
+        using var registration = ct.Register(() => request.TrySetCanceled(ct));
+        try
+        {
+            RequestPermissions([permission], CameraRequest);
+            return await request.Task;
+        }
+        catch (Java.Lang.Exception)
+        {
+            if (ReferenceEquals(cameraPermission, request)) cameraPermission = null;
+            return false;
+        }
+    }
+
+    private Task<string?> ScanQrWithCameraAsync(CancellationToken ct)
+    {
+        qrScanner ??= new AndroidQrScanner(this, RequestCameraPermissionAsync);
+        return qrScanner.ScanAsync(ct);
     }
 
     internal bool HasImageAccess()
@@ -454,6 +506,13 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             var request = mediaPermission;
             mediaPermission = null;
             request?.TrySetResult(true);
+            return;
+        }
+        if (requestCode == CameraRequest)
+        {
+            var request = cameraPermission;
+            cameraPermission = null;
+            request?.TrySetResult(grantResults.Length == 1 && grantResults[0] == Permission.Granted);
         }
     }
 
@@ -501,7 +560,8 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 sensitiveClipboard: sensitiveClipboard,
                 androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
                 verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
-                erasePlatformArtifacts: EraseAndroidArtifactsAsync);
+                erasePlatformArtifacts: EraseAndroidArtifactsAsync,
+                scanQrCamera: ScanQrWithCameraAsync);
 #endif
             var current = host;
             current.AttachedToVisualTree += async (_, _) =>
@@ -563,6 +623,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             sensitiveClipboard: sensitiveClipboard,
             androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
             verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
+            scanQrCamera: ScanQrWithCameraAsync,
             debugHooks: profile?.CreateHooks(() => host, autoUnlock: false, allowImportedTestVault: true));
     }
 
@@ -677,6 +738,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     private void OnBackRequested(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
+        if (!e.Handled && qrScanner?.HandleBackPressed() == true) { e.Handled = true; return; }
         if (!e.Handled && host?.TryNavigateBack() == true) e.Handled = true;
     }
 
@@ -761,6 +823,9 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         notificationPermission = null;
         mediaPermission?.TrySetCanceled();
         mediaPermission = null;
+        cameraPermission?.TrySetCanceled();
+        cameraPermission = null;
+        _ = qrScanner?.HandleBackPressed();
         StopBackgroundService();
         notificationPresenter?.SetContentHidden(true);
         if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;

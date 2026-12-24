@@ -5,6 +5,16 @@ import {
   handlePackagesUpload,
 } from "./accounts.js";
 import { completeLinkEnrollment } from "./link.js";
+import {
+  handleLinkDropCancel,
+  handleLinkDropClaim,
+  handleLinkDropCreateJoin,
+  handleLinkDropCreateOffer,
+  handleLinkDropPollNew,
+  handleLinkDropStatusApprover,
+  handleLinkDropSubmitReply,
+  handleLinkDropSubmitRequest,
+} from "./link-drop.js";
 import { completeEnrollment } from "./enrollment.js";
 import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
@@ -173,6 +183,52 @@ export default {
           await enforceRouteRateLimit(env, request, "recovery", nowSec, 20);
           responseBytes = await completeLinkEnrollment(env, body, nowSec, async () => { await charge("recovery"); });
           break;
+        case "/v1/link/drop/create-offer": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleLinkDropCreateOffer(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/link/drop/create-join":
+          await enforceRouteRateLimit(env, request, "link_drop_join", nowSec, 15);
+          responseBytes = await handleLinkDropCreateJoin(env, body, nowSec, async () => { await charge("unauthenticated"); });
+          break;
+        case "/v1/link/drop/claim": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleLinkDropClaim(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/link/drop/submit-request":
+          await enforceRouteRateLimit(env, request, "link_drop_poll", nowSec, 60);
+          await charge("unauthenticated");
+          responseBytes = await handleLinkDropSubmitRequest(env, body, nowSec);
+          break;
+        case "/v1/link/drop/status-approver": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleLinkDropStatusApprover(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/link/drop/submit-reply": {
+          const session = await requireSession(request, env, nowSec, true, body);
+          await chargeSession(session.accountId);
+          responseBytes = await handleLinkDropSubmitReply(env, session, body, nowSec);
+          break;
+        }
+        case "/v1/link/drop/poll-new":
+          await enforceRouteRateLimit(env, request, "link_drop_poll", nowSec, 60);
+          await charge("unauthenticated");
+          responseBytes = await handleLinkDropPollNew(env, body, nowSec);
+          break;
+        case "/v1/link/drop/cancel": {
+          await enforceRouteRateLimit(env, request, "link_drop_poll", nowSec, 60);
+          const cancelSession = await trySession(request, env, nowSec, body);
+          if (cancelSession) await chargeSession(cancelSession.accountId);
+          else await charge("unauthenticated");
+          responseBytes = await handleLinkDropCancel(env, cancelSession, body, nowSec);
+          break;
+        }
         case "/v1/accounts":
           // One address gets a small allowance first (the route limit above);
           // the shared registration row is charged inside enrollment only

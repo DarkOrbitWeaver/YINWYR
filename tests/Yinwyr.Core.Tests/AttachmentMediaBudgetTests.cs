@@ -251,7 +251,7 @@ public sealed class AttachmentMediaBudgetTests
         try
         {
             using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
-            Assert.Equal(new LocalProfile(null, null), vault.ReadLocalProfile());
+            Assert.Equal(new LocalProfile(null, null, ProfileVisibility.Everyone), vault.ReadLocalProfile());
             vault.SetLocalProfileDisplayName("  Device name  ");
             vault.SetLocalProfileAvatar("profile.jpg", avatar);
 
@@ -269,7 +269,7 @@ public sealed class AttachmentMediaBudgetTests
 
             vault.SetLocalProfileDisplayName(null);
             vault.SetLocalProfileAvatar(null, null);
-            Assert.Equal(new LocalProfile(null, null), vault.ReadLocalProfile());
+            Assert.Equal(new LocalProfile(null, null, ProfileVisibility.Everyone), vault.ReadLocalProfile());
         }
         finally
         {
@@ -401,6 +401,89 @@ public sealed class AttachmentMediaBudgetTests
         finally
         {
             CryptographicOperations.ZeroMemory(validPng);
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void LocalProfileVisibilityAndAtomicBatchPersistSafely()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-local-profile-batch-");
+        string vaultPath = Path.Combine(directory.FullName, "test.vault");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] avatar = Png(32, 32, metadata: true);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(vaultPath, key))
+            {
+                var initial = vault.ReadLocalProfile();
+                Assert.Equal(ProfileVisibility.Everyone, initial.Visibility);
+                Assert.Null(initial.DisplayNameOverride);
+                Assert.Null(initial.AvatarImage);
+
+                vault.SetLocalProfileBatch("Nadia Benali", updateAvatar: true, "avatar.png", avatar, ProfileVisibility.ContactsOnly);
+                var saved = vault.ReadLocalProfile();
+                try
+                {
+                    Assert.Equal("Nadia Benali", saved.DisplayNameOverride);
+                    Assert.Equal(ProfileVisibility.ContactsOnly, saved.Visibility);
+                    Assert.NotNull(saved.AvatarImage);
+                }
+                finally
+                {
+                    if (saved.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+                }
+
+                vault.SetLocalProfileBatch("Nadia B.", updateAvatar: false, null, null, ProfileVisibility.Nobody);
+                var updated = vault.ReadLocalProfile();
+                try
+                {
+                    Assert.Equal("Nadia B.", updated.DisplayNameOverride);
+                    Assert.Equal(ProfileVisibility.Nobody, updated.Visibility);
+                    Assert.NotNull(updated.AvatarImage);
+                }
+                finally
+                {
+                    if (updated.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+                }
+
+                Assert.Throws<LocalProfileException>(() =>
+                    vault.SetLocalProfileBatch("admin", updateAvatar: true, "avatar.png", null, ProfileVisibility.Everyone));
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                    vault.SetLocalProfileBatch("Valid Name", updateAvatar: false, null, null, (ProfileVisibility)99));
+
+                var afterReject = vault.ReadLocalProfile();
+                try
+                {
+                    Assert.Equal("Nadia B.", afterReject.DisplayNameOverride);
+                    Assert.Equal(ProfileVisibility.Nobody, afterReject.Visibility);
+                    Assert.NotNull(afterReject.AvatarImage);
+                }
+                finally
+                {
+                    if (afterReject.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+                }
+            }
+
+            using (var reopened = EncryptedVault.OpenOrCreate(vaultPath, key))
+            {
+                var persisted = reopened.ReadLocalProfile();
+                try
+                {
+                    Assert.Equal("Nadia B.", persisted.DisplayNameOverride);
+                    Assert.Equal(ProfileVisibility.Nobody, persisted.Visibility);
+                    Assert.NotNull(persisted.AvatarImage);
+                }
+                finally
+                {
+                    if (persisted.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+                }
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(avatar);
             CryptographicOperations.ZeroMemory(key);
             directory.Delete(true);
         }

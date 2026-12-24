@@ -1122,21 +1122,45 @@ public sealed partial class EncryptedVault
 
     private static string? BuildGapStatusNote(SqliteConnection conn, string gidHex)
     {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT
-                MAX(CASE WHEN requires_rejoin = 1 THEN 1 ELSE 0 END),
-                MAX(CASE WHEN kind IN ('unrecoverable_skipped_keys', 'corrupt_previous_epoch', 'generation_exhausted') THEN 1 ELSE 0 END)
-            FROM receive_gaps
-            WHERE group_id_hex = $gid AND is_resolved = 0 AND is_authenticated = 1;
-            """;
-        cmd.Parameters.AddWithValue("$gid", gidHex);
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        if (!r.IsDBNull(0) && r.GetInt64(0) == 1)
+        bool requiresRejoin = false;
+        bool hasUnrecoverableGap = false;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT
+                    MAX(CASE WHEN requires_rejoin = 1 THEN 1 ELSE 0 END),
+                    MAX(CASE WHEN kind IN ('unrecoverable_skipped_keys', 'corrupt_previous_epoch', 'generation_exhausted') THEN 1 ELSE 0 END)
+                FROM receive_gaps
+                WHERE group_id_hex = $gid AND is_resolved = 0 AND is_authenticated = 1;
+                """;
+            cmd.Parameters.AddWithValue("$gid", gidHex);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                requiresRejoin = !r.IsDBNull(0) && r.GetInt64(0) == 1;
+                hasUnrecoverableGap = !r.IsDBNull(1) && r.GetInt64(1) == 1;
+            }
+        }
+        bool hasUnsupported = false;
+        try
+        {
+            using var uCmd = conn.CreateCommand();
+            uCmd.CommandText = "SELECT EXISTS(SELECT 1 FROM unsupported_events WHERE group_id_hex = $gid);";
+            uCmd.Parameters.AddWithValue("$gid", gidHex);
+            hasUnsupported = Convert.ToInt64(uCmd.ExecuteScalar()) == 1;
+        }
+        catch (SqliteException ex) when (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            hasUnsupported = false;
+        }
+        if (requiresRejoin)
             return MessagingEngine.ReconnectNeeded;
-        if (!r.IsDBNull(1) && r.GetInt64(1) == 1)
+        if (hasUnrecoverableGap && hasUnsupported)
+            return "Some earlier messages couldn't be recovered, and an unsupported message was received. Update YINWYR to view it.";
+        if (hasUnrecoverableGap)
             return "Some earlier messages could not be recovered.";
+        if (hasUnsupported)
+            return "An unsupported message was received. Update YINWYR to view it.";
         return null;
     }
 

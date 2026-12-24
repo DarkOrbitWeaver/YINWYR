@@ -48,10 +48,19 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-export function base64UrlEncode(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export async function verifyMlDsa44(
+  publicKey: Uint8Array,
+  signature: Uint8Array,
+  message: Uint8Array,
+  unavailableCode: string,
+  unavailableMessage: string
+): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("raw-public", publicKey, "ML-DSA-44", false, ["verify"]);
+    return await crypto.subtle.verify("ML-DSA-44", key, signature, message);
+  } catch {
+    throw new ApiError(503, unavailableCode, unavailableMessage);
+  }
 }
 
 export async function verifyP256Signature(

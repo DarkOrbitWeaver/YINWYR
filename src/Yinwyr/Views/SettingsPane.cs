@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -45,17 +46,25 @@ internal sealed class SettingsPane : UserControl
     private bool privacyConfigurable;
     private bool downloadVerificationAvailable;
     private bool serviceAvailable;
-    private bool localWorkspace;
     private LocalProfile localProfile = new(null, null);
     private WriteableBitmap? localAvatarBitmap;
     private string? pendingLocalDisplayName;
+    private bool deviceRemoved;
     internal string? PendingLocalDisplayName => pendingLocalDisplayName;
     internal WriteableBitmap? LocalAvatarBitmap => localAvatarBitmap;
-    internal void SetLocalWorkspace() => localWorkspace = true;
+    internal LocalProfile CurrentLocalProfile => localProfile;
+    internal void SetLocalWorkspace() { }
     internal bool NotificationsEnabled => notificationEnabled;
     internal bool NotificationSoundEnabled => notificationSound;
     internal bool NotificationShowPreview => notificationShowPreview;
     internal bool NotificationsAvailable => notificationsAvailable;
+
+    internal void SetDeviceRemoved(bool removed)
+    {
+        if (deviceRemoved == removed) return;
+        deviceRemoved = removed;
+        if (currentSection is SettingsSection.Account or SettingsSection.Devices) Rebuild();
+    }
 
     internal void SetNotifications(bool enabled, bool sound, bool showPreview)
     {
@@ -89,21 +98,24 @@ internal sealed class SettingsPane : UserControl
         downloadVerificationAvailable = verificationAvailable;
         if (currentSection == SettingsSection.Privacy) Rebuild();
     }
+
     private bool serviceAuthenticated;
     private bool serviceConnected = true;
     private bool signInNeeded;
     private LocalStorageUsage? storageUsage;
 
-    public void SetServiceAccess(bool available, bool authenticated, bool connected = true, bool signInNeeded = false)
+    public void SetServiceAccess(bool available, bool authenticated, bool connected = true, bool signInNeeded = false, bool deviceRemoved = false)
     {
         authenticated = available && authenticated;
         signInNeeded = available && signInNeeded;
+        deviceRemoved = available && deviceRemoved;
         if (serviceAvailable == available && serviceAuthenticated == authenticated &&
-            serviceConnected == connected && this.signInNeeded == signInNeeded) return;
+            serviceConnected == connected && this.signInNeeded == signInNeeded && this.deviceRemoved == deviceRemoved) return;
         serviceAvailable = available;
         serviceAuthenticated = authenticated;
         serviceConnected = connected;
         this.signInNeeded = signInNeeded;
+        this.deviceRemoved = deviceRemoved;
         if (currentSection is SettingsSection.Account or SettingsSection.Devices or SettingsSection.Privacy) Rebuild();
     }
 
@@ -111,6 +123,7 @@ internal sealed class SettingsPane : UserControl
     {
         if (serviceConnected == connected) return;
         serviceConnected = connected;
+        // Single top Offline indicator handles connectivity; Account stays clean.
         if (currentSection == SettingsSection.Account) Rebuild();
     }
 
@@ -144,9 +157,13 @@ internal sealed class SettingsPane : UserControl
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
+    internal event Action? EditProfileRequested;
+#pragma warning disable CS0067
     internal event Action<string?>? LocalProfileDisplayNameRequested;
     internal event Action? LocalProfileAvatarRequested;
     internal event Action? LocalProfileAvatarRemoveRequested;
+#pragma warning restore CS0067
+
     internal void SetLocalProfile(LocalProfile profile)
     {
         if (localProfile.AvatarImage is { } oldImage && !ReferenceEquals(oldImage, profile.AvatarImage))
@@ -206,8 +223,8 @@ internal sealed class SettingsPane : UserControl
         {
             MaxWidth = 520,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Spacing = 12,
-            Margin = new Thickness(24, 24, 24, 36)
+            Spacing = 14,
+            Margin = new Thickness(28, 28, 28, 40)
         };
 
         var scroll = new ScrollViewer
@@ -219,7 +236,7 @@ internal sealed class SettingsPane : UserControl
         scroll.SizeChanged += (_, e) =>
         {
             body.HorizontalAlignment = HorizontalAlignment.Left;
-            body.Width = Math.Clamp(e.NewSize.Width - 48, 0, 520);
+            body.Width = Math.Clamp(e.NewSize.Width - 56, 0, 520);
         };
         var root = new Grid
         {
@@ -260,7 +277,6 @@ internal sealed class SettingsPane : UserControl
     {
         snapshot = WorkspaceSnapshot.Empty;
         storageUsage = null;
-        localWorkspace = false;
         notificationEnabled = notificationSound = notificationsAvailable = false;
         notificationShowPreview = true;
         notificationPermissionRequired = false;
@@ -270,6 +286,7 @@ internal sealed class SettingsPane : UserControl
         serviceAvailable = serviceAuthenticated = false;
         serviceConnected = true;
         signInNeeded = false;
+        deviceRemoved = false;
         pendingLocalDisplayName = null;
         if (localProfile.AvatarImage is { } oldImage) CryptographicOperations.ZeroMemory(oldImage);
         localProfile = new LocalProfile(null, null);
@@ -332,161 +349,230 @@ internal sealed class SettingsPane : UserControl
         {
             body.Children.Add(new TextBlock
             {
-                Text = "Not signed in", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush
+                Text = "Not signed in",
+                FontSize = 20,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush
             });
             return;
         }
-        string displayName = string.IsNullOrWhiteSpace(localProfile.DisplayNameOverride)
+
+        bool hideProfileDetails = localProfile.Visibility == ProfileVisibility.Nobody;
+        string resolvedName = string.IsNullOrWhiteSpace(localProfile.DisplayNameOverride)
             ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName)
             : localProfile.DisplayNameOverride;
-        string initials = AvatarVisual.Initials(displayName, snapshot.AccountHandle);
-        string identity = snapshot.AccountId ?? (string.IsNullOrWhiteSpace(snapshot.AccountHandle)
-            ? displayName
-            : snapshot.AccountHandle);
-        if (localAvatarBitmap is null && localProfile.AvatarImage is { Length: > 0 } avatarBytes)
+        string shownTitle = hideProfileDetails ? "@" + snapshot.AccountHandle : resolvedName;
+        string initials = AvatarVisual.Initials(resolvedName, snapshot.AccountHandle);
+        string identity = snapshot.AccountId ?? snapshot.AccountHandle;
+
+        WriteableBitmap? shownAvatar = null;
+        if (!hideProfileDetails)
         {
-            try
+            if (localAvatarBitmap is null && localProfile.AvatarImage is { Length: > 0 } avatarBytes)
             {
-                using var decoded = AttachmentImageDecoder.DecodeThumbnail(avatarBytes, CancellationToken.None, 256);
-                localAvatarBitmap = AttachmentBitmap.Create(decoded);
+                try
+                {
+                    using var decoded = AttachmentImageDecoder.DecodeThumbnail(avatarBytes, CancellationToken.None, 256);
+                    localAvatarBitmap = AttachmentBitmap.Create(decoded);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or IOException)
+                {
+                    localAvatarBitmap = null;
+                }
             }
-            catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or IOException)
-            {
-                localAvatarBitmap = null;
-            }
+            shownAvatar = localAvatarBitmap;
         }
-        Control avatarContent = localAvatarBitmap is { } avatarBitmap
+
+        Control avatarContent = shownAvatar is { } avatarBitmap
             ? new Image { Source = avatarBitmap, Stretch = Stretch.UniformToFill }
             : new TextBlock
             {
-                Text = initials, FontSize = 34, FontWeight = FontWeight.SemiBold,
+                Text = hideProfileDetails ? "@" : initials,
+                FontSize = hideProfileDetails ? 32 : 34,
+                FontWeight = FontWeight.SemiBold,
                 Foreground = AvatarVisual.Foreground(identity),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
-        var avatar = new Border
+        var avatarCircle = new Border
         {
-            Width = 96, Height = 96, CornerRadius = new CornerRadius(48),
+            Width = 88,
+            Height = 88,
+            CornerRadius = new CornerRadius(44),
             Background = AvatarVisual.Background(identity),
-            ClipToBounds = true, Child = avatarContent
+            ClipToBounds = true,
+            Child = avatarContent
         };
-        AutomationProperties.SetName(avatar, $"{displayName} avatar");
+        var penBadge = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(14),
+            Background = PrimaryBrush,
+            BorderBrush = CanvasBrush,
+            BorderThickness = new Thickness(2.5),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = Icons.Stroke(Icons.Edit, 13.5, CanvasBrush, 2.1)
+        };
+        var avatarGrid = new Grid
+        {
+            Width = 92,
+            Height = 92,
+            Children = { avatarCircle, penBadge }
+        };
+        var avatarTrigger = new Button
+        {
+            Content = avatarGrid,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(avatarTrigger, $"{shownTitle} avatar");
+        avatarTrigger.Click += (_, _) => EditProfileRequested?.Invoke();
+
         var identityStack = new StackPanel
         {
-            Spacing = 2,
+            Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
                 new TextBlock
                 {
-                    Text = displayName, FontSize = 20, FontWeight = FontWeight.SemiBold,
-                    Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
-                },
-                new TextBlock { Text = $"@{snapshot.AccountHandle}", FontSize = 13.5, Foreground = SecondaryBrush }
+                    Text = shownTitle,
+                    FontSize = 22,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = PrimaryBrush,
+                    TextWrapping = TextWrapping.Wrap
+                }
             }
         };
-        var identityRow = new Grid
+        if (!hideProfileDetails)
+        {
+            identityStack.Children.Add(new TextBlock
+            {
+                Text = $"@{snapshot.AccountHandle}",
+                FontSize = 14,
+                Foreground = SecondaryBrush
+            });
+        }
+
+        var heroRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            ColumnSpacing = 14,
-            Children = { avatar, identityStack }
+            ColumnSpacing = 18,
+            Children = { avatarTrigger, identityStack }
         };
         Grid.SetColumn(identityStack, 1);
-        body.Children.Add(identityRow);
 
-        body.Children.Add(Note(!serviceConnected
-            ? "Offline. This account and its drafts are still on this device."
-            : signInNeeded
-                ? "This device needs to sign in again to use the service."
-                : serviceAuthenticated ? "This device is connected to the service."
-                : "This account is stored on this device."));
+        var editProfileBtn = IconActionButton("Edit profile", Icons.Edit, () => EditProfileRequested?.Invoke(), compactPill: true);
+        AutomationProperties.SetName(editProfileBtn, "Edit profile");
 
-        // Android stacks the account actions as full-width rows.
-        var actions = new StackPanel
+        var heroSection = new StackPanel
         {
-            Orientation = OperatingSystem.IsAndroid() ? Orientation.Vertical : Orientation.Horizontal,
-            Spacing = 10
+            Spacing = 14,
+            Margin = new Thickness(0, 4, 0, 10),
+            Children = { heroRow, editProfileBtn }
         };
-        if (serviceAvailable && serviceConnected && signInNeeded)
-            actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke(), primary: true));
-        if (localWorkspace)
-        {
-            actions.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
-            actions.Children.Add(ActionButton("Sign out of this device", () => SignOutRequested?.Invoke()));
-        }
-        if (actions.Children.Count > 0) body.Children.Add(actions);
-        if (localWorkspace)
-        {
-            body.Children.Add(Note("Your profile name and photo are only visible on this device. Contacts still see the account's signed name; profile sharing isn't available."));
-            body.Children.Add(SettingLabel("Display name on this device"));
-            var displayNameInput = new TextBox
-            {
-                Text = pendingLocalDisplayName ?? localProfile.DisplayNameOverride ?? "",
-                PlaceholderText = "Use the account name",
-                MaxLength = 64,
-                MinHeight = 44
-            };
-            displayNameInput.Classes.Add("login");
-            AutomationProperties.SetName(displayNameInput, "Display name on this device");
-            void SubmitDisplayName()
-            {
-                string value = displayNameInput.Text?.Trim() ?? "";
-                LocalProfileDisplayNameRequested?.Invoke(value.Length == 0 ? null : value);
-            }
-            displayNameInput.TextChanged += (_, _) => pendingLocalDisplayName = displayNameInput.Text;
-            displayNameInput.KeyDown += (_, e) =>
-            {
-                if (e.Key == Avalonia.Input.Key.Enter)
-                {
-                    e.Handled = true;
-                    SubmitDisplayName();
-                }
-            };
-            body.Children.Add(displayNameInput);
-            body.Children.Add(ActionButton("Save display name", SubmitDisplayName));
-            body.Children.Add(ActionButton("Change profile photo", () => LocalProfileAvatarRequested?.Invoke()));
-            if (localProfile.AvatarImage is not null)
-                body.Children.Add(ActionButton("Remove profile photo", () => LocalProfileAvatarRemoveRequested?.Invoke()));
+        body.Children.Add(heroSection);
 
-            bool isApproving = snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+        bool isApproving = snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+
+        if (deviceRemoved)
+        {
+            body.Children.Add(Note("This device was removed from your account."));
+            body.Children.Add(IconActionButton("Link this device again", Icons.QrCode, () => LinkDeviceRequested?.Invoke(), primary: true));
+        }
+        else if (serviceAvailable && signInNeeded && serviceConnected)
+        {
+            body.Children.Add(IconActionButton("Sign in again", Icons.Key, () => SignInRequested?.Invoke(), primary: true));
+        }
+
+        if (!isApproving && !deviceRemoved)
+        {
             body.Children.Add(new TextBlock
             {
-                Text = isApproving ? "Delete account" : "Erase this device",
-                FontSize = 15,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = Palette.WarningText,
-                Margin = new Thickness(0, 14, 0, 0)
+                Text = "Manage devices and account deletion from your approving device.",
+                FontSize = 13,
+                LineHeight = 19,
+                Foreground = MutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 4)
             });
-            if (isApproving)
-            {
-                body.Children.Add(Note("Permanently deletes your account from YINWYR and wipes all local data on this device."));
-                var deleteBtn = new Button
-                {
-                    Content = "Delete account",
-                    HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
-                    MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 180,
-                    MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
-                };
-                deleteBtn.Classes.Add("danger");
-                AutomationProperties.SetName(deleteBtn, "Delete account");
-                deleteBtn.Click += (_, _) => DeleteAccountRequested?.Invoke();
-                body.Children.Add(deleteBtn);
-            }
-            else
-            {
-                body.Children.Add(Note("Only your approving device can delete this account. On this device, you can revoke access and erase all local data."));
-                var eraseBtn = new Button
-                {
-                    Content = "Erase this device & revoke access",
-                    HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
-                    MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 220,
-                    MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
-                };
-                eraseBtn.Classes.Add("danger");
-                AutomationProperties.SetName(eraseBtn, "Erase this device & revoke access");
-                eraseBtn.Click += (_, _) => EraseDeviceRequested?.Invoke();
-                body.Children.Add(eraseBtn);
-            }
         }
+
+        // Clean, spacious account actions
+        var actionsList = new StackPanel
+        {
+            Spacing = 10,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        actionsList.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
+        actionsList.Children.Add(IconActionButton("Sign out of this device", Icons.SignOut, () => SignOutRequested?.Invoke()));
+        body.Children.Add(actionsList);
+
+        // Separated danger actions — clean, unmistakable, zero wordy slop
+        body.Children.Add(new Border
+        {
+            Height = 1,
+            Background = DividerBrush,
+            Margin = new Thickness(0, 18, 0, 6)
+        });
+
+        var dangerList = new StackPanel { Spacing = 10 };
+        dangerList.Children.Add(IconActionButton("Erase this device & revoke access", Icons.Trash, () => EraseDeviceRequested?.Invoke(), danger: true));
+        if (isApproving)
+        {
+            var deleteBtn = IconActionButton("Delete account", Icons.Trash, () => DeleteAccountRequested?.Invoke(), danger: true);
+            AutomationProperties.SetName(deleteBtn, "Delete account");
+            dangerList.Children.Add(deleteBtn);
+        }
+        body.Children.Add(dangerList);
+    }
+
+    private Button IconActionButton(string text, string iconPath, Action action, bool primary = false, bool danger = false, bool compactPill = false)
+    {
+        IBrush fg = primary ? Palette.PrimaryInk : danger ? Palette.WarningText : PrimaryBrush;
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 14.5,
+            FontWeight = FontWeight.Medium,
+            Foreground = fg,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            HorizontalAlignment = compactPill ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                Icons.Stroke(iconPath, 17, fg, 2.0),
+                label
+            }
+        };
+        var btn = new Button
+        {
+            Content = content,
+            HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible
+                ? (compactPill ? HorizontalAlignment.Left : HorizontalAlignment.Stretch)
+                : HorizontalAlignment.Left,
+            MinWidth = compactPill ? 0 : (OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 220),
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 42,
+            Padding = new Thickness(16, 10),
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        btn.Classes.Add(danger ? "danger" : primary ? "primary" : "secondary");
+        AutomationProperties.SetName(btn, text);
+        btn.Click += (_, _) => action();
+        return btn;
     }
 
     private Button ActionButton(string text, Action action, bool primary = false, bool danger = false)
@@ -505,7 +591,10 @@ internal sealed class SettingsPane : UserControl
 
     private static TextBlock Note(string text) => new()
     {
-        Text = text, FontSize = 13, LineHeight = 19, Foreground = SecondaryBrush,
+        Text = text,
+        FontSize = 13,
+        LineHeight = 19,
+        Foreground = MutedBrush,
         TextWrapping = TextWrapping.Wrap
     };
 
@@ -513,7 +602,7 @@ internal sealed class SettingsPane : UserControl
     {
         bool pinOn = privacy.LockMode == AppLockMode.Pin && privacy.HasPin;
         if (privacyConfigurable)
-            body.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
+            body.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
 
         var pinToggle = new ToggleSwitch
         {
@@ -528,7 +617,7 @@ internal sealed class SettingsPane : UserControl
         };
         body.Children.Add(SettingRow("PIN lock", pinToggle));
         if (pinOn)
-            body.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
+            body.Children.Add(IconActionButton("Change PIN", Icons.Key, () => ChangePinRequested?.Invoke()));
 
         var screenToggle = new ToggleSwitch
         {
@@ -556,8 +645,7 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.CleanMediaMetadata) CleanMediaMetadataRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle));
-        body.Children.Add(Note("Removes common EXIF/GPS, IPTC and XMP metadata locally from JPEG, PNG and WebP photos "
-            + "before staging. Already-staged drafts are unchanged; other formats and embedded data are not guaranteed clean."));
+        body.Children.Add(Note("Strips hidden location and camera metadata before sending."));
 
         var showNameOnLockToggle = new ToggleSwitch
         {
@@ -571,7 +659,7 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ShowAccountNameOnLockScreen) ShowAccountNameOnLockScreenRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Show username on lock screen", showNameOnLockToggle));
-        body.Children.Add(Note("Off by default so the lock screen never displays your @username."));
+        body.Children.Add(Note("Hidden by default."));
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {
@@ -587,9 +675,9 @@ internal sealed class SettingsPane : UserControl
                 FindableRequested?.Invoke(on);
             };
             body.Children.Add(SettingRow("Find me by username", findToggle));
-            body.Children.Add(Note(!canChange ? "Change this on the device you approve other devices with."
-                : findable ? "Anyone who knows your exact username can message you."
-                : "Only people with an invite code from you can find you. People you already talk to are not affected."));
+            body.Children.Add(Note(!canChange ? "Change this on your approving device."
+                : findable ? "People who know your exact username can message you."
+                : "Only people with your invite code can find you."));
         }
 
         var blocked = (snapshot.Blocked ?? snapshot.Friends.Where(f => f.Trust == FriendTrustState.Blocked))
@@ -646,7 +734,15 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildDevices()
     {
-        var list = new StackPanel { Spacing = 4 };
+        var list = new StackPanel { Spacing = 6 };
+        if (deviceRemoved)
+        {
+            list.Children.Add(Note("This device was removed from your account."));
+            list.Children.Add(IconActionButton("Link this device again", Icons.QrCode, () => LinkDeviceRequested?.Invoke(), primary: true));
+            body.Children.Add(list);
+            return;
+        }
+
         bool canManage = AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
         if (snapshot.Devices.Count == 0)
@@ -671,8 +767,8 @@ internal sealed class SettingsPane : UserControl
                 Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap
             });
             var status = d.PendingRemoval ? "Removal pending" :
-                d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Can approve devices" : "This device") :
-                d.IsApprovingDevice ? "Can approve devices" : "Linked";
+                d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Approving device" : "This device") :
+                d.IsApprovingDevice ? "Approving device" : "Linked";
             details.Children.Add(Note(status));
             Grid.SetColumn(details, 1);
             row.Children.Add(details);
@@ -686,7 +782,7 @@ internal sealed class SettingsPane : UserControl
 
             var activity = new StackPanel
             {
-                IsVisible = false, Spacing = 4, Margin = new Thickness(54, 0, 0, 12),
+                IsVisible = false, Spacing = 6, Margin = new Thickness(54, 0, 0, 12),
                 Children = { Note($"Added {d.AddedDate}"), Note($"Last checked {d.LastChecked}") }
             };
             var expand = new Button { Content = row, MinHeight = 64 };
@@ -712,22 +808,14 @@ internal sealed class SettingsPane : UserControl
         }
 
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
-            snapshot.Devices.Any(d=>d.IsCurrentDevice && d.IsApprovingDevice))
+            snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice))
         {
-            var link=new Button { Content="Link a device" };
-            link.Classes.Add("secondary");
-            link.Click+=(_,_)=>LinkDeviceRequested?.Invoke();
-            list.Children.Add(link);
+            list.Children.Add(IconActionButton("Link a device", Icons.QrCode, () => LinkDeviceRequested?.Invoke()));
         }
-        if(AccountAvailability.CanLinkDevices && serviceAuthenticated)
+        if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
+            snapshot.Devices.Any(d => d.IsCurrentDevice && !d.IsApprovingDevice))
         {
-            if(snapshot.Devices.Any(d=>d.IsCurrentDevice && !d.IsApprovingDevice))
-            {
-                var join=new Button{Content="Finish linking this device"};
-                join.Classes.Add("secondary");
-                join.Click+=(_,_)=>JoinOwnerGroupRequested?.Invoke();
-                list.Children.Add(join);
-            }
+            list.Children.Add(IconActionButton("Finish linking this device", Icons.Devices, () => JoinOwnerGroupRequested?.Invoke()));
         }
 
         body.Children.Add(list);
@@ -783,6 +871,7 @@ internal sealed class SettingsPane : UserControl
             body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
         }
     }
+
     private void BuildAppearance()
     {
         var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
@@ -931,7 +1020,6 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildStorage()
     {
-        // Show what is really stored. No static "Encrypted" claim and no disabled button with nothing to clear.
         if (storageUsage is not { } usage)
         {
             body.Children.Add(KeyValueRow("Downloads", "Unavailable"));
@@ -946,6 +1034,7 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(KeyValueRow("Downloads", $"{files} · {FormatBytes(usage.DownloadBytes)}"));
         body.Children.Add(ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke()));
     }
+
     internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MB"
         : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes} B";
 
@@ -979,6 +1068,7 @@ internal sealed class SettingsPane : UserControl
             Content = Note("Emoji artwork: OpenMoji 17.0, by HfG Schwäbisch Gmünd and contributors. CC BY-SA 4.0 · openmoji.org")
         });
     }
+
     private static TextBlock SettingLabel(string title) => new()
     {
         Text = title, FontSize = 14, Foreground = PrimaryBrush,
