@@ -748,6 +748,58 @@ public sealed partial class EncryptedVault
         }
     }
 
+    internal bool CommitEphemeralEvent(
+        byte[] deliveryId,
+        byte[] digest,
+        long sequence,
+        string kindLabel,
+        MlsGroupSession session,
+        MlsReceiveMetadata metadata,
+        long now,
+        DirectAuthorityGuard authority,
+        MlsSessionToken token,
+        Action<SqliteConnection, SqliteTransaction>? onCommit = null)
+    {
+        byte[] groupId = session.GroupContext.GroupId;
+        string groupHex = Convert.ToHexString(groupId);
+        string delivHex = Convert.ToHexString(deliveryId);
+        long witnessFloor = Math.Max(authority.OwnWitnessTimestamp, authority.PeerWitnessTimestamp);
+        byte[]? activeBlob = session.ActiveStateChanged ? session.ExportSnapshot() : null;
+        byte[]? prevBlob = session.PreviousReceiveChanged ? session.ExportPreviousReceiveState() : null;
+        try
+        {
+            return RunWriteTransaction((conn, tx) =>
+            {
+                VerifyDirectAuthorityInTx(conn, tx, authority);
+                if (CheckDedupInTx(conn, tx, delivHex, groupHex, digest) != DeliveryDedupStatus.New)
+                    return false;
+                TryInsertDedupInternal(conn, tx, delivHex, groupHex, digest, sequence, kindLabel, now);
+                onCommit?.Invoke(conn, tx);
+                PersistMlsSessionInTx(conn, tx, session, activeBlob, prevBlob, 0, now, witnessFloor, token, requireNoPendingAdvance: true);
+                ApplyReceiveMetadataGapsInTx(conn, tx, groupHex, metadata, now);
+                return true;
+            });
+        }
+        finally
+        {
+            if (activeBlob is not null) CryptographicOperations.ZeroMemory(activeBlob);
+            if (prevBlob is not null) CryptographicOperations.ZeroMemory(prevBlob);
+        }
+    }
+
+    internal void SaveEphemeralMlsSession(MlsGroupSession session, long nowUnixSeconds, long witnessFloor, MlsSessionToken token)
+    {
+        byte[] blob = session.ExportSnapshot();
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                PersistMlsSessionInTx(conn, tx, session, blob, null, 0, nowUnixSeconds, witnessFloor, token, requireNoPendingAdvance: true);
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(blob); }
+    }
+
     internal bool CancelBeforeRelease(string chatId, string eventId)
     {
         return RunWriteTransaction((conn, tx) =>
@@ -1058,6 +1110,15 @@ public sealed partial class EncryptedVault
             }
 
             var aliases = ReadContactAliases(conn);
+            var peerRevisions = new Dictionary<string, long>(StringComparer.Ordinal);
+            using (var preRevCmd = conn.CreateCommand())
+            {
+                preRevCmd.CommandText = "SELECT account_id, revision FROM peer_profiles WHERE avatar_bytes IS NOT NULL;";
+                using var prr = preRevCmd.ExecuteReader();
+                while (prr.Read())
+                    peerRevisions[Convert.ToHexString(prr.GetFieldValue<byte[]>(0))] = prr.GetInt64(1);
+            }
+
             var contactsById = new Dictionary<string, StoredContact>(StringComparer.Ordinal);
             var friends = new List<FriendEntry>();
             var blocked = new List<FriendEntry>();
@@ -1083,10 +1144,34 @@ public sealed partial class EncryptedVault
                             c.Trust,
                             c.VerificationFingerprint,
                             c.AddedNote,
-                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName, IsNewPerson: c.IsNewPerson);
+                            HasExistingChat: false, LocalAlias: alias, ProfileName: c.DisplayName, IsNewPerson: c.IsNewPerson,
+                            AvatarRevision: peerRevisions.GetValueOrDefault(key));
                         if (isFriend) friends.Add(entry);
                         if (c.Trust == FriendTrustState.Blocked) blocked.Add(entry);
                     }
+                }
+            }
+
+            var groupTitles = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var gtCmd = conn.CreateCommand())
+            {
+                gtCmd.CommandText = "SELECT chat_id, title FROM group_meta;";
+                using var gtr = gtCmd.ExecuteReader();
+                while (gtr.Read()) groupTitles[gtr.GetString(0)] = gtr.GetString(1);
+            }
+
+            var groupMembersByChat = new Dictionary<string, List<GroupMemberEntry>>(StringComparer.Ordinal);
+            using (var gmCmd = conn.CreateCommand())
+            {
+                gmCmd.CommandText = "SELECT chat_id, account_id, display_name, handle, role FROM group_members ORDER BY role DESC, display_name COLLATE NOCASE;";
+                using var gmr = gmCmd.ExecuteReader();
+                while (gmr.Read())
+                {
+                    string gChatId = gmr.GetString(0);
+                    string mId = Convert.ToHexString(gmr.GetFieldValue<byte[]>(1));
+                    if (!groupMembersByChat.TryGetValue(gChatId, out var mList))
+                        groupMembersByChat[gChatId] = mList = [];
+                    mList.Add(new GroupMemberEntry(mId, gmr.GetString(2), gmr.GetString(3), gmr.GetInt32(4) != 0, peerRevisions.GetValueOrDefault(mId)));
                 }
             }
 
@@ -1107,20 +1192,52 @@ public sealed partial class EncryptedVault
                     string chatId = (string)cr["chat_id"];
                     string peerKey = Convert.ToHexString((byte[])cr["peer_account_id"]);
                     contactsById.TryGetValue(peerKey, out var peer);
-                    bool isSaved = (ConversationKind)Convert.ToInt32(cr["conversation_kind"]) == ConversationKind.SavedMessages;
-                    string name = isSaved ? "Saved messages" : aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
+                    var kind = (ConversationKind)Convert.ToInt32(cr["conversation_kind"]);
+                    bool isSaved = kind == ConversationKind.SavedMessages;
+                    bool isGroup = kind == ConversationKind.Group;
+                    IReadOnlyList<GroupMemberEntry>? members = isGroup && groupMembersByChat.TryGetValue(chatId, out var gmList) ? gmList : null;
+                    string name = isSaved ? "Saved messages"
+                        : isGroup ? (groupTitles.GetValueOrDefault(chatId) ?? "Group")
+                        : aliases.GetValueOrDefault(peerKey) ?? peer?.DisplayName ?? peerKey[..8];
 
                     int limit = summariesOnly && chatId != activeChatId ? 1 : MessageWindowSize;
                     var window = LoadMessageWindow(conn, chatId, acctDisplay, name, ownAccountId, isSaved, limit: limit);
                     var messages = window.Messages;
+                    if (isGroup && messages.Count > 0)
+                    {
+                        var memberNames = new Dictionary<string, string>(StringComparer.Ordinal);
+                        if (members is not null)
+                            foreach (var m in members) memberNames[m.AccountId] = m.DisplayName;
+                        var enriched = new List<MessageEntry>(messages.Count);
+                        foreach (var m in messages)
+                        {
+                            if (!m.IsOwn && !string.IsNullOrEmpty(m.SenderAccountId))
+                            {
+                                string sName = memberNames.GetValueOrDefault(m.SenderAccountId)
+                                    ?? (contactsById.TryGetValue(m.SenderAccountId, out var sc) ? sc.DisplayName : m.SenderAccountId[..Math.Min(8, m.SenderAccountId.Length)]);
+                                enriched.Add(m with { Author = sName, SenderAvatarRevision = peerRevisions.GetValueOrDefault(m.SenderAccountId) });
+                            }
+                            else
+                            {
+                                enriched.Add(m);
+                            }
+                        }
+                        messages = enriched;
+                    }
+                    else if (!isSaved && !isGroup && messages.Count > 0)
+                    {
+                        long pRev = peerRevisions.GetValueOrDefault(peerKey);
+                        if (pRev > 0)
+                            messages = messages.Select(m => m.IsOwn ? m : m with { SenderAvatarRevision = pRev }).ToList();
+                    }
                     int unread = window.HasOlder ? CountUnreadMessages(conn, chatId) : messages.Count(m => m.IsUnread);
                     var last = messages.Count > 0 ? messages[^1] : null;
-                    string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : last.Body);
+                    string preview = last is null ? "" : (last.IsWithdrawn ? "Message deleted" : (isGroup && !last.IsOwn ? $"{last.Author}: {last.Body}" : last.Body));
                     // Saved conversations carry no contact verification; remote consumers must check the conversation kind.
                     conversations.Add(new ConversationEntry(
                         chatId,
                         name,
-                        peer?.Handle ?? "",
+                        isGroup ? $"{members?.Count ?? 0} members" : (peer?.Handle ?? ""),
                         InitialOf(name),
                         preview,
                         last?.Cursor is { } at
@@ -1130,16 +1247,19 @@ public sealed partial class EncryptedVault
                         Convert.ToInt32(cr["is_pinned"]) != 0,
                         Convert.ToInt32(cr["is_muted"]) != 0,
                         Convert.ToInt32(cr["is_archived"]) != 0,
-                        isSaved ? FriendTrustState.Verified : peer?.Trust ?? FriendTrustState.PendingVerification,
+                        isSaved || isGroup ? FriendTrustState.Verified : peer?.Trust ?? FriendTrustState.PendingVerification,
                         BuildGapStatusNote(conn, (string)cr["group_id_hex"]) ?? messages.LastOrDefault(m => m.IsPendingSend && m.Delivery == MessageDeliveryState.Queued)?.DeliveryNote,
                         messages,
                         peerKey,
                         MessageText.Normalize(cr["draft_text"] as string), attachmentDrafts[chatId].ToArray(), peer?.DisplayName,
                         window.HasOlder, window.HasNewer,
-                        isSaved ? ConversationKind.SavedMessages : ConversationKind.Direct,
+                        kind,
                         Convert.ToInt64(cr["draft_revision"]),
-                        peer?.IsNewPerson ?? false,
-                        awaitingContact.Contains(chatId)));
+                        !isGroup && (peer?.IsNewPerson ?? false),
+                        !isGroup && awaitingContact.Contains(chatId),
+                        members?.Count ?? 0,
+                        members,
+                        isGroup ? 0 : peerRevisions.GetValueOrDefault(peerKey)));
                 }
             }
 
@@ -1322,7 +1442,8 @@ public sealed partial class EncryptedVault
                     (string)r["event_type"] == "attachment" && attachment is not null) && r["expires_at"] == DBNull.Value,
                 CanSave: !isSavedConversation && !isWithdrawn && (string)r["event_type"] is "text" or "attachment" && r["expires_at"] == DBNull.Value,
                 Cursor: new MessageCursor(ts, Convert.ToInt64(r["logical_seq"]), eventId),
-                Album: !isWithdrawn && attachment is not null ? ReadAlbumItem(r, r.GetOrdinal("album_id")) : null));
+                Album: !isWithdrawn && attachment is not null ? ReadAlbumItem(r, r.GetOrdinal("album_id")) : null,
+                SenderAccountId: Convert.ToHexString(author)));
         }
         return listOut;
     }

@@ -153,6 +153,8 @@ internal sealed class SettingsPane : UserControl
     internal event Action<bool>? CleanMediaMetadataRequested;
     internal event Action<bool>? DownloadVerificationRequested;
     internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
+    internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
+    internal event Action<bool>? TypingIndicatorsRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
@@ -647,6 +649,45 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ShowAccountNameOnLockScreen) ShowAccountNameOnLockScreenRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Show username on lock screen", showNameOnLockToggle));
+
+        var onlineCombo = new ComboBox
+        {
+            ItemsSource = new[] { "Friends only", "Everyone", "Nobody" },
+            SelectedIndex = privacy.OnlineStatusVisibility switch
+            {
+                OnlineStatusVisibility.Everyone => 1,
+                OnlineStatusVisibility.Nobody => 2,
+                _ => 0
+            },
+            MinWidth = 140,
+            IsEnabled = privacyConfigurable
+        };
+        AutomationProperties.SetName(onlineCombo, "Online status");
+        onlineCombo.SelectionChanged += (_, _) =>
+        {
+            if (!privacyConfigurable) return;
+            var picked = onlineCombo.SelectedIndex switch
+            {
+                1 => OnlineStatusVisibility.Everyone,
+                2 => OnlineStatusVisibility.Nobody,
+                _ => OnlineStatusVisibility.FriendsOnly
+            };
+            if (picked != privacy.OnlineStatusVisibility) OnlineStatusVisibilityRequested?.Invoke(picked);
+        };
+        body.Children.Add(SettingRow("Online status", onlineCombo));
+
+        var typingToggle = new ToggleSwitch
+        {
+            IsChecked = privacy.ShowTypingIndicators, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
+        };
+        AutomationProperties.SetName(typingToggle, "Typing indicators");
+        typingToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (!privacyConfigurable) return;
+            bool on = typingToggle.IsChecked == true;
+            if (on != privacy.ShowTypingIndicators) TypingIndicatorsRequested?.Invoke(on);
+        };
+        body.Children.Add(SettingRow("Typing indicators", typingToggle));
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {

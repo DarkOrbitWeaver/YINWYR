@@ -13,7 +13,11 @@ public enum ApplicationEventKind : int
     CapabilityRotation = 6,
     HistoryKeyGrant = 7,
     TextAttachment = 8,
-    FileAttachment = 9
+    FileAttachment = 9,
+    TypingIndicator = 10,
+    PresencePing = 11,
+    ProfileUpdate = 12,
+    GroupMeta = 13
 }
 
 public readonly record struct MessageRevision(long Order, string MutationId);
@@ -70,6 +74,18 @@ public sealed record AuthenticatedAppEvent(
             if (Kind == ApplicationEventKind.TextAttachment && descriptor.Info.Kind != AttachmentKind.Text)
                 throw new InvalidDataException("Invalid text attachment type.");
         }
+        if (Kind == ApplicationEventKind.TypingIndicator &&
+            (BodyText.Length != 0 || BinaryPayload is { Length: > 16 }))
+            throw new InvalidDataException("Invalid typing indicator.");
+        if (Kind == ApplicationEventKind.PresencePing &&
+            (BodyText.Length != 0 || BinaryPayload is { Length: > 32 }))
+            throw new InvalidDataException("Invalid presence ping.");
+        if (Kind == ApplicationEventKind.ProfileUpdate &&
+            (BodyText.Length != 0 || BinaryPayload is null or { Length: 0 }))
+            throw new InvalidDataException("Invalid profile update.");
+        if (Kind == ApplicationEventKind.GroupMeta &&
+            (BodyText.Length != 0 || BinaryPayload is null or { Length: 0 }))
+            throw new InvalidDataException("Invalid group metadata.");
     }
 
     public byte[] Encode()

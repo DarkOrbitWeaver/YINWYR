@@ -1,0 +1,216 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Storage;
+using Xunit;
+
+namespace Yinwyr.Core.Tests;
+
+public sealed class FeaturesSliceTests
+{
+    [Fact]
+    public void PresencePrivacyDefaultsAndTrackerTtlWork()
+    {
+        var dir = Directory.CreateTempSubdirectory("yinwyr-presence-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                var prefs = vault.ReadPrivacyPreferences();
+                Assert.Equal(OnlineStatusVisibility.FriendsOnly, prefs.OnlineStatusVisibility);
+                Assert.True(prefs.ShowTypingIndicators);
+
+                vault.SetOnlineStatusVisibility(OnlineStatusVisibility.Nobody);
+                vault.SetShowTypingIndicators(false);
+                var updated = vault.ReadPrivacyPreferences();
+                Assert.Equal(OnlineStatusVisibility.Nobody, updated.OnlineStatusVisibility);
+                Assert.False(updated.ShowTypingIndicators);
+            }
+
+            Assert.True(PresenceTracker.MaySharePresence(OnlineStatusVisibility.FriendsOnly, FriendTrustState.Verified));
+            Assert.False(PresenceTracker.MaySharePresence(OnlineStatusVisibility.FriendsOnly, FriendTrustState.Blocked));
+            Assert.False(PresenceTracker.MaySharePresence(OnlineStatusVisibility.Nobody, FriendTrustState.Verified));
+            Assert.True(PresenceTracker.MaySharePresence(OnlineStatusVisibility.Everyone, FriendTrustState.PendingVerification));
+            Assert.False(PresenceTracker.MaySharePresence(OnlineStatusVisibility.Everyone, FriendTrustState.Blocked));
+
+            var tracker = new PresenceTracker();
+            var t0 = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+            tracker.RecordTyping("chat-1", "alice", true, t0);
+            Assert.True(tracker.IsAnyoneTyping("chat-1", t0.AddSeconds(2), out var who));
+            Assert.Equal("alice", who);
+            Assert.False(tracker.IsAnyoneTyping("chat-1", t0.AddSeconds(7), out _));
+
+            tracker.RecordPresencePing("alice", t0);
+            Assert.Equal("Online", tracker.DescribePresence("alice", t0.AddSeconds(90)));
+            Assert.Equal("Last seen 5m ago", tracker.DescribePresence("alice", t0.AddMinutes(5)));
+            Assert.Equal("Last seen 2h ago", tracker.DescribePresence("alice", t0.AddHours(2)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ProfileUpdateRoundTripAndMonotonicRevisionGuard()
+    {
+        byte[] avatar = RandomNumberGenerator.GetBytes(128);
+        byte[] hash = SHA256.HashData(avatar);
+        var encoded = new ProfileUpdatePayload(3, "Samira", ProfileVisibility.ContactsOnly, avatar, hash).Encode();
+        var decoded = ProfileUpdatePayload.Decode(encoded);
+        Assert.Equal(3, decoded.Revision);
+        Assert.Equal("Samira", decoded.DisplayName);
+        Assert.Equal(ProfileVisibility.ContactsOnly, decoded.Visibility);
+        Assert.Equal(avatar, decoded.AvatarBytes);
+
+        byte[] bad = encoded.ToArray();
+        bad[^1] ^= 0xFF;
+        Assert.Throws<InvalidDataException>(() => ProfileUpdatePayload.Decode(bad));
+
+        var dir = Directory.CreateTempSubdirectory("yinwyr-profile-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peerId = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            SeedOwnAccount(vault);
+            SeedContact(vault, peerId, "Old Name", "samira");
+
+            Assert.True(vault.UpsertPeerProfile(peerId, 2, "Samira", avatar, hash, ProfileVisibility.Everyone, 100));
+            Assert.False(vault.UpsertPeerProfile(peerId, 2, "Stale", null, null, ProfileVisibility.Everyone, 101));
+            Assert.False(vault.UpsertPeerProfile(peerId, 1, "Older", null, null, ProfileVisibility.Everyone, 102));
+
+            var saved = vault.ReadPeerProfile(peerId);
+            Assert.NotNull(saved);
+            Assert.Equal(2, saved!.Revision);
+            Assert.Equal("Samira", saved.DisplayName);
+            Assert.Equal(avatar, saved.AvatarBytes);
+            Assert.Equal("Samira", vault.FindContact(peerId)!.DisplayName);
+
+            vault.SetLocalProfileDisplayName("Me");
+            long r1 = vault.ReadLocalProfileRevision();
+            vault.SetLocalProfileVisibility(ProfileVisibility.ContactsOnly);
+            long r2 = vault.ReadLocalProfileRevision();
+            Assert.True(r2 > r1 && r1 >= 1);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GroupLifecycleAndPayloadRoundTripWork()
+    {
+        byte[] m1 = RandomNumberGenerator.GetBytes(32);
+        byte[] m2 = RandomNumberGenerator.GetBytes(32);
+        var encoded = new GroupMetaPayload("Design Crew", 4, [m1, m2], [m1], 5000).Encode();
+        var decoded = GroupMetaPayload.Decode(encoded);
+        Assert.Equal("Design Crew", decoded.Title);
+        Assert.Equal(4, decoded.Revision);
+        Assert.Equal(2, decoded.MemberIds.Count);
+        Assert.Single(decoded.AdminIds);
+
+        var dir = Directory.CreateTempSubdirectory("yinwyr-groups-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            SeedOwnAccount(vault);
+            SeedContact(vault, m1, "Nadia", "nadia");
+            SeedContact(vault, m2, "Tariq", "tariq");
+            byte[] avatar = RandomNumberGenerator.GetBytes(64);
+            vault.UpsertPeerProfile(m1, 5, "Nadia", avatar, SHA256.HashData(avatar), ProfileVisibility.Everyone, 100);
+
+            string chatId = vault.CreateLocalGroup("Weekend Trip", [m1], 1000);
+            Assert.Equal("Weekend Trip", vault.LoadGroupMeta(chatId)!.Title);
+            Assert.Equal(2, vault.LoadGroupMembers(chatId).Count);
+
+            Assert.True(vault.RenameLocalGroup(chatId, "Atlas Trip", 1010));
+            Assert.Equal(1, vault.AddLocalGroupMembers(chatId, [m2], 1020));
+            Assert.Equal(3, vault.LoadGroupMembers(chatId).Count);
+
+            vault.AppendLocalGroupTextMessage(chatId, m1, "Packing snacks!", null, 1030, isOwn: false);
+            var snap = vault.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, summariesOnly: false, activeChatId: chatId);
+            var conv = Assert.Single(snap.Conversations, c => c.Id == chatId);
+            Assert.True(conv.IsGroup);
+            Assert.Equal("Atlas Trip", conv.DisplayName);
+            Assert.Equal(3, conv.MemberCount);
+            var msg = Assert.Single(conv.Messages);
+            Assert.Equal("Nadia", msg.Author);
+            Assert.Equal(Convert.ToHexString(m1), msg.SenderAccountId);
+            Assert.Equal(5, msg.SenderAvatarRevision);
+
+            Assert.True(vault.RemoveLocalGroupMember(chatId, m2, 1040));
+            Assert.Equal(2, vault.LoadGroupMembers(chatId).Count);
+            Assert.True(vault.LeaveLocalGroup(chatId, 1050));
+            Assert.Null(vault.LoadGroupMeta(chatId));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
+    private static void SeedOwnAccount(EncryptedVault vault)
+    {
+        byte[] aid = RandomNumberGenerator.GetBytes(32);
+        byte[] dev = RandomNumberGenerator.GetBytes(16);
+        byte[] z32 = new byte[32];
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO account_meta(
+                    id, account_id, handle, display_name, own_device_id, is_approving_device,
+                    service_p256_priv, service_p256_pub, mls_sig_priv, mls_sig_pub,
+                    archive_writer_priv, archive_writer_pub, head_digest,
+                    hw_recovery_gen, hw_sequence, hw_deletion_floor, hw_witness_ts,
+                    is_retired, is_frozen
+                ) VALUES (
+                    1, $aid, 'owner', 'Owner', $dev, 1,
+                    $z, $z, $z, $z,
+                    $z, $z, $z,
+                    1, 1, 0, 0,
+                    0, 0
+                );
+                """;
+            cmd.Parameters.AddWithValue("$aid", aid);
+            cmd.Parameters.AddWithValue("$dev", dev);
+            cmd.Parameters.AddWithValue("$z", z32);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    private static void SeedContact(EncryptedVault vault, byte[] accountId, string displayName, string handle)
+    {
+        byte[] z32 = new byte[32];
+        vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO contacts(
+                    account_id, recovery_pub, handle, display_name, trust_state,
+                    fingerprint, added_note, is_friend, is_new_person, updated_at
+                ) VALUES (
+                    $aid, $z, $handle, $name, $trust,
+                    '0000', '', 1, 0, 100
+                );
+                """;
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            cmd.Parameters.AddWithValue("$handle", handle);
+            cmd.Parameters.AddWithValue("$name", displayName);
+            cmd.Parameters.AddWithValue("$z", z32);
+            cmd.Parameters.AddWithValue("$trust", (int)FriendTrustState.Verified);
+            cmd.ExecuteNonQuery();
+        });
+    }
+}

@@ -32,7 +32,7 @@ public sealed partial class AccountLifecycle
         // A staged commit reserves the parent. Never mutate its ratchet state.
         if(vault.HasPendingGroupAdvance(gid))return 0;
         EnsureContactProofs(own,peer);
-        var result=await new MessagingEngine(vault,wire).DrainDirectEpochAsync(Convert.ToHexString(gid),gid,
+        var result=await AttachEngineCallbacks(new MessagingEngine(vault,wire)).DrainDirectEpochAsync(Convert.ToHexString(gid),gid,
             own.Chain,peer.Chain,own.Freshness,peer.Freshness,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),ct).ConfigureAwait(false);
         if(result.ExhaustedScanBudget)
             throw new InvalidOperationException("Inbox backlog exceeds the safe epoch transition scan budget; retry after draining.");

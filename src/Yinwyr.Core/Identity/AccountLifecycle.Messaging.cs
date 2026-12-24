@@ -251,7 +251,7 @@ public sealed partial class AccountLifecycle
         await SendIntroductionAsync(peerId,gid,own,peer,token).ConfigureAwait(false);
         if(!vault.HasMlsGroupSession(gid))return (0,0,sealedPending);
         int count=await ReconcileOrderedEpochsAsync(gid,own,peer,token).ConfigureAwait(false);
-        var engine=new MessagingEngine(vault,wire);
+        var engine=AttachEngineCallbacks(new MessagingEngine(vault,wire));
         // Delivery receipts and pending outbound attempts use the same verified per-device grants.
         EnsureContactProofs(own,peer);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();

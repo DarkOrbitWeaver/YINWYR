@@ -1,0 +1,323 @@
+using System.Security.Cryptography;
+
+namespace Yinwyr.Core.Storage;
+
+public sealed record StoredGroupMeta(
+    string ChatId,
+    string Title,
+    byte[] CreatedByAccountId,
+    long Revision,
+    long CreatedAtUnixSeconds,
+    long UpdatedAtUnixSeconds);
+
+public sealed record StoredGroupMember(
+    byte[] AccountId,
+    string DisplayName,
+    string Handle,
+    bool IsAdmin,
+    long JoinedAtUnixSeconds);
+
+public sealed partial class EncryptedVault
+{
+    public const int MaxGroupTitleLength = 64;
+    public const int MaxGroupMembers = 256;
+
+    public string CreateLocalGroup(
+        string title,
+        IReadOnlyList<byte[]> memberAccountIds,
+        long nowUnixSeconds,
+        byte[]? explicitGroupId = null)
+    {
+        string normalizedTitle = NormalizeGroupTitle(title);
+        byte[] groupId = explicitGroupId is { Length: 32 } ? explicitGroupId.ToArray() : RandomNumberGenerator.GetBytes(32);
+        string chatId = Convert.ToHexString(groupId);
+
+        RunWriteTransaction((conn, tx) =>
+        {
+            byte[] ownAccountId;
+            string ownDisplay;
+            string ownHandle;
+            using (var meta = conn.CreateCommand())
+            {
+                meta.Transaction = tx;
+                meta.CommandText = "SELECT account_id, display_name, handle FROM account_meta WHERE id = 1;";
+                using var r = meta.ExecuteReader();
+                if (!r.Read()) throw new InvalidOperationException("Account not initialized.");
+                ownAccountId = r.GetFieldValue<byte[]>(0);
+                ownDisplay = r.GetString(1);
+                ownHandle = r.GetString(2);
+            }
+
+            using (var conv = conn.CreateCommand())
+            {
+                conv.Transaction = tx;
+                conv.CommandText = """
+                    INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind, is_hidden_local)
+                    VALUES($chat, $peer, $gid, 0, 0, 0, $now, $kind, 0)
+                    ON CONFLICT(chat_id) DO UPDATE SET last_activity = excluded.last_activity, is_hidden_local = 0;
+                    """;
+                conv.Parameters.AddWithValue("$chat", chatId);
+                conv.Parameters.AddWithValue("$peer", ownAccountId);
+                conv.Parameters.AddWithValue("$gid", chatId);
+                conv.Parameters.AddWithValue("$now", nowUnixSeconds);
+                conv.Parameters.AddWithValue("$kind", (int)ConversationKind.Group);
+                conv.ExecuteNonQuery();
+            }
+
+            using (var gm = conn.CreateCommand())
+            {
+                gm.Transaction = tx;
+                gm.CommandText = """
+                    INSERT INTO group_meta(chat_id, title, created_by, revision, created_at, updated_at)
+                    VALUES($chat, $title, $by, 1, $now, $now)
+                    ON CONFLICT(chat_id) DO NOTHING;
+                    """;
+                gm.Parameters.AddWithValue("$chat", chatId);
+                gm.Parameters.AddWithValue("$title", normalizedTitle);
+                gm.Parameters.AddWithValue("$by", ownAccountId);
+                gm.Parameters.AddWithValue("$now", nowUnixSeconds);
+                gm.ExecuteNonQuery();
+            }
+
+            InsertGroupMemberInTx(conn, tx, chatId, ownAccountId, ownDisplay, ownHandle, isAdmin: true, nowUnixSeconds);
+
+            var seen = new HashSet<string>(StringComparer.Ordinal) { Convert.ToHexString(ownAccountId) };
+            foreach (byte[] memberId in memberAccountIds)
+            {
+                if (memberId.Length != 32 || seen.Count >= MaxGroupMembers) continue;
+                string key = Convert.ToHexString(memberId);
+                if (!seen.Add(key)) continue;
+
+                string memberDisplay = "Member";
+                string memberHandle = key[..8].ToLowerInvariant();
+                using (var c = conn.CreateCommand())
+                {
+                    c.Transaction = tx;
+                    c.CommandText = "SELECT display_name, handle FROM contacts WHERE account_id = $aid;";
+                    c.Parameters.AddWithValue("$aid", memberId);
+                    using var r = c.ExecuteReader();
+                    if (r.Read())
+                    {
+                        memberDisplay = r.GetString(0);
+                        memberHandle = r.GetString(1);
+                    }
+                }
+                InsertGroupMemberInTx(conn, tx, chatId, memberId, memberDisplay, memberHandle, isAdmin: false, nowUnixSeconds);
+            }
+        });
+        return chatId;
+    }
+
+    public bool RenameLocalGroup(string chatId, string newTitle, long nowUnixSeconds)
+    {
+        string normalizedTitle = NormalizeGroupTitle(newTitle);
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE group_meta SET title = $title, revision = revision + 1, updated_at = $now
+                WHERE chat_id = $chat;
+                """;
+            cmd.Parameters.AddWithValue("$title", normalizedTitle);
+            cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
+
+    public int AddLocalGroupMembers(string chatId, IReadOnlyList<byte[]> memberAccountIds, long nowUnixSeconds)
+    {
+        return RunWriteTransaction((conn, tx) =>
+        {
+            int added = 0;
+            foreach (byte[] memberId in memberAccountIds)
+            {
+                if (memberId.Length != 32) continue;
+                string memberDisplay = "Member";
+                string memberHandle = Convert.ToHexString(memberId)[..8].ToLowerInvariant();
+                using (var c = conn.CreateCommand())
+                {
+                    c.Transaction = tx;
+                    c.CommandText = "SELECT display_name, handle FROM contacts WHERE account_id = $aid;";
+                    c.Parameters.AddWithValue("$aid", memberId);
+                    using var r = c.ExecuteReader();
+                    if (r.Read())
+                    {
+                        memberDisplay = r.GetString(0);
+                        memberHandle = r.GetString(1);
+                    }
+                }
+                added += InsertGroupMemberInTx(conn, tx, chatId, memberId, memberDisplay, memberHandle, isAdmin: false, nowUnixSeconds);
+            }
+            if (added > 0)
+            {
+                using var bump = conn.CreateCommand();
+                bump.Transaction = tx;
+                bump.CommandText = "UPDATE group_meta SET revision = revision + 1, updated_at = $now WHERE chat_id = $chat;";
+                bump.Parameters.AddWithValue("$now", nowUnixSeconds);
+                bump.Parameters.AddWithValue("$chat", chatId);
+                bump.ExecuteNonQuery();
+            }
+            return added;
+        });
+    }
+
+    public bool RemoveLocalGroupMember(string chatId, byte[] memberAccountId, long nowUnixSeconds)
+    {
+        if (memberAccountId.Length != 32) return false;
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid;";
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$aid", memberAccountId);
+            int removed = cmd.ExecuteNonQuery();
+            if (removed == 1)
+            {
+                using var bump = conn.CreateCommand();
+                bump.Transaction = tx;
+                bump.CommandText = "UPDATE group_meta SET revision = revision + 1, updated_at = $now WHERE chat_id = $chat;";
+                bump.Parameters.AddWithValue("$now", nowUnixSeconds);
+                bump.Parameters.AddWithValue("$chat", chatId);
+                bump.ExecuteNonQuery();
+            }
+            return removed == 1;
+        });
+    }
+
+    public bool LeaveLocalGroup(string chatId, long nowUnixSeconds) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id = $chat AND conversation_kind = 2 AND is_hidden_local = 0;";
+        if (cmd.ExecuteScalar() is null) return false;
+        cmd.CommandText = """
+            DELETE FROM group_members WHERE chat_id = $chat;
+            DELETE FROM group_meta WHERE chat_id = $chat;
+            DELETE FROM drafts WHERE chat_id = $chat;
+            UPDATE conversations SET is_hidden_local = 1, is_pinned = 0, last_activity = $now WHERE chat_id = $chat;
+            """;
+        cmd.ExecuteNonQuery();
+        return true;
+    });
+
+    public StoredGroupMeta? LoadGroupMeta(string chatId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT chat_id, title, created_by, revision, created_at, updated_at FROM group_meta WHERE chat_id = $chat;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new StoredGroupMeta(r.GetString(0), r.GetString(1), r.GetFieldValue<byte[]>(2),
+            r.GetInt64(3), r.GetInt64(4), r.GetInt64(5));
+    });
+
+    public IReadOnlyList<StoredGroupMember> LoadGroupMembers(string chatId) => RunRead(conn =>
+    {
+        var list = new List<StoredGroupMember>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT account_id, display_name, handle, role, joined_at
+            FROM group_members WHERE chat_id = $chat
+            ORDER BY role DESC, display_name COLLATE NOCASE, handle COLLATE NOCASE;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new StoredGroupMember(r.GetFieldValue<byte[]>(0), r.GetString(1),
+                r.GetString(2), r.GetInt32(3) != 0, r.GetInt64(4)));
+        }
+        return list;
+    });
+
+    public string AppendLocalGroupTextMessage(string chatId, byte[] authorAccountId, string bodyText,
+        string? replyToId, long nowUnixSeconds, bool isOwn)
+    {
+        string normalized = MessageText.Normalize(bodyText);
+        if (string.IsNullOrEmpty(normalized)) throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
+        string eventId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+
+        RunWriteTransaction((conn, tx) =>
+        {
+            long seq = 1;
+            using (var seqCmd = conn.CreateCommand())
+            {
+                seqCmd.Transaction = tx;
+                seqCmd.CommandText = "SELECT COALESCE(MAX(logical_seq), 0) + 1 FROM events WHERE chat_id = $chat;";
+                seqCmd.Parameters.AddWithValue("$chat", chatId);
+                seq = Convert.ToInt64(seqCmd.ExecuteScalar());
+            }
+
+            byte[] ownDevice = new byte[16];
+            using (var dev = conn.CreateCommand())
+            {
+                dev.Transaction = tx;
+                dev.CommandText = "SELECT own_device_id FROM account_meta WHERE id = 1;";
+                if (dev.ExecuteScalar() is byte[] d && d.Length == 16) ownDevice = d;
+            }
+
+            using (var ins = conn.CreateCommand())
+            {
+                ins.Transaction = tx;
+                ins.CommandText = """
+                    INSERT INTO events(event_id, chat_id, author_account_id, author_device_id,
+                        logical_seq, event_type, body_text, reply_to_id, delivery_state, created_at, is_unread, is_deleted_local)
+                    VALUES($id, $chat, $author, $device, $seq, 'text', $body, $reply, $state, $now, $unread, 0);
+                    """;
+                ins.Parameters.AddWithValue("$id", eventId);
+                ins.Parameters.AddWithValue("$chat", chatId);
+                ins.Parameters.AddWithValue("$author", authorAccountId);
+                ins.Parameters.AddWithValue("$device", ownDevice);
+                ins.Parameters.AddWithValue("$seq", seq);
+                ins.Parameters.AddWithValue("$body", normalized);
+                ins.Parameters.AddWithValue("$reply", (object?)replyToId ?? DBNull.Value);
+                ins.Parameters.AddWithValue("$now", nowUnixSeconds);
+                ins.Parameters.AddWithValue("$own", isOwn ? 1 : 0);
+                ins.Parameters.AddWithValue("$unread", isOwn ? 0 : 1);
+                ins.Parameters.AddWithValue("$state", (int)(isOwn ? MessageDeliveryState.Sent : MessageDeliveryState.Delivered));
+                ins.ExecuteNonQuery();
+            }
+
+            using var touch = conn.CreateCommand();
+            touch.Transaction = tx;
+            touch.CommandText = "UPDATE conversations SET last_activity = $now, is_hidden_local = 0 WHERE chat_id = $chat;";
+            touch.Parameters.AddWithValue("$now", nowUnixSeconds);
+            touch.Parameters.AddWithValue("$chat", chatId);
+            touch.ExecuteNonQuery();
+        });
+        return eventId;
+    }
+
+    private static int InsertGroupMemberInTx(
+        Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx,
+        string chatId, byte[] accountId, string displayName, string handle, bool isAdmin, long joinedAt)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO group_members(chat_id, account_id, display_name, handle, role, joined_at)
+            VALUES($chat, $aid, $name, $handle, $role, $now);
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$aid", accountId);
+        cmd.Parameters.AddWithValue("$name", displayName);
+        cmd.Parameters.AddWithValue("$handle", handle);
+        cmd.Parameters.AddWithValue("$role", isAdmin ? 1 : 0);
+        cmd.Parameters.AddWithValue("$now", joinedAt);
+        return cmd.ExecuteNonQuery();
+    }
+
+    private static string NormalizeGroupTitle(string title)
+    {
+        string trimmed = (title ?? "").Trim();
+        if (trimmed.Length == 0 || trimmed.Length > MaxGroupTitleLength)
+            throw new ArgumentException($"Group name must be 1 to {MaxGroupTitleLength} characters.", nameof(title));
+        return trimmed;
+    }
+}

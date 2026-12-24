@@ -43,6 +43,10 @@ internal sealed class ContactInspectorView : UserControl
     public event Action<string>? UnblockRequested;
     public event Action<string>? EditAliasRequested;
     public event Action<string>? CallRequested;
+    public event Action<string, string>? RenameGroupRequested;
+    public event Action<string, string>? AddGroupMemberRequested;
+    public event Action<string, string>? RemoveGroupMemberRequested;
+    public event Action<string>? LeaveGroupRequested;
     public event Action<string>? VideoCallRequested;
     internal event Action<string>? SharedItemsRequested;
 
@@ -130,6 +134,137 @@ internal sealed class ContactInspectorView : UserControl
         callAccess = allowed;
         callVideoAccess = video;
         if (currentFriend is not null) ShowContact(currentFriend, currentChat, knownContact, openedFromChat);
+    }
+
+    internal void ShowGroup(ConversationEntry group, IReadOnlyList<FriendEntry> allFriends, string? ownAccountId)
+    {
+        currentFriend = null;
+        currentChat = group;
+        headerTitle.Text = "Group info";
+        body.Children.Clear();
+
+        var avatar = new Border
+        {
+            Width = 68, Height = 68, CornerRadius = new CornerRadius(34),
+            Background = Palette.Avatar,
+            BorderBrush = Palette.AvatarBorder,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = group.Initial, FontSize = 26, FontWeight = FontWeight.SemiBold,
+                Foreground = Palette.Primary,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        body.Children.Add(avatar);
+
+        body.Children.Add(new TextBlock
+        {
+            Text = group.DisplayName, FontSize = 20, FontWeight = FontWeight.SemiBold,
+            Foreground = PrimaryBrush, HorizontalAlignment = HorizontalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center
+        });
+        var members = group.Members ?? [];
+        body.Children.Add(new TextBlock
+        {
+            Text = members.Count == 1 ? "1 member" : $"{members.Count} members",
+            FontSize = 13, Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
+        });
+
+        var renameBox = new TextBox { Text = group.DisplayName, MaxLength = 64, PlaceholderText = "Group name" };
+        var renameBtn = new Button { Content = "Rename", Classes = { "secondary" } };
+        renameBtn.Click += (_, _) =>
+        {
+            string trimmed = (renameBox.Text ?? "").Trim();
+            if (trimmed.Length > 0 && trimmed != group.DisplayName)
+                RenameGroupRequested?.Invoke(group.Id, trimmed);
+        };
+        var renameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        renameRow.Children.Add(renameBox);
+        Grid.SetColumn(renameBtn, 1);
+        renameRow.Children.Add(renameBtn);
+        body.Children.Add(renameRow);
+
+        body.Children.Add(new TextBlock
+        {
+            Text = "Members", FontSize = 13, FontWeight = FontWeight.SemiBold,
+            Foreground = SecondaryBrush, Margin = new Thickness(0, 6, 0, 0)
+        });
+        var memberIds = new HashSet<string>(members.Select(m => m.AccountId), StringComparer.Ordinal);
+        bool isOwnAdmin = ownAccountId is not null && members.Any(m => m.AccountId == ownAccountId && m.IsAdmin);
+        foreach (var member in members)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10, MinHeight = 42 };
+            row.Children.Add(new Border
+            {
+                Width = 32, Height = 32, CornerRadius = new CornerRadius(16),
+                Background = Palette.Avatar,
+                BorderBrush = Palette.AvatarBorder,
+                BorderThickness = new Thickness(1),
+                Child = new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(member.DisplayName) ? "?" : member.DisplayName[..1].ToUpperInvariant(),
+                    FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = member.DisplayName, FontSize = 13.5, Foreground = PrimaryBrush });
+            info.Children.Add(new TextBlock
+            {
+                Text = member.IsAdmin ? "@" + member.Handle + " · Admin" : "@" + member.Handle,
+                FontSize = 11.5, Foreground = SecondaryBrush
+            });
+            Grid.SetColumn(info, 1);
+            row.Children.Add(info);
+            if (isOwnAdmin && member.AccountId != ownAccountId)
+            {
+                var removeBtn = new Button { Content = "Remove", Classes = { "ghost" }, FontSize = 12 };
+                string mId = member.AccountId;
+                removeBtn.Click += (_, _) => RemoveGroupMemberRequested?.Invoke(group.Id, mId);
+                Grid.SetColumn(removeBtn, 2);
+                row.Children.Add(removeBtn);
+            }
+            body.Children.Add(row);
+        }
+
+        var addable = allFriends.Where(f => f.Trust != FriendTrustState.Blocked && !memberIds.Contains(f.Id)).ToList();
+        if (addable.Count > 0)
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = "Add member", FontSize = 13, FontWeight = FontWeight.SemiBold,
+                Foreground = SecondaryBrush, Margin = new Thickness(0, 6, 0, 0)
+            });
+            foreach (var f in addable)
+            {
+                var addRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+                addRow.Children.Add(new TextBlock
+                {
+                    Text = f.DisplayName + " (@" + f.Handle + ")", FontSize = 13,
+                    Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
+                });
+                var addBtn = new Button { Content = "Add", Classes = { "secondary" }, FontSize = 12 };
+                string fid = f.Id;
+                addBtn.Click += (_, _) => AddGroupMemberRequested?.Invoke(group.Id, fid);
+                Grid.SetColumn(addBtn, 1);
+                addRow.Children.Add(addBtn);
+                body.Children.Add(addRow);
+            }
+        }
+
+        var leaveBtn = new Button
+        {
+            Content = "Leave group",
+            Classes = { "danger" },
+            Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        leaveBtn.Click += (_, _) => LeaveGroupRequested?.Invoke(group.Id);
+        body.Children.Add(leaveBtn);
     }
 
     internal void FocusCloseButton() => backButton.Focus();

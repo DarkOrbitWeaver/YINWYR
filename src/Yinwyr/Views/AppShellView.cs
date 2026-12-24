@@ -107,7 +107,7 @@ public sealed partial class AppShellView : UserControl
     // The background keeps touches on the pager while the incoming page ignores them.
     private readonly Grid pages = new() { ClipToBounds = true, Background = Brushes.Transparent };
     private sealed record RootPage(Grid View, ScrollViewer Scroll, ItemsControl Rows, AvaloniaList<ListRow> Items, TextBlock Heading,
-        Button AddFriend, Button Lock, Grid SearchRow, TextBox Search, Button Clear)
+        Button AddFriend, Button NewGroup, Button Lock, Grid SearchRow, TextBox Search, Button Clear)
     {
         public Dictionary<string, TextBlock> Drafts { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<string> Names { get; set; } = [];
@@ -166,6 +166,14 @@ public sealed partial class AppShellView : UserControl
     public event Action? EraseDeviceRequested;
     internal event Action<bool>? CleanMediaMetadataRequested;
     internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
+    internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
+    internal event Action<bool>? TypingIndicatorsRequested;
+    internal event Action<string, IReadOnlyList<string>>? NewGroupRequested;
+    internal event Action<string, string>? RenameGroupRequested;
+    internal event Action<string, string>? AddGroupMemberRequested;
+    internal event Action<string, string>? RemoveGroupMemberRequested;
+    internal event Action<string>? LeaveGroupRequested;
+    internal event Action<string, bool>? TypingChanged;
     internal event Action<string?>? LocalProfileDisplayNameRequested;
     internal event Action? LocalProfileAvatarRequested;
     internal event Action? LocalProfileAvatarRemoveRequested;
@@ -253,9 +261,17 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetServiceAccess(available, authenticated, serviceConnected, this.signInNeeded, deviceRemoved);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
+        page.NewGroup.IsVisible = route == AppRoute.Messages;
         if (route == AppRoute.Friends) RefreshList();
         UpdateMessagingAccess();
     }
+    internal void SetPeerPresence(string chatId, string? text) => chatPane.SetPeerPresence(chatId, text);
+    internal void SetPeerAvatarSource(PeerAvatarCache cache, Func<string, (byte[] Bytes, long Revision)?> loader) => chatPane.SetPeerAvatarSource(cache, loader);
+    internal void ShowNewGroupSheet()
+    {
+        _ = ShowProfileOverlayAsync<bool>((onDone, _) => new NewGroupView(friends, (title, ids) => { onDone(true); NewGroupRequested?.Invoke(title, ids); }, () => onDone(false)));
+    }
+
     internal void SetConnectionState(bool connected)
     {
         if (serviceConnected == connected) return;
@@ -969,6 +985,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.TouchActionsRequested += ShowTouchActions;
         chatPane.TouchActionsClosed += CloseSheet;
         chatPane.DetailsRequested += () => OpenContactDetails();
+        chatPane.TypingChanged += (chatId, isTyping) => TypingChanged?.Invoke(chatId, isTyping);
         chatPane.CallRequested += chat => { if (serviceAuthenticated) StartCallRequested?.Invoke(chat.Id); };
         chatPane.VideoCallRequested += chat => { if (serviceAuthenticated) StartVideoCallRequested?.Invoke(chat.Id); };
         inspectorPane.CallRequested += chatId => { if (serviceAuthenticated) StartCallRequested?.Invoke(chatId); };
@@ -1093,6 +1110,10 @@ public sealed partial class AppShellView : UserControl
         inspectorPane.BlockRequested += ConfirmBlockContact;
         inspectorPane.UnblockRequested += ConfirmUnblockContact;
         inspectorPane.EditAliasRequested += ShowContactAlias;
+        inspectorPane.RenameGroupRequested += (chatId, title) => RenameGroupRequested?.Invoke(chatId, title);
+        inspectorPane.AddGroupMemberRequested += (chatId, memberId) => AddGroupMemberRequested?.Invoke(chatId, memberId);
+        inspectorPane.RemoveGroupMemberRequested += (chatId, memberId) => RemoveGroupMemberRequested?.Invoke(chatId, memberId);
+        inspectorPane.LeaveGroupRequested += chatId => { CloseProfile(); LeaveGroupRequested?.Invoke(chatId); };
 
         settingsPane.BackRequested += () => Back();
         settingsPane.LockRequested += () => LockRequested?.Invoke();
@@ -1114,6 +1135,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
         settingsPane.CleanMediaMetadataRequested += enabled => CleanMediaMetadataRequested?.Invoke(enabled);
         settingsPane.ShowAccountNameOnLockScreenRequested += enabled => ShowAccountNameOnLockScreenRequested?.Invoke(enabled);
+        settingsPane.OnlineStatusVisibilityRequested += v => OnlineStatusVisibilityRequested?.Invoke(v);
+        settingsPane.TypingIndicatorsRequested += on => TypingIndicatorsRequested?.Invoke(on);
         settingsPane.EditProfileRequested += () => EditProfileRequested?.Invoke();
         settingsPane.LocalProfileDisplayNameRequested += name => LocalProfileDisplayNameRequested?.Invoke(name);
         settingsPane.LocalProfileAvatarRequested += () => LocalProfileAvatarRequested?.Invoke();
@@ -1558,6 +1581,7 @@ public sealed partial class AppShellView : UserControl
             ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true, IsNewPerson: conv.IsNewPerson);
 
         selectedFriendId = friend.Id;
+        if (conv.IsGroup) { inspectorPane.ShowGroup(conv, friends, CurrentSnapshot.AccountId); OpenProfile(); return; }
         inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id), fromChat: true);
         OpenProfile();
     }
@@ -1912,7 +1936,17 @@ public sealed partial class AppShellView : UserControl
             Margin = new Thickness(16, 16, 16, 10)
         };
         listHeaderGrid.Children.Add(listHeading);
-        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { addFriendButton, lockNowTopButton } };
+        var newGroupButton = new Button
+        {
+            IsVisible = target == AppRoute.Messages,
+            Padding = new Thickness(11, 7),
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 34,
+            Content = new TextBlock { Text = "New group", FontSize = 13, FontWeight = FontWeight.Medium, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+        };
+        newGroupButton.Classes.Add("secondary");
+        AutomationProperties.SetName(newGroupButton, "New group");
+        newGroupButton.Click += (_, _) => ShowNewGroupSheet();
+        var headerActionHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { newGroupButton, addFriendButton, lockNowTopButton } };
         Grid.SetColumn(headerActionHost, 1);
         listHeaderGrid.Children.Add(headerActionHost);
 
@@ -2009,7 +2043,7 @@ public sealed partial class AppShellView : UserControl
         lockNowTopButton.IsVisible = target == AppRoute.Settings && AppLockEnabled && !railContainer.IsVisible;
         if (target == AppRoute.Friends) searchBox.PlaceholderText = "Search friends";
         AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
-        return new RootPage(listGrid, listScroll, listRows, items, listHeading, addFriendButton, lockNowTopButton, searchRow, searchBox, clearSearchButton);
+        return new RootPage(listGrid, listScroll, listRows, items, listHeading, addFriendButton, newGroupButton, lockNowTopButton, searchRow, searchBox, clearSearchButton);
     }
 
     private void RefreshList() => PopulatePage(page, route, route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "");
@@ -3710,6 +3744,7 @@ public sealed partial class AppShellView : UserControl
         compactNavigation.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
 
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
+        page.NewGroup.IsVisible = route == AppRoute.Messages;
         UpdateLockVisibility();
         page.SearchRow.IsVisible = route != AppRoute.Settings;
 

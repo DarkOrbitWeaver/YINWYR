@@ -125,6 +125,11 @@ internal sealed partial class ChatPane : UserControl
     private string? draftBeforeEdit;
 
     private ConversationEntry? current;
+    private readonly Dictionary<string, string?> presenceByChat = new(StringComparer.Ordinal);
+    private PeerAvatarCache? peerAvatarCache;
+    private Func<string, (byte[] Bytes, long Revision)?>? peerAvatarLoader;
+    private DateTimeOffset lastTypingSentUtc;
+    private bool lastTypingState;
     private double textScale = 1.0;
     private bool enterSends = true;
     private bool compactMode;
@@ -156,6 +161,7 @@ internal sealed partial class ChatPane : UserControl
     internal event Action<ConversationEntry>? CallRequested;
     internal event Action<ConversationEntry>? VideoCallRequested;
     public event Action<string>? DraftChanged;
+    public event Action<string, bool>? TypingChanged;
     public event Action<ConversationEntry, string, string?>? SendRequested;
     public event Action<ConversationEntry>? ManageMembershipRequested;
     public event Action<ConversationEntry>? AddFriendRequested;
@@ -635,6 +641,23 @@ internal sealed partial class ChatPane : UserControl
             }
             UpdateAttachmentBar();
             UpdateSendButtonState();
+            if (current is { IsSelfConversation: false } activeChat)
+            {
+                bool hasText = !string.IsNullOrWhiteSpace(composerText);
+                var nowUtc = DateTimeOffset.UtcNow;
+                if (hasText && (!lastTypingState || (nowUtc - lastTypingSentUtc).TotalSeconds >= 3))
+                {
+                    lastTypingState = true;
+                    lastTypingSentUtc = nowUtc;
+                    TypingChanged?.Invoke(activeChat.Id, true);
+                }
+                else if (!hasText && lastTypingState)
+                {
+                    lastTypingState = false;
+                    lastTypingSentUtc = nowUtc;
+                    TypingChanged?.Invoke(activeChat.Id, false);
+                }
+            }
             if (editingMessage is not null)
                 editPreview.Text = TextExcerpt(composerText);
             else
@@ -977,9 +1000,13 @@ internal sealed partial class ChatPane : UserControl
         }
         else
         {
-            string handleLabel = string.IsNullOrEmpty(entry.Handle) ||
-                string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}";
-            SetSubtitle(string.Join(" · ", new[] { handleLabel, trustLabel }.Where(t => t.Length > 0)), false);
+            string? livePresence = presenceByChat.GetValueOrDefault(entry.Id);
+            string baseLabel = entry.IsGroup
+                ? (entry.MemberCount == 1 ? "1 member" : $"{entry.MemberCount} members")
+                : (string.IsNullOrEmpty(entry.Handle) ||
+                    string.Equals(entry.Handle, entry.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{entry.Handle}");
+            string primarySub = !string.IsNullOrEmpty(livePresence) ? livePresence : baseLabel;
+            SetSubtitle(string.Join(" · ", new[] { primarySub, trustLabel }.Where(t => t.Length > 0)), false);
         }
 
         UpdateStatusBanner(entry);
@@ -1025,6 +1052,45 @@ internal sealed partial class ChatPane : UserControl
             if (!string.Equals(subtitleText.Text, text, StringComparison.Ordinal)) subtitleText.Text = text;
             if (subtitleText.IsVisible != visible) subtitleText.IsVisible = visible;
         }
+    }
+
+    internal void SetPeerAvatarSource(PeerAvatarCache cache, Func<string, (byte[] Bytes, long Revision)?> loader)
+    {
+        peerAvatarCache = cache;
+        peerAvatarLoader = loader;
+    }
+
+    internal void SetPeerPresence(string chatId, string? presenceText)
+    {
+        if (string.IsNullOrEmpty(presenceText)) presenceByChat.Remove(chatId);
+        else presenceByChat[chatId] = presenceText;
+        if (current is { IsSelfConversation: false } active && active.Id == chatId)
+        {
+            string trustLabel = active.Trust switch
+            {
+                FriendTrustState.Pinned when active.IsNewPerson => "New person",
+                FriendTrustState.IdentityChanged => "Identity changed",
+                FriendTrustState.Blocked => "Blocked",
+                _ => ""
+            };
+            string baseLabel = active.IsGroup
+                ? (active.MemberCount == 1 ? "1 member" : $"{active.MemberCount} members")
+                : (string.IsNullOrEmpty(active.Handle) ||
+                    string.Equals(active.Handle, active.DisplayName, StringComparison.OrdinalIgnoreCase) ? "" : $"@{active.Handle}");
+            string primarySub = !string.IsNullOrEmpty(presenceText) ? presenceText : baseLabel;
+            string combined = string.Join(" · ", new[] { primarySub, trustLabel }.Where(t => t.Length > 0));
+            if (!string.Equals(subtitleText.Text, combined, StringComparison.Ordinal)) subtitleText.Text = combined;
+            subtitleText.IsVisible = combined.Length > 0;
+        }
+    }
+
+    private Avalonia.Media.Imaging.Bitmap? ResolvePeerAvatarBitmap(string? accountId, long revision)
+    {
+        if (peerAvatarCache is null || string.IsNullOrEmpty(accountId) || revision <= 0) return null;
+        if (peerAvatarCache.Get(accountId, revision) is { } cached) return cached;
+        if (peerAvatarLoader?.Invoke(accountId) is { } loaded && loaded.Revision >= revision)
+            return peerAvatarCache.Put(accountId, loaded.Revision, loaded.Bytes);
+        return null;
     }
 
     internal void RefreshConversationSettings(ConversationEntry updated)
@@ -1370,6 +1436,36 @@ internal sealed partial class ChatPane : UserControl
             if (reactionPicker is { } picker && ReferenceEquals(picker.Target, bubble)) picker.Hide();
         };
         Control message = !OperatingSystem.IsAndroid() && !msg.IsWithdrawn && !msg.IsPendingSend ? WithReactionButton(bubble, msg) : bubble;
+        if (current?.IsGroup == true && !msg.IsOwn)
+        {
+            var groupRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
+            if (!row.JoinedAbove)
+            {
+                var bmp = ResolvePeerAvatarBitmap(msg.SenderAccountId, msg.SenderAvatarRevision);
+                Control avatarInner = bmp is not null
+                    ? new Image { Source = bmp, Stretch = Stretch.UniformToFill }
+                    : new TextBlock
+                    {
+                        Text = string.IsNullOrEmpty(msg.Author) ? "?" : msg.Author[..1].ToUpperInvariant(),
+                        FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                    };
+                groupRow.Children.Add(new Border
+                {
+                    Width = 28, Height = 28, CornerRadius = new CornerRadius(14),
+                    Background = Palette.Avatar, BorderBrush = Palette.AvatarBorder, BorderThickness = new Thickness(1),
+                    ClipToBounds = true, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0),
+                    Child = avatarInner
+                });
+            }
+            else
+            {
+                groupRow.Children.Add(new Border { Width = 28, Height = 1 });
+            }
+            Grid.SetColumn(message, 1);
+            groupRow.Children.Add(message);
+            message = groupRow;
+        }
         var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { message } };
         bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (hasReactions || row.ShowInfo)
@@ -1507,6 +1603,17 @@ internal sealed partial class ChatPane : UserControl
             : new CornerRadius(joinedAbove ? inner : outer, outer, outer, joinedBelow ? inner : outer);
 
         var contentStack = new StackPanel { Spacing = 4 };
+        if (current?.IsGroup == true && !msg.IsOwn && !joinedAbove && !msg.IsWithdrawn)
+        {
+            contentStack.Children.Add(new TextBlock
+            {
+                Text = msg.Author,
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = PrimaryBrush,
+                Margin = new Thickness(0, 0, 0, 1)
+            });
+        }
 
         if (!msg.IsWithdrawn && !string.IsNullOrWhiteSpace(msg.ReplyPreview))
         {

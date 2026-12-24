@@ -1,0 +1,251 @@
+using Avalonia.Threading;
+using Yinwyr.Core;
+using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Storage;
+
+namespace Yinwyr.Views;
+
+public sealed partial class AccountHost
+{
+    private readonly PeerAvatarCache peerAvatarCache = new();
+    private readonly PresenceTracker presenceTracker = new();
+    private DispatcherTimer? presenceTimer;
+
+    private void WireGroupAndPresenceShell(AppShellView target)
+    {
+        target.SetPeerAvatarSource(peerAvatarCache, LoadPeerAvatarBytes);
+        target.NewGroupRequested += RequestCreateGroup;
+        target.RenameGroupRequested += RequestRenameGroup;
+        target.AddGroupMemberRequested += RequestAddGroupMember;
+        target.RemoveGroupMemberRequested += RequestRemoveGroupMember;
+        target.LeaveGroupRequested += RequestLeaveGroup;
+        target.TypingChanged += RequestSendTyping;
+        target.OnlineStatusVisibilityRequested += RequestOnlineStatusVisibility;
+        target.TypingIndicatorsRequested += RequestTypingIndicators;
+
+        if (presenceTimer is null)
+        {
+            presenceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            presenceTimer.Tick += (_, _) => RefreshVisiblePresence();
+            presenceTimer.Start();
+        }
+    }
+
+    private void UnwireGroupAndPresenceShell(AppShellView closingShell)
+    {
+        closingShell.NewGroupRequested -= RequestCreateGroup;
+        closingShell.RenameGroupRequested -= RequestRenameGroup;
+        closingShell.AddGroupMemberRequested -= RequestAddGroupMember;
+        closingShell.RemoveGroupMemberRequested -= RequestRemoveGroupMember;
+        closingShell.LeaveGroupRequested -= RequestLeaveGroup;
+        closingShell.TypingChanged -= RequestSendTyping;
+        closingShell.OnlineStatusVisibilityRequested -= RequestOnlineStatusVisibility;
+        closingShell.TypingIndicatorsRequested -= RequestTypingIndicators;
+        presenceTimer?.Stop();
+        presenceTimer = null;
+        peerAvatarCache.Clear();
+        presenceTracker.Clear();
+    }
+
+    private (byte[] Bytes, long Revision)? LoadPeerAvatarBytes(string accountIdHex)
+    {
+        if (vault is not { } activeVault) return null;
+        try
+        {
+            byte[] aid = Convert.FromHexString(accountIdHex);
+            return activeVault.ReadPeerAvatar(aid);
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return null;
+        }
+    }
+
+    internal void HandleIncomingTyping(string chatId, string senderAccountId, bool isTyping)
+    {
+        presenceTracker.RecordTyping(chatId, senderAccountId, isTyping, DateTimeOffset.UtcNow);
+        Dispatcher.UIThread.Post(RefreshVisiblePresence);
+    }
+
+    internal void HandleIncomingPresencePing(string senderAccountId)
+    {
+        presenceTracker.RecordPresencePing(senderAccountId, DateTimeOffset.UtcNow);
+        Dispatcher.UIThread.Post(RefreshVisiblePresence);
+    }
+
+    internal void HandleIncomingProfileUpdate(string senderAccountId, long revision)
+    {
+        peerAvatarCache.Invalidate(senderAccountId);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!CanUseWorkspace() || shell is null) return;
+            _ = shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RefreshVisiblePresence()
+    {
+        if (!CanUseWorkspace() || shell is null) return;
+        var snap = shell.CurrentSnapshot;
+        var now = DateTimeOffset.UtcNow;
+        foreach (var conv in snap.Conversations)
+        {
+            if (conv.IsSelfConversation) continue;
+            if (presenceTracker.IsAnyoneTyping(conv.Id, now, out string? typingAccount))
+            {
+                if (conv.IsGroup && typingAccount is not null)
+                {
+                    string who = conv.Members?.FirstOrDefault(m => m.AccountId == typingAccount)?.DisplayName ?? "Someone";
+                    shell.SetPeerPresence(conv.Id, $"{who} is typing...");
+                }
+                else
+                {
+                    shell.SetPeerPresence(conv.Id, "typing...");
+                }
+            }
+            else if (!conv.IsGroup)
+            {
+                shell.SetPeerPresence(conv.Id, presenceTracker.DescribePresence(conv.ContactId, now));
+            }
+            else
+            {
+                shell.SetPeerPresence(conv.Id, null);
+            }
+        }
+    }
+
+    private void RequestCreateGroup(string title, IReadOnlyList<string> memberHexIds)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            var ids = new List<byte[]>();
+            foreach (string hex in memberHexIds)
+            {
+                try { ids.Add(Convert.FromHexString(hex)); }
+                catch (FormatException) { }
+            }
+            if (ids.Count == 0) return;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string chatId = await Task.Run(() => activeVault.CreateLocalGroup(title, ids, now), ct);
+            if (!ct.IsCancellationRequested && shell is not null)
+            {
+                await shell.RefreshLocalWorkspaceAsync();
+                shell.SelectConversation(chatId);
+            }
+        });
+    }
+
+    private void RequestRenameGroup(string chatId, string newTitle)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await Task.Run(() => activeVault.RenameLocalGroup(chatId, newTitle, now), ct);
+            if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestAddGroupMember(string chatId, string memberHexId)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            byte[] aid = Convert.FromHexString(memberHexId);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await Task.Run(() => activeVault.AddLocalGroupMembers(chatId, [aid], now), ct);
+            if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestRemoveGroupMember(string chatId, string memberHexId)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            byte[] aid = Convert.FromHexString(memberHexId);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
+            if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestSendGroupText(string chatId, string body, string? replyId)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            var acct = await Task.Run(activeVault.LoadAccountState, ct);
+            if (acct is null) return;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await Task.Run(() => activeVault.AppendLocalGroupTextMessage(chatId, acct.AccountId, body, replyId, now, isOwn: true), ct);
+            await Task.Run(() => activeVault.SaveDraft(chatId, "", now), ct);
+            if (!ct.IsCancellationRequested && shell is not null)
+                await shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestLeaveGroup(string chatId)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        BeginWorkspace(async ct =>
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await Task.Run(() => activeVault.LeaveLocalGroup(chatId, now), ct);
+            if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
+        });
+    }
+
+    private void RequestSendTyping(string chatId, bool isTyping)
+    {
+        if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        try
+        {
+            if (!activeVault.ReadPrivacyPreferences().ShowTypingIndicators) return;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return;
+        }
+        if (lifecycle is not { } activeLifecycle || signInNeeded || deviceRemoved || shell is null) return;
+        var conv = shell.CurrentSnapshot.Conversations.FirstOrDefault(c => c.Id == chatId);
+        if (conv is null || conv.IsSelfConversation || conv.IsGroup || string.IsNullOrEmpty(conv.PeerAccountId)) return;
+        try
+        {
+            byte[] peerId = Convert.FromHexString(conv.PeerAccountId);
+            _ = Task.Run(() => activeLifecycle.SendTypingIndicatorAsync(peerId, isTyping, CancellationToken.None));
+        }
+        catch (FormatException) { }
+    }
+
+    private void RequestOnlineStatusVisibility(OnlineStatusVisibility visibility)
+    {
+        if (!CanUseWorkspace() || vault is null || shell is null) return;
+        try
+        {
+            vault.SetOnlineStatusVisibility(visibility);
+            PresentPrivacy(vault.ReadPrivacyPreferences());
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell.ShowOperationError("Couldn't save the online status setting.");
+            shell.RefreshPrivacy();
+        }
+    }
+
+    private void RequestTypingIndicators(bool enabled)
+    {
+        if (!CanUseWorkspace() || vault is null || shell is null) return;
+        try
+        {
+            vault.SetShowTypingIndicators(enabled);
+            PresentPrivacy(vault.ReadPrivacyPreferences());
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell.ShowOperationError("Couldn't save the typing indicator setting.");
+            shell.RefreshPrivacy();
+        }
+    }
+}

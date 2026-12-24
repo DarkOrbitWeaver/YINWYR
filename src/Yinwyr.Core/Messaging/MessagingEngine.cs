@@ -55,6 +55,11 @@ public sealed class MessagingEngine
     private readonly IRelayTransport transport;
     private SemaphoreSlim writerGate => vault.MessagingGate;
 
+    public Action<string, string, bool>? OnTypingReceived { get; set; }
+    public Action<string>? OnPresencePingReceived { get; set; }
+    public Action<string, long>? OnProfileUpdated { get; set; }
+    public Action<string>? OnGroupMetaUpdated { get; set; }
+
     public MessagingEngine(EncryptedVault vault, IRelayTransport transport)
     {
         this.vault = vault;
@@ -1134,6 +1139,107 @@ public sealed class MessagingEngine
                             continue;
                         }
 
+                        if (appEvent.Kind == ApplicationEventKind.TypingIndicator)
+                        {
+                            bool isTyping = appEvent.BinaryPayload is { Length: > 0 } && appEvent.BinaryPayload[0] != 0;
+                            string senderHex = Convert.ToHexString(appEvent.AuthorAccountId);
+                            if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "typing",
+                                    session, meta, nowUnixSeconds, authority, token))
+                            {
+                                OnTypingReceived?.Invoke(peerCtx.ChatId, senderHex, isTyping);
+                                processed++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.PresencePing)
+                        {
+                            string senderHex = Convert.ToHexString(appEvent.AuthorAccountId);
+                            if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "presence",
+                                    session, meta, nowUnixSeconds, authority, token))
+                            {
+                                OnPresencePingReceived?.Invoke(senderHex);
+                                processed++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.ProfileUpdate && appEvent.BinaryPayload is not null)
+                        {
+                            ProfileUpdatePayload? profile = null;
+                            try { profile = ProfileUpdatePayload.Decode(appEvent.BinaryPayload); }
+                            catch (InvalidDataException) { }
+                            string senderHex = Convert.ToHexString(appEvent.AuthorAccountId);
+                            if (profile is not null)
+                            {
+                                bool applied = false;
+                                if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "profile",
+                                        session, meta, nowUnixSeconds, authority, token))
+                                {
+                                    applied = vault.UpsertPeerProfile(
+                                        appEvent.AuthorAccountId, profile.Revision, profile.DisplayName,
+                                        profile.AvatarBytes, profile.AvatarSha256, profile.Visibility, nowUnixSeconds);
+                                    processed++;
+                                }
+                                if (applied) OnProfileUpdated?.Invoke(senderHex, profile.Revision);
+                            }
+                            else
+                            {
+                                vault.CommitUnsupportedEvent(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    leaf.Credential.Identity, appEvent.EventId, (int)appEvent.Kind, "invalid_profile_update",
+                                    session, meta, nowUnixSeconds, authority, token);
+                                unsupported++;
+                                quarantined++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.GroupMeta && appEvent.BinaryPayload is not null)
+                        {
+                            GroupMetaPayload? gm = null;
+                            try { gm = GroupMetaPayload.Decode(appEvent.BinaryPayload); }
+                            catch (InvalidDataException) { }
+                            if (gm is not null)
+                            {
+                                if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_meta",
+                                        session, meta, nowUnixSeconds, authority, token))
+                                {
+                                    byte[] activeGroupId = session.GroupContext.GroupId;
+                                    string groupChatId = Convert.ToHexString(activeGroupId);
+                                    if (vault.LoadGroupMeta(groupChatId) is null)
+                                        vault.CreateLocalGroup(gm.Title, gm.MemberIds, nowUnixSeconds, activeGroupId);
+                                    else
+                                    {
+                                        vault.RenameLocalGroup(groupChatId, gm.Title, nowUnixSeconds);
+                                        vault.AddLocalGroupMembers(groupChatId, gm.MemberIds, nowUnixSeconds);
+                                    }
+                                    OnGroupMetaUpdated?.Invoke(groupChatId);
+                                    processed++;
+                                }
+                            }
+                            else
+                            {
+                                vault.CommitUnsupportedEvent(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    leaf.Credential.Identity, appEvent.EventId, (int)appEvent.Kind, "invalid_group_meta",
+                                    session, meta, nowUnixSeconds, authority, token);
+                                unsupported++;
+                                quarantined++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
                         if (appEvent is { TargetEventId: not null, Kind: ApplicationEventKind.EditMessage or
                                 ApplicationEventKind.WithdrawMessage or ApplicationEventKind.Reaction })
                         {
@@ -1532,6 +1638,84 @@ public sealed class MessagingEngine
 
     // Each sealed message uses up one step of this device's key chain in the group. A device
     // that is left out counts the step as missing, and after 128 in a row it can't read on.
+    public async Task<bool> SendEphemeralEventAsync(
+        byte[] groupId,
+        byte[] peerAccountId,
+        ControlChainState ownChain,
+        ControlChainState peerChain,
+        FreshnessDecision ownProof,
+        FreshnessDecision peerProof,
+        ApplicationEventKind kind,
+        byte[]? binaryPayload,
+        long nowUnixSeconds,
+        CancellationToken ct = default)
+    {
+        if (kind is not (ApplicationEventKind.TypingIndicator or ApplicationEventKind.PresencePing
+                or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta))
+            throw new ArgumentException("Only ephemeral/meta event kinds are supported.", nameof(kind));
+
+        List<StoredOutboxAttempt> attempts;
+        await writerGate.WaitAsync(ct).ConfigureAwait(false);
+        StoredAccountState? account = null;
+        try
+        {
+            account = vault.LoadAccountState();
+            var contact = vault.FindContact(peerAccountId);
+            if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
+                !MatchesDirectChat(account, ownChain, peerChain, peerAccountId, groupId) ||
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds))
+                return false;
+
+            var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
+            using var session = loaded?.Session;
+            var token = loaded?.Token;
+            if (session is null || token is null || vault.HasPendingGroupAdvance(groupId) ||
+                !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
+                return false;
+
+            string eventId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+            var appEvent = new AuthenticatedAppEvent(
+                eventId, groupId, ownChain.AccountId, account.OwnDeviceId, nowUnixSeconds,
+                kind, "", null, nowUnixSeconds, null, binaryPayload);
+            byte[] encoded = appEvent.Encode();
+            byte[] sealedBytes;
+            try { sealedBytes = session.SealBucketedApplicationMessage(encoded); }
+            finally { CryptographicOperations.ZeroMemory(encoded); }
+
+            attempts = AddressToEveryDevice(ownChain, peerChain, account.OwnDeviceId, eventId, groupId,
+                sealedBytes, SHA384.HashData(sealedBytes), nowUnixSeconds);
+
+            vault.SaveEphemeralMlsSession(session, nowUnixSeconds,
+                Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), token);
+        }
+        finally
+        {
+            if (account is not null) ClearAccountSecrets(account);
+            writerGate.Release();
+        }
+
+        bool anySent = false;
+        foreach (var attempt in attempts)
+        {
+            byte[]? cap = attempt.IsSibling
+                ? vault.ReadSiblingCapability(attempt.TargetDeviceId, ownChain.RecoveryGeneration)
+                : vault.ReadPeerMailboxCapability(peerChain.AccountId, attempt.TargetDeviceId, peerChain.RecoveryGeneration);
+            if (cap is null) continue;
+            try
+            {
+                long expiry = nowUnixSeconds + EnvelopeTtlSeconds;
+                var put = attempt.IsSibling
+                    ? await transport.PutSiblingInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
+                        attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false)
+                    : await transport.PutInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
+                        attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false);
+                if (put.Accepted) anySent = true;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException) { }
+        }
+        return anySent;
+    }
+
     private static List<StoredOutboxAttempt> SealReceipt(MlsGroupSession session, ControlChainState ownChain,
         ControlChainState peerChain, byte[] ownDeviceId, string receiptId, string targetEventId, long nowUnixSeconds)
     {

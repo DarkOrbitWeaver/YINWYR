@@ -279,7 +279,7 @@ internal sealed class EditProfileView : UserControl
 
         photoHint = new TextBlock
         {
-            Text = "Saved on this device only.",
+            Text = isOnline ? "Syncs to friends and your devices." : "Saved here. Syncs when online.",
             FontSize = 12.5,
             Foreground = Palette.Muted,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -580,10 +580,10 @@ internal sealed class EditProfileView : UserControl
         ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
         visibilityHint.Text = visibility switch
         {
-            ProfileVisibility.Everyone => "Saved on this device only.",
-            ProfileVisibility.ContactsOnly => "Saved on this device only.",
-            ProfileVisibility.Nobody => "Hidden on this device.",
-            _ => "Saved on this device only."
+            ProfileVisibility.Everyone => "Shared with friends and contacts.",
+            ProfileVisibility.ContactsOnly => "Shared with your friends.",
+            ProfileVisibility.Nobody => "Only on this device.",
+            _ => "Shared with your friends."
         };
     }
 

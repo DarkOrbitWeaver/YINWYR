@@ -80,9 +80,10 @@ public sealed partial class EncryptedVault
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO local_profile(id, display_name_override)
-                VALUES(1, $name)
-                ON CONFLICT(id) DO UPDATE SET display_name_override=excluded.display_name_override;
+                INSERT INTO local_profile(id, display_name_override, profile_revision)
+                VALUES(1, $name, 1)
+                ON CONFLICT(id) DO UPDATE SET display_name_override=excluded.display_name_override,
+                    profile_revision=local_profile.profile_revision + 1;
                 """;
             cmd.Parameters.AddWithValue("$name", (object?)normalized ?? DBNull.Value);
             cmd.ExecuteNonQuery();
@@ -99,9 +100,10 @@ public sealed partial class EncryptedVault
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO local_profile(id, profile_visibility)
-                VALUES(1, $vis)
-                ON CONFLICT(id) DO UPDATE SET profile_visibility=excluded.profile_visibility;
+                INSERT INTO local_profile(id, profile_visibility, profile_revision)
+                VALUES(1, $vis, 1)
+                ON CONFLICT(id) DO UPDATE SET profile_visibility=excluded.profile_visibility,
+                    profile_revision=local_profile.profile_revision + 1;
                 """;
             cmd.Parameters.AddWithValue("$vis", (int)visibility);
             cmd.ExecuteNonQuery();
@@ -118,9 +120,10 @@ public sealed partial class EncryptedVault
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    INSERT INTO local_profile(id, avatar_image)
-                    VALUES(1, $avatar)
-                    ON CONFLICT(id) DO UPDATE SET avatar_image=excluded.avatar_image;
+                    INSERT INTO local_profile(id, avatar_image, profile_revision)
+                    VALUES(1, $avatar, 1)
+                    ON CONFLICT(id) DO UPDATE SET avatar_image=excluded.avatar_image,
+                        profile_revision=local_profile.profile_revision + 1;
                     """;
                 cmd.Parameters.AddWithValue("$avatar", (object?)cleaned ?? DBNull.Value);
                 cmd.ExecuteNonQuery();
@@ -153,23 +156,25 @@ public sealed partial class EncryptedVault
                 if (updateAvatar)
                 {
                     cmd.CommandText = """
-                        INSERT INTO local_profile(id, display_name_override, avatar_image, profile_visibility)
-                        VALUES(1, $name, $avatar, $vis)
+                        INSERT INTO local_profile(id, display_name_override, avatar_image, profile_visibility, profile_revision)
+                        VALUES(1, $name, $avatar, $vis, 1)
                         ON CONFLICT(id) DO UPDATE SET
                             display_name_override=excluded.display_name_override,
                             avatar_image=excluded.avatar_image,
-                            profile_visibility=excluded.profile_visibility;
+                            profile_visibility=excluded.profile_visibility,
+                            profile_revision=local_profile.profile_revision + 1;
                         """;
                     cmd.Parameters.AddWithValue("$avatar", (object?)cleanedAvatar ?? DBNull.Value);
                 }
                 else
                 {
                     cmd.CommandText = """
-                        INSERT INTO local_profile(id, display_name_override, profile_visibility)
-                        VALUES(1, $name, $vis)
+                        INSERT INTO local_profile(id, display_name_override, profile_visibility, profile_revision)
+                        VALUES(1, $name, $vis, 1)
                         ON CONFLICT(id) DO UPDATE SET
                             display_name_override=excluded.display_name_override,
-                            profile_visibility=excluded.profile_visibility;
+                            profile_visibility=excluded.profile_visibility,
+                            profile_revision=local_profile.profile_revision + 1;
                         """;
                 }
                 cmd.Parameters.AddWithValue("$name", (object?)normalizedName ?? DBNull.Value);
@@ -183,6 +188,14 @@ public sealed partial class EncryptedVault
             if (cleanedAvatar is not null) CryptographicOperations.ZeroMemory(cleanedAvatar);
         }
     }
+
+    public long ReadLocalProfileRevision() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT profile_revision FROM local_profile WHERE id=1;";
+        object? value = cmd.ExecuteScalar();
+        return value is null || value is DBNull ? 0L : Convert.ToInt64(value);
+    });
 
     private static byte[]? PrepareAvatarImage(string? fileName, byte[]? encoded)
     {

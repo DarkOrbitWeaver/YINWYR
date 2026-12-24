@@ -921,7 +921,15 @@ public sealed partial class AccountHost : UserControl
         try
         {
             wire = CreateWire();
-            return new AccountLifecycle(opened, wire, origin.GetLeftPart(UriPartial.Authority), verifier);
+            var created = new AccountLifecycle(opened, wire, origin.GetLeftPart(UriPartial.Authority), verifier);
+            created.TypingReceived += HandleIncomingTyping;
+            created.PresencePingReceived += HandleIncomingPresencePing;
+            created.ProfileUpdated += HandleIncomingProfileUpdate;
+            created.GroupMetaUpdated += groupChatId => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (CanUseWorkspace() && shell is not null) _ = shell.RefreshLocalWorkspaceAsync();
+            });
+            return created;
         }
         catch { wire?.Dispose(); verifier?.Dispose(); throw; }
     }
@@ -1032,6 +1040,7 @@ public sealed partial class AccountHost : UserControl
         shell.ScreenProtectionRequested += RequestScreenProtection;
         shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
         shell.ShowAccountNameOnLockScreenRequested += RequestShowAccountNameOnLockScreen;
+        WireGroupAndPresenceShell(shell);
         shell.EditProfileRequested += RequestEditProfile;
         shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
         shell.LocalProfileAvatarRequested += RequestLocalProfileAvatar;
@@ -1763,6 +1772,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
                 closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
                 closingShell.ShowAccountNameOnLockScreenRequested -= RequestShowAccountNameOnLockScreen;
+                UnwireGroupAndPresenceShell(closingShell);
                 closingShell.EditProfileRequested -= RequestEditProfile;
                 closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
                 closingShell.LocalProfileAvatarRequested -= RequestLocalProfileAvatar;

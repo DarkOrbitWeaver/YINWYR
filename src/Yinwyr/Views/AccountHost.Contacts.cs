@@ -443,6 +443,11 @@ public sealed partial class AccountHost
         body=MessageText.Normalize(body);
         if(body.Length==0)return;
         byte[] peer=[];
+        if (vault.LoadGroupMeta(chatId) is not null)
+        {
+            RequestSendGroupText(chatId, body, replyId);
+            return;
+        }
         bool saved=vault.IsSavedConversation(chatId);
         if(!saved&&(signInNeeded||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
         _=SendTextAsync(shell,lifecycle,vault,saved?null:peer,chatId,body,replyId,draftRevision);

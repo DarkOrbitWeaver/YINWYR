@@ -10,8 +10,17 @@ public enum AppLockMode
     RequireUnlockKey = 2
 }
 
+public enum OnlineStatusVisibility
+{
+    FriendsOnly = 0,
+    Everyone = 1,
+    Nobody = 2
+}
+
 public sealed record PrivacyPreferences(AppLockMode LockMode, bool HasPin, bool ProtectScreenContent = false,
-    bool VerifyDownloads = false, bool CleanMediaMetadata = true, bool ShowAccountNameOnLockScreen = false);
+    bool VerifyDownloads = false, bool CleanMediaMetadata = true, bool ShowAccountNameOnLockScreen = false,
+    OnlineStatusVisibility OnlineStatusVisibility = OnlineStatusVisibility.FriendsOnly,
+    bool ShowTypingIndicators = true);
 
 public sealed partial class EncryptedVault
 {
@@ -23,7 +32,7 @@ public sealed partial class EncryptedVault
     public PrivacyPreferences ReadPrivacyPreferences() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection, verify_downloads, clean_media_metadata, show_account_name_on_lock_screen FROM local_privacy WHERE id=1;";
+        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection, verify_downloads, clean_media_metadata, show_account_name_on_lock_screen, online_status_visibility, show_typing_indicators FROM local_privacy WHERE id=1;";
         using var row = cmd.ExecuteReader();
         if (!row.Read()) return new PrivacyPreferences(AppLockMode.Normal, false);
 
@@ -37,8 +46,12 @@ public sealed partial class EncryptedVault
             salt is byte[] { Length: PinSaltLength } && row.GetInt32(3) >= 100_000;
         if (mode == AppLockMode.Pin && !hasPin)
             throw new InvalidDataException("PIN lock is configured without valid PIN material.");
+        int onlineRaw = row.GetInt32(8);
+        var onlineVis = Enum.IsDefined(typeof(OnlineStatusVisibility), onlineRaw)
+            ? (OnlineStatusVisibility)onlineRaw
+            : OnlineStatusVisibility.FriendsOnly;
         return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin, row.GetInt32(4) != 0, row.GetInt32(5) != 0,
-            row.GetInt32(6) != 0, row.GetInt32(7) != 0);
+            row.GetInt32(6) != 0, row.GetInt32(7) != 0, onlineVis, row.GetInt32(9) != 0);
     });
 
     public void SetPinLock(string pin)
@@ -123,6 +136,39 @@ public sealed partial class EncryptedVault
                 ON CONFLICT(id) DO UPDATE SET clean_media_metadata=excluded.clean_media_metadata;
                 """;
             cmd.Parameters.AddWithValue("$clean", enabled ? 1 : 0);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public void SetOnlineStatusVisibility(OnlineStatusVisibility visibility)
+    {
+        if (!Enum.IsDefined(visibility)) throw new ArgumentOutOfRangeException(nameof(visibility));
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, online_status_visibility)
+                VALUES(1, 0, $vis)
+                ON CONFLICT(id) DO UPDATE SET online_status_visibility=excluded.online_status_visibility;
+                """;
+            cmd.Parameters.AddWithValue("$vis", (int)visibility);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public void SetShowTypingIndicators(bool enabled)
+    {
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, show_typing_indicators)
+                VALUES(1, 0, $show)
+                ON CONFLICT(id) DO UPDATE SET show_typing_indicators=excluded.show_typing_indicators;
+                """;
+            cmd.Parameters.AddWithValue("$show", enabled ? 1 : 0);
             cmd.ExecuteNonQuery();
         });
     }

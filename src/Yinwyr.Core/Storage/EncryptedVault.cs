@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 6;
+    internal const int CurrentSchemaVersion = 7;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -577,7 +577,7 @@ public sealed partial class EncryptedVault : IDisposable
                 is_muted INTEGER NOT NULL DEFAULT 0,
                 is_archived INTEGER NOT NULL DEFAULT 0,
                 last_activity INTEGER NOT NULL,
-                conversation_kind INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))
+                conversation_kind INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1,2))
             );
 
             CREATE TABLE IF NOT EXISTS events (
@@ -813,7 +813,46 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");
+            EnsureColumn(conn, tx, "local_privacy", "online_status_visibility",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (online_status_visibility IN (0, 1, 2))");
+            EnsureColumn(conn, tx, "local_privacy", "show_typing_indicators",
+                "INTEGER NOT NULL DEFAULT 1 CHECK (show_typing_indicators IN (0, 1))");
             EnsureColumn(conn, tx, "local_profile", "profile_visibility", "INTEGER NOT NULL DEFAULT 0 CHECK (profile_visibility IN (0, 1, 2))");
+            EnsureColumn(conn, tx, "local_profile", "profile_revision", "INTEGER NOT NULL DEFAULT 0");
+            using (var extra = conn.CreateCommand())
+            {
+                extra.Transaction = tx;
+                extra.CommandText = """
+                    CREATE TABLE IF NOT EXISTS peer_profiles (
+                        account_id BLOB PRIMARY KEY,
+                        revision INTEGER NOT NULL DEFAULT 0,
+                        display_name TEXT NULL,
+                        avatar_bytes BLOB NULL,
+                        avatar_sha256 BLOB NULL,
+                        visibility INTEGER NOT NULL DEFAULT 0 CHECK (visibility IN (0, 1, 2)),
+                        updated_at INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS group_meta (
+                        chat_id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        created_by BLOB NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS group_members (
+                        chat_id TEXT NOT NULL,
+                        account_id BLOB NOT NULL,
+                        display_name TEXT NOT NULL,
+                        handle TEXT NOT NULL,
+                        role INTEGER NOT NULL DEFAULT 0,
+                        joined_at INTEGER NOT NULL,
+                        PRIMARY KEY(chat_id, account_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_group_members_chat ON group_members(chat_id);
+                    """;
+                extra.ExecuteNonQuery();
+            }
             using (var dropLegacyTables = conn.CreateCommand())
             {
                 dropLegacyTables.Transaction = tx;
@@ -853,7 +892,7 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "uploaded_key_packages", "checked_at", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "is_hidden_local", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "conversations", "conversation_kind",
-                "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1))");
+                "INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1,2))");
             if (EnsureColumn(conn, tx, "staged_attachments", "file_name", "TEXT NULL"))
                 MigrateStagedAttachments(conn, tx);
             EnsureColumn(conn, tx, "staged_attachments", "is_forward", "INTEGER NOT NULL DEFAULT 0 CHECK(is_forward IN (0,1))");
@@ -986,6 +1025,39 @@ public sealed partial class EncryptedVault : IDisposable
             }
             EnsureColumn(conn, tx, "local_privacy", "show_account_name_on_lock_screen",
                 "INTEGER NOT NULL DEFAULT 0 CHECK (show_account_name_on_lock_screen IN (0, 1))");
+            EnsureColumn(conn, tx, "local_privacy", "online_status_visibility",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (online_status_visibility IN (0, 1, 2))");
+            EnsureColumn(conn, tx, "local_privacy", "show_typing_indicators",
+                "INTEGER NOT NULL DEFAULT 1 CHECK (show_typing_indicators IN (0, 1))");
+            EnsureColumn(conn, tx, "local_profile", "profile_revision", "INTEGER NOT NULL DEFAULT 0");
+            using (var checkSql = conn.CreateCommand())
+            {
+                checkSql.Transaction = tx;
+                checkSql.CommandText = "SELECT sql FROM sqlite_master WHERE type='table' AND name='conversations';";
+                if (checkSql.ExecuteScalar() is string ddl && ddl.Contains("IN(0,1)", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var rebuild = conn.CreateCommand();
+                    rebuild.Transaction = tx;
+                    rebuild.CommandText = """
+                        CREATE TABLE conversations_v7 (
+                            chat_id TEXT PRIMARY KEY,
+                            peer_account_id BLOB NOT NULL,
+                            group_id_hex TEXT NOT NULL,
+                            is_pinned INTEGER NOT NULL DEFAULT 0,
+                            is_muted INTEGER NOT NULL DEFAULT 0,
+                            is_archived INTEGER NOT NULL DEFAULT 0,
+                            last_activity INTEGER NOT NULL,
+                            is_hidden_local INTEGER NOT NULL DEFAULT 0,
+                            conversation_kind INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1,2))
+                        );
+                        INSERT INTO conversations_v7(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, is_hidden_local, conversation_kind)
+                            SELECT chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, is_hidden_local, conversation_kind FROM conversations;
+                        DROP TABLE conversations;
+                        ALTER TABLE conversations_v7 RENAME TO conversations;
+                        """;
+                    rebuild.ExecuteNonQuery();
+                }
+            }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
             tx.Commit();

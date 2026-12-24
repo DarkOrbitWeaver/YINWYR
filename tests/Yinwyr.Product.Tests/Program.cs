@@ -6815,7 +6815,7 @@ internal static partial class Program
             var changePhotoBtn = shell.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Change photo");
             Require(changePhotoBtn.IsEnabled &&
-                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved on this device only."),
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved here. Syncs when online." || t.Text == "Syncs to friends and your devices."),
                 "Local profile photo stays editable offline and states its device-local scope honestly.");
             nameBox.Text = "My Local Alias";
             shell.GetVisualDescendants().OfType<Button>()

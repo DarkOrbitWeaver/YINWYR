@@ -1,0 +1,153 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Identity;
+
+namespace Yinwyr.Core.Storage;
+
+public sealed record PeerProfileRecord(
+    byte[] AccountId,
+    long Revision,
+    string? DisplayName,
+    byte[]? AvatarBytes,
+    byte[]? AvatarSha256,
+    ProfileVisibility Visibility,
+    long UpdatedAtUnixSeconds);
+
+public sealed partial class EncryptedVault
+{
+    public const int MaxSyncedAvatarBytes = 24_576;
+
+    // Stores a contact's profile update only when its revision is strictly newer.
+    public bool UpsertPeerProfile(
+        byte[] accountId,
+        long revision,
+        string? displayName,
+        byte[]? avatarBytes,
+        byte[]? avatarSha256,
+        ProfileVisibility visibility,
+        long updatedAtUnixSeconds)
+    {
+        if (accountId.Length != 32) throw new ArgumentException("Account ID must be 32 bytes.", nameof(accountId));
+        if (revision <= 0) return false;
+        if (!Enum.IsDefined(visibility)) return false;
+
+        string? normalizedName = null;
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            string trimmed = displayName.Trim();
+            if (trimmed.Length > 64) return false;
+            try { normalizedName = HandleRules.ValidateDisplayName(trimmed, 64); }
+            catch (Exception ex) when (ex is ReservedNameException or ArgumentException) { return false; }
+        }
+
+        if (avatarBytes is { Length: > MaxLocalProfileAvatarBytes }) return false;
+        byte[]? hashToStore = null;
+        if (avatarBytes is { Length: > 0 })
+        {
+            byte[] computed = SHA256.HashData(avatarBytes);
+            if (avatarSha256 is { Length: 32 } && !CryptographicOperations.FixedTimeEquals(computed, avatarSha256))
+                return false;
+            hashToStore = computed;
+        }
+        else if (avatarSha256 is not null && avatarSha256.Length != 0)
+        {
+            return false;
+        }
+
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using (var check = conn.CreateCommand())
+            {
+                check.Transaction = tx;
+                check.CommandText = "SELECT revision FROM peer_profiles WHERE account_id = $aid;";
+                check.Parameters.AddWithValue("$aid", accountId);
+                object? existing = check.ExecuteScalar();
+                if (existing is not null && existing is not DBNull && Convert.ToInt64(existing) >= revision)
+                    return false;
+            }
+
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO peer_profiles(account_id, revision, display_name, avatar_bytes, avatar_sha256, visibility, updated_at)
+                VALUES($aid, $rev, $name, $avatar, $hash, $vis, $ts)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    revision = excluded.revision,
+                    display_name = excluded.display_name,
+                    avatar_bytes = excluded.avatar_bytes,
+                    avatar_sha256 = excluded.avatar_sha256,
+                    visibility = excluded.visibility,
+                    updated_at = excluded.updated_at;
+                """;
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            cmd.Parameters.AddWithValue("$rev", revision);
+            cmd.Parameters.AddWithValue("$name", (object?)normalizedName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$avatar", (object?)avatarBytes ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$hash", (object?)hashToStore ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$vis", (int)visibility);
+            cmd.Parameters.AddWithValue("$ts", updatedAtUnixSeconds);
+            cmd.ExecuteNonQuery();
+
+            if (normalizedName is not null)
+            {
+                using var contact = conn.CreateCommand();
+                contact.Transaction = tx;
+                contact.CommandText = "UPDATE contacts SET display_name = $name WHERE account_id = $aid;";
+                contact.Parameters.AddWithValue("$name", normalizedName);
+                contact.Parameters.AddWithValue("$aid", accountId);
+                contact.ExecuteNonQuery();
+            }
+            return true;
+        });
+    }
+
+    public PeerProfileRecord? ReadPeerProfile(byte[] accountId)
+    {
+        if (accountId.Length != 32) return null;
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT account_id, revision, display_name, avatar_bytes, avatar_sha256, visibility, updated_at
+                FROM peer_profiles WHERE account_id = $aid;
+                """;
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return null;
+            return new PeerProfileRecord(
+                r.GetFieldValue<byte[]>(0),
+                r.GetInt64(1),
+                r.IsDBNull(2) ? null : r.GetString(2),
+                r.IsDBNull(3) ? null : r.GetFieldValue<byte[]>(3),
+                r.IsDBNull(4) ? null : r.GetFieldValue<byte[]>(4),
+                (ProfileVisibility)r.GetInt64(5),
+                r.GetInt64(6));
+        });
+    }
+
+    public long ReadPeerProfileRevision(byte[] accountId)
+    {
+        if (accountId.Length != 32) return 0;
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT revision FROM peer_profiles WHERE account_id = $aid;";
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            object? value = cmd.ExecuteScalar();
+            return value is null || value is DBNull ? 0L : Convert.ToInt64(value);
+        });
+    }
+
+    public (byte[] AvatarBytes, long Revision)? ReadPeerAvatar(byte[] accountId)
+    {
+        if (accountId.Length != 32) return null;
+        return RunRead<(byte[], long)?>(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT avatar_bytes, revision FROM peer_profiles WHERE account_id = $aid AND avatar_bytes IS NOT NULL;";
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read() || r.IsDBNull(0)) return null;
+            return (r.GetFieldValue<byte[]>(0), r.GetInt64(1));
+        });
+    }
+}

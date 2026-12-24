@@ -12,8 +12,16 @@ public enum AppRoute
 public enum ConversationKind
 {
     Direct = 0,
-    SavedMessages = 1
+    SavedMessages = 1,
+    Group = 2
 }
+
+public sealed record GroupMemberEntry(
+    string AccountId,
+    string DisplayName,
+    string Handle,
+    bool IsAdmin,
+    long AvatarRevision = 0);
 
 public enum SettingsSection
 {
@@ -100,7 +108,9 @@ public sealed record MessageEntry(
     MessageCursor? Cursor = null,
     AttachmentAlbumItem? Album = null,
     bool IsPendingSend = false,
-    string? DeliveryNote = null);
+    string? DeliveryNote = null,
+    string? SenderAccountId = null,
+    long SenderAvatarRevision = 0);
 
 public sealed record ConversationEntry(
     string Id,
@@ -125,11 +135,15 @@ public sealed record ConversationEntry(
     ConversationKind Kind = ConversationKind.Direct,
     long DraftRevision = 0,
     bool IsNewPerson = false,
-    bool AwaitsFirstContact = false)
+    bool AwaitsFirstContact = false,
+    int MemberCount = 0,
+    IReadOnlyList<GroupMemberEntry>? Members = null,
+    long PeerAvatarRevision = 0)
 {
     public string ContactId => PeerAccountId ?? Id;
-    public bool CanCall => Storage.StoredContact.MayCall(Trust, IsNewPerson);
+    public bool CanCall => !IsGroup && Storage.StoredContact.MayCall(Trust, IsNewPerson);
     public bool IsSelfConversation => Kind == ConversationKind.SavedMessages;
+    public bool IsGroup => Kind == ConversationKind.Group;
     public IReadOnlyList<AttachmentDraft> StagedFiles => AttachmentDrafts ?? [];
 }
 
@@ -144,7 +158,8 @@ public sealed record FriendEntry(
     bool HasExistingChat,
     string? LocalAlias = null,
     string? ProfileName = null,
-    bool IsNewPerson = false);
+    bool IsNewPerson = false,
+    long AvatarRevision = 0);
 
 public sealed record DeviceEntry(
     string Id,

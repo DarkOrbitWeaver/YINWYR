@@ -146,6 +146,8 @@ public sealed partial class AccountHost
             var updated = await Task.Run(activeVault.ReadLocalProfile);
             shell?.SetLocalProfile(updated);
             shell?.RefreshAccountSummary();
+            if (lifecycle is { } activeLifecycle && !signInNeeded && !deviceRemoved)
+                _ = Task.Run(() => activeLifecycle.BroadcastProfileUpdateAsync(CancellationToken.None));
             return null;
         }
         catch (LocalProfileException ex) { return ex.Message; }
