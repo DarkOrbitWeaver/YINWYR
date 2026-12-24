@@ -1003,7 +1003,7 @@ internal sealed partial class ChatPane
         mediaLibraryCaptionBox.PlaceholderText = count == 0
             ? "Add a caption"
             : mediaLibraryMixedCaptions
-                ? "Captions differ — type to replace all"
+                ? "Captions differ. Type to replace all."
                 : count > 1 ? "Caption for all selected" : "Add a caption";
     }
 

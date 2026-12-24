@@ -259,7 +259,7 @@ internal sealed class EditProfileView : UserControl
             Padding = new Thickness(12, 5),
             MinHeight = 34,
             HorizontalAlignment = HorizontalAlignment.Center,
-            IsEnabled = isOnline
+            IsEnabled = true
         };
         changePhotoBtn.Classes.Add("secondary");
         AutomationProperties.SetName(changePhotoBtn, "Change photo");
@@ -279,11 +279,11 @@ internal sealed class EditProfileView : UserControl
 
         photoHint = new TextBlock
         {
-            Text = isOnline ? "" : "Connect to change your photo.",
+            Text = "Saved on this device only.",
             FontSize = 12.5,
             Foreground = Palette.Muted,
             HorizontalAlignment = HorizontalAlignment.Center,
-            IsVisible = !isOnline
+            IsVisible = true
         };
 
         handleText = new TextBlock
@@ -580,10 +580,10 @@ internal sealed class EditProfileView : UserControl
         ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
         visibilityHint.Text = visibility switch
         {
-            ProfileVisibility.Everyone => "Visible to everyone.",
-            ProfileVisibility.ContactsOnly => "Contacts only.",
-            ProfileVisibility.Nobody => "Username only.",
-            _ => "Visible to everyone."
+            ProfileVisibility.Everyone => "Saved on this device only.",
+            ProfileVisibility.ContactsOnly => "Saved on this device only.",
+            ProfileVisibility.Nobody => "Hidden on this device.",
+            _ => "Saved on this device only."
         };
     }
 
@@ -621,7 +621,7 @@ internal sealed class EditProfileView : UserControl
 
     private async Task ChangePhotoAsync()
     {
-        if (busy || !isOnline) return;
+        if (busy) return;
         errorNote.IsVisible = false;
         try
         {

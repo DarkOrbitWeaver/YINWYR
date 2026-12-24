@@ -855,7 +855,7 @@ internal static partial class Program
         await SettleAsync(window);
         await ClickAsync(ReviewButton("Back"));
         box = CaptionBox();
-        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ. Type to replace all.",
             "Returning from review with per-item captions clears the shared field and explains how to replace them.");
         Capture(window, captures, "picker-caption-mixed.png");
 
@@ -867,7 +867,7 @@ internal static partial class Program
             MediaLibraryAction.Preview, false);
         await SettleAsync(window);
         box = CaptionBox();
-        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ. Type to replace all.",
             "A declined preview keeps the mixed caption state and the shared field empty.");
 
         discarded = null;
@@ -907,7 +907,7 @@ internal static partial class Program
         await SettleAsync(window);
         await ClickAsync(ReviewButton("Back"));
         box = CaptionBox();
-        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ — type to replace all",
+        Require(string.IsNullOrEmpty(box.Text) && box.PlaceholderText == "Captions differ. Type to replace all.",
             "Review edits can make captions differ again after an earlier shared caption.");
         Require(PickerLimitNoteVisible("1 byte over limit"),
             "An overlong per-item caption shows inline in the picker while captions are mixed.");
@@ -6814,8 +6814,9 @@ internal static partial class Program
                 "Edit Profile panel presents a single Save profile action.");
             var changePhotoBtn = shell.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Change photo");
-            Require(!changePhotoBtn.IsEnabled,
-                "Offline mode cleanly disables profile photo changes.");
+            Require(changePhotoBtn.IsEnabled &&
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved on this device only."),
+                "Local profile photo stays editable offline and states its device-local scope honestly.");
             nameBox.Text = "My Local Alias";
             shell.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Contacts")

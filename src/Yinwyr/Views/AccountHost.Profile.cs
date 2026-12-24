@@ -80,8 +80,6 @@ public sealed partial class AccountHost
 
     private async Task<(string FileName, byte[] Bytes)?> PickProfilePhotoForCropAsync()
     {
-        if (signInNeeded || deviceRemoved || shell?.CurrentSnapshot.IsOnline == false)
-            throw new LocalProfileException("Connect to change your photo.");
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
             throw new InvalidOperationException("A local file picker is unavailable.");
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -130,9 +128,6 @@ public sealed partial class AccountHost
     {
         if (!CanUseWorkspace() || !ReferenceEquals(vault, activeVault))
             return "Workspace is unavailable.";
-        if (edit.AvatarChanged && (signInNeeded || deviceRemoved || shell?.CurrentSnapshot.IsOnline == false))
-            return "Connect to change your photo.";
-
         try
         {
             if (edit.AvatarChanged && edit.AvatarBytes is { Length: > 0 } rawAvatar)

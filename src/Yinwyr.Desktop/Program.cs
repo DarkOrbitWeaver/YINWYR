@@ -55,7 +55,7 @@ internal static class Program
 #if DEBUG && YINWYR_DEBUG_CAPTURE
             window.Title = "YINWYR (Dev capture)";
 #elif DEBUG
-            if (dev.Enabled) window.Title = $"YINWYR — {dev.Profile} (Local Dev)";
+            if (dev.Enabled) window.Title = $"YINWYR - {dev.Profile} (Local Dev)";
 #endif
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;

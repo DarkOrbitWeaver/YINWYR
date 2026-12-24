@@ -143,7 +143,7 @@ internal static class DebugDevHarness
         if (demoAliceCreated)
         {
             var m1 = await alice.Lifecycle.SendDirectTextAsync(demo.AccountId, "Hey! Live encrypted messages are connected to the local Worker now.", ct: ct);
-            var m2 = await demo.Lifecycle.SendDirectTextAsync(alice.AccountId, "Nice — testing replies, reactions, attachments, and edits end-to-end.", replyTo: m1.EventId, ct: ct);
+            var m2 = await demo.Lifecycle.SendDirectTextAsync(alice.AccountId, "Nice - testing replies, reactions, attachments, and edits end-to-end.", replyTo: m1.EventId, ct: ct);
             await alice.Lifecycle.ReceiveDirectMessagesAsync(demo.AccountId, ct);
             if (m2.EventId.Length > 0)
             {
