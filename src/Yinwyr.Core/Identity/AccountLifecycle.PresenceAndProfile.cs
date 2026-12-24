@@ -66,17 +66,23 @@ public sealed partial class AccountLifecycle
         }
     }
 
-    public async Task<int> BroadcastProfileUpdateAsync(CancellationToken ct = default)
+    public async Task<int> BroadcastProfileUpdateAsync(
+        byte[]? syncAvatarOverride = null,
+        bool forceTombstone = false,
+        CancellationToken ct = default)
     {
         var profile = vault.ReadLocalProfile();
         long rev = Math.Max(1, vault.ReadLocalProfileRevision());
-        if (profile.Visibility == ProfileVisibility.Nobody) return 0;
+        bool hidden = profile.Visibility == ProfileVisibility.Nobody;
+        if (hidden && !forceTombstone) return 0;
 
-        byte[]? avatar = profile.AvatarImage is { Length: > 0 and <= EncryptedVault.MaxSyncedAvatarBytes } raw
+        byte[]? candidate = hidden ? null : (syncAvatarOverride ?? profile.AvatarImage);
+        byte[]? avatar = candidate is { Length: > 0 and <= EncryptedVault.MaxSyncedAvatarBytes } raw
             ? raw
             : null;
         byte[]? hash = avatar is not null ? SHA256.HashData(avatar) : null;
-        var payload = new ProfileUpdatePayload(rev, profile.DisplayNameOverride, profile.Visibility, avatar, hash).Encode();
+        string? name = hidden ? null : profile.DisplayNameOverride;
+        var payload = new ProfileUpdatePayload(rev, name, profile.Visibility, avatar, hash).Encode();
 
         var snap = vault.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, summariesOnly: true);
         int sent = 0;
@@ -98,6 +104,74 @@ public sealed partial class AccountLifecycle
                     gid, peerId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
                     ApplicationEventKind.ProfileUpdate, payload,
                     DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
+                    sent++;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+        }
+        return sent;
+    }
+
+    public async Task<int> BroadcastGroupMetaAsync(string chatId, CancellationToken ct = default, IReadOnlyList<byte[]>? extraRecipientIds = null)
+    {
+        var meta = vault.LoadGroupMeta(chatId);
+        if (meta is null) return 0;
+        byte[] groupId;
+        try { groupId = Convert.FromHexString(chatId); }
+        catch (FormatException) { return 0; }
+        if (groupId.Length != 32) return 0;
+
+        var members = vault.LoadGroupMembers(chatId);
+        var memberIds = members.Select(m => m.AccountId).ToList();
+        var adminIds = members.Where(m => m.IsAdmin).Select(m => m.AccountId).ToList();
+        byte[] payload = new GroupMetaPayload(meta.Title, meta.Revision, memberIds, adminIds,
+            meta.UpdatedAtUnixSeconds, groupId).Encode();
+        var targets = extraRecipientIds is { Count: > 0 }
+            ? memberIds.Concat(extraRecipientIds).ToList()
+            : memberIds;
+        return await FanOutToGroupMembersAsync(targets, ApplicationEventKind.GroupMeta, payload, ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> BroadcastGroupMessageAsync(
+        string chatId, string eventId, string bodyText, string? replyToId,
+        long sentAtUnixSeconds, CancellationToken ct = default)
+    {
+        byte[] groupId;
+        try { groupId = Convert.FromHexString(chatId); }
+        catch (FormatException) { return 0; }
+        if (groupId.Length != 32) return 0;
+
+        var members = vault.LoadGroupMembers(chatId);
+        byte[] payload = new GroupMessagePayload(groupId, eventId, bodyText, replyToId, sentAtUnixSeconds).Encode();
+        return await FanOutToGroupMembersAsync(members.Select(m => m.AccountId).ToList(),
+            ApplicationEventKind.GroupMessage, payload, ct).ConfigureAwait(false);
+    }
+
+    private async Task<int> FanOutToGroupMembersAsync(
+        IReadOnlyList<byte[]> memberIds,
+        ApplicationEventKind kind,
+        byte[] payload,
+        CancellationToken ct)
+    {
+        var acct = vault.LoadAccountState();
+        if (acct is null) return 0;
+        byte[] ownId = acct.AccountId.ToArray();
+        int sent = 0;
+        var own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
+        var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
+        foreach (byte[] peerId in memberIds)
+        {
+            if (ct.IsCancellationRequested) break;
+            if (peerId.Length != 32 || peerId.AsSpan().SequenceEqual(ownId)) continue;
+            var contact = vault.FindContact(peerId);
+            if (contact?.Trust is not FriendTrustState.Verified) continue;
+            try
+            {
+                var peer = await RefreshPeerDirectoryAsync(peerId, ct).ConfigureAwait(false);
+                byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
+                    own.Chain.AccountId, peerId, own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
+                if (await engine.SendEphemeralEventAsync(
+                    gid, peerId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
+                    kind, payload, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
                     sent++;
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }

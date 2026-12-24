@@ -1210,19 +1210,16 @@ public sealed class MessagingEngine
                             catch (InvalidDataException) { }
                             if (gm is not null)
                             {
-                                if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_meta",
+                                if (gm.GroupId is { Length: 32 } targetGroupId &&
+                                    vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_meta",
                                         session, meta, nowUnixSeconds, authority, token))
                                 {
-                                    byte[] activeGroupId = session.GroupContext.GroupId;
-                                    string groupChatId = Convert.ToHexString(activeGroupId);
-                                    if (vault.LoadGroupMeta(groupChatId) is null)
-                                        vault.CreateLocalGroup(gm.Title, gm.MemberIds, nowUnixSeconds, activeGroupId);
-                                    else
+                                    string groupChatId = Convert.ToHexString(targetGroupId);
+                                    if (vault.UpsertRemoteGroupMeta(targetGroupId, gm.Title, gm.Revision,
+                                            gm.MemberIds, gm.AdminIds, appEvent.AuthorAccountId, nowUnixSeconds))
                                     {
-                                        vault.RenameLocalGroup(groupChatId, gm.Title, nowUnixSeconds);
-                                        vault.AddLocalGroupMembers(groupChatId, gm.MemberIds, nowUnixSeconds);
+                                        OnGroupMetaUpdated?.Invoke(groupChatId);
                                     }
-                                    OnGroupMetaUpdated?.Invoke(groupChatId);
                                     processed++;
                                 }
                             }
@@ -1230,6 +1227,40 @@ public sealed class MessagingEngine
                             {
                                 vault.CommitUnsupportedEvent(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
                                     leaf.Credential.Identity, appEvent.EventId, (int)appEvent.Kind, "invalid_group_meta",
+                                    session, meta, nowUnixSeconds, authority, token);
+                                unsupported++;
+                                quarantined++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
+                        if (appEvent.Kind == ApplicationEventKind.GroupMessage && appEvent.BinaryPayload is not null)
+                        {
+                            GroupMessagePayload? msg = null;
+                            try { msg = GroupMessagePayload.Decode(appEvent.BinaryPayload); }
+                            catch (InvalidDataException) { }
+                            if (msg is not null)
+                            {
+                                string groupChatId = Convert.ToHexString(msg.GroupId);
+                                if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_msg",
+                                        session, meta, nowUnixSeconds, authority, token))
+                                {
+                                    if (vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
+                                    {
+                                        vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
+                                            msg.BodyText, msg.ReplyToId, msg.SentAtUnixSeconds, isOwn: false, msg.EventId);
+                                        OnGroupMetaUpdated?.Invoke(groupChatId);
+                                    }
+                                    processed++;
+                                }
+                            }
+                            else
+                            {
+                                vault.CommitUnsupportedEvent(env.DeliveryId, env.Digest, env.Sequence, peerCtx.ChatId,
+                                    leaf.Credential.Identity, appEvent.EventId, (int)appEvent.Kind, "invalid_group_message",
                                     session, meta, nowUnixSeconds, authority, token);
                                 unsupported++;
                                 quarantined++;
@@ -1651,7 +1682,7 @@ public sealed class MessagingEngine
         CancellationToken ct = default)
     {
         if (kind is not (ApplicationEventKind.TypingIndicator or ApplicationEventKind.PresencePing
-                or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta))
+                or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage))
             throw new ArgumentException("Only ephemeral/meta event kinds are supported.", nameof(kind));
 
         List<StoredOutboxAttempt> attempts;

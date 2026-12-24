@@ -158,6 +158,71 @@ public sealed class FeaturesSliceTests
         }
     }
 
+    [Fact]
+    public void RemoteGroupMetaMonotonicGuardAndGroupMessagePayloadWork()
+    {
+        byte[] groupId = RandomNumberGenerator.GetBytes(32);
+        byte[] alice = RandomNumberGenerator.GetBytes(32);
+        byte[] bob = RandomNumberGenerator.GetBytes(32);
+        byte[] outsider = RandomNumberGenerator.GetBytes(32);
+
+        var metaEncoded = new GroupMetaPayload("Field Ops", 2, [alice, bob], [alice], 2000, groupId).Encode();
+        var metaDecoded = GroupMetaPayload.Decode(metaEncoded);
+        Assert.Equal(groupId, metaDecoded.GroupId);
+
+        var msgEncoded = new GroupMessagePayload(groupId, "evt-1", "On my way", null, 2010).Encode();
+        var msgDecoded = GroupMessagePayload.Decode(msgEncoded);
+        Assert.Equal(groupId, msgDecoded.GroupId);
+        Assert.Equal("evt-1", msgDecoded.EventId);
+        Assert.Equal("On my way", msgDecoded.BodyText);
+
+        byte[] tampered = msgEncoded.ToArray();
+        tampered[0] ^= 0xFF;
+        Assert.Throws<InvalidDataException>(() => GroupMessagePayload.Decode(tampered));
+
+        var dir = Directory.CreateTempSubdirectory("yinwyr-group-sync-");
+        string path = Path.Combine(dir.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            SeedOwnAccount(vault);
+            SeedContact(vault, alice, "Alice", "alice");
+            SeedContact(vault, bob, "Bob", "bob");
+            string chatId = Convert.ToHexString(groupId);
+
+            Assert.True(vault.UpsertRemoteGroupMeta(groupId, "Field Ops", 2, [alice, bob], [alice], alice, 2000));
+            Assert.False(vault.UpsertRemoteGroupMeta(groupId, "Stale", 2, [alice], [alice], alice, 2001));
+            Assert.False(vault.UpsertRemoteGroupMeta(groupId, "Older", 1, [alice], [alice], alice, 2002));
+            Assert.True(vault.IsGroupMember(chatId, alice));
+            Assert.True(vault.IsGroupMember(chatId, bob));
+            Assert.False(vault.IsGroupMember(chatId, outsider));
+
+            // Higher revision reconciles removed member cleanly.
+            Assert.True(vault.UpsertRemoteGroupMeta(groupId, "Field Ops v2", 3, [alice], [alice], alice, 2005));
+            Assert.Equal("Field Ops v2", vault.LoadGroupMeta(chatId)!.Title);
+            Assert.False(vault.IsGroupMember(chatId, bob));
+
+            // Duplicate event IDs from retransmits stay single-copy.
+            vault.AppendLocalGroupTextMessage(chatId, alice, "On my way", null, 2010, isOwn: false, explicitEventId: "evt-1");
+            vault.AppendLocalGroupTextMessage(chatId, alice, "On my way", null, 2010, isOwn: false, explicitEventId: "evt-1");
+            var snap = vault.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, summariesOnly: false, activeChatId: chatId);
+            Assert.Single(Assert.Single(snap.Conversations, c => c.Id == chatId).Messages);
+
+            // Profile Nobody tombstone clears previously synced avatar.
+            byte[] avatar = RandomNumberGenerator.GetBytes(64);
+            Assert.True(vault.UpsertPeerProfile(alice, 1, "Alice", avatar, SHA256.HashData(avatar), ProfileVisibility.Everyone, 3000));
+            Assert.NotNull(vault.ReadPeerAvatar(alice));
+            Assert.True(vault.UpsertPeerProfile(alice, 2, null, null, null, ProfileVisibility.Nobody, 3010));
+            Assert.Null(vault.ReadPeerAvatar(alice));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            dir.Delete(recursive: true);
+        }
+    }
+
     private static void SeedOwnAccount(EncryptedVault vault)
     {
         byte[] aid = RandomNumberGenerator.GetBytes(32);

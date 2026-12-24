@@ -17,7 +17,8 @@ public enum ApplicationEventKind : int
     TypingIndicator = 10,
     PresencePing = 11,
     ProfileUpdate = 12,
-    GroupMeta = 13
+    GroupMeta = 13,
+    GroupMessage = 14
 }
 
 public readonly record struct MessageRevision(long Order, string MutationId);
@@ -86,6 +87,9 @@ public sealed record AuthenticatedAppEvent(
         if (Kind == ApplicationEventKind.GroupMeta &&
             (BodyText.Length != 0 || BinaryPayload is null or { Length: 0 }))
             throw new InvalidDataException("Invalid group metadata.");
+        if (Kind == ApplicationEventKind.GroupMessage &&
+            (BodyText.Length != 0 || BinaryPayload is null or { Length: 0 }))
+            throw new InvalidDataException("Invalid group message.");
     }
 
     public byte[] Encode()

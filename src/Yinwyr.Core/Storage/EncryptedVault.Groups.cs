@@ -235,12 +235,135 @@ public sealed partial class EncryptedVault
         return list;
     });
 
+    // Applies a group metadata snapshot from a member only when its revision is strictly newer.
+    public bool UpsertRemoteGroupMeta(
+        byte[] groupId,
+        string title,
+        long revision,
+        IReadOnlyList<byte[]> memberAccountIds,
+        IReadOnlyList<byte[]> adminAccountIds,
+        byte[] senderAccountId,
+        long nowUnixSeconds)
+    {
+        if (groupId.Length != 32 || senderAccountId.Length != 32 || revision <= 0) return false;
+        string normalizedTitle = NormalizeGroupTitle(title);
+        string chatId = Convert.ToHexString(groupId);
+        var adminSet = new HashSet<string>(adminAccountIds.Where(a => a.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
+
+        return RunWriteTransaction((conn, tx) =>
+        {
+            long currentRev = 0;
+            using (var check = conn.CreateCommand())
+            {
+                check.Transaction = tx;
+                check.CommandText = "SELECT revision FROM group_meta WHERE chat_id = $chat;";
+                check.Parameters.AddWithValue("$chat", chatId);
+                object? val = check.ExecuteScalar();
+                if (val is not null && val is not DBNull)
+                    currentRev = Convert.ToInt64(val);
+            }
+            if (currentRev >= revision) return false;
+
+            using (var conv = conn.CreateCommand())
+            {
+                conv.Transaction = tx;
+                conv.CommandText = """
+                    INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind, is_hidden_local)
+                    VALUES($chat, $peer, $chat, 0, 0, 0, $now, $kind, 0)
+                    ON CONFLICT(chat_id) DO UPDATE SET last_activity = MAX(conversations.last_activity, excluded.last_activity), is_hidden_local = 0;
+                    """;
+                conv.Parameters.AddWithValue("$chat", chatId);
+                conv.Parameters.AddWithValue("$peer", senderAccountId);
+                conv.Parameters.AddWithValue("$now", nowUnixSeconds);
+                conv.Parameters.AddWithValue("$kind", (int)ConversationKind.Group);
+                conv.ExecuteNonQuery();
+            }
+
+            using (var gm = conn.CreateCommand())
+            {
+                gm.Transaction = tx;
+                gm.CommandText = """
+                    INSERT INTO group_meta(chat_id, title, created_by, revision, created_at, updated_at)
+                    VALUES($chat, $title, $by, $rev, $now, $now)
+                    ON CONFLICT(chat_id) DO UPDATE SET
+                        title = excluded.title,
+                        revision = excluded.revision,
+                        updated_at = excluded.updated_at;
+                    """;
+                gm.Parameters.AddWithValue("$chat", chatId);
+                gm.Parameters.AddWithValue("$title", normalizedTitle);
+                gm.Parameters.AddWithValue("$by", senderAccountId);
+                gm.Parameters.AddWithValue("$rev", revision);
+                gm.Parameters.AddWithValue("$now", nowUnixSeconds);
+                gm.ExecuteNonQuery();
+            }
+
+            using (var clear = conn.CreateCommand())
+            {
+                clear.Transaction = tx;
+                clear.CommandText = "DELETE FROM group_members WHERE chat_id = $chat;";
+                clear.Parameters.AddWithValue("$chat", chatId);
+                clear.ExecuteNonQuery();
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (byte[] memberId in memberAccountIds)
+            {
+                if (memberId.Length != 32 || seen.Count >= MaxGroupMembers) continue;
+                string key = Convert.ToHexString(memberId);
+                if (!seen.Add(key)) continue;
+                string display = "Member";
+                string handle = key[..8].ToLowerInvariant();
+                using (var own = conn.CreateCommand())
+                {
+                    own.Transaction = tx;
+                    own.CommandText = "SELECT display_name, handle FROM account_meta WHERE id = 1 AND account_id = $aid;";
+                    own.Parameters.AddWithValue("$aid", memberId);
+                    using var r = own.ExecuteReader();
+                    if (r.Read())
+                    {
+                        display = r.GetString(0);
+                        handle = r.GetString(1);
+                    }
+                }
+                if (display == "Member")
+                {
+                    using var c = conn.CreateCommand();
+                    c.Transaction = tx;
+                    c.CommandText = "SELECT display_name, handle FROM contacts WHERE account_id = $aid;";
+                    c.Parameters.AddWithValue("$aid", memberId);
+                    using var r = c.ExecuteReader();
+                    if (r.Read())
+                    {
+                        display = r.GetString(0);
+                        handle = r.GetString(1);
+                    }
+                }
+                InsertGroupMemberInTx(conn, tx, chatId, memberId, display, handle, adminSet.Contains(key), nowUnixSeconds);
+            }
+            return true;
+        });
+    }
+
+    public bool IsGroupMember(string chatId, byte[] accountId)
+    {
+        if (accountId.Length != 32) return false;
+        return RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM group_members WHERE chat_id = $chat AND account_id = $aid;";
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.Parameters.AddWithValue("$aid", accountId);
+            return cmd.ExecuteScalar() is not null;
+        });
+    }
+
     public string AppendLocalGroupTextMessage(string chatId, byte[] authorAccountId, string bodyText,
-        string? replyToId, long nowUnixSeconds, bool isOwn)
+        string? replyToId, long nowUnixSeconds, bool isOwn, string? explicitEventId = null)
     {
         string normalized = MessageText.Normalize(bodyText);
         if (string.IsNullOrEmpty(normalized)) throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
-        string eventId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        string eventId = !string.IsNullOrWhiteSpace(explicitEventId) ? explicitEventId : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
         RunWriteTransaction((conn, tx) =>
         {
@@ -265,7 +388,7 @@ public sealed partial class EncryptedVault
             {
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO events(event_id, chat_id, author_account_id, author_device_id,
+                    INSERT OR IGNORE INTO events(event_id, chat_id, author_account_id, author_device_id,
                         logical_seq, event_type, body_text, reply_to_id, delivery_state, created_at, is_unread, is_deleted_local)
                     VALUES($id, $chat, $author, $device, $seq, 'text', $body, $reply, $state, $now, $unread, 0);
                     """;

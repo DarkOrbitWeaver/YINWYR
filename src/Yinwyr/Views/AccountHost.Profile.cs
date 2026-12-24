@@ -147,7 +147,11 @@ public sealed partial class AccountHost
             shell?.SetLocalProfile(updated);
             shell?.RefreshAccountSummary();
             if (lifecycle is { } activeLifecycle && !signInNeeded && !deviceRemoved)
-                _ = Task.Run(() => activeLifecycle.BroadcastProfileUpdateAsync(CancellationToken.None));
+            {
+                bool hidden = edit.Visibility == ProfileVisibility.Nobody;
+                byte[]? syncThumb = hidden ? null : ProfileAvatarCompressor.CompressForSync(updated.AvatarImage);
+                _ = Task.Run(() => activeLifecycle.BroadcastProfileUpdateAsync(syncThumb, forceTombstone: hidden, CancellationToken.None));
+            }
             return null;
         }
         catch (LocalProfileException ex) { return ex.Message; }

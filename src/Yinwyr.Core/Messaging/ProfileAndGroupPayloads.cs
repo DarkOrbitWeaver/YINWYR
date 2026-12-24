@@ -78,12 +78,14 @@ public sealed record GroupMetaPayload(
     long Revision,
     IReadOnlyList<byte[]> MemberIds,
     IReadOnlyList<byte[]> AdminIds,
-    long UpdatedAtUnixSeconds)
+    long UpdatedAtUnixSeconds,
+    byte[]? GroupId = null)
 {
     public byte[] Encode()
     {
-        using var w = new CborCanonicalWriter(256 + (MemberIds.Count + AdminIds.Count) * 36);
-        w.WriteMapHeader(5);
+        bool hasGroupId = GroupId is { Length: 32 };
+        using var w = new CborCanonicalWriter(288 + (MemberIds.Count + AdminIds.Count) * 36);
+        w.WriteMapHeader(hasGroupId ? 6 : 5);
         w.WriteUInt(1);
         w.WriteText(Title);
         w.WriteUInt(2);
@@ -96,6 +98,11 @@ public sealed record GroupMetaPayload(
         foreach (byte[] id in AdminIds) w.WriteBytes(id);
         w.WriteUInt(5);
         w.WriteInt(UpdatedAtUnixSeconds);
+        if (hasGroupId)
+        {
+            w.WriteUInt(6);
+            w.WriteBytes(GroupId!);
+        }
         return w.ToArray();
     }
 
@@ -107,6 +114,7 @@ public sealed record GroupMetaPayload(
         long rev = 0, updated = 0;
         var members = new List<byte[]>();
         var admins = new List<byte[]>();
+        byte[]? groupId = null;
         for (int i = 0; i < count; i++)
         {
             long key = r.ReadInt64();
@@ -127,13 +135,72 @@ public sealed record GroupMetaPayload(
                     break;
                 }
                 case 5: updated = r.ReadInt64(); break;
+                case 6: groupId = r.ReadBytes(32).ToArray(); break;
                 default: throw new InvalidDataException("Unknown field in group metadata.");
             }
         }
         r.EnsureConsumed();
         if (string.IsNullOrWhiteSpace(title) || rev <= 0)
             throw new InvalidDataException("Invalid group metadata payload.");
-        return new GroupMetaPayload(title, rev, members, admins, updated);
+        return new GroupMetaPayload(title, rev, members, admins, updated, groupId);
+    }
+}
+
+public sealed record GroupMessagePayload(
+    byte[] GroupId,
+    string EventId,
+    string BodyText,
+    string? ReplyToId,
+    long SentAtUnixSeconds)
+{
+    public byte[] Encode()
+    {
+        if (GroupId.Length != 32) throw new ArgumentException("Group ID must be 32 bytes.", nameof(GroupId));
+        if (string.IsNullOrWhiteSpace(EventId) || EventId.Length > 64) throw new ArgumentException("Invalid event ID.", nameof(EventId));
+        using var w = new CborCanonicalWriter(256 + BodyText.Length * 4);
+        w.WriteMapHeader(ReplyToId is not null ? 5 : 4);
+        w.WriteUInt(1);
+        w.WriteBytes(GroupId);
+        w.WriteUInt(2);
+        w.WriteText(EventId);
+        w.WriteUInt(3);
+        w.WriteText(BodyText);
+        if (ReplyToId is not null)
+        {
+            w.WriteUInt(4);
+            w.WriteText(ReplyToId);
+        }
+        w.WriteUInt(5);
+        w.WriteInt(SentAtUnixSeconds);
+        return w.ToArray();
+    }
+
+    public static GroupMessagePayload Decode(ReadOnlySpan<byte> bytes)
+    {
+        var r = new CborCanonicalReader(bytes);
+        int count = r.ReadMapHeader(8);
+        byte[]? groupId = null;
+        string? eventId = null;
+        string? body = null;
+        string? replyTo = null;
+        long sentAt = 0;
+        for (int i = 0; i < count; i++)
+        {
+            long key = r.ReadInt64();
+            switch (key)
+            {
+                case 1: groupId = r.ReadBytes(32).ToArray(); break;
+                case 2: eventId = r.ReadText(64); break;
+                case 3: body = r.ReadText(AuthenticatedAppEvent.MaxBodyUtf8Bytes); break;
+                case 4: replyTo = r.ReadText(64); break;
+                case 5: sentAt = r.ReadInt64(); break;
+                default: throw new InvalidDataException("Unknown field in group message.");
+            }
+        }
+        r.EnsureConsumed();
+        if (groupId is not { Length: 32 } || string.IsNullOrWhiteSpace(eventId) || string.IsNullOrWhiteSpace(body) || sentAt <= 0)
+            throw new InvalidDataException("Invalid group message payload.");
+        return new GroupMessagePayload(groupId, eventId, body, replyTo, sentAt);
     }
 }
 

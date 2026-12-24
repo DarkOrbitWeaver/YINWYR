@@ -10,6 +10,8 @@ public sealed partial class AccountHost
     private readonly PeerAvatarCache peerAvatarCache = new();
     private readonly PresenceTracker presenceTracker = new();
     private DispatcherTimer? presenceTimer;
+    private DispatcherTimer? pingTimer;
+    private readonly Dictionary<string, DateTimeOffset> lastPingSentUtc = new(StringComparer.Ordinal);
 
     private void WireGroupAndPresenceShell(AppShellView target)
     {
@@ -29,6 +31,12 @@ public sealed partial class AccountHost
             presenceTimer.Tick += (_, _) => RefreshVisiblePresence();
             presenceTimer.Start();
         }
+        if (pingTimer is null)
+        {
+            pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+            pingTimer.Tick += (_, _) => BroadcastPresencePings();
+            pingTimer.Start();
+        }
     }
 
     private void UnwireGroupAndPresenceShell(AppShellView closingShell)
@@ -43,6 +51,9 @@ public sealed partial class AccountHost
         closingShell.TypingIndicatorsRequested -= RequestTypingIndicators;
         presenceTimer?.Stop();
         presenceTimer = null;
+        pingTimer?.Stop();
+        pingTimer = null;
+        lastPingSentUtc.Clear();
         peerAvatarCache.Clear();
         presenceTracker.Clear();
     }
@@ -81,6 +92,24 @@ public sealed partial class AccountHost
             if (!CanUseWorkspace() || shell is null) return;
             _ = shell.RefreshLocalWorkspaceAsync();
         });
+    }
+
+    private void BroadcastPresencePings()
+    {
+        if (!CanUseWorkspace() || pinLocked || signInNeeded || deviceRemoved || lifecycle is not { } activeLifecycle || shell is null) return;
+        var now = DateTimeOffset.UtcNow;
+        var snap = shell.CurrentSnapshot;
+        if (!snap.IsOnline) return;
+        foreach (var friend in snap.Friends)
+        {
+            if (friend.Trust != FriendTrustState.Verified) continue;
+            if (lastPingSentUtc.TryGetValue(friend.Id, out var prev) && (now - prev).TotalSeconds < 45) continue;
+            lastPingSentUtc[friend.Id] = now;
+            byte[] peerId;
+            try { peerId = Convert.FromHexString(friend.Id); }
+            catch (FormatException) { continue; }
+            _ = Task.Run(() => activeLifecycle.SendPresencePingAsync(peerId, CancellationToken.None));
+        }
     }
 
     private void RefreshVisiblePresence()
@@ -128,6 +157,8 @@ public sealed partial class AccountHost
             if (ids.Count == 0) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             string chatId = await Task.Run(() => activeVault.CreateLocalGroup(title, ids, now), ct);
+            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
             if (!ct.IsCancellationRequested && shell is not null)
             {
                 await shell.RefreshLocalWorkspaceAsync();
@@ -143,6 +174,8 @@ public sealed partial class AccountHost
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.RenameLocalGroup(chatId, newTitle, now), ct);
+            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -155,6 +188,8 @@ public sealed partial class AccountHost
             byte[] aid = Convert.FromHexString(memberHexId);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.AddLocalGroupMembers(chatId, [aid], now), ct);
+            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -166,7 +201,16 @@ public sealed partial class AccountHost
         {
             byte[] aid = Convert.FromHexString(memberHexId);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
+            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+            {
+                // Notify the removed peer and remaining members after bumping the roster revision.
+                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
+                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None, [aid]));
+            }
+            else
+            {
+                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
+            }
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -179,8 +223,10 @@ public sealed partial class AccountHost
             var acct = await Task.Run(activeVault.LoadAccountState, ct);
             if (acct is null) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            await Task.Run(() => activeVault.AppendLocalGroupTextMessage(chatId, acct.AccountId, body, replyId, now, isOwn: true), ct);
+            string eventId = await Task.Run(() => activeVault.AppendLocalGroupTextMessage(chatId, acct.AccountId, body, replyId, now, isOwn: true), ct);
             await Task.Run(() => activeVault.SaveDraft(chatId, "", now), ct);
+            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                _ = Task.Run(() => lc.BroadcastGroupMessageAsync(chatId, eventId, body, replyId, now, CancellationToken.None));
             if (!ct.IsCancellationRequested && shell is not null)
                 await shell.RefreshLocalWorkspaceAsync();
         });
@@ -192,6 +238,13 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var acct = await Task.Run(activeVault.LoadAccountState, ct);
+            if (acct is not null && lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+            {
+                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, acct.AccountId, now), ct);
+                try { await lc.BroadcastGroupMetaAsync(chatId, ct); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+            }
             await Task.Run(() => activeVault.LeaveLocalGroup(chatId, now), ct);
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
