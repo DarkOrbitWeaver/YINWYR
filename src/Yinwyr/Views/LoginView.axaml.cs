@@ -23,6 +23,9 @@ public sealed partial class LoginView : UserControl
     private DispatcherTimer? revealTimer;
     private readonly Stopwatch revealClock = new();
 
+    private bool usernameRequired;
+    private string? savedAccountHandle;
+
     public event Action<string, string>? SignInRequested;
     public event Action? CreateRequested;
     public event Action? LinkRequested;
@@ -30,26 +33,42 @@ public sealed partial class LoginView : UserControl
     public event Action? ResetPasswordRequested;
     public event Action? RetryStorageRequested;
     public event Action? LocalRecoveryRequested;
+    public event Action? EraseDeviceRequested;
 
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
         bool canLink = false, bool canRecover = false,
-        bool hasLocalVault = false, bool canRetryStorage = false, bool canOpenLocalRecovery = false)
+        bool hasLocalVault = false, bool canRetryStorage = false, bool canOpenLocalRecovery = false,
+        bool showAccountName = false, string? accountHandle = null)
     {
-        Heading.Text = hasLocalAccount ? "Sign in" : "Get started";
+        savedAccountHandle = accountHandle;
+        usernameRequired = hasLocalAccount && showAccountName;
+        Heading.Text = hasLocalAccount ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle) ? "Sign in" : "Unlock YINWYR") : "Get started";
         SignInPanel.IsVisible = hasLocalAccount;
         GuestPanel.IsVisible = !hasLocalAccount;
         LocalVaultNotice.IsVisible = hasLocalVault;
-        LocalVaultNotice.Text = "An encrypted local vault is already stored on this device.";
+        LocalVaultNotice.Text = hasLocalAccount
+            ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle)
+                ? $"Unlock @{accountHandle} on this device."
+                : "Enter your password to unlock this device.")
+            : hasLocalVault ? "Your encrypted local vault is stored on this device." : "";
         AccessNotice.Text = message;
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
         bool enabled = hasLocalAccount ? canSignIn : canCreate;
+        SignInButton.Content = usernameRequired ? "Sign in" : "Unlock";
         SignInButton.IsEnabled = enabled;
-        UsernameBox.IsEnabled = enabled;
+        UsernameBox.IsVisible = usernameRequired;
+        UsernameBox.IsEnabled = enabled && usernameRequired;
+        if (usernameRequired && !string.IsNullOrWhiteSpace(accountHandle))
+            UsernameBox.Text = accountHandle;
+        else if (!usernameRequired)
+            UsernameBox.Text = "";
         PasswordBox.IsEnabled = enabled;
         RevealButton.IsEnabled = enabled;
         ResetPasswordButton.IsVisible = hasLocalAccount;
         ResetPasswordButton.IsEnabled = enabled;
+        EraseDeviceButton.IsVisible = hasLocalVault;
+        EraseDeviceButton.IsEnabled = hasLocalVault;
         CreateButton.IsEnabled = canCreate;
         LinkButton.IsVisible = !hasLocalAccount;
         LinkButton.IsEnabled = canLink;
@@ -65,6 +84,13 @@ public sealed partial class LoginView : UserControl
         SignInError.IsVisible = false;
         SignInError.Text = "";
         if (hasLocalAccount) ClearPassword();
+    }
+
+    internal void SetSavedAccountHandle(string? accountHandle, bool showAccountName)
+    {
+        savedAccountHandle = accountHandle;
+        if (usernameRequired && showAccountName && !string.IsNullOrWhiteSpace(accountHandle))
+            UsernameBox.Text = accountHandle;
     }
 
     public LoginView()
@@ -89,6 +115,7 @@ public sealed partial class LoginView : UserControl
         ResetPasswordButton.Click += (_, _) => ResetPasswordRequested?.Invoke();
         RetryStorageButton.Click += (_, _) => RetryStorageRequested?.Invoke();
         LocalRecoveryButton.Click += (_, _) => LocalRecoveryRequested?.Invoke();
+        EraseDeviceButton.Click += (_, _) => EraseDeviceRequested?.Invoke();
         RevealButton.Click += (_, _) =>
         {
             if (PasswordBox.IsFocused || PasswordBox.Focus())
@@ -133,24 +160,27 @@ public sealed partial class LoginView : UserControl
 
     private void Submit()
     {
-        string username = UsernameBox.Text?.Trim() ?? "";
+        string username = usernameRequired ? (UsernameBox.Text?.Trim() ?? "") : "";
         string password = PasswordBox.Text ?? "";
-        if (username.Length == 0 || password.Length == 0)
+        if (password.Length == 0 || (usernameRequired && username.Length == 0))
         {
-            ShowError("Enter your username and password.");
+            ShowError(usernameRequired ? "Enter your username and password." : "Enter your password.");
             return;
         }
-        try { HandleRules.NormalizeAndValidate(username); }
-        catch (ArgumentException)
+        if (usernameRequired)
         {
-            ShowError("That username or password is incorrect.");
-            ClearPassword();
-            return;
+            try { HandleRules.NormalizeAndValidate(username); }
+            catch (ArgumentException)
+            {
+                ShowError("That username or password is incorrect.");
+                ClearPassword();
+                return;
+            }
         }
         AccountPasswordCheck check = AccountPassword.Validate(password);
         if (!check.IsValid)
         {
-            ShowError("That username or password is incorrect.");
+            ShowError(usernameRequired ? "That username or password is incorrect." : "Incorrect password.");
             ClearPassword();
             return;
         }

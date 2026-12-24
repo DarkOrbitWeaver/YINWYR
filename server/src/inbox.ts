@@ -98,6 +98,18 @@ export class InboxMailbox extends DurableObject<Env> {
         return new Response(null, { status: 204 });
       }
 
+      // Worker-internal full purge when an account is retired (op 8).
+      if (url.pathname === "/purge" && request.method === "POST") {
+        for (const ws of this.ctx.getWebSockets()) {
+          try { ws.close(1008, "account retired"); } catch { /* stale socket */ }
+        }
+        this.ctx.storage.sql.exec("DELETE FROM inbox_items");
+        this.ctx.storage.sql.exec("DELETE FROM delivery_dedup");
+        this.ctx.storage.sql.exec("UPDATE mailbox_meta SET next_sequence = 1, write_cap_hash = NULL, bytes_stored = 0 WHERE id = 1");
+        await this.ctx.storage.deleteAlarm();
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+      }
+
       // Worker-internal wake for call invites. No payload or sender metadata.
       if (url.pathname === "/wake" && request.method === "POST") {
         for (const { socket: ws } of this.liveSockets(nowSec)) {

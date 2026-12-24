@@ -65,6 +65,16 @@ export class AttachmentStore extends DurableObject<Env> {
       const route = new URL(request.url).pathname;
       const account = request.headers.get("X-Account");
       const device = request.headers.get("X-Device");
+      if (route === "/purge-account" && request.method === "POST" && account && /^[0-9a-f]{64}$/.test(account)) {
+        this.ctx.storage.transactionSync(() => {
+          const sql = this.ctx.storage.sql;
+          sql.exec("DELETE FROM attachment_chunks WHERE id IN (SELECT id FROM attachments WHERE account_id=?)", account);
+          sql.exec("DELETE FROM attachments WHERE account_id=?", account);
+          sql.exec("DELETE FROM attachment_operations WHERE account_id=?", account);
+          sql.exec("DELETE FROM attachment_daily_bytes WHERE account_id=?", account);
+        });
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+      }
       if (request.method !== "POST" || !account || !/^[0-9a-f]{64}$/.test(account) ||
           !device || !/^[0-9a-f]{32}$/.test(device) ||
           !["/reserve", "/put", "/complete", "/read", "/cancel", "/delete"].includes(route))

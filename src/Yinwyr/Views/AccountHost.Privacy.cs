@@ -275,9 +275,14 @@ public sealed partial class AccountHost
             return;
         }
         if (cancelOperation) operationCancellation?.Cancel();
-        var view = new PinLockView(message);
+        bool showAccountName = vault.ReadPrivacyPreferences().ShowAccountNameOnLockScreen;
+        string? lockMessage = message;
+        if (showAccountName && !string.IsNullOrWhiteSpace(vault.ReadAccountHandle()))
+            lockMessage = string.IsNullOrWhiteSpace(lockMessage) ? $"@{vault.ReadAccountHandle()}" : $"@{vault.ReadAccountHandle()} · {lockMessage}";
+        var view = new PinLockView(lockMessage);
         view.UnlockRequested += code => _ = TryUnlockPinAsync(view, code);
         view.UsePasswordRequested += UsePasswordFromPinGate;
+        view.EraseDeviceRequested += RequestLockedEraseAndRevoke;
         pinLockView = view;
         Content = view;
         ApplyPrivacySurfaces(clearExisting: true);
@@ -360,11 +365,16 @@ public sealed partial class AccountHost
 
     private void RequestLock()
     {
-        if (pinLocked) return;
-        if (lockMode == AppLockMode.Pin && vault is not null && shell is not null)
+        if (pinLocked || stopped || stopping || locking is not null || vault is null || shell is null) return;
+        if (lockMode == AppLockMode.Pin)
         {
             _ = ClearOwnedSensitiveClipboardAsync();
             EnterPinLock();
+        }
+        else
+        {
+            _ = ClearOwnedSensitiveClipboardAsync();
+            _ = LockAsync();
         }
     }
 

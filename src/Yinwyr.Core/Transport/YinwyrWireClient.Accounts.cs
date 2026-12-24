@@ -264,6 +264,50 @@ public sealed partial class YinwyrWireClient
         return ParseSession(body);
     }
 
+    public Task<AccountChallenge> BeginRevokeOwnDeviceChallengeAsync(byte[] accountId, CancellationToken ct = default)
+    {
+        if (accountId.Length != 32) throw new ArgumentException("Invalid account identity.", nameof(accountId));
+        return BeginAccountChallengeAsync("revoke-self", accountId, null, ct);
+    }
+
+    public async Task<bool> CompleteRevokeOwnDeviceAsync(AccountChallenge challenge, byte[] accountId, byte[] deviceId,
+        ECDsa deviceKey, CancellationToken ct = default)
+    {
+        ValidateChallenge(challenge);
+        if (accountId.Length != 32 || deviceId.Length != 16 || deviceKey is null)
+            throw new ArgumentException("Invalid self-revocation parameters.");
+        using var transcript = new CborCanonicalWriter();
+        transcript.WriteArrayHeader(5);
+        transcript.WriteText("yinwyr-revoke-self-v1");
+        transcript.WriteBytes(challenge.Nonce);
+        transcript.WriteBytes(accountId);
+        transcript.WriteBytes(deviceId);
+        transcript.WriteText(challenge.Id);
+        byte[] signature = deviceKey.SignData(transcript.ToArray(), HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+
+        using var w = new CborCanonicalWriter();
+        w.WriteMapHeader(4);
+        w.WriteInt(1); w.WriteText(challenge.Id);
+        w.WriteInt(2); w.WriteBytes(accountId);
+        w.WriteInt(3); w.WriteBytes(deviceId);
+        w.WriteInt(4); w.WriteBytes(signature);
+        try
+        {
+            byte[] body = await SendAccountRequestAsync("/v1/auth/revoke-self", w.ToArray(), ct).ConfigureAwait(false);
+            var r = new CborCanonicalReader(body);
+            if (r.ReadMapHeader(1) != 1 || r.ReadInt32() != 1 || !r.ReadBool()) throw InvalidAccountResponse();
+            r.EnsureConsumed();
+            return true;
+        }
+        finally
+        {
+            activeSessionToken = null;
+            deviceProofKey?.Dispose();
+            deviceProofKey = null;
+        }
+    }
+
     public async Task<bool> SignOutAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

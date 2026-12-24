@@ -44,6 +44,7 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<IReadOnlyList<Uri>>? readAndroidClipboardUris;
     private readonly INotificationPresenter? notifications;
     private readonly ISensitiveClipboard? sensitiveClipboard;
+    private readonly Func<CancellationToken, Task>? erasePlatformArtifacts;
     private readonly IBackgroundDelivery? backgroundDelivery;
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
@@ -101,7 +102,9 @@ public sealed partial class AccountHost : UserControl
         public Action<AppShellView, AccountLifecycle?, EncryptedVault>? OnWorkspaceOpened { get; init; }
     }
 
-    private readonly DebugHooks? debugHooks;
+    public void DebugSetHooks(DebugHooks hooks) => this.debugHooks = hooks;
+
+    private DebugHooks? debugHooks;
 #endif
 
     public AccountHost(LoginView login, string directory, Uri? origin,
@@ -117,7 +120,8 @@ public sealed partial class AccountHost : UserControl
         IMediaLibrary? mediaLibrary = null,
         IVideoPlaybackHost? videoPlaybackHost = null,
         bool videoCallsSupported = false,
-        ISensitiveClipboard? sensitiveClipboard = null
+        ISensitiveClipboard? sensitiveClipboard = null,
+        Func<CancellationToken, Task>? erasePlatformArtifacts = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -132,6 +136,7 @@ public sealed partial class AccountHost : UserControl
         this.readAndroidClipboardUris = readAndroidClipboardUris;
         this.notifications = notifications;
         this.sensitiveClipboard = sensitiveClipboard;
+        this.erasePlatformArtifacts = erasePlatformArtifacts;
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
@@ -156,6 +161,7 @@ public sealed partial class AccountHost : UserControl
         login.RecoveryRequested += ShowRecovery;
         login.RetryStorageRequested += () => ShowEntry(null, allowAutoOpen: false);
         login.LocalRecoveryRequested += () => ShowLocalVaultRecovery();
+        login.EraseDeviceRequested += RequestLockedEraseAndRevoke;
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
@@ -254,12 +260,15 @@ public sealed partial class AccountHost : UserControl
         bool canOpenLocalRecovery = presence is VaultPresence.Present or VaultPresence.Interrupted or VaultPresence.Unavailable;
         if (presence != VaultPresence.Absent)
         {
+            bool showAccountNameOnLockScreen = TryReadShowAccountNameOnLockScreen();
             if (presence == VaultPresence.Present && store.IsSignedOut)
             {
                 bool canSignInAfterSignOut = CanSignInLocal();
                 login.SetAvailability(true, canSignInAfterSignOut, false,
                     message ?? (canSignInAfterSignOut ? "" : "This device's existing vault could not be unlocked right now. Your saved data has not been erased or replaced."),
-                    false, false, hasLocalVault: true, canRetryStorage: canRetryStorage, canOpenLocalRecovery: true);
+                    false, false, hasLocalVault: true, canRetryStorage: canRetryStorage, canOpenLocalRecovery: true,
+                    showAccountName: showAccountNameOnLockScreen,
+                    accountHandle: showAccountNameOnLockScreen ? TryReadOptionalLockScreenHandle() : null);
                 Content = login;
                 ApplyPrivacySurfaces();
 #if DEBUG
@@ -297,9 +306,11 @@ public sealed partial class AccountHost : UserControl
                     VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
                     VaultPresence.Unavailable => "Can't access your saved data. Check storage access.",
                     _ => canSignIn
-                        ? "An existing encrypted local vault is on this device. Sign in to continue."
+                        ? "Enter your password to unlock this device."
                         : "This device's existing local vault couldn't be unlocked right now. Your saved data has not been erased or replaced."
-                }), false, false, hasLocalVault: localPresent, canRetryStorage: canRetryStorage, canOpenLocalRecovery: canOpenLocalRecovery);
+                }), false, false, hasLocalVault: localPresent, canRetryStorage: canRetryStorage, canOpenLocalRecovery: canOpenLocalRecovery,
+                showAccountName: showAccountNameOnLockScreen,
+                accountHandle: showAccountNameOnLockScreen ? TryReadOptionalLockScreenHandle() : null);
             Content = login;
             ApplyPrivacySurfaces();
 #if DEBUG
@@ -512,17 +523,25 @@ public sealed partial class AccountHost : UserControl
     private async Task SignInAsync(string username, string password, CancellationToken ct)
     {
         if (!CanSignInLocal()) throw new CryptographicException("Sign-in is unavailable.");
-        string normalized = HandleRules.NormalizeAndValidate(username);
         var store = Store();
         EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
         vault = opened;
         ct.ThrowIfCancellationRequested();
         string? savedHandle = vault.ReadAccountHandle();
-        if (!string.Equals(savedHandle, normalized, StringComparison.Ordinal))
-            throw new UnauthorizedAccessException("Incorrect username or password.");
+        bool usernameProvided = !string.IsNullOrWhiteSpace(username);
+        if (usernameProvided)
+        {
+            string normalizedUsername = HandleRules.NormalizeAndValidate(username);
+            if (!string.Equals(savedHandle, normalizedUsername, StringComparison.Ordinal))
+                throw new UnauthorizedAccessException("Incorrect username or password.");
+        }
+        else if (string.IsNullOrWhiteSpace(savedHandle))
+        {
+            throw new UnauthorizedAccessException("Incorrect password.");
+        }
         lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         if (!await lifecycle.SignInAsync(password, ct))
-            throw new UnauthorizedAccessException("Incorrect username or password.");
+            throw new UnauthorizedAccessException(usernameProvided ? "Incorrect username or password." : "Incorrect password.");
         ct.ThrowIfCancellationRequested();
         store.SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
@@ -932,6 +951,9 @@ public sealed partial class AccountHost : UserControl
         WireCallEvents(shell);
         shell.LockRequested += RequestLock;
         shell.SignOutRequested += RequestSignOut;
+        shell.DeleteAccountRequested += ShowDeleteAccountConfirmation;
+        shell.EraseDeviceRequested += ShowEraseDeviceConfirmation;
+        shell.ShowAccountNameOnLockScreenRequested += RequestShowAccountNameOnLockScreen;
         shell.SignInRequested += RequestSignIn;
         shell.LinkDeviceRequested += ShowApproveDeviceLink;
         shell.JoinOwnerGroupRequested += ShowJoinOwnerGroup;
@@ -982,6 +1004,7 @@ public sealed partial class AccountHost : UserControl
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
         shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
+        shell.ShowAccountNameOnLockScreenRequested += RequestShowAccountNameOnLockScreen;
         shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
         shell.LocalProfileAvatarRequested += RequestLocalProfileAvatar;
         shell.LocalProfileAvatarRemoveRequested += RequestLocalProfileAvatarRemoval;
@@ -1476,7 +1499,7 @@ public sealed partial class AccountHost : UserControl
         });
     }
 
-    private void RequestSignOut() => RequestSignOutCore(null);
+    private void RequestSignOut() => ShowSignOutOptions();
 
     private void RequestSignOutCore(string? message, bool destroyLocalVault = false)
     {
@@ -1647,6 +1670,9 @@ public sealed partial class AccountHost : UserControl
                 UnwireCallEvents(closingShell);
                 closingShell.LockRequested -= RequestLock;
                 closingShell.SignOutRequested -= RequestSignOut;
+                closingShell.DeleteAccountRequested -= ShowDeleteAccountConfirmation;
+                closingShell.EraseDeviceRequested -= ShowEraseDeviceConfirmation;
+                closingShell.ShowAccountNameOnLockScreenRequested -= RequestShowAccountNameOnLockScreen;
                 closingShell.SignInRequested -= RequestSignIn;
                 closingShell.LinkDeviceRequested -= ShowApproveDeviceLink;
                 closingShell.JoinOwnerGroupRequested -= ShowJoinOwnerGroup;
@@ -1697,6 +1723,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
                 closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
+                closingShell.ShowAccountNameOnLockScreenRequested -= RequestShowAccountNameOnLockScreen;
                 closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
                 closingShell.LocalProfileAvatarRequested -= RequestLocalProfileAvatar;
                 closingShell.LocalProfileAvatarRemoveRequested -= RequestLocalProfileAvatarRemoval;

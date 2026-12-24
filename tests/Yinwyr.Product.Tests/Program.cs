@@ -1249,6 +1249,9 @@ internal static partial class Program
                 case "profile-recovery":
                     await ExerciseLocalProfileAndRecoveryAsync(window);
                     return;
+                case "account-lifecycle":
+                    await ExerciseMilestone1AccountLifecycleAsync(window, captures);
+                    return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
@@ -1295,6 +1298,7 @@ internal static partial class Program
         await ExerciseHostLockExportAsync(window, captures);
         await ExerciseSendDraftGuardsAsync(window);
         await ExerciseLocalProfileAndRecoveryAsync(window);
+        await ExerciseMilestone1AccountLifecycleAsync(window, captures);
         await ExerciseThemeAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
@@ -2050,20 +2054,20 @@ internal static partial class Program
         var available = login.GetVisualDescendants().OfType<Button>().ToArray();
         Require(heading.Text == "Get started", "Signed-out guest is offered account choices.");
         Require(available.Any(b => Equals(b.Content, "Create account")) &&
-            available.Any(b => Equals(b.Content, "Sign in on another device")) &&
-            available.Any(b => Equals(b.Content, "Recover account")),
+            available.Any(b => Equals(b.Content, "Link existing account")) &&
+            available.Any(b => Equals(b.Content, "Recover with recovery key")),
             "Guest screen offers create, link and recovery with current copy.");
         Require(!login.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("believe", StringComparison.OrdinalIgnoreCase) == true),
             "Generic login slogan is gone.");
 
-        login.SetAvailability(true, true, false, "");
+        login.SetAvailability(true, true, false, "", showAccountName: true, accountHandle: "alice_w");
         await SettleAsync(window);
         var username = login.FindControl<TextBox>("UsernameBox")!;
         var password = login.FindControl<TextBox>("PasswordBox")!;
         var signIn = login.FindControl<Button>("SignInButton")!;
         var reveal = login.FindControl<Button>("RevealButton")!;
         Require(heading.Text == "Sign in" && username.IsEffectivelyVisible && password.IsEffectivelyVisible && signIn.IsEnabled,
-            "Signed-out local account shows a usable username and password form.");
+            "Signed-out local account with opt-in username shows a usable username and password form.");
         Require(!password.RevealPassword && AutomationProperties.GetName(reveal) == "Show password" &&
             reveal.Content is not string, "Password reveal is an icon button, not a text toggle.");
         Require(!reveal.Focusable, "Password reveal does not take focus from the field.");
@@ -4859,7 +4863,7 @@ internal static partial class Program
         await SettleAsync(window);
         var accountButtons = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
         Require(!accountButtons.Any(button => Equals(button.Content, "Sign in")) &&
-                accountButtons.Any(button => Equals(button.Content, "Sign out on this device")),
+                accountButtons.Any(button => Equals(button.Content, "Sign out of this device")),
             "Offline account settings keep local sign-out distinct and do not ask for service sign-in.");
         Require(settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(text =>
                 text.Text?.Contains("only visible on this device", StringComparison.Ordinal) == true) &&
@@ -6567,7 +6571,7 @@ internal static partial class Program
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign in")) &&
-                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign out on this device")) &&
+                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign out of this device")) &&
                     settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
                         (t.Text ?? "").Contains("still on this device", StringComparison.OrdinalIgnoreCase)),
                 "Offline Account settings with signInNeeded keeps local sign-out and offline status without misleading Sign in.");
@@ -6632,8 +6636,7 @@ internal static partial class Program
         login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
             message: "YINWYR can't access this device's storage right now.",
             canLink: false, canRecover: false, hasLocalVault: true, canRetryStorage: true, canOpenLocalRecovery: true);
-        login.SetAvailability(hasLocalAccount: true, canSignIn: true, canCreate: false, message: "");
-        login.FindControl<TextBox>("UsernameBox")!.Text = "someone";
+        login.SetAvailability(hasLocalAccount: true, canSignIn: true, canCreate: false, message: "", showAccountName: true, accountHandle: "someone");
         login.FindControl<TextBox>("PasswordBox")!.Text = "";
         login.FindControl<Button>("SignInButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
@@ -6972,8 +6975,11 @@ internal static partial class Program
             Require(orphan.Content is LoginView, "Interrupted vault falls back to sign-in with an explanation.");
             Require(!orphan.TryNavigateBack(), "Back at the sign-in root remains available to the OS.");
             Require(!orphan.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && Equals(b.Content, "Create account")), "Interrupted vault cannot create over local data.");
-            Require(orphan.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Sign in")).IsEnabled == false,
-                "Sign in stays disabled while the vault is incomplete.");
+            var orphanLogin = (LoginView)orphan.Content!;
+            Require(orphanLogin.FindControl<Button>("SignInButton") is { IsEnabled: false } signInBtn && Equals(signInBtn.Content, "Unlock"),
+                "Unlock stays disabled while the vault is incomplete.");
+            Require(orphanLogin.FindControl<Button>("EraseDeviceButton") is { IsEffectivelyVisible: true, IsEnabled: true },
+                "Interrupted local vault still allows panic-clean local erase.");
             Require(orphan.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("incomplete", StringComparison.OrdinalIgnoreCase)),
                 "Interrupted vault explains what happened.");
             Capture(window, captures, "compact-lock.png");
@@ -7000,6 +7006,441 @@ internal static partial class Program
             if (Directory.Exists(root)) Directory.Delete(root, true);
             window.Width = 1120;
             window.Height = 740;
+        }
+    }
+
+
+    private static async Task ExerciseMilestone1AccountLifecycleAsync(MainWindow window, string? captures)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-m1-lifecycle-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        var signInHandler = new SignInFixtureHandler { AllowSignIn = true };
+        AccountAvailability.SetDebugOverride(true);
+        AccountHost? host = null;
+        try
+        {
+            // 1. First-launch Get started + existing-vault hidden username + password-only unlock + locked panic erase (offline).
+            string approvingDir = Path.Combine(root, "approving", "account");
+            string approvingWelcome = Path.Combine(root, "approving", "welcome.shown");
+            Directory.CreateDirectory(approvingDir);
+            File.WriteAllText(approvingWelcome, "1");
+            string platformMarker = Path.Combine(root, "approving", "cache-marker.tmp");
+            File.WriteAllText(platformMarker, "cached");
+
+            var login = new LoginView();
+            window.Width = 1120;
+            window.Height = 740;
+            host = new AccountHost(login, approvingDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                erasePlatformArtifacts: _ =>
+                {
+                    if (File.Exists(approvingWelcome)) File.Delete(approvingWelcome);
+                    if (File.Exists(platformMarker)) File.Delete(platformMarker);
+                    return Task.CompletedTask;
+                },
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    OverrideDeviceProtector = () => deviceProtector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+
+            // First-launch empty state shows clean Get started copy.
+            window.SetView(host);
+            await SettleAsync(window);
+            Require(login.FindControl<TextBlock>("Heading")!.Text == "Get started",
+                "First-launch entry uses clear Get started heading.");
+            var guestButtons = login.GetVisualDescendants().OfType<Button>().ToArray();
+            Require(guestButtons.Any(b => Equals(b.Content, "Create account")) &&
+                    guestButtons.Any(b => Equals(b.Content, "Link existing account")) &&
+                    guestButtons.Any(b => Equals(b.Content, "Recover with recovery key")),
+                "First-launch entry offers Create account, Link existing account, and Recover with recovery key.");
+
+            // Seed an approving account + password.
+            const string password = "correct horse battery staple 9!";
+            byte[] salt = RandomNumberGenerator.GetBytes(AccountPassword.SaltLength);
+            byte[] derived = AccountPassword.DeriveKey(password, salt);
+            var store = new ProtectedVault(approvingDir, protector, deviceProtector);
+            byte[] accountId = RandomNumberGenerator.GetBytes(32);
+            byte[] deviceId = RandomNumberGenerator.GetBytes(16);
+            using (var seeded = await store.CreateAsync(enableDeviceUnlock: true))
+            {
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    cmd.CommandText = @"
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'nadia_secure','Nadia',$device,1,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,$adminKey,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
+                        INSERT INTO devices(device_id,label,service_pub,mls_pub,archive_pub,added_at,is_approving,pending_removal)
+                        VALUES($device,'This PC',$zero,$zero,$zero,1,1,0);";
+                    cmd.Parameters.AddWithValue("$account", accountId);
+                    cmd.Parameters.AddWithValue("$device", deviceId);
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
+                    cmd.Parameters.AddWithValue("$adminKey", RandomNumberGenerator.GetBytes(64));
+                    cmd.Parameters.AddWithValue("$salt", salt);
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            CryptographicOperations.ZeroMemory(derived);
+            store.SetSignedOut(true);
+            await host.StopAsync();
+            host = null;
+
+            // Reopen on existing local vault: username MUST be hidden by default and never leaked!
+            var lockedLogin = new LoginView();
+            host = new AccountHost(lockedLogin, approvingDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                erasePlatformArtifacts: _ =>
+                {
+                    if (File.Exists(approvingWelcome)) File.Delete(approvingWelcome);
+                    if (File.Exists(platformMarker)) File.Delete(platformMarker);
+                    return Task.CompletedTask;
+                },
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    OverrideDeviceProtector = () => deviceProtector,
+                    CreateWireHandler = () => signInHandler,
+                    CreateWitness = () => null
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            var userBox = lockedLogin.FindControl<TextBox>("UsernameBox")!;
+            var passBox = lockedLogin.FindControl<TextBox>("PasswordBox")!;
+            var heading = lockedLogin.FindControl<TextBlock>("Heading")!;
+            var eraseBtn = lockedLogin.FindControl<Button>("EraseDeviceButton")!;
+            Require(!userBox.IsEffectivelyVisible, "Existing local vault hides UsernameBox by default.");
+            Require(heading.Text == "Unlock YINWYR", "Existing local vault shows Unlock YINWYR without leaking username.");
+            Require(!lockedLogin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("nadia_secure", StringComparison.OrdinalIgnoreCase)),
+                "Default lock screen never leaks @username.");
+            Require(eraseBtn.IsEffectivelyVisible && eraseBtn.IsEnabled && Equals(eraseBtn.Content, AccountHost.EraseDeviceButtonText),
+                "Locked password screen visibly exposes panic-clean Erase this device & revoke access.");
+            Capture(window, captures, "m1-locked-password-hidden-user.png");
+
+            // Unlock password-only (empty username) against saved handle, open workspace, verify rail, settings, lock, sign-out, delete account.
+            bool opened = false;
+            host.DebugSetHooks(new AccountHost.DebugHooks
+            {
+                OverrideProtector = _ => protector,
+                OverrideDeviceProtector = () => deviceProtector,
+                CreateWireHandler = () => signInHandler,
+                CreateWitness = () => null,
+                OnWorkspaceOpened = (_, _, _) => opened = true
+            });
+            passBox.Text = password;
+            lockedLogin.FindControl<Button>("SignInButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 120 && (!opened || host.DebugShell is null); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(opened && host.DebugShell is not null && host.DebugVault is not null,
+                $"Password-only unlock opens existing local vault without typing username. content={string.Join("|", host.GetVisualDescendants().OfType<TextBlock>().Where(t => !string.IsNullOrWhiteSpace(t.Text)).Select(t => t.Text))}");
+            var shell = host.DebugShell!;
+            shell.SetServiceAccess(true, false, signInNeeded: false);
+            shell.SetConnectionState(false);
+            await SettleAsync(window);
+
+            // Desktop rail has both Lock now and Sign out of this device.
+            Require(shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock now") &&
+                    shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out of this device"),
+                "Desktop rail exposes unmistakable Lock now and Sign out of this device buttons.");
+
+            // Settings -> Account on approving device: Lock app now, Sign out of this device, and Delete account (danger).
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Account);
+            await SettleAsync(window);
+            var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            var accountBtns = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
+            Require(accountBtns.Any(b => Equals(b.Content, "Lock app now")) &&
+                    accountBtns.Any(b => Equals(b.Content, "Sign out of this device")) &&
+                    accountBtns.Any(b => Equals(b.Content, "Delete account")),
+                "Approving device Account settings exposes Lock app now, Sign out of this device, and Delete account.");
+            Capture(window, captures, "m1-settings-account-approving.png");
+
+            // Delete account opens ONE minimal panic-readable confirmation (Cancel focused, Delete account danger, NO wall of warnings).
+            accountBtns.Single(b => Equals(b.Content, "Delete account"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 60 && !host.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Delete account?"); i++)
+            {
+                await Task.Delay(25);
+                await SettleAsync(window);
+            }
+            System.Diagnostics.Trace.Listeners.Add(new System.Diagnostics.ConsoleTraceListener());
+            var cancelDelete = host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"));
+            var confirmDelete = host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Delete account"));
+            Require(cancelDelete.IsFocused || cancelDelete.IsKeyboardFocusWithin,
+                "Delete account confirmation focuses Cancel by default for panic safety.");
+            Require(confirmDelete.Classes.Contains("danger"),
+                "Delete account confirm button uses danger styling.");
+            Capture(window, captures, "m1-delete-account-confirm.png");
+
+            // Cancelling Delete account leaves workspace and local vault intact.
+            cancelDelete.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(host.DebugVault is not null && Directory.Exists(approvingDir),
+                "Cancelling Delete account preserves workspace and vault untouched.");
+
+            // Sign out opens clean 3-choice sheet: keep local data / sign out & erase / Cancel.
+            shell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Sign out of this device")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, AccountHost.SignOutKeepDataText)) &&
+                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, AccountHost.SignOutAndEraseText)) &&
+                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Cancel")),
+                "Sign out presents clear 3-choice options.");
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+
+            // Settings -> Privacy shows Lock app now (even without PIN) and Show username on lock screen (default OFF).
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Privacy);
+            await SettleAsync(window);
+            settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Lock app now")),
+                "Privacy settings offers Lock app now even when PIN is disabled.");
+            Require(settingsPane.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
+                    AutomationProperties.GetName(t) == "Show username on lock screen" && t.IsChecked == false),
+                "Privacy settings offers Show username on lock screen toggle defaulting to OFF.");
+
+            // Turning Show username ON persists and creates opt-in lock display; turning OFF removes it.
+            var showNameToggle = settingsPane.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Single(t => AutomationProperties.GetName(t) == "Show username on lock screen");
+            showNameToggle.IsChecked = true;
+            for (int i = 0; i < 40 && !File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")); i++)
+            {
+                await Task.Delay(25);
+                await SettleAsync(window);
+            }
+            Require(File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")),
+                "Opting in to Show username on lock screen persists the handle file.");
+            showNameToggle.IsChecked = false;
+            for (int i = 0; i < 40 && File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")); i++)
+            {
+                await Task.Delay(25);
+                await SettleAsync(window);
+            }
+            Require(!File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")),
+                "Turning off Show username on lock screen removes the handle file immediately.");
+
+            // Lock now in Normal mode locks immediately back to hidden-username password screen!
+            shell.GetVisualDescendants().OfType<Button>().First(b => AutomationProperties.GetName(b) == "Lock now")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 100 && host.DebugShell is not null; i++)
+            {
+                await Task.Delay(30);
+                await SettleAsync(window);
+            }
+            await SettleAsync(window);
+            Require(host.DebugShell is null && host.Content is LoginView,
+                "Lock now in Normal mode locks immediately to the password entry screen.");
+            var lockedAgain = (LoginView)host.Content!;
+            Require(!lockedAgain.FindControl<TextBox>("UsernameBox")!.IsEffectivelyVisible &&
+                    lockedAgain.FindControl<Button>("EraseDeviceButton")!.IsEffectivelyVisible,
+                "Post-lock screen hides username and exposes panic-clean Erase this device & revoke access.");
+
+            // Panic-clean locked erase works OFFLINE, wipes vault + welcome.shown + platform artifacts!
+            signInHandler.AllowSignIn = false;
+            lockedAgain.FindControl<Button>("EraseDeviceButton")!
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 120 && (Directory.Exists(approvingDir) || !lockedAgain.FindControl<Button>("CreateButton")!.IsEffectivelyVisible); i++)
+            {
+                await Task.Delay(40);
+                await SettleAsync(window);
+            }
+            Require(!Directory.Exists(approvingDir) || Directory.GetFileSystemEntries(approvingDir).Length == 0,
+                "Locked erase completely removes local vault and all vault files even offline.");
+            Require(!File.Exists(approvingWelcome), "Locked erase removes welcome.shown so app looks brand new.");
+            Require(!File.Exists(platformMarker), "Locked erase invokes platform artifact wipe callback.");
+            Require(lockedAgain.FindControl<Button>("CreateButton")!.IsEffectivelyVisible,
+                "Locked erase returns cleanly to fresh Get started screen.");
+
+            await host.StopAsync();
+            host = null;
+
+            // 2. PinLockView panic-clean 2-tap erase offline (vault has corrupt/unreachable key or PIN lock) + linked device Account settings.
+            string linkedDir = Path.Combine(root, "linked", "account");
+            string linkedWelcome = Path.Combine(root, "linked", "welcome.shown");
+            string linkedPlatformMarker = Path.Combine(root, "linked", "cache.tmp");
+            Directory.CreateDirectory(linkedDir);
+            File.WriteAllText(linkedWelcome, "1");
+            File.WriteAllText(linkedPlatformMarker, "1");
+            // Seed a valid vault, then corrupt its key file OR open with PIN lock so PinLockView appears.
+            var linkedStore = new ProtectedVault(linkedDir, protector, deviceProtector);
+            const string pinCode = "482915";
+            WorkspaceSnapshot linkedSnapshot;
+            using (var seededLinked = await linkedStore.CreateAsync(enableDeviceUnlock: true))
+            {
+                seededLinked.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    cmd.CommandText = @"
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'linked_user','Linked',$device,0,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
+                        INSERT INTO devices(device_id,label,service_pub,mls_pub,archive_pub,added_at,is_approving,pending_removal)
+                        VALUES($device,'Linked Phone',$zero,$zero,$zero,1,0,0);";
+                    cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$device", RandomNumberGenerator.GetBytes(16));
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
+                    cmd.Parameters.AddWithValue("$salt", salt);
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+                seededLinked.SetPinLock(pinCode);
+                seededLinked.SetStaySignedIn(true);
+                linkedSnapshot = seededLinked.BuildWorkspaceSnapshot(false, true);
+            }
+            // Verify PinLockView hides @username and shows inline 2-tap panic erase confirmation.
+            var directPin = new PinLockView();
+            Require(!directPin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("linked_user", StringComparison.OrdinalIgnoreCase)),
+                "PinLockView never leaks @username by default.");
+            bool pinEraseFired = false;
+            directPin.EraseDeviceRequested += () => pinEraseFired = true;
+            window.SetView(directPin);
+            await SettleAsync(window);
+            directPin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, AccountHost.EraseDeviceButtonText))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(directPin.IsConfirmingErase, "PinLockView shows inline 2-tap erase confirmation.");
+            Capture(window, captures, "m1-pin-locked-erase-confirm.png");
+            directPin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase now"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Require(pinEraseFired, "PinLockView Erase now fires EraseDeviceRequested.");
+
+            // Verify linked device Account Settings hides Delete account and offers Erase this device & revoke access instead.
+            var linkedShell = new AppShellView(linkedSnapshot);
+            Require(linkedSnapshot.Devices.Any(d => d.IsCurrentDevice && !d.IsApprovingDevice),
+                "Linked device workspace snapshot identifies current device as non-approving.");
+            window.SetView(linkedShell);
+            linkedShell.SetPreviewMessagingAccess(false);
+            linkedShell.SetLocalWorkspace();
+            linkedShell.SetServiceAccess(true, false, signInNeeded: false);
+            linkedShell.SetConnectionState(false);
+            linkedShell.LoadSnapshot(linkedSnapshot);
+            await SettleAsync(window);
+            linkedShell.Navigate(AppRoute.Settings);
+            linkedShell.SelectSettings(SettingsSection.Account);
+            await SettleAsync(window);
+            var linkedSettingsPane = linkedShell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            var linkedAccountBtns = linkedSettingsPane.GetVisualDescendants().OfType<Button>().ToArray();
+            Require(!linkedAccountBtns.Any(b => Equals(b.Content, "Delete account")) &&
+                    linkedAccountBtns.Any(b => Equals(b.Content, AccountHost.EraseDeviceButtonText)),
+                "Linked device Account settings hides Delete account and shows Erase this device & revoke access.");
+            Capture(window, captures, "m1-settings-account-linked.png");
+
+            // Verify linked device AccountHost: signed-out password lock on linkedDir -> panic-clean EraseDeviceButton wipes linkedDir + welcome + platform artifact!
+            linkedStore.SetSignedOut(true);
+            var linkedLogin = new LoginView();
+            host = new AccountHost(linkedLogin, linkedDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                erasePlatformArtifacts: _ =>
+                {
+                    if (File.Exists(linkedWelcome)) File.Delete(linkedWelcome);
+                    if (File.Exists(linkedPlatformMarker)) File.Delete(linkedPlatformMarker);
+                    return Task.CompletedTask;
+                },
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    OverrideDeviceProtector = () => deviceProtector,
+                    CreateWireHandler = () => new OfflineHttpHandler(),
+                    CreateWitness = () => null
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            Require(!linkedLogin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("linked_user", StringComparison.OrdinalIgnoreCase)),
+                "Linked device lock screen hides @username by default.");
+            linkedLogin.FindControl<Button>("EraseDeviceButton")!
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 120 && (Directory.Exists(linkedDir) || !linkedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible); i++)
+            {
+                await Task.Delay(40);
+                await SettleAsync(window);
+            }
+            Require(!Directory.Exists(linkedDir) || Directory.GetFileSystemEntries(linkedDir).Length == 0,
+                "Linked device locked erase wipes local vault completely offline.");
+            Require(!File.Exists(linkedWelcome) && !File.Exists(linkedPlatformMarker),
+                "Linked device locked erase wipes welcome.shown and platform artifacts.");
+            Require(linkedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible,
+                "Linked device locked erase returns cleanly to fresh Get started screen.");
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (host is not null) await host.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
+
+
+    private sealed class SignInFixtureHandler : System.Net.Http.HttpMessageHandler
+    {
+        public bool AllowSignIn { get; set; } = true;
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!AllowSignIn || request.RequestUri is null)
+                return Task.FromException<System.Net.Http.HttpResponseMessage>(new System.Net.Http.HttpRequestException("Offline test fixture."));
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            byte[] body;
+            if (request.RequestUri.AbsolutePath == "/v1/auth/start")
+            {
+                using var w = new Yinwyr.Core.Encoding.CborCanonicalWriter();
+                w.WriteMapHeader(3);
+                w.WriteInt(1); w.WriteText(Guid.NewGuid().ToString("D"));
+                w.WriteInt(2); w.WriteBytes(RandomNumberGenerator.GetBytes(32));
+                w.WriteInt(3); w.WriteInt(now + 60);
+                body = w.ToArray();
+            }
+            else if (request.RequestUri.AbsolutePath == "/v1/auth/finish")
+            {
+                using var w = new Yinwyr.Core.Encoding.CborCanonicalWriter();
+                w.WriteMapHeader(3);
+                w.WriteInt(1); w.WriteText(new string('a', 64));
+                w.WriteInt(2); w.WriteText("linked");
+                w.WriteInt(3); w.WriteInt(now + 600);
+                body = w.ToArray();
+            }
+            else
+            {
+                return Task.FromException<System.Net.Http.HttpResponseMessage>(new System.Net.Http.HttpRequestException("Offline endpoint in test fixture."));
+            }
+            var resp = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.ByteArrayContent(body)
+            };
+            resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/cbor");
+            return Task.FromResult(resp);
         }
     }
 

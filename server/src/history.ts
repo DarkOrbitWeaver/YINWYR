@@ -55,6 +55,16 @@ export class HistoryArchive extends DurableObject<Env> {
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
       const body = new Uint8Array(await request.arrayBuffer());
 
+      if (url.pathname === "/purge") {
+        this.ctx.storage.transactionSync(() => {
+          const sql = this.ctx.storage.sql;
+          sql.exec("DELETE FROM archive_objects");
+          sql.exec("DELETE FROM archive_manifests");
+          sql.exec("UPDATE archive_meta SET active_generation = 0, writer_sequence = 0, head_digest = '', bytes_used = 0 WHERE id = 1");
+        });
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+      }
+
       let generation=0;
       if(url.pathname!=="/retire") {
         const gen=request.headers.get("X-Archive-Generation"), floor=request.headers.get("X-Archive-Floor");

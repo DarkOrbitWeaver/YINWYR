@@ -15,11 +15,18 @@ public sealed class PinLockView : UserControl
     private readonly PasswordInput input;
     private readonly TextBlock error;
     private readonly Button unlockButton;
+    private readonly Button eraseButton;
+    private readonly StackPanel lockPanel;
+    private readonly StackPanel confirmErasePanel;
+    private readonly Button cancelEraseButton;
+    private readonly Button confirmEraseButton;
 
     public event Action<string>? UnlockRequested;
     public event Action? UsePasswordRequested;
+    public event Action? EraseDeviceRequested;
 
     internal bool HasError => error.IsVisible;
+    internal bool IsConfirmingErase => confirmErasePanel.IsVisible;
 
     public PinLockView(string? message = null)
     {
@@ -76,6 +83,79 @@ public sealed class PinLockView : UserControl
         AutomationProperties.SetName(recovered, "Use password instead");
         recovered.Click += (_, _) => UsePasswordRequested?.Invoke();
 
+        eraseButton = new Button
+        {
+            Content = "Erase this device & revoke access",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 44
+        };
+        eraseButton.Classes.Add("danger");
+        AutomationProperties.SetName(eraseButton, "Erase this device & revoke access");
+        eraseButton.Click += (_, _) => ShowEraseConfirmation();
+
+        lockPanel = new StackPanel
+        {
+            Spacing = 18,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children =
+            {
+                subtitle,
+                input,
+                error,
+                unlockButton,
+                recovered,
+                eraseButton
+            }
+        };
+
+        var confirmTitle = new TextBlock
+        {
+            Text = "Erase this device?",
+            FontSize = 19,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Palette.Primary,
+            TextAlignment = TextAlignment.Center
+        };
+        var confirmBody = new TextBlock
+        {
+            Text = "Deletes all local chats, keys, and data on this device and revokes this device's server access if reachable. Cannot be undone.",
+            FontSize = 13.5,
+            LineHeight = 20,
+            Foreground = Palette.Secondary,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center
+        };
+        cancelEraseButton = new Button
+        {
+            Content = "Cancel",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 46
+        };
+        cancelEraseButton.Classes.Add("primary");
+        cancelEraseButton.Click += (_, _) => HideEraseConfirmation();
+
+        confirmEraseButton = new Button
+        {
+            Content = "Erase now",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 44
+        };
+        confirmEraseButton.Classes.Add("danger");
+        confirmEraseButton.Click += (_, _) =>
+        {
+            confirmEraseButton.IsEnabled = false;
+            cancelEraseButton.IsEnabled = false;
+            EraseDeviceRequested?.Invoke();
+        };
+
+        confirmErasePanel = new StackPanel
+        {
+            IsVisible = false,
+            Spacing = 14,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children = { confirmTitle, confirmBody, cancelEraseButton, confirmEraseButton }
+        };
+
         var card = new StackPanel
         {
             MaxWidth = 360,
@@ -86,11 +166,8 @@ public sealed class PinLockView : UserControl
             Children =
             {
                 new StackPanel { Spacing = 8, Children = { mark, wordmark } },
-                subtitle,
-                input,
-                error,
-                unlockButton,
-                recovered
+                lockPanel,
+                confirmErasePanel
             }
         };
 
@@ -108,10 +185,12 @@ public sealed class PinLockView : UserControl
     {
         input.SetEnabled(!busy);
         unlockButton.IsEnabled = !busy;
+        eraseButton.IsEnabled = !busy;
     }
 
     internal void ShowError(string message)
     {
+        HideEraseConfirmation();
         error.Text = message;
         error.IsVisible = !string.IsNullOrWhiteSpace(message);
         input.Clear();
@@ -120,6 +199,24 @@ public sealed class PinLockView : UserControl
     }
 
     internal void SetInput(string value) => input.Text = value;
+
+    internal void ShowEraseConfirmation()
+    {
+        input.Clear();
+        lockPanel.IsVisible = false;
+        confirmErasePanel.IsVisible = true;
+        cancelEraseButton.IsEnabled = true;
+        confirmEraseButton.IsEnabled = true;
+        cancelEraseButton.Focus();
+    }
+
+    internal void HideEraseConfirmation()
+    {
+        confirmErasePanel.IsVisible = false;
+        lockPanel.IsVisible = true;
+        SetBusy(false);
+        input.FocusInput();
+    }
 
     private void Submit()
     {

@@ -262,7 +262,8 @@ public sealed partial class EncryptedVault : IDisposable
                 screen_protection INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1)),
                 verify_downloads INTEGER NOT NULL DEFAULT 0 CHECK (verify_downloads IN (0, 1)),
                 clean_media_metadata INTEGER NOT NULL DEFAULT 1 CHECK (clean_media_metadata IN (0, 1)),
-                pin_failures INTEGER NOT NULL DEFAULT 0
+                pin_failures INTEGER NOT NULL DEFAULT 0,
+                show_account_name_on_lock_screen INTEGER NOT NULL DEFAULT 0 CHECK (show_account_name_on_lock_screen IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS account_meta (
@@ -806,6 +807,8 @@ public sealed partial class EncryptedVault : IDisposable
             EnsureColumn(conn, tx, "local_privacy", "clean_media_metadata",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (clean_media_metadata IN (0, 1))");
             EnsureColumn(conn, tx, "local_privacy", "pin_failures", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "local_privacy", "show_account_name_on_lock_screen",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (show_account_name_on_lock_screen IN (0, 1))");
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");
             EnsureColumn(conn, tx, "local_appearance", "theme", "TEXT NOT NULL DEFAULT 'dark'");
@@ -979,6 +982,8 @@ public sealed partial class EncryptedVault : IDisposable
                 draftRevisions.CommandText = "UPDATE drafts SET revision = (SELECT COALESCE(MAX(revision), 0) FROM drafts) + rowid WHERE revision = 0;";
                 draftRevisions.ExecuteNonQuery();
             }
+            EnsureColumn(conn, tx, "local_privacy", "show_account_name_on_lock_screen",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (show_account_name_on_lock_screen IN (0, 1))");
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
             tx.Commit();

@@ -74,7 +74,8 @@
                    MaxLength="32"
                    IsUndoEnabled="False"
                    Classes="login"
-                   AutomationProperties.Name="Username"/>
+                   AutomationProperties.Name="Username"
+                   IsVisible="False"/>
           <Grid>
             <TextBox x:Name="PasswordBox"
                      PlaceholderText="Password"
@@ -100,7 +101,7 @@
                      LineHeight="19"
                      Foreground="{StaticResource WarningTextBrush}"/>
           <Button x:Name="SignInButton"
-                  Content="Sign in"
+                  Content="Unlock"
                   Classes="primary"
                   HorizontalAlignment="Stretch"
                   MinHeight="44"/>
@@ -108,6 +109,12 @@
                   Content="Forgot password?"
                   Classes="link"
                   HorizontalAlignment="Center"
+                  IsVisible="False"/>
+          <Button x:Name="EraseDeviceButton"
+                  Content="Erase this device &amp; revoke access"
+                  Classes="danger"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="42"
                   IsVisible="False"/>
         </StackPanel>
 
@@ -132,12 +139,12 @@
                   HorizontalAlignment="Stretch"
                   MinHeight="44"/>
           <Button x:Name="LinkButton"
-                  Content="Sign in on another device"
+                  Content="Link existing account"
                   Classes="secondary"
                   HorizontalAlignment="Stretch"
                   MinHeight="42"/>
           <Button x:Name="RecoveryButton"
-                  Content="Recover account"
+                  Content="Recover with recovery key"
                   Classes="link"
                   HorizontalAlignment="Center"/>
         </StackPanel>

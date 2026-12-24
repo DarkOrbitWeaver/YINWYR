@@ -25,6 +25,7 @@ export interface DirectoryDevice {
   service_p256_pub: ArrayBuffer;
   mls_pub: ArrayBuffer;
   archive_pub: ArrayBuffer;
+  is_revoked?: number;
 }
 
 function invalid(): never {
@@ -50,7 +51,7 @@ async function verify(publicKey: Uint8Array, signature: Uint8Array, message: Uin
 
 export async function verifyControlSuccessor(
   cose: Uint8Array, accountId: Uint8Array, expectedHead: Uint8Array,
-  current: CurrentAuthority, devices: DirectoryDevice[]
+  current: CurrentAuthority, devices: DirectoryDevice[], activeDeviceCount = devices.length
 ): Promise<ParsedControlEnvelope & { mailboxCapabilityHash?: Uint8Array; discoveryMode?: number }> {
   if (cose.length > 131072 || cose[0] !== 0xd2 || accountId.length !== 32 || expectedHead.length !== 48) invalid();
   const arr = decodeCbor(cose.subarray(1));
@@ -96,7 +97,7 @@ export async function verifyControlSuccessor(
       if (!(d instanceof Map) || d.size !== 6 || [1,2,3,4,5,6].some(k => !d.has(k)) ||
           !bytes(d.get(1),16) || typeof d.get(2) !== "string" || (d.get(2) as string).length > 64 ||
           !bytes(d.get(4),1312) || !bytes(d.get(5),1312) || !natural(d.get(6)) || !bytes(cap,32) ||
-          cap.every(x => x === 0) || devices.length >= 3 || !parsed.targetDevice) invalid();
+          cap.every(x => x === 0) || activeDeviceCount >= 3 || !parsed.targetDevice) invalid();
       const target = parsed.targetDevice;
       if (devices.some(x => x.device_id === toHex(target.deviceId)) ||
           constantTimeEqual(target.mlsPub,target.archivePub) ||
@@ -116,7 +117,7 @@ export async function verifyControlSuccessor(
       return { ...parsed, mailboxCapabilityHash:cap };
     }
     case 3:
-      if (!bytes(f.get(11),16) || !parsed.revokedDeviceId || devices.length < 2 ||
+      if (!bytes(f.get(11),16) || !parsed.revokedDeviceId || activeDeviceCount < 2 ||
           !devices.some(d => d.device_id === toHex(parsed.revokedDeviceId!))) invalid();
       break;
     case 4: {

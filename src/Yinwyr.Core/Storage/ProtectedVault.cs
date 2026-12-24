@@ -323,7 +323,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     // allows revocation (Android Keystore), then deletes the descriptors and database
     // files. Every step is attempted even if another fails, and a folder copy taken
     // before this call cannot be opened once the hardware key is gone.
-    public async Task DestroyAsync(CancellationToken ct = default)
+    public async Task DestroyAsync(CancellationToken ct = default, bool eraseAllAppArtifacts = false)
     {
         bool failed = false;
         FileStream? guard = null;
@@ -346,20 +346,85 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
                 foreach (string path in Directory.EnumerateFiles(root))
                 {
                     string name = Path.GetFileName(path);
-                    bool vaultArtifact = name.Equals("vault.key", StringComparison.OrdinalIgnoreCase) ||
+                    if (eraseAllAppArtifacts && name.Equals("vault.lifecycle.lock", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    bool vaultArtifact = eraseAllAppArtifacts ||
+                        name.Equals("vault.key", StringComparison.OrdinalIgnoreCase) ||
                         name.StartsWith("vault.key.", StringComparison.OrdinalIgnoreCase) ||
                         name.Equals("vault.device", StringComparison.OrdinalIgnoreCase) ||
                         name.StartsWith("vault.device.", StringComparison.OrdinalIgnoreCase) ||
                         name.Equals("signed.out", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("welcome.shown", StringComparison.OrdinalIgnoreCase) ||
                         name.Contains(".vault", StringComparison.OrdinalIgnoreCase);
                     if (!vaultArtifact) continue;
                     try { File.Delete(path); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
                 }
+                if (eraseAllAppArtifacts)
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(root))
+                    {
+                        try { Directory.Delete(dir, recursive: true); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
+                    }
+                }
             }
         }
         finally { guard?.Dispose(); }
+        if (eraseAllAppArtifacts && Directory.Exists(root))
+        {
+            TryDelete(Path.Combine(root, "vault.lifecycle.lock"));
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(root).Any())
+                    Directory.Delete(root, recursive: false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
         if (failed) throw new IOException("Local vault files could not all be removed.");
+    }
+
+    // Best-effort extraction of this installation's device identity solely to sign
+    // a self-revocation request during an emergency locked-screen wipe. Never runs
+    // when the vault requires an external unlock key (RequireUnlockKey).
+    public async Task<(byte[] AccountId, byte[] DeviceId, byte[] ServiceP256PrivateKey)?> TryReadDeviceIdentityForSelfRevocationAsync(
+        CancellationToken ct = default)
+    {
+        if (!CanUseDeviceUnlock || !HasDeviceUnlock || !Directory.Exists(root) || !File.Exists(DeviceDescriptorPath))
+            return null;
+        FileStream? guard = null;
+        byte[]? key = null;
+        EncryptedVault? opened = null;
+        try
+        {
+            guard = AcquireLifecycleLock();
+            byte[] device = ReadDescriptor(DeviceDescriptorPath, DeviceFormatVersion);
+            byte[] id = device.AsSpan(1, 16).ToArray();
+            string database = DatabasePath(id);
+            if (!File.Exists(database) || new FileInfo(database).Length == 0)
+                return null;
+            key = await deviceKeyProtector!.UnwrapAsync(device[DeviceHeaderLength..], DeviceContext(id), ct).ConfigureAwait(false);
+            if (key.Length != 32) return null;
+            opened = EncryptedVault.OpenExisting(database, key);
+            var privacy = opened.ReadPrivacyPreferences();
+            if (privacy.LockMode == AppLockMode.RequireUnlockKey)
+                return null;
+            var account = opened.LoadAccountState();
+            if (account is null || account.IsRetired || account.AccountId.Length != 32 ||
+                account.OwnDeviceId.Length != 16 || account.ServiceP256PrivateKey.Length == 0)
+                return null;
+            return (account.AccountId, account.OwnDeviceId, account.ServiceP256PrivateKey);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+        {
+            return null;
+        }
+        finally
+        {
+            opened?.Dispose();
+            guard?.Dispose();
+            if (key is not null) CryptographicOperations.ZeroMemory(key);
+        }
     }
     // Re-entering the external secret must unlock the same vault that is currently open.
     public async Task VerifyUnlockAsync(EncryptedVault active, CancellationToken ct = default)

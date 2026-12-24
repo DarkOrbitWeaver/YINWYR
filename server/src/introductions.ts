@@ -59,6 +59,10 @@ export class IntroductionMailbox extends DurableObject<Env> {
         out = this.handleList(nowSec);
       } else if (url.pathname === "/ack") {
         out = this.handleAck(body);
+      } else if (url.pathname === "/purge") {
+        this.ctx.storage.sql.exec("DELETE FROM introductions");
+        await this.ctx.storage.deleteAlarm();
+        return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
       } else {
         return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
       }

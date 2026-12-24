@@ -6,7 +6,7 @@ import {
 } from "./accounts.js";
 import { completeLinkEnrollment } from "./link.js";
 import { completeEnrollment } from "./enrollment.js";
-import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, requireSession, trySession } from "./auth.js";
+import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
 import { updateMailboxCapability } from "./capabilities.js";
@@ -158,6 +158,11 @@ export default {
             await checkAccountDailyBudget(env, accountId, nowSec);
             await charge();
           });
+          break;
+        }
+        case "/v1/auth/revoke-self": {
+          await enforceRouteRateLimit(env, request, "auth", nowSec, 20);
+          responseBytes = await handleRevokeSelf(env, body, nowSec);
           break;
         }
         case "/v1/recovery/reset":

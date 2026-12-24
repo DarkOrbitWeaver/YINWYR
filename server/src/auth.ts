@@ -5,7 +5,7 @@ import { purgeStaleRowsIfDue } from "./retention.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
-const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset"]);
+const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset", "revoke-self"]);
 
 export async function handleAuthStart(request: Request, env: Env, body: Uint8Array, nowSec: number,
   admit?: () => Promise<void>): Promise<Uint8Array> {
@@ -486,6 +486,54 @@ export async function handleAuthLogout(request: Request, env: Env, body: Uint8Ar
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE token_hash = ? AND account_id = ? AND device_id = ?")
     .bind(tokenHash, session.accountId, session.deviceId).run();
   await closeWakeSockets(env, session.accountId, session.deviceId, tokenHash);
+  return encodeCbor(new Map([[1, true]]));
+}
+
+// Lets a device revoke its own server access directly using a fresh single-use
+// challenge signed by its registered ECDSA P-256 device key. Works even when the
+// user is locked out of an expired session. Never retires the online account.
+export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+  const fields = decodeCborIntMap(body);
+  const challengeId = fields.get(1);
+  const accountId = fields.get(2);
+  const deviceId = fields.get(3);
+  const deviceSig = fields.get(4);
+  if (typeof challengeId !== "string" || fields.size !== 4 ||
+      !(accountId instanceof Uint8Array) || accountId.length !== 32 ||
+      !(deviceId instanceof Uint8Array) || deviceId.length !== 16 ||
+      !(deviceSig instanceof Uint8Array) || deviceSig.length !== 64) {
+    throw new ApiError(400, "invalid_revoke_self", "Malformed self-revocation request.");
+  }
+
+  const accountHex = toHex(accountId);
+  const deviceHex = toHex(deviceId);
+  const nonce = await consumeChallenge(env, challengeId, "revoke-self", accountHex, nowSec);
+  const row = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT d.service_p256_pub, d.is_revoked, a.is_retired
+     FROM devices d JOIN accounts a ON a.account_id = d.account_id
+     WHERE a.account_id = ? AND d.device_id = ?`
+  ).bind(accountHex, deviceHex).first<{
+    service_p256_pub: ArrayBuffer;
+    is_revoked: number;
+    is_retired: number;
+  }>();
+  if (!row || row.is_retired !== 0) {
+    throw new ApiError(404, "not_found", "Account unavailable.");
+  }
+  const transcript = encodeCbor(["yinwyr-revoke-self-v1", nonce, accountId, deviceId, challengeId]);
+  if (!await verifyP256Signature(new Uint8Array(row.service_p256_pub), transcript, deviceSig)) {
+    throw new ApiError(401, "invalid_device_proof", "Device proof failed.");
+  }
+
+  await env.YINWYR_ACCOUNTS.batch([
+    env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM key_packages WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
+    env.YINWYR_ACCOUNTS.prepare("UPDATE mailbox_capabilities SET is_active = 0 WHERE device_id = ? OR source_device_id = ?").bind(deviceHex, deviceHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM linked_devices WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM route_rate_limits WHERE bucket_hash = ?").bind(`yinwyr-inbox-put-v1:${deviceHex}`),
+  ]);
+  await closeWakeSockets(env, accountHex, deviceHex);
   return encodeCbor(new Map([[1, true]]));
 }
 

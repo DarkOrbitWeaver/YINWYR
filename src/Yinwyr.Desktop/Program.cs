@@ -91,13 +91,15 @@ internal static class Program
                         sensitiveClipboard: sensitiveClipboard,
                         applyScreenProtection: ApplyScreenProtection,
                         verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
+                        erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(directory, ct),
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(directory)!, true);
                     return;
                 }
 #endif
-                string productionDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR", "account");
+                string productionRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YINWYR");
+                string productionDirectory = Path.Combine(productionRoot, "account");
                 host = new AccountHost(login, productionDirectory, AccountServiceConfiguration.Origin,
                     _ => null, lockNotifications, new WindowsVoiceNoteAudio(),
                     notifications: notifications, deviceKeyProtector: () => deviceKeyProtector,
@@ -107,7 +109,8 @@ internal static class Program
                     videoCallsSupported: true,
                     sensitiveClipboard: sensitiveClipboard,
                     applyScreenProtection: ApplyScreenProtection,
-                    verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct));
+                    verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
+                    erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(productionDirectory, ct));
                 window.SetView(host);
                 await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
@@ -135,5 +138,34 @@ internal static class Program
             return 1;
 #endif
         return exitCode;
+    }
+
+    private static Task EraseDesktopArtifactsAsync(string accountDirectory, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            string? appRoot = Path.GetDirectoryName(accountDirectory);
+            if (!string.IsNullOrWhiteSpace(appRoot))
+            {
+                foreach (string name in new[] { "welcome.shown" })
+                {
+                    string file = Path.Combine(appRoot, name);
+                    if (File.Exists(file)) File.Delete(file);
+                }
+                foreach (string name in new[] { "Cache", "Temp" })
+                {
+                    string dir = Path.Combine(appRoot, name);
+                    if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+                }
+            }
+            string tempDir = Path.Combine(Path.GetTempPath(), "YINWYR");
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Desktop artifact cleanup skipped ({ex.GetType().Name}).");
+        }
+        return Task.CompletedTask;
     }
 }

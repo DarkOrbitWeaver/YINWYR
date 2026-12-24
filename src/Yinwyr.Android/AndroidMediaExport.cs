@@ -18,6 +18,20 @@ internal static class AndroidMediaExport
     private static readonly object NamespaceGate = new();
     private static bool reconciled;
 
+    internal static void ClearPendingExportState(Context context)
+    {
+        lock (NamespaceGate) { }
+        try
+        {
+            var prefs = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
+            prefs?.Edit()?.Clear()?.Commit();
+        }
+        catch (Exception ex) when (ex is Java.Lang.Exception or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Media export preference cleanup skipped ({ex.GetType().Name}).");
+        }
+    }
+
     internal static async Task<string?> SaveAsync(Context context, string fileName, AttachmentKind kind, byte[] bytes,
         CancellationToken ct, Func<bool>? stillAuthorized = null, AttachmentExportGate? commitGate = null)
     {

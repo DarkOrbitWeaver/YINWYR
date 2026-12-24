@@ -500,7 +500,8 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 applyScreenProtection: SetScreenProtection,
                 sensitiveClipboard: sensitiveClipboard,
                 androidGallerySave: (name, kind, bytes, ct, stillAuthorized, commitGate) => AndroidMediaExport.SaveAsync(this, name, kind, bytes, ct, stillAuthorized, commitGate),
-                verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct));
+                verifyDevice: (reason, ct) => AndroidDeviceVerifier.VerifyAsync(this, reason, ct),
+                erasePlatformArtifacts: EraseAndroidArtifactsAsync);
 #endif
             var current = host;
             current.AttachedToVisualTree += async (_, _) =>
@@ -617,6 +618,35 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         if (string.IsNullOrEmpty(chat)) return;
         if (host is not null) host.OpenPendingChat(chat);
         else pendingNotificationChat = chat;
+    }
+
+    private Task EraseAndroidArtifactsAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            string? filesPath = FilesDir?.AbsolutePath;
+            if (!string.IsNullOrWhiteSpace(filesPath))
+            {
+                string welcomeFile = System.IO.Path.Combine(filesPath, "welcome.shown");
+                if (System.IO.File.Exists(welcomeFile)) System.IO.File.Delete(welcomeFile);
+            }
+            string? cachePath = CacheDir?.AbsolutePath;
+            if (!string.IsNullOrWhiteSpace(cachePath) && System.IO.Directory.Exists(cachePath))
+            {
+                foreach (string entry in System.IO.Directory.GetFileSystemEntries(cachePath))
+                {
+                    if (System.IO.Directory.Exists(entry)) System.IO.Directory.Delete(entry, recursive: true);
+                    else if (System.IO.File.Exists(entry)) System.IO.File.Delete(entry);
+                }
+            }
+            AndroidMediaExport.ClearPendingExportState(this);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Java.Lang.Exception)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Android artifact cleanup skipped ({ex.GetType().Name}).");
+        }
+        return Task.CompletedTask;
     }
 
     private static string? TakeNotificationChat(Intent? intent)

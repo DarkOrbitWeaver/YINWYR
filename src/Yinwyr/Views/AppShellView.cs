@@ -100,6 +100,7 @@ public sealed partial class AppShellView : UserControl
     private Control? sheetOpener;
 
     private readonly Button railLockButton;
+    private readonly Button railSignOutButton;
     // The background keeps touches on the pager while the incoming page ignores them.
     private readonly Grid pages = new() { ClipToBounds = true, Background = Brushes.Transparent };
     private sealed record RootPage(Grid View, ScrollViewer Scroll, ItemsControl Rows, AvaloniaList<ListRow> Items, TextBlock Heading,
@@ -158,7 +159,10 @@ public sealed partial class AppShellView : UserControl
     public event Action? LockRequested;
     public event Action? SignInRequested;
     public event Action? SignOutRequested;
+    public event Action? DeleteAccountRequested;
+    public event Action? EraseDeviceRequested;
     internal event Action<bool>? CleanMediaMetadataRequested;
+    internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
     internal event Action<string?>? LocalProfileDisplayNameRequested;
     internal event Action? LocalProfileAvatarRequested;
     internal event Action? LocalProfileAvatarRemoveRequested;
@@ -640,25 +644,44 @@ public sealed partial class AppShellView : UserControl
         railNavStack.Children.Add(CreateNavButton(AppRoute.Friends, "Friends", Icons.Friends, vertical: true));
         railNavStack.Children.Add(CreateNavButton(AppRoute.Settings, "Settings", Icons.Settings, vertical: true));
 
+        railSignOutButton = new Button
+        {
+            Content = Icons.Stroke(Icons.SignOut, 18, SecondaryBrush),
+            Width = 44,
+            Height = 44,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        railSignOutButton.Classes.Add("icon-btn");
+        AutomationProperties.SetName(railSignOutButton, "Sign out of this device");
+        ToolTip.SetTip(railSignOutButton, "Sign out of this device");
+        railSignOutButton.Click += (_, _) => SignOutRequested?.Invoke();
+
         railLockButton = new Button
         {
             Content = Icons.Stroke(Icons.Lock, 18, SecondaryBrush),
             Width = 44,
             Height = 44,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14)
+            Margin = new Thickness(0, 0, 0, 2)
         };
         railLockButton.Classes.Add("icon-btn");
         AutomationProperties.SetName(railLockButton, "Lock now");
         ToolTip.SetTip(railLockButton, "Lock now (Ctrl+Shift+L)");
         railLockButton.Click += (_, _) => LockRequested?.Invoke();
 
+        var railFooter = new StackPanel
+        {
+            Spacing = 4,
+            Margin = new Thickness(0, 0, 0, 12),
+            Children = { railLockButton, railSignOutButton }
+        };
+
         var railGrid = new Grid
         {
             RowDefinitions = new RowDefinitions("*,Auto"),
-            Children = { railNavStack, railLockButton }
+            Children = { railNavStack, railFooter }
         };
-        Grid.SetRow(railLockButton, 1);
+        Grid.SetRow(railFooter, 1);
 
         railContainer = new Border
         {
@@ -1047,6 +1070,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.LockRequested += () => LockRequested?.Invoke();
         settingsPane.SignInRequested += () => SignInRequested?.Invoke();
         settingsPane.SignOutRequested += () => SignOutRequested?.Invoke();
+        settingsPane.DeleteAccountRequested += () => DeleteAccountRequested?.Invoke();
+        settingsPane.EraseDeviceRequested += () => EraseDeviceRequested?.Invoke();
         settingsPane.LinkDeviceRequested += () => LinkDeviceRequested?.Invoke();
         settingsPane.JoinOwnerGroupRequested += () => JoinOwnerGroupRequested?.Invoke();
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
@@ -1060,6 +1085,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.FindableRequested += findable => FindableRequested?.Invoke(findable);
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
         settingsPane.CleanMediaMetadataRequested += enabled => CleanMediaMetadataRequested?.Invoke(enabled);
+        settingsPane.ShowAccountNameOnLockScreenRequested += enabled => ShowAccountNameOnLockScreenRequested?.Invoke(enabled);
         settingsPane.LocalProfileDisplayNameRequested += name => LocalProfileDisplayNameRequested?.Invoke(name);
         settingsPane.LocalProfileAvatarRequested += () => LocalProfileAvatarRequested?.Invoke();
         settingsPane.LocalProfileAvatarRemoveRequested += () => LocalProfileAvatarRemoveRequested?.Invoke();
@@ -1156,6 +1182,13 @@ public sealed partial class AppShellView : UserControl
     {
         var log = localVault?.LoadControlLog();
         return log is { Count: > 0 } ? ControlChainState.ReplayLog(log).DiscoveryMode == 0 : null;
+    }
+
+    internal void SetLocalWorkspace()
+    {
+        chatPane.SetLocalWorkspace();
+        inspectorPane.SetLocalWorkspace();
+        settingsPane.SetLocalWorkspace();
     }
 
     internal void RefreshPrivacy() => settingsPane.RefreshPrivacy();

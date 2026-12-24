@@ -125,6 +125,8 @@ internal sealed class SettingsPane : UserControl
 
     public event Action? SignInRequested;
     public event Action? SignOutRequested;
+    public event Action? DeleteAccountRequested;
+    public event Action? EraseDeviceRequested;
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
@@ -137,6 +139,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action<bool>? ScreenProtectionRequested;
     internal event Action<bool>? CleanMediaMetadataRequested;
     internal event Action<bool>? DownloadVerificationRequested;
+    internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
@@ -406,10 +409,11 @@ internal sealed class SettingsPane : UserControl
         if (serviceAvailable && serviceConnected && signInNeeded)
             actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke(), primary: true));
         if (localWorkspace)
-            actions.Children.Add(ActionButton("Sign out on this device", () => SignOutRequested?.Invoke()));
+        {
+            actions.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
+            actions.Children.Add(ActionButton("Sign out of this device", () => SignOutRequested?.Invoke()));
+        }
         if (actions.Children.Count > 0) body.Children.Add(actions);
-        if (localWorkspace)
-            body.Children.Add(Note("Signing out closes this device's local access but keeps its encrypted vault."));
         if (localWorkspace)
         {
             body.Children.Add(Note("Your profile name and photo are only visible on this device. Contacts still see the account's signed name; profile sharing isn't available."));
@@ -442,10 +446,50 @@ internal sealed class SettingsPane : UserControl
             body.Children.Add(ActionButton("Change profile photo", () => LocalProfileAvatarRequested?.Invoke()));
             if (localProfile.AvatarImage is not null)
                 body.Children.Add(ActionButton("Remove profile photo", () => LocalProfileAvatarRemoveRequested?.Invoke()));
+
+            bool isApproving = snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+            body.Children.Add(new TextBlock
+            {
+                Text = isApproving ? "Delete account" : "Erase this device",
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Palette.WarningText,
+                Margin = new Thickness(0, 14, 0, 0)
+            });
+            if (isApproving)
+            {
+                body.Children.Add(Note("Permanently deletes your account from YINWYR and wipes all local data on this device."));
+                var deleteBtn = new Button
+                {
+                    Content = "Delete account",
+                    HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+                    MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 180,
+                    MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
+                };
+                deleteBtn.Classes.Add("danger");
+                AutomationProperties.SetName(deleteBtn, "Delete account");
+                deleteBtn.Click += (_, _) => DeleteAccountRequested?.Invoke();
+                body.Children.Add(deleteBtn);
+            }
+            else
+            {
+                body.Children.Add(Note("Only your approving device can delete this account. On this device, you can revoke access and erase all local data."));
+                var eraseBtn = new Button
+                {
+                    Content = "Erase this device & revoke access",
+                    HorizontalAlignment = OperatingSystem.IsAndroid() || backButton.IsVisible ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+                    MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 220,
+                    MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
+                };
+                eraseBtn.Classes.Add("danger");
+                AutomationProperties.SetName(eraseBtn, "Erase this device & revoke access");
+                eraseBtn.Click += (_, _) => EraseDeviceRequested?.Invoke();
+                body.Children.Add(eraseBtn);
+            }
         }
     }
 
-    private Button ActionButton(string text, Action action, bool primary = false)
+    private Button ActionButton(string text, Action action, bool primary = false, bool danger = false)
     {
         var button = new Button
         {
@@ -454,7 +498,7 @@ internal sealed class SettingsPane : UserControl
             MinWidth = OperatingSystem.IsAndroid() || backButton.IsVisible ? 0 : 180,
             MinHeight = OperatingSystem.IsAndroid() ? 48 : 40
         };
-        button.Classes.Add(primary ? "primary" : "secondary");
+        button.Classes.Add(danger ? "danger" : primary ? "primary" : "secondary");
         button.Click += (_, _) => action();
         return button;
     }
@@ -468,8 +512,8 @@ internal sealed class SettingsPane : UserControl
     private void BuildPrivacy()
     {
         bool pinOn = privacy.LockMode == AppLockMode.Pin && privacy.HasPin;
-        if (pinOn)
-            body.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
+        if (privacyConfigurable)
+            body.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
 
         var pinToggle = new ToggleSwitch
         {
@@ -514,6 +558,20 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle));
         body.Children.Add(Note("Removes common EXIF/GPS, IPTC and XMP metadata locally from JPEG, PNG and WebP photos "
             + "before staging. Already-staged drafts are unchanged; other formats and embedded data are not guaranteed clean."));
+
+        var showNameOnLockToggle = new ToggleSwitch
+        {
+            IsChecked = privacy.ShowAccountNameOnLockScreen, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
+        };
+        AutomationProperties.SetName(showNameOnLockToggle, "Show username on lock screen");
+        showNameOnLockToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (!privacyConfigurable) return;
+            bool on = showNameOnLockToggle.IsChecked == true;
+            if (on != privacy.ShowAccountNameOnLockScreen) ShowAccountNameOnLockScreenRequested?.Invoke(on);
+        };
+        body.Children.Add(SettingRow("Show username on lock screen", showNameOnLockToggle));
+        body.Children.Add(Note("Off by default so the lock screen never displays your @username."));
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {
