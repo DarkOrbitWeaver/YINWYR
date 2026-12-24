@@ -481,6 +481,7 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(heroSection);
 
         bool isApproving = snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice);
+        bool pinOn = privacy.LockMode == AppLockMode.Pin && privacy.HasPin;
 
         if (deviceRemoved)
         {
@@ -497,7 +498,8 @@ internal sealed class SettingsPane : UserControl
             Spacing = 10,
             Margin = new Thickness(0, 8, 0, 0)
         };
-        actionsList.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
+        if (pinOn && !deviceRemoved)
+            actionsList.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
         actionsList.Children.Add(IconActionButton("Sign out", Icons.SignOut, () => SignOutRequested?.Invoke()));
         body.Children.Add(actionsList);
 
@@ -510,7 +512,7 @@ internal sealed class SettingsPane : UserControl
 
         var dangerList = new StackPanel { Spacing = 10 };
         dangerList.Children.Add(IconActionButton(AccountHost.EraseDeviceButtonText, Icons.Trash, () => EraseDeviceRequested?.Invoke(), danger: true));
-        if (isApproving)
+        if (isApproving && !deviceRemoved)
         {
             dangerList.Children.Add(IconActionButton(AccountHost.DeleteAccountActionText, Icons.Trash, () => DeleteAccountRequested?.Invoke(), danger: true));
         }
@@ -568,6 +570,7 @@ internal sealed class SettingsPane : UserControl
             MinHeight = OperatingSystem.IsAndroid() ? 48 : 40
         };
         button.Classes.Add(danger ? "danger" : primary ? "primary" : "secondary");
+        AutomationProperties.SetName(button, text);
         button.Click += (_, _) => action();
         return button;
     }
@@ -584,9 +587,6 @@ internal sealed class SettingsPane : UserControl
     private void BuildPrivacy()
     {
         bool pinOn = privacy.LockMode == AppLockMode.Pin && privacy.HasPin;
-        if (privacyConfigurable)
-            body.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
-
         var pinToggle = new ToggleSwitch
         {
             IsChecked = pinOn, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
@@ -600,7 +600,13 @@ internal sealed class SettingsPane : UserControl
         };
         body.Children.Add(SettingRow("PIN lock", pinToggle));
         if (pinOn)
-            body.Children.Add(IconActionButton("Change PIN", Icons.Key, () => ChangePinRequested?.Invoke()));
+        {
+            var pinActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            pinActions.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
+            if (privacyConfigurable)
+                pinActions.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
+            body.Children.Add(pinActions);
+        }
 
         var screenToggle = new ToggleSwitch
         {
@@ -837,33 +843,40 @@ internal sealed class SettingsPane : UserControl
         AutomationProperties.SetName(enable, "Notifications");
         var sound = new ToggleSwitch
         {
-            IsChecked = notificationSound, OnContent = "", OffContent = "", IsEnabled = notificationEnabled
+            IsChecked = notificationSound, OnContent = "", OffContent = ""
         };
         AutomationProperties.SetName(sound, "Notification sound");
         var previews = new ToggleSwitch
         {
-            IsChecked = notificationShowPreview, OnContent = "", OffContent = "", IsEnabled = notificationEnabled
+            IsChecked = notificationShowPreview, OnContent = "", OffContent = ""
         };
         AutomationProperties.SetName(previews, "Message previews");
+        var soundRow = SettingRow("Sound", sound);
+        var previewsRow = SettingRow("Message previews", previews);
+        soundRow.IsVisible = notificationEnabled;
+        previewsRow.IsVisible = notificationEnabled;
         enable.IsCheckedChanged += (_, _) =>
         {
             bool on = enable.IsChecked == true;
-            sound.IsEnabled = on;
-            previews.IsEnabled = on;
+            notificationEnabled = on;
+            soundRow.IsVisible = on;
+            previewsRow.IsVisible = on;
             NotificationSettingsChanged?.Invoke(on, notificationSound, notificationShowPreview);
         };
         sound.IsCheckedChanged += (_, _) =>
         {
-            NotificationSettingsChanged?.Invoke(notificationEnabled, sound.IsChecked == true, notificationShowPreview);
+            notificationSound = sound.IsChecked == true;
+            NotificationSettingsChanged?.Invoke(notificationEnabled, notificationSound, notificationShowPreview);
         };
         previews.IsCheckedChanged += (_, _) =>
         {
-            NotificationSettingsChanged?.Invoke(notificationEnabled, notificationSound, previews.IsChecked == true);
+            notificationShowPreview = previews.IsChecked == true;
+            NotificationSettingsChanged?.Invoke(notificationEnabled, notificationSound, notificationShowPreview);
         };
 
         body.Children.Add(SettingRow("Notifications", enable));
-        body.Children.Add(SettingRow("Sound", sound));
-        body.Children.Add(SettingRow("Message previews", previews));
+        body.Children.Add(soundRow);
+        body.Children.Add(previewsRow);
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));
@@ -1044,22 +1057,20 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(Note("Encrypted messaging. Relay sees IP and timing."));
         if (!OperatingSystem.IsAndroid())
         {
-            body.Children.Add(new Expander
+            var shortcuts = new StackPanel
             {
-                Header = "Keyboard shortcuts",
-                Content = new StackPanel
+                Spacing = 2,
+                Children =
                 {
-                    Spacing = 2,
-                    Children =
-                    {
-                        KeyValueRow("Chats / Friends / Settings", "Ctrl+1 / 2 / 3"),
-                        KeyValueRow("Search", "Ctrl+K"),
-                        KeyValueRow("Search in chat", "Ctrl+F"),
-                        KeyValueRow("Lock now", "Ctrl+Shift+L"),
-                        KeyValueRow("Back", "Esc / Alt+Left")
-                    }
+                    KeyValueRow("Chats / Friends / Settings", "Ctrl+1 / 2 / 3"),
+                    KeyValueRow("Search", "Ctrl+K"),
+                    KeyValueRow("Search in chat", "Ctrl+F")
                 }
-            });
+            };
+            if (privacy.LockMode == AppLockMode.Pin && privacy.HasPin)
+                shortcuts.Children.Add(KeyValueRow("Lock now", "Ctrl+Shift+L"));
+            shortcuts.Children.Add(KeyValueRow("Back", "Esc / Alt+Left"));
+            body.Children.Add(new Expander { Header = "Keyboard shortcuts", Content = shortcuts });
         }
         body.Children.Add(new Expander
         {

@@ -4702,15 +4702,15 @@ internal static partial class Program
         var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Notification sound");
         var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Message previews");
         Require(!enable.IsChecked == true && !sound.IsChecked == true, "Notifications default to off.");
-        Require(sound.IsEnabled == false && previews.IsEnabled == false,
-            "Sound and previews are inactive while notifications are off.");
+        Require(!sound.IsEffectivelyVisible && !previews.IsEffectivelyVisible,
+            "Sound and previews are hidden while notifications are off.");
         Require(previews.IsChecked == true, "Message previews are on by default when notifications are enabled.");
         enable.IsChecked = true;
         await SettleAsync(window);
         Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
         sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification sound");
         previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
-        Require(sound.IsEnabled && previews.IsEnabled, "Sound and previews can be changed once notifications are on.");
+        Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible, "Sound and previews appear once notifications are on.");
         sound.IsChecked = true;
         previews.IsChecked = false;
         await SettleAsync(window);
@@ -4874,7 +4874,7 @@ internal static partial class Program
         Require(!accountButtons.Any(button => Equals(button.Content, "Sign in again") || AutomationProperties.GetName(button) == "Sign in again") &&
                 accountButtons.Any(button => AutomationProperties.GetName(button) == "Sign out") &&
                 accountButtons.Any(button => AutomationProperties.GetName(button) == "Lock app now"),
-            "Offline account settings expose crisp Lock app now and Sign out actions without prompting service sign-in.");
+            "Offline account settings expose Lock app now (when PIN is on) and Sign out without prompting service sign-in.");
         Require(!accountTexts.Any(text => text.Contains("only visible on this device", StringComparison.OrdinalIgnoreCase) ||
                                          text.Contains("stored on this device", StringComparison.OrdinalIgnoreCase) ||
                                          text.Contains("connected to the service", StringComparison.OrdinalIgnoreCase)) &&
@@ -7190,22 +7190,22 @@ internal static partial class Program
             shell.SetConnectionState(false);
             await SettleAsync(window);
 
-            // Desktop rail has both Lock now and Sign out of this device.
-            Require(shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock now") &&
-                    shell.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Sign out"),
-                "Desktop rail exposes Lock now and Sign out buttons.");
+            // Desktop rail shows Sign out and hides Lock now when PIN lock is off.
+            Require(!shell.GetVisualDescendants().OfType<Button>().Any(b => b.IsVisible && AutomationProperties.GetName(b) == "Lock now") &&
+                    shell.GetVisualDescendants().OfType<Button>().Any(b => b.IsVisible && AutomationProperties.GetName(b) == "Sign out"),
+                "Desktop rail hides Lock now when PIN is off and exposes Sign out.");
 
-            // Settings -> Account on approving device: Lock app now, Sign out, Erase this device, and Delete account.
+            // Settings -> Account on approving device (PIN off): Sign out, Erase this device, and Delete account.
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             var accountBtns = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock app now") &&
+            Require(!accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock app now") &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == "Sign out") &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText) &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == "Delete account"),
-                "Approving device Account settings exposes Lock app now, Sign out, Erase this device, and Delete account.");
+                "Approving device Account settings hides Lock app now when PIN is off and shows Sign out, Erase this device, and Delete account.");
             foreach (var dangerBtn in accountBtns.Where(b => b.Classes.Contains("danger")))
             {
                 foreach (var tb in dangerBtn.GetVisualDescendants().OfType<TextBlock>())
@@ -7255,13 +7255,13 @@ internal static partial class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
 
-            // Settings -> Privacy shows Lock app now (even without PIN) and Show username on lock screen (default OFF).
+            // Settings -> Privacy hides Lock app now when PIN is disabled and defaults Show username on lock screen to OFF.
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Privacy);
             await SettleAsync(window);
             settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock app now"),
-                "Privacy settings offers Lock app now even when PIN is disabled.");
+            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock app now"),
+                "Privacy settings hides Lock app now when PIN is disabled.");
             Require(settingsPane.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
                     AutomationProperties.GetName(t) == "Show username on lock screen" && t.IsChecked == false),
                 "Privacy settings offers Show username on lock screen toggle defaulting to OFF.");
@@ -7286,8 +7286,11 @@ internal static partial class Program
             Require(!File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")),
                 "Turning off Show username on lock screen removes the handle file immediately.");
 
-            // Lock now in Normal mode locks immediately back to hidden-username password screen!
-            shell.GetVisualDescendants().OfType<Button>().First(b => AutomationProperties.GetName(b) == "Lock now")
+            // Sign out (keep data) in Normal mode returns cleanly to hidden-username password screen.
+            shell.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Sign out")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, AccountHost.SignOutKeepDataText))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 100 && host.DebugShell is not null; i++)
             {
@@ -7296,7 +7299,7 @@ internal static partial class Program
             }
             await SettleAsync(window);
             Require(host.DebugShell is null && host.Content is LoginView,
-                "Lock now in Normal mode locks immediately to the password entry screen.");
+                "Sign out (keep data) returns cleanly to the password entry screen.");
             var lockedAgain = (LoginView)host.Content!;
             Require(!lockedAgain.FindControl<TextBox>("UsernameBox")!.IsEffectivelyVisible &&
                     lockedAgain.FindControl<Button>("EraseDeviceButton")!.IsEffectivelyVisible,

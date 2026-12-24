@@ -410,10 +410,22 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
             if (privacy.LockMode == AppLockMode.RequireUnlockKey)
                 return null;
             var account = opened.LoadAccountState();
-            if (account is null || account.IsRetired || account.AccountId.Length != 32 ||
-                account.OwnDeviceId.Length != 16 || account.ServiceP256PrivateKey.Length == 0)
-                return null;
-            return (account.AccountId, account.OwnDeviceId, account.ServiceP256PrivateKey);
+            if (account is null) return null;
+            try
+            {
+                if (account.IsRetired || account.AccountId.Length != 32 ||
+                    account.OwnDeviceId.Length != 16 || account.ServiceP256PrivateKey.Length == 0)
+                    return null;
+                return (account.AccountId.ToArray(), account.OwnDeviceId.ToArray(), account.ServiceP256PrivateKey.ToArray());
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(account.ServiceP256PrivateKey);
+                CryptographicOperations.ZeroMemory(account.MlsSigningPrivateSeed);
+                CryptographicOperations.ZeroMemory(account.ArchiveWriterPrivateSeed);
+                if (account.WrappedAdminPrivateSeed is not null)
+                    CryptographicOperations.ZeroMemory(account.WrappedAdminPrivateSeed);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException or InvalidOperationException or OperationCanceledException)
         {

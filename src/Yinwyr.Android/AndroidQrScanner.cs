@@ -27,6 +27,8 @@ internal sealed class AndroidQrScanner
     private ImageReader? imageReader;
     private HandlerThread? cameraThread;
     private Handler? cameraHandler;
+    private Java.Util.Concurrent.IExecutorService? sessionExecutor;
+    private Surface? previewSurface;
     private TaskCompletionSource<string?>? completion;
     private int sensorOrientation;
     private volatile bool finished;
@@ -257,7 +259,7 @@ internal sealed class AndroidQrScanner
         imageReader = ImageReader.NewInstance(previewW, previewH, ImageFormatType.Yuv420888, 2);
         imageReader.SetOnImageAvailableListener(new ScannerImageListener(ProcessLatestImage), cameraHandler);
 
-        var previewSurface = new Surface(surfaceTexture);
+        previewSurface = new Surface(surfaceTexture);
         var readerSurface = imageReader.Surface!;
 
         var stateCallback = new ScannerCameraStateCallback(
@@ -283,8 +285,8 @@ internal sealed class AndroidQrScanner
                             }
                             catch (Java.Lang.Exception) { }
                         });
-                    var executor = Java.Util.Concurrent.Executors.NewSingleThreadExecutor();
-                    var sessionConfig = new SessionConfiguration((int)SessionType.Regular, outputs, executor!, sessionCallback);
+                    sessionExecutor = Java.Util.Concurrent.Executors.NewSingleThreadExecutor();
+                    var sessionConfig = new SessionConfiguration((int)SessionType.Regular, outputs, sessionExecutor!, sessionCallback);
                     device.CreateCaptureSession(sessionConfig);
                 }
                 catch (Java.Lang.Exception) { }
@@ -510,6 +512,18 @@ internal sealed class AndroidQrScanner
             cameraHandler?.Dispose();
             cameraHandler = null;
         }
+        if (previewSurface is not null)
+        {
+            try { previewSurface.Release(); } catch { }
+            try { previewSurface.Dispose(); } catch { }
+            previewSurface = null;
+        }
+        if (sessionExecutor is not null)
+        {
+            try { sessionExecutor.ShutdownNow(); } catch { }
+            try { sessionExecutor.Dispose(); } catch { }
+            sessionExecutor = null;
+        }
     }
 
     private void RemoveOverlay()
@@ -550,12 +564,14 @@ internal sealed class AndroidQrScanner
     }
 
     private sealed class ScannerSessionStateCallback(
-        Action<CameraCaptureSession> onConfigured) : CameraCaptureSession.StateCallback
+        Action<CameraCaptureSession> onConfigured,
+        Action? onFailed = null) : CameraCaptureSession.StateCallback
     {
         public override void OnConfigured(CameraCaptureSession session) => onConfigured(session);
         public override void OnConfigureFailed(CameraCaptureSession session)
         {
             try { session.Close(); session.Dispose(); } catch { }
+            onFailed?.Invoke();
         }
     }
 }
