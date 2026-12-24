@@ -1410,7 +1410,7 @@ internal sealed partial class ChatPane
             if (uploadActive) attachmentBar.IsVisible = false;
             return;
         }
-        bool changed = draft.IsTextDraft && !string.Equals(reviewedText, composerBox.Text ?? "", StringComparison.Ordinal);
+        bool changed = draft.IsTextDraft && (reviewedText is null || !string.Equals(reviewedText, MessageText.Normalize(composerBox.Text), StringComparison.Ordinal));
         attachmentTitle.Text = draft.IsTextDraft ? "Long message" : draft.Info.Name;
         attachmentExcerpt.IsVisible = draft.IsTextDraft && !changed;
         attachmentExcerpt.Text = attachmentExcerpt.IsVisible ? TextExcerpt(reviewedText!) : "";
@@ -1832,7 +1832,7 @@ internal sealed partial class ChatPane
         };
         stagePanel.Children.Add(previewFrame);
         stagePanel.Children.Add(topRow);
-        if (AttachmentPresentation.MetadataNote(selected.Info) is { } metadataNote)
+        if (AttachmentPresentation.MetadataNote(selected.Info, cleanMediaMetadata) is { } metadataNote)
             stagePanel.Children.Add(new TextBlock
             {
                 Text = metadataNote, FontSize = 11.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
@@ -1851,7 +1851,7 @@ internal sealed partial class ChatPane
             desktopCaptionHost.Child = null;
             return;
         }
-        string placeholder = files.Count(CanCaption) > 1 ? $"Add a caption for {selected.Info.Name}" : "Add a caption";
+        string placeholder = "Add a caption";
         desktopCaptionHost.Child = CreateCaptionBox(chat, selected, placeholder: placeholder);
         desktopCaptionHost.IsVisible = true;
     }

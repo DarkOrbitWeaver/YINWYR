@@ -18,6 +18,7 @@ using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
+using System.Security.Cryptography;
 
 namespace Yinwyr.Views;
 
@@ -157,6 +158,10 @@ public sealed partial class AppShellView : UserControl
     public event Action? LockRequested;
     public event Action? SignInRequested;
     public event Action? SignOutRequested;
+    internal event Action<bool>? CleanMediaMetadataRequested;
+    internal event Action<string?>? LocalProfileDisplayNameRequested;
+    internal event Action? LocalProfileAvatarRequested;
+    internal event Action? LocalProfileAvatarRemoveRequested;
     public event Action? LinkDeviceRequested;
     public event Action? JoinOwnerGroupRequested;
     public event Action<string>? RevokeDeviceRequested;
@@ -236,21 +241,21 @@ public sealed partial class AppShellView : UserControl
         serviceAvailable=available;
         serviceAuthenticated=available && authenticated;
         sessionExpired = available && !authenticated;
-        this.signInNeeded = signInNeeded;
-        settingsPane.SetServiceAccess(available, authenticated);
+        this.signInNeeded = available && signInNeeded;
+        settingsPane.SetServiceAccess(available, authenticated, serviceConnected, this.signInNeeded);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
         if (route == AppRoute.Friends) RefreshList();
         UpdateMessagingAccess();
     }
-
     internal void SetConnectionState(bool connected)
     {
         if (serviceConnected == connected) return;
         serviceConnected = connected;
         connectionBanner.IsVisible = !connected;
-        connectionBannerText.Text = connected ? "" : "Offline · messages will send when connected";
+        connectionBannerText.Text = connected ? "" : "Offline · drafts and messages stay on this device";
         AutomationProperties.SetName(connectionBanner, connectionBannerText.Text);
+        settingsPane.SetConnectionState(connected);
     }
 
     internal void SetWorkspaceBusy(bool busy)
@@ -496,11 +501,22 @@ public sealed partial class AppShellView : UserControl
 #if DEBUG
         App.RecordStartup?.Invoke("workspace-data-ready");
 #endif
+        AppShellView? shell = null;
+        LocalProfile localProfile = new(null, null);
         try
         {
             ct.ThrowIfCancellationRequested();
             UiTheme.Apply(appearance.Theme);
-            var shell = new AppShellView(state) { draftSession = session, localVault = vault };
+            shell = new AppShellView(state) { draftSession = session, localVault = vault };
+            localProfile = await Task.Run(vault.ReadLocalProfile, ct);
+            if (ct.IsCancellationRequested)
+            {
+                if (localProfile.AvatarImage is { } cancelledImage) CryptographicOperations.ZeroMemory(cancelledImage);
+                localProfile = new(null, null);
+                ct.ThrowIfCancellationRequested();
+            }
+            shell.SetLocalProfile(localProfile);
+            localProfile = new(null, null);
             shell.chatPane.SetLocalWorkspace();
             shell.inspectorPane.SetLocalWorkspace();
             shell.settingsPane.SetLocalWorkspace();
@@ -517,6 +533,8 @@ public sealed partial class AppShellView : UserControl
         }
         catch
         {
+            if (localProfile.AvatarImage is { } leakedImage) CryptographicOperations.ZeroMemory(leakedImage);
+            shell?.settingsPane.ClearPrivateText();
             await session.DisposeAsync();
             throw;
         }
@@ -914,6 +932,8 @@ public sealed partial class AppShellView : UserControl
         chatPane.SendRequested += (c, text, replyId) =>
         {
             if (c.PeerAccountId is null) return;
+            string normalized = MessageText.Normalize(text);
+            if (string.IsNullOrWhiteSpace(normalized) || System.Text.Encoding.UTF8.GetByteCount(normalized) > AuthenticatedAppEvent.MaxBodyUtf8Bytes) return;
             if (!string.Equals(drafts.GetValueOrDefault(c.Id, ""), text, StringComparison.Ordinal))
                 SaveDraft(c.Id, text);
             SendTextRequested?.Invoke(c.PeerAccountId, c.Id, text, replyId, CaptureDraftRevision(c.Id, text));
@@ -1039,6 +1059,10 @@ public sealed partial class AppShellView : UserControl
         settingsPane.FindableReader = ReadFindable;
         settingsPane.FindableRequested += findable => FindableRequested?.Invoke(findable);
         settingsPane.ScreenProtectionRequested += enabled => ScreenProtectionRequested?.Invoke(enabled);
+        settingsPane.CleanMediaMetadataRequested += enabled => CleanMediaMetadataRequested?.Invoke(enabled);
+        settingsPane.LocalProfileDisplayNameRequested += name => LocalProfileDisplayNameRequested?.Invoke(name);
+        settingsPane.LocalProfileAvatarRequested += () => LocalProfileAvatarRequested?.Invoke();
+        settingsPane.LocalProfileAvatarRemoveRequested += () => LocalProfileAvatarRemoveRequested?.Invoke();
         settingsPane.DownloadVerificationRequested += enabled => DownloadVerificationRequested?.Invoke(enabled);
         settingsPane.SetNotificationsAvailable(AccountAvailability.CanSendMessages);
         settingsPane.ClearDownloadsRequested += ConfirmClearDownloads;
@@ -1141,10 +1165,13 @@ public sealed partial class AppShellView : UserControl
         privacyMode = privacy.LockMode;
         privacyHasPin = privacy.HasPin;
         privacyProtectScreens = privacy.ProtectScreenContent;
+        chatPane.SetCleanMediaMetadataPolicy(privacy.CleanMediaMetadata);
         settingsPane.SetPrivacyState(privacy, configurable, downloadVerificationAvailable);
         UpdateLockVisibility();
         if (route == AppRoute.Settings) RefreshList();
     }
+
+    internal void SetLocalProfile(LocalProfile profile) => settingsPane.SetLocalProfile(profile);
 
     private bool AppLockEnabled => privacyMode == AppLockMode.Pin && privacyHasPin;
 

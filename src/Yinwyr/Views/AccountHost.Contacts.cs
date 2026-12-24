@@ -39,6 +39,7 @@ public sealed partial class AccountHost
     private static string DescribeWorkspaceFailure(Exception ex) => ex switch
     {
         OperationCanceledException => "Cancelled.",
+        LocalProfileException => ex.Message,
         Yinwyr.Core.Transport.ServiceClockException => "Check this device's date and time, then try again.",
         SessionExpiredException => "Your sign-in expired. Sign in again to continue.",
         Yinwyr.Core.Transport.GroupOrderingDisabledException => "The service isn't handling device changes right now, and this chat needs them. Your message is kept.",
@@ -62,18 +63,18 @@ public sealed partial class AccountHost
             await action(cancellation.Token);
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
-            InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or InvalidDataException or LocalProfileException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
-        {
-            if(fence.IsStillValid(generation) && shell is not null)
             {
                 if (ex is HttpRequestException or System.Net.WebSockets.WebSocketException)
-                    shell.SetConnectionState(false);
+                    shell?.SetConnectionState(false);
                 ClearLinkPage();
                 ShowShellContent();
-                try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
-                shell.ShowOperationError(DescribeWorkspaceFailure(ex));
-            }
+                if (shell is not null)
+                {
+                    try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
+                    shell.ShowOperationError(DescribeWorkspaceFailure(ex));
+                }
         }
         finally
         {
@@ -428,12 +429,6 @@ public sealed partial class AccountHost
         byte[] peer=[];
         bool saved=vault.IsSavedConversation(chatId);
         if(!saved&&(signInNeeded||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
-        // Until the composer clears, another tap on Send carries the same draft revision.
-        if(draftRevision>0)
-        {
-            if(sentDrafts.TryGetValue(chatId,out long sent)&&sent==draftRevision)return;
-            sentDrafts[chatId]=draftRevision;
-        }
         _=SendTextAsync(shell,lifecycle,vault,saved?null:peer,chatId,body,replyId,draftRevision);
     }
 
@@ -444,11 +439,14 @@ public sealed partial class AccountHost
 
     // Runs beside the operation slot, so an upload, an open photo or an earlier send can't swallow a text.
     // No peer means Saved messages.
-    private async Task SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
+    private async Task<bool> SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
         string chatId,string body,string? replyId,long draftRevision)
     {
         body=MessageText.Normalize(body);
-        if(body.Length==0)return;
+        if(body.Length==0)return false;
+        // Until the composer clears, another tap on Send carries the same draft revision.
+        if(draftRevision>0 && sentDrafts.TryGetValue(chatId,out long alreadySent) && alreadySent==draftRevision) return true;
+        if(draftRevision>0) sentDrafts[chatId]=draftRevision;
         Touch();
         long generation=fence.CurrentGeneration;
         bool Current()=>fence.IsStillValid(generation)&&ReferenceEquals(workspace,shell);
@@ -465,12 +463,17 @@ public sealed partial class AccountHost
             {
                 long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
+                if(draftRevision>0) sentDrafts[chatId]=draftRevision;
                 ShowStored();
-                return;
+                return true;
             }
             var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,
                 stored:()=>Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored));
-            if(!Current())return;
+            if(!Current())
+            {
+                if(result.EventId.Length==0 && result.State is MessageDeliveryState.Failed) ForgetSentDraft(chatId,draftRevision);
+                return false;
+            }
             // Waiting for the other person or one of the devices is not a lost connection.
             if(result.State is MessageDeliveryState.Queued or MessageDeliveryState.Uncertain)
             {
@@ -484,20 +487,33 @@ public sealed partial class AccountHost
             {
                 ForgetSentDraft(chatId,draftRevision);
                 workspace.ShowOperationError(result.ErrorMessage??"Couldn't save the message. Your draft is still here.");
+                return false;
             }
-            else if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
+            if(result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 workspace.ShowOperationError(result.State==MessageDeliveryState.Uncertain
                     ?"Not confirmed yet. It will be sent again."
                     :result.ErrorMessage??"The service didn't accept this message. It was not delivered.");
+            if(result.State==MessageDeliveryState.Failed)
+            {
+                ForgetSentDraft(chatId,draftRevision);
+                return false;
+            }
+            if(draftRevision>0 && result.EventId.Length>0) sentDrafts[chatId]=draftRevision;
+            return result.EventId.Length>0;
         }
         catch(Exception ex) when(ex is CryptographicException or IOException or HttpRequestException or
-            InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or InvalidDataException or LocalProfileException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
         {
-            if(!Current())return;
+            if(!Current())
+            {
+                ForgetSentDraft(chatId,draftRevision);
+                return false;
+            }
             ForgetSentDraft(chatId,draftRevision);
             RefreshWorkspaceAfterBackgroundChange();
             workspace.ShowOperationError(DescribeWorkspaceFailure(ex));
+            return false;
         }
         finally { if(Current()) KickPendingRetry(); }
     }

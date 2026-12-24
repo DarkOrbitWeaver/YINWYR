@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 
 namespace Yinwyr.Core.Identity;
@@ -102,10 +104,61 @@ public sealed partial class AccountLifecycle
         RunAsync(async token =>
         {
             byte[] group = DirectAttachmentGroup(chatId);
-            Guid id = await vault.StageFileAttachmentAsync(group, name, source, token, chatId, caption).ConfigureAwait(false);
+            Guid id;
+            if (!vault.ReadPrivacyPreferences().CleanMediaMetadata || !AttachmentMetadataCleaner.Supports(name))
+            {
+                id = await vault.StageFileAttachmentAsync(group, name, source, token, chatId, caption).ConfigureAwait(false);
+            }
+            else
+            {
+                byte[] original = await ReadAttachmentForCleaningAsync(source, token).ConfigureAwait(false);
+                byte[] cleaned = [];
+                try
+                {
+                    cleaned = await Task.Run(() => AttachmentMetadataCleaner.Clean(name, original, token), token)
+                        .ConfigureAwait(false);
+                    using var cleanedSource = new MemoryStream(cleaned, writable: false);
+                    id = await vault.StageFileAttachmentAsync(group, name, cleanedSource, token, chatId, caption)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(original);
+                    CryptographicOperations.ZeroMemory(cleaned);
+                }
+            }
             return vault.ReadAttachmentDrafts(chatId, group).SingleOrDefault(d => d.Id == id)
                 ?? throw new InvalidOperationException("The attachment draft was not saved.");
         }, ct);
+
+    private static async Task<byte[]> ReadAttachmentForCleaningAsync(Stream source, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[64 * 1024];
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                int remaining = AttachmentDraft.MaxFileBytes + 1 - (int)buffer.Length;
+                if (remaining <= 0) throw new InvalidDataException("The file is over 8 MB.");
+                int read = await source.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, remaining)), ct)
+                    .ConfigureAwait(false);
+                if (read == 0) break;
+                if (buffer.Length + read > AttachmentDraft.MaxFileBytes)
+                    throw new InvalidDataException("The file is over 8 MB.");
+                buffer.Write(chunk, 0, read);
+            }
+            if (buffer.Length == 0) throw new InvalidDataException("The file is empty.");
+            return buffer.ToArray();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(chunk);
+            if (buffer.TryGetBuffer(out var bytes))
+                CryptographicOperations.ZeroMemory(bytes.AsSpan(0, checked((int)buffer.Length)));
+        }
+    }
 
     public Task<AttachmentDraft> SetDirectAttachmentCaptionAsync(string chatId, Guid id, string? caption, CancellationToken ct = default) =>
         RunAsync(token =>

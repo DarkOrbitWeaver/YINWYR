@@ -28,13 +28,18 @@ public sealed partial class LoginView : UserControl
     public event Action? LinkRequested;
     public event Action? RecoveryRequested;
     public event Action? ResetPasswordRequested;
+    public event Action? RetryStorageRequested;
+    public event Action? LocalRecoveryRequested;
 
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
-        bool canLink = false, bool canRecover = false)
+        bool canLink = false, bool canRecover = false,
+        bool hasLocalVault = false, bool canRetryStorage = false, bool canOpenLocalRecovery = false)
     {
         Heading.Text = hasLocalAccount ? "Sign in" : "Get started";
         SignInPanel.IsVisible = hasLocalAccount;
         GuestPanel.IsVisible = !hasLocalAccount;
+        LocalVaultNotice.IsVisible = hasLocalVault;
+        LocalVaultNotice.Text = "An encrypted local vault is already stored on this device.";
         AccessNotice.Text = message;
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
@@ -50,6 +55,12 @@ public sealed partial class LoginView : UserControl
         LinkButton.IsEnabled = canLink;
         RecoveryButton.IsVisible = !hasLocalAccount;
         RecoveryButton.IsEnabled = canRecover;
+
+        RetryStorageButton.IsVisible = canRetryStorage;
+        RetryStorageButton.IsEnabled = canRetryStorage;
+        LocalRecoveryButton.IsVisible = canOpenLocalRecovery;
+        LocalRecoveryButton.IsEnabled = canOpenLocalRecovery;
+        LocalRecoveryPanel.IsVisible = canRetryStorage || canOpenLocalRecovery;
 
         SignInError.IsVisible = false;
         SignInError.Text = "";
@@ -76,6 +87,8 @@ public sealed partial class LoginView : UserControl
         LinkButton.Click += (_, _) => LinkRequested?.Invoke();
         RecoveryButton.Click += (_, _) => RecoveryRequested?.Invoke();
         ResetPasswordButton.Click += (_, _) => ResetPasswordRequested?.Invoke();
+        RetryStorageButton.Click += (_, _) => RetryStorageRequested?.Invoke();
+        LocalRecoveryButton.Click += (_, _) => LocalRecoveryRequested?.Invoke();
         RevealButton.Click += (_, _) =>
         {
             if (PasswordBox.IsFocused || PasswordBox.Focus())

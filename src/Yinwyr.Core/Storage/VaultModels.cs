@@ -1,5 +1,7 @@
 namespace Yinwyr.Core.Storage;
 
+public sealed record LocalProfile(string? DisplayNameOverride, byte[]? AvatarImage);
+
 public sealed record StoredAccountState(
     byte[] AccountId,
     string Handle,

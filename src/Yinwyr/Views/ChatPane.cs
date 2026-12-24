@@ -135,6 +135,7 @@ internal sealed partial class ChatPane : UserControl
     private bool updatingComposer;
     private bool messagingAccess;
     private bool messagingSessionExpired;
+    private bool cleanMediaMetadata = true;
     private bool canQueueMessages;
     private bool callAccess;
     private bool videoCallAccess;
@@ -2805,6 +2806,15 @@ internal sealed partial class ChatPane : UserControl
         UpdateCallButton();
     }
 
+    internal void SetCleanMediaMetadataPolicy(bool enabled)
+    {
+        if (cleanMediaMetadata == enabled) return;
+        cleanMediaMetadata = enabled;
+        RefreshFileTray(thumbnailChanged: true);
+        if (mobileAttachmentReview.IsVisible) RefreshMobileAttachmentReview(force: true);
+        if (mediaLibraryLayer.IsVisible) UpdateMediaLibraryFooter();
+    }
+
     private void UpdateCallButton()
     {
         bool visible = callAccess && IsMessagingEnabled() &&
@@ -3108,11 +3118,12 @@ internal sealed partial class ChatPane : UserControl
                     RequestTextReview(current, text);
                 return;
             }
+            if (textFile && string.IsNullOrEmpty(text)) return;
             AttachmentSendRequested?.Invoke(current, files, textFile ? text : null,
                 !textFile && !string.IsNullOrWhiteSpace(text));
             return;
         }
-        if (Encoding.UTF8.GetByteCount(text) > MaxUtf8Bytes) return;
+        if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxUtf8Bytes) return;
         string? replyId = replies.GetValueOrDefault(current.Id);
         if (replyId is not null && !current.Messages.Any(m => m.Id == replyId && !m.IsWithdrawn))
         {
@@ -3289,6 +3300,4 @@ internal sealed partial class ChatPane : UserControl
         private bool IsMessagingEnabled() => previewMessagingAccess || messagingAccess;
 
 }
-
-
 

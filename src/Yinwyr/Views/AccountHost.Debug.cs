@@ -13,8 +13,10 @@ public sealed partial class AccountHost
     internal AppShellView? DebugShell => shell;
     internal AccountLifecycle? DebugLifecycle => lifecycle;
     internal EncryptedVault? DebugVault => vault;
+    internal bool DebugIsContentPrivate => IsContentPrivate;
+    internal bool DebugPlatformContentHidden => platformContentHidden;
 
-    internal void DebugStartOpen() => Begin(DebugOpenAsync);
+    internal void DebugStartOpen() { if (shell is null && operation is null) Begin(DebugOpenAsync); }
 
     // Local profiles use a file protector instead of a device envelope.
     private async Task DebugOpenAsync(CancellationToken ct)

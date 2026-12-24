@@ -657,11 +657,11 @@ internal sealed partial class ChatPane
         if (CanCaption(draft))
         {
             var caption = CreateCaptionBox(chat, draft, touch: true,
-                placeholder: mobileReviewFiles.Count > 1 ? $"Add a caption for {draft.Info.Name}" : null);
+                placeholder: "Add a caption");
             caption.Margin = new Thickness(0, 6, 0, 0);
             detailsPanel.Children.Add(caption);
         }
-        if (AttachmentPresentation.MetadataNote(draft.Info) is { } metadataNote)
+        if (AttachmentPresentation.MetadataNote(draft.Info, cleanMediaMetadata) is { } metadataNote)
             detailsPanel.Children.Add(new TextBlock
             {
                 Text = metadataNote, Foreground = SecondaryBrush, FontSize = 11.5, TextWrapping = TextWrapping.Wrap

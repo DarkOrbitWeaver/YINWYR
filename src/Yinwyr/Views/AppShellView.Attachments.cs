@@ -36,31 +36,12 @@ public sealed partial class AppShellView
         bool separateTextDraft)
     {
         if (chat.PeerAccountId is not { } peer || workspaceBusy || sheetScrim.IsVisible || selectedConversationId != chat.Id) return;
-        long draftRevision = originalText is null ? 0 : CaptureDraftRevision(chat.Id, originalText);
-        if (!separateTextDraft)
-        {
-            AttachmentSendRequested?.Invoke(peer, chat.Id, files, originalText, draftRevision);
-            return;
-        }
-        var cancel = new Button { Content = "Cancel" };
-        cancel.Click += (_, _) => CloseSheet();
-        var send = new Button { Content = "Send attachments" };
-        send.Classes.Add("primary");
-        send.Click += (_, _) =>
-        {
-            if (workspaceBusy || selectedConversationId != chat.Id ||
-                conversations.SingleOrDefault(c => c.Id == chat.Id) is not { } live ||
-                !live.IsSelfConversation && live.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
-                !live.StagedFiles.Select(d => d.Id).SequenceEqual(files.Select(d => d.Id))) { CloseSheet(); return; }
-            CloseSheet();
-            AttachmentSendRequested?.Invoke(peer, chat.Id, files, null, 0);
-        };
-        string title = files.Count == 1 ? "Send the file without this message?" : $"Send {files.Count} files without this message?";
-        ShowSheet(title, new TextBlock
-        {
-            Text = ChatPane.TextExcerpt(chatPane.CurrentDraft), MaxLines = 3,
-            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap, Foreground = PrimaryBrush
-        }, cancel, send);
+        bool textFile = files.Any(file => file.IsTextDraft);
+        string? rawText = separateTextDraft ? chatPane.CurrentDraft : originalText;
+        string? text = rawText is null ? null : MessageText.Normalize(rawText);
+        if (!textFile && string.IsNullOrEmpty(text)) text = null;
+        long draftRevision = text is null ? 0 : CaptureDraftRevision(chat.Id, text);
+        AttachmentSendRequested?.Invoke(peer, chat.Id, files, text, draftRevision);
     }
 
     internal string GetDocumentTargetName(string chatId, int filesToAdd)

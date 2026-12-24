@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 
@@ -78,6 +79,7 @@ internal sealed partial class ChatPane
     private Button? mediaLibrarySendButton;
     private TextBox? mediaLibraryCaptionBox;
     private TextBlock? mediaLibraryCaptionLimitNote;
+    private TextBlock? mediaLibraryMetadataNote;
     private Control? mediaLibraryReturnFocus;
     private CancellationTokenSource? mediaLibraryLoad;
     private string? mediaLibraryChatId;
@@ -410,7 +412,7 @@ internal sealed partial class ChatPane
         mediaLibraryPreviewButton.Click += (_, _) => StartMediaLibraryAction(MediaLibraryAction.Preview);
         mediaLibraryCaptionBox = new TextBox
         {
-            PlaceholderText = "Caption for selected media", MinHeight = 48, FontSize = 14,
+            PlaceholderText = "Add a caption", MinHeight = 48, FontSize = 14,
             Padding = new Thickness(10, 8), BorderThickness = new Thickness(0),
             Background = Brushes.Transparent, IsEnabled = false,
             VerticalContentAlignment = VerticalAlignment.Center
@@ -432,7 +434,15 @@ internal sealed partial class ChatPane
         };
         mediaLibraryCaptionLimitNote = CreateCaptionLimitNote();
         mediaLibraryCaptionLimitNote.Margin = new Thickness(4, 2, 0, 0);
-        var captionColumn = new StackPanel { Children = { captionFrame, mediaLibraryCaptionLimitNote } };
+        mediaLibraryMetadataNote = new TextBlock
+        {
+            FontSize = 11.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+        var captionColumn = new StackPanel
+        {
+            Children = { captionFrame, mediaLibraryCaptionLimitNote, mediaLibraryMetadataNote }
+        };
         mediaLibrarySendButton = new Button
         {
             Height = 48, VerticalAlignment = VerticalAlignment.Center,
@@ -938,6 +948,33 @@ internal sealed partial class ChatPane
         }
         if (mediaLibraryAlbumBox is not null)
             mediaLibraryAlbumBox.IsEnabled = !mediaLibraryActionBusy;
+        UpdateMediaLibraryMetadataNote();
+    }
+
+    private void UpdateMediaLibraryMetadataNote()
+    {
+        if (mediaLibraryMetadataNote is not { } note) return;
+        var selected = mediaLibrarySelectionOrder
+            .Where(mediaLibraryKnownItems.ContainsKey)
+            .Select(id => mediaLibraryKnownItems[id])
+            .ToArray();
+        if (selected.Length == 0)
+        {
+            note.Text = "";
+            note.IsVisible = false;
+            AutomationProperties.SetName(note, null);
+            return;
+        }
+
+        bool cleanablePhotosOnly = selected.All(item =>
+            !item.IsVideo && AttachmentMetadataCleaner.Supports(item.Name));
+        note.Text = !cleanMediaMetadata
+            ? AttachmentMediaBudget.OriginalMetadataPolicy
+            : cleanablePhotosOnly
+                ? AttachmentMetadataCleaner.CleanedPhotoPolicy
+                : "Supported photos are cleaned locally; videos and unsupported files may retain metadata.";
+        note.IsVisible = true;
+        AutomationProperties.SetName(note, note.Text);
     }
 
     // Mixed per-item captions have no text in the shared field, so the note
@@ -964,7 +1001,7 @@ internal sealed partial class ChatPane
         if (mediaLibraryCaptionBox is null) return;
         int count = mediaLibrarySelectionOrder.Count;
         mediaLibraryCaptionBox.PlaceholderText = count == 0
-            ? "Caption for selected media"
+            ? "Add a caption"
             : mediaLibraryMixedCaptions
                 ? "Captions differ — type to replace all"
                 : count > 1 ? "Caption for all selected" : "Add a caption";

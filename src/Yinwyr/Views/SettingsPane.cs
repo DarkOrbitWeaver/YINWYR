@@ -4,7 +4,9 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
+using System.Security.Cryptography;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Storage;
@@ -44,7 +46,11 @@ internal sealed class SettingsPane : UserControl
     private bool downloadVerificationAvailable;
     private bool serviceAvailable;
     private bool localWorkspace;
-
+    private LocalProfile localProfile = new(null, null);
+    private WriteableBitmap? localAvatarBitmap;
+    private string? pendingLocalDisplayName;
+    internal string? PendingLocalDisplayName => pendingLocalDisplayName;
+    internal WriteableBitmap? LocalAvatarBitmap => localAvatarBitmap;
     internal void SetLocalWorkspace() => localWorkspace = true;
     internal bool NotificationsEnabled => notificationEnabled;
     internal bool NotificationSoundEnabled => notificationSound;
@@ -84,15 +90,28 @@ internal sealed class SettingsPane : UserControl
         if (currentSection == SettingsSection.Privacy) Rebuild();
     }
     private bool serviceAuthenticated;
+    private bool serviceConnected = true;
+    private bool signInNeeded;
     private LocalStorageUsage? storageUsage;
 
-    public void SetServiceAccess(bool available, bool authenticated)
+    public void SetServiceAccess(bool available, bool authenticated, bool connected = true, bool signInNeeded = false)
     {
         authenticated = available && authenticated;
-        if (serviceAvailable == available && serviceAuthenticated == authenticated) return;
+        signInNeeded = available && signInNeeded;
+        if (serviceAvailable == available && serviceAuthenticated == authenticated &&
+            serviceConnected == connected && this.signInNeeded == signInNeeded) return;
         serviceAvailable = available;
         serviceAuthenticated = authenticated;
+        serviceConnected = connected;
+        this.signInNeeded = signInNeeded;
         if (currentSection is SettingsSection.Account or SettingsSection.Devices or SettingsSection.Privacy) Rebuild();
+    }
+
+    internal void SetConnectionState(bool connected)
+    {
+        if (serviceConnected == connected) return;
+        serviceConnected = connected;
+        if (currentSection == SettingsSection.Account) Rebuild();
     }
 
     // Reads the signed account state on this device; null when there is no account to read.
@@ -116,11 +135,25 @@ internal sealed class SettingsPane : UserControl
     internal event Action<AppLockMode>? LockModeRequested;
     internal event Action? ChangePinRequested;
     internal event Action<bool>? ScreenProtectionRequested;
+    internal event Action<bool>? CleanMediaMetadataRequested;
     internal event Action<bool>? DownloadVerificationRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
+    internal event Action<string?>? LocalProfileDisplayNameRequested;
+    internal event Action? LocalProfileAvatarRequested;
+    internal event Action? LocalProfileAvatarRemoveRequested;
+    internal void SetLocalProfile(LocalProfile profile)
+    {
+        if (localProfile.AvatarImage is { } oldImage && !ReferenceEquals(oldImage, profile.AvatarImage))
+            CryptographicOperations.ZeroMemory(oldImage);
+        if (localAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(localAvatarBitmap);
+        localAvatarBitmap = null;
+        localProfile = profile;
+        pendingLocalDisplayName = null;
+        if (currentSection == SettingsSection.Account) Rebuild();
+    }
 
     internal void SetStorageUsage(LocalStorageUsage? usage)
     {
@@ -204,6 +237,10 @@ internal sealed class SettingsPane : UserControl
         bool currentReduceMotion,
         string currentTheme)
     {
+        if (section != SettingsSection.Account)
+        {
+            pendingLocalDisplayName = null;
+        }
         currentSection = section;
         snapshot = workspace;
         textScale = currentTextScale;
@@ -228,6 +265,13 @@ internal sealed class SettingsPane : UserControl
         privacy = new(AppLockMode.Normal, false);
         privacyConfigurable = downloadVerificationAvailable = false;
         serviceAvailable = serviceAuthenticated = false;
+        serviceConnected = true;
+        signInNeeded = false;
+        pendingLocalDisplayName = null;
+        if (localProfile.AvatarImage is { } oldImage) CryptographicOperations.ZeroMemory(oldImage);
+        localProfile = new LocalProfile(null, null);
+        if (localAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(localAvatarBitmap);
+        localAvatarBitmap = null;
         body.Children.Clear();
     }
 
@@ -289,24 +333,38 @@ internal sealed class SettingsPane : UserControl
             });
             return;
         }
-
-        string displayName = string.IsNullOrWhiteSpace(snapshot.AccountDisplayName)
-            ? snapshot.AccountHandle
-            : snapshot.AccountDisplayName;
+        string displayName = string.IsNullOrWhiteSpace(localProfile.DisplayNameOverride)
+            ? (string.IsNullOrWhiteSpace(snapshot.AccountDisplayName) ? snapshot.AccountHandle : snapshot.AccountDisplayName)
+            : localProfile.DisplayNameOverride;
         string initials = AvatarVisual.Initials(displayName, snapshot.AccountHandle);
         string identity = snapshot.AccountId ?? (string.IsNullOrWhiteSpace(snapshot.AccountHandle)
             ? displayName
             : snapshot.AccountHandle);
-        var avatar = new Border
+        if (localAvatarBitmap is null && localProfile.AvatarImage is { Length: > 0 } avatarBytes)
         {
-            Width = 96, Height = 96, CornerRadius = new CornerRadius(48),
-            Background = AvatarVisual.Background(identity),
-            Child = new TextBlock
+            try
+            {
+                using var decoded = AttachmentImageDecoder.DecodeThumbnail(avatarBytes, CancellationToken.None, 256);
+                localAvatarBitmap = AttachmentBitmap.Create(decoded);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or IOException)
+            {
+                localAvatarBitmap = null;
+            }
+        }
+        Control avatarContent = localAvatarBitmap is { } avatarBitmap
+            ? new Image { Source = avatarBitmap, Stretch = Stretch.UniformToFill }
+            : new TextBlock
             {
                 Text = initials, FontSize = 34, FontWeight = FontWeight.SemiBold,
                 Foreground = AvatarVisual.Foreground(identity),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            }
+            };
+        var avatar = new Border
+        {
+            Width = 96, Height = 96, CornerRadius = new CornerRadius(48),
+            Background = AvatarVisual.Background(identity),
+            ClipToBounds = true, Child = avatarContent
         };
         AutomationProperties.SetName(avatar, $"{displayName} avatar");
         var identityStack = new StackPanel
@@ -332,18 +390,59 @@ internal sealed class SettingsPane : UserControl
         Grid.SetColumn(identityStack, 1);
         body.Children.Add(identityRow);
 
-        // On Android the two account actions stack as full-width rows so an expired
-        // session shows a clear way back in above signing out on this device.
+        body.Children.Add(Note(!serviceConnected
+            ? "Offline. This account and its drafts are still on this device."
+            : signInNeeded
+                ? "This device needs to sign in again to use the service."
+                : serviceAuthenticated ? "This device is connected to the service."
+                : "This account is stored on this device."));
+
+        // Android stacks the account actions as full-width rows.
         var actions = new StackPanel
         {
             Orientation = OperatingSystem.IsAndroid() ? Orientation.Vertical : Orientation.Horizontal,
             Spacing = 10
         };
-        if (serviceAvailable && !serviceAuthenticated)
+        if (serviceAvailable && serviceConnected && signInNeeded)
             actions.Children.Add(ActionButton("Sign in", () => SignInRequested?.Invoke(), primary: true));
         if (localWorkspace)
-            actions.Children.Add(ActionButton("Sign out", () => SignOutRequested?.Invoke()));
+            actions.Children.Add(ActionButton("Sign out on this device", () => SignOutRequested?.Invoke()));
         if (actions.Children.Count > 0) body.Children.Add(actions);
+        if (localWorkspace)
+            body.Children.Add(Note("Signing out closes this device's local access but keeps its encrypted vault."));
+        if (localWorkspace)
+        {
+            body.Children.Add(Note("Your profile name and photo are only visible on this device. Contacts still see the account's signed name; profile sharing isn't available."));
+            body.Children.Add(SettingLabel("Display name on this device"));
+            var displayNameInput = new TextBox
+            {
+                Text = pendingLocalDisplayName ?? localProfile.DisplayNameOverride ?? "",
+                PlaceholderText = "Use the account name",
+                MaxLength = 64,
+                MinHeight = 44
+            };
+            displayNameInput.Classes.Add("login");
+            AutomationProperties.SetName(displayNameInput, "Display name on this device");
+            void SubmitDisplayName()
+            {
+                string value = displayNameInput.Text?.Trim() ?? "";
+                LocalProfileDisplayNameRequested?.Invoke(value.Length == 0 ? null : value);
+            }
+            displayNameInput.TextChanged += (_, _) => pendingLocalDisplayName = displayNameInput.Text;
+            displayNameInput.KeyDown += (_, e) =>
+            {
+                if (e.Key == Avalonia.Input.Key.Enter)
+                {
+                    e.Handled = true;
+                    SubmitDisplayName();
+                }
+            };
+            body.Children.Add(displayNameInput);
+            body.Children.Add(ActionButton("Save display name", SubmitDisplayName));
+            body.Children.Add(ActionButton("Change profile photo", () => LocalProfileAvatarRequested?.Invoke()));
+            if (localProfile.AvatarImage is not null)
+                body.Children.Add(ActionButton("Remove profile photo", () => LocalProfileAvatarRemoveRequested?.Invoke()));
+        }
     }
 
     private Button ActionButton(string text, Action action, bool primary = false)
@@ -399,6 +498,22 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ProtectScreenContent) ScreenProtectionRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Screenshot protection", screenToggle));
+
+        var cleanMetadataToggle = new ToggleSwitch
+        {
+            IsChecked = privacy.CleanMediaMetadata, OnContent = "", OffContent = "",
+            IsEnabled = privacyConfigurable
+        };
+        AutomationProperties.SetName(cleanMetadataToggle, "Clean media metadata");
+        cleanMetadataToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (!privacyConfigurable) return;
+            bool on = cleanMetadataToggle.IsChecked == true;
+            if (on != privacy.CleanMediaMetadata) CleanMediaMetadataRequested?.Invoke(on);
+        };
+        body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle));
+        body.Children.Add(Note("Removes common EXIF/GPS, IPTC and XMP metadata locally from JPEG, PNG and WebP photos "
+            + "before staging. Already-staged drafts are unchanged; other formats and embedded data are not guaranteed clean."));
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {

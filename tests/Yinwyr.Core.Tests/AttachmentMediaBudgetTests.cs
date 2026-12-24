@@ -1,7 +1,10 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Media;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Transport;
 using Xunit;
 
 namespace Yinwyr.Core.Tests;
@@ -166,15 +169,394 @@ public sealed class AttachmentMediaBudgetTests
         }
     }
 
-    private static byte[] Png(int width, int height)
+    [Fact]
+    public void CleanerRemovesSupportedPhotoMetadataAndRejectsMalformedContainers()
     {
-        byte[] data = new byte[33];
-        new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(data, 0);
-        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(8, 4), 13);
-        System.Text.Encoding.ASCII.GetBytes("IHDR").CopyTo(data, 12);
-        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(16, 4), (uint)width);
-        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(20, 4), (uint)height);
-        return data;
+        byte[] jpeg = AttachmentMetadataCleaner.Clean("photo.jpg", Jpeg(120, 80, exif: true));
+        byte[] png = AttachmentMetadataCleaner.Clean("photo.png", Png(120, 80, metadata: true));
+        byte[] webp = AttachmentMetadataCleaner.Clean("photo.webp", WebP(120, 80, metadata: true));
+        try
+        {
+            Assert.False(ContainsSequence(jpeg, "Exif"u8));
+            Assert.False(ContainsSequence(png, "Exif"u8));
+            Assert.False(ContainsSequence(png, "GPS:42,17"u8));
+            Assert.False(ContainsSequence(webp, "EXIF"u8));
+            Assert.False(ContainsSequence(webp, "XMP "u8));
+            Assert.Equal(120, AttachmentMediaBudget.ValidateImage(jpeg, "photo.jpg").Width);
+            Assert.Equal(120, AttachmentMediaBudget.ValidateImage(png, "photo.png").Width);
+            Assert.Equal(120, AttachmentMediaBudget.ValidateImage(webp, "photo.webp").Width);
+            Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("photo.jpg", jpeg[..^2]));
+            Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("photo.png", png[..^2]));
+            Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("photo.webp", webp[..^1]));
+            Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("animation.gif", [.. "GIF89a"u8, 1, 0, 1, 0, 0, 0, 0, 0]));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(jpeg);
+            CryptographicOperations.ZeroMemory(png);
+            CryptographicOperations.ZeroMemory(webp);
+        }
+    }
+
+    [Fact]
+    public async Task DirectStagingCleansLocallyByDefaultAndRespectsOptOut()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-media-clean-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] account = RandomNumberGenerator.GetBytes(32);
+        string chatId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        byte[] group = Convert.FromHexString(chatId);
+        byte[] original = Jpeg(120, 80, exif: true);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
+            vault.EnsureConversation(new StoredConversation(chatId, account, group, false, false, false, 1));
+            using var wire = new YinwyrWireClient(new Uri("https://api.yinwyr.example"));
+            await using var lifecycle = new AccountLifecycle(vault, wire, "https://api.yinwyr.example");
+
+            var cleanedDraft = await lifecycle.StageDirectFileAsync(chatId, "photo.jpg", new MemoryStream(original));
+            using (var staged = vault.ReadStagedAttachmentForTransfer(group, cleanedDraft.Id))
+            {
+                byte[] opened = AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext);
+                try { Assert.False(ContainsSequence(opened, "Exif"u8)); }
+                finally { CryptographicOperations.ZeroMemory(opened); }
+            }
+
+            vault.SetCleanMediaMetadata(false);
+            var originalDraft = await lifecycle.StageDirectFileAsync(chatId, "photo.jpg", new MemoryStream(original));
+            using (var staged = vault.ReadStagedAttachmentForTransfer(group, originalDraft.Id))
+            {
+                byte[] opened = AttachmentManifest.Open(staged.Manifest, group, staged.Ciphertext);
+                try { Assert.Equal(original, opened); }
+                finally { CryptographicOperations.ZeroMemory(opened); }
+            }
+
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(original);
+            CryptographicOperations.ZeroMemory(account);
+            CryptographicOperations.ZeroMemory(group);
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void LocalProfileOverridesAndPhotoStayEncryptedAndDeviceLocal()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-local-profile-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] avatar = Jpeg(120, 80, exif: true);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
+            Assert.Equal(new LocalProfile(null, null), vault.ReadLocalProfile());
+            vault.SetLocalProfileDisplayName("  Device name  ");
+            vault.SetLocalProfileAvatar("profile.jpg", avatar);
+
+            var profile = vault.ReadLocalProfile();
+            try
+            {
+                Assert.Equal("Device name", profile.DisplayNameOverride);
+                Assert.NotNull(profile.AvatarImage);
+                Assert.False(ContainsSequence(profile.AvatarImage, "Exif"u8));
+            }
+            finally
+            {
+                if (profile.AvatarImage is { } savedAvatar) CryptographicOperations.ZeroMemory(savedAvatar);
+            }
+
+            vault.SetLocalProfileDisplayName(null);
+            vault.SetLocalProfileAvatar(null, null);
+            Assert.Equal(new LocalProfile(null, null), vault.ReadLocalProfile());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(avatar);
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void CleanerStripsExtendedJpegMetadataAndPreservesIccWhileRejectingMalformedContainers()
+    {
+        byte[] richJpeg = JpegWithMetadataSegments();
+        byte[] cleanedJpeg = AttachmentMetadataCleaner.Clean("rich.jpg", richJpeg);
+        try
+        {
+            Assert.True(cleanedJpeg.Length <= richJpeg.Length);
+            Assert.False(ContainsSequence(cleanedJpeg, "Exif\0\0"u8));
+            Assert.False(ContainsSequence(cleanedJpeg, "GPS:34.02"u8));
+            Assert.False(ContainsSequence(cleanedJpeg, "IPTC-SECRET"u8));
+            Assert.False(ContainsSequence(cleanedJpeg, "MPF-EXT"u8));
+            Assert.False(ContainsSequence(cleanedJpeg, "JFXX-THUMB"u8));
+            Assert.False(ContainsSequence(cleanedJpeg, "JFIF-THUMB-DATA"u8));
+            Assert.True(ContainsSequence(cleanedJpeg, "ICC_PROFILE\0"u8));
+            Assert.Equal(64, AttachmentMediaBudget.ValidateImage(cleanedJpeg, "rich.jpg").Width);
+            Assert.Throws<OperationCanceledException>(() =>
+                AttachmentMetadataCleaner.Clean("rich.jpg", richJpeg, new CancellationToken(true)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(richJpeg);
+            CryptographicOperations.ZeroMemory(cleanedJpeg);
+        }
+
+        // JPEG without SOF frame before SOS must fail.
+        byte[] noFrameJpeg =
+        [
+            0xFF, 0xD8,
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+            0xFF, 0xD9
+        ];
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("noframe.jpg", noFrameJpeg));
+
+        // JPEG with trailing bytes after EOI must fail.
+        byte[] trailingJpeg = [.. Jpeg(32, 32, exif: true), 0x00];
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("trailing.jpg", trailingJpeg));
+
+        // PNG with invalid CRC, duplicate IHDR, non-contiguous IDAT, or unknown critical chunk must fail.
+        byte[] badCrcPng = Png(32, 32, metadata: true);
+        badCrcPng[^1] ^= 0xFF;
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("badcrc.png", badCrcPng));
+
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("duphdr.png", PngWithExtraChunks(["IHDR"])));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("noncontig.png", PngWithNonContiguousIdat()));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("crit.png", PngWithExtraChunks(["ABCD"])));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("reserved.png", PngWithExtraChunks(["abcd"])));
+
+        // WebP malformed containers: invalid padding, bad VP8X reserved bits, mismatched animation flags,
+        // EXIF without VP8X, and truncated ANMF frame.
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("badpad.webp", WebPWithBadPadding()));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("badvp8x.webp", WebPWithReservedVp8xBit()));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("badanimflag.webp", WebPWithMismatchedAnimationFlag()));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("exifnovp8x.webp", WebPWithExifWithoutVp8x()));
+        Assert.Throws<InvalidDataException>(() => AttachmentMetadataCleaner.Clean("badanmf.webp", WebPWithMalformedAnmf()));
+    }
+
+    [Fact]
+    public void LocalProfileRejectsInvalidNamesAndMalformedOrOversizedAvatars()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-local-profile-neg-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] validPng = Png(32, 32, metadata: true);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "test.vault"), key);
+            vault.SetLocalProfileDisplayName("Valid Local");
+            vault.SetLocalProfileAvatar("avatar.png", validPng);
+
+            // Reserved names, overlong names, and control/bidi-only names are rejected without clobbering existing profile.
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileDisplayName("admin"));
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileDisplayName("yinwyr"));
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileDisplayName(new string('a', 65)));
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileDisplayName("\0\u202E"));
+
+            // Whitespace-only name clears the override back to null without failing.
+            vault.SetLocalProfileDisplayName("   ");
+            Assert.Null(vault.ReadLocalProfile().DisplayNameOverride);
+            vault.SetLocalProfileDisplayName("Valid Local");
+
+            // Invalid, empty, unsupported, or oversized avatars are rejected without clobbering existing avatar.
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileAvatar("avatar.png", []));
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileAvatar("avatar.png", "not an image"u8.ToArray()));
+            Assert.Throws<LocalProfileException>(() => vault.SetLocalProfileAvatar("avatar.gif", [.. "GIF89a"u8, 1, 0, 1, 0, 0, 0, 0, 0]));
+            Assert.Throws<ArgumentException>(() => vault.SetLocalProfileAvatar(null, validPng));
+            Assert.Throws<ArgumentNullException>(() => vault.SetLocalProfileAvatar("avatar.png", null));
+
+            var intact = vault.ReadLocalProfile();
+            try
+            {
+                Assert.Equal("Valid Local", intact.DisplayNameOverride);
+                Assert.NotNull(intact.AvatarImage);
+                Assert.False(ContainsSequence(intact.AvatarImage, "GPS:42,17"u8));
+            }
+            finally
+            {
+                if (intact.AvatarImage is { } img) CryptographicOperations.ZeroMemory(img);
+            }
+
+            // Oversized stored avatar (>1 MB) is blocked by the DB CHECK constraint itself.
+            Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() =>
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE local_profile SET avatar_image=$big WHERE id=1;";
+                    cmd.Parameters.AddWithValue("$big", new byte[EncryptedVault.MaxLocalProfileAvatarBytes + 1]);
+                    cmd.ExecuteNonQuery();
+                }));
+
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE local_profile SET avatar_image=NULL, display_name_override='' WHERE id=1;";
+                cmd.ExecuteNonQuery();
+            });
+            Assert.Throws<InvalidDataException>(() => vault.ReadLocalProfile());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(validPng);
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    private static byte[] JpegWithMetadataSegments()
+    {
+        using var stream = new MemoryStream();
+        stream.Write([0xFF, 0xD8]);
+        void Seg(byte marker, ReadOnlySpan<byte> payload)
+        {
+            stream.Write([0xFF, marker, (byte)((payload.Length + 2) >> 8), (byte)(payload.Length + 2)]);
+            stream.Write(payload);
+        }
+        Seg(0xE0, [.. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 1, 1, (byte)'J', (byte)'F', (byte)'I', (byte)'F', (byte)'-', (byte)'T', (byte)'H', (byte)'U', (byte)'M', (byte)'B', (byte)'-', (byte)'D', (byte)'A', (byte)'T', (byte)'A']);
+        Seg(0xE0, [.. "JFXX\0"u8, (byte)'J', (byte)'F', (byte)'X', (byte)'X', (byte)'-', (byte)'T', (byte)'H', (byte)'U', (byte)'M', (byte)'B']);
+        Seg(0xE1, [.. "Exif\0\0"u8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        Seg(0xE2, [.. "MPF-EXT"u8]);
+        Seg(0xE2, [.. "ICC_PROFILE\0"u8, 1, 1, 0x11, 0x22]);
+        Seg(0xED, [.. "IPTC-SECRET"u8]);
+        Seg(0xFE, [.. "GPS:34.02"u8]);
+        Seg(0xC0, [0x08, 0, 64, 0, 64, 0x01, 0x01, 0x11, 0x00]);
+        Seg(0xDA, [0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+        stream.Write([0x11, 0x22, 0xFF, 0xD9]);
+        return stream.ToArray();
+    }
+
+    private static byte[] PngWithExtraChunks(string[] extraCriticalTypes)
+    {
+        using var stream = new MemoryStream();
+        stream.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(0, 4), 16);
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), 16);
+        header[8] = 8;
+        header[9] = 6;
+        WritePngChunk(stream, "IHDR", header);
+        WritePngChunk(stream, "IDAT", [0x78, 0x9C, 0x03, 0, 0, 0, 0, 1]);
+        foreach (string type in extraCriticalTypes)
+            WritePngChunk(stream, type, type == "IHDR" ? header : [1, 2, 3]);
+        WritePngChunk(stream, "IEND", []);
+        return stream.ToArray();
+    }
+
+    private static byte[] PngWithNonContiguousIdat()
+    {
+        using var stream = new MemoryStream();
+        stream.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(0, 4), 16);
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), 16);
+        header[8] = 8;
+        header[9] = 6;
+        WritePngChunk(stream, "IHDR", header);
+        WritePngChunk(stream, "IDAT", [0x78, 0x9C, 0x03, 0, 0, 0, 0, 1]);
+        WritePngChunk(stream, "tEXt", "a\0b"u8);
+        WritePngChunk(stream, "IDAT", [0x78, 0x9C, 0x03, 0, 0, 0, 0, 1]);
+        WritePngChunk(stream, "IEND", []);
+        return stream.ToArray();
+    }
+
+    private static byte[] MakeRiffWebP(params (string Type, byte[] Payload)[] chunks)
+    {
+        using var stream = new MemoryStream();
+        stream.Write("RIFF"u8);
+        stream.Write(new byte[4]);
+        stream.Write("WEBP"u8);
+        Span<byte> len = stackalloc byte[4];
+        foreach (var (type, payload) in chunks)
+        {
+            stream.Write(System.Text.Encoding.ASCII.GetBytes(type));
+            BinaryPrimitives.WriteUInt32LittleEndian(len, (uint)payload.Length);
+            stream.Write(len);
+            stream.Write(payload);
+            if ((payload.Length & 1) != 0) stream.WriteByte(0);
+        }
+        byte[] bytes = stream.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4, 4), (uint)(bytes.Length - 8));
+        return bytes;
+    }
+
+    private static byte[] ValidVp8Payload() => [0x10, 0, 0, 0x9D, 0x01, 0x2A, 15, 0, 15, 0];
+    private static byte[] Vp8xPayload(byte flags) => [flags, 0, 0, 0, 15, 0, 0, 15, 0, 0];
+
+    private static byte[] WebPWithBadPadding()
+    {
+        byte[] riff = MakeRiffWebP(("EXIF", [1, 2, 3]), ("VP8 ", ValidVp8Payload()));
+        // EXIF payload length 3 -> padding byte at index 12 + 8 + 3 = 23
+        riff[23] = 0x55;
+        return riff;
+    }
+
+    private static byte[] WebPWithReservedVp8xBit() =>
+        MakeRiffWebP(("VP8X", [0x80, 0, 0, 0, 15, 0, 0, 15, 0, 0]), ("VP8 ", ValidVp8Payload()));
+
+    private static byte[] WebPWithMismatchedAnimationFlag() =>
+        MakeRiffWebP(("VP8X", Vp8xPayload(0x02)), ("VP8 ", ValidVp8Payload()));
+
+    private static byte[] WebPWithExifWithoutVp8x() =>
+        MakeRiffWebP(("VP8 ", ValidVp8Payload()), ("EXIF", "Exif\0\0"u8.ToArray()));
+
+    private static byte[] WebPWithMalformedAnmf() =>
+        MakeRiffWebP(("VP8X", Vp8xPayload(0x02)), ("ANIM", new byte[6]), ("ANMF", new byte[16]));
+
+    private static bool ContainsSequence(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> sequence) =>
+        bytes.IndexOf(sequence) >= 0;
+
+    private static byte[] Png(int width, int height, bool metadata = false)
+    {
+        using var stream = new MemoryStream();
+        stream.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(0, 4), (uint)width);
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), (uint)height);
+        header[8] = 8;
+        header[9] = 6;
+        WritePngChunk(stream, "IHDR", header);
+        if (metadata)
+        {
+            WritePngChunk(stream, "eXIf", "Exif GPS"u8);
+            WritePngChunk(stream, "tEXt", "Comment\0GPS:42,17"u8);
+        }
+        WritePngChunk(stream, "IDAT", [0x78, 0x9C, 0x03, 0, 0, 0, 0, 1]);
+        WritePngChunk(stream, "IEND", []);
+        return stream.ToArray();
+    }
+
+    private static void WritePngChunk(Stream stream, string type, ReadOnlySpan<byte> payload)
+    {
+        Span<byte> header = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(header, (uint)payload.Length);
+        stream.Write(header);
+        byte[] typeBytes = System.Text.Encoding.ASCII.GetBytes(type);
+        stream.Write(typeBytes);
+        stream.Write(payload);
+        uint crc = PngCrc(typeBytes, payload);
+        BinaryPrimitives.WriteUInt32BigEndian(header, crc);
+        stream.Write(header);
+    }
+
+    private static uint PngCrc(ReadOnlySpan<byte> type, ReadOnlySpan<byte> payload)
+    {
+        uint crc = 0xFFFFFFFF;
+        foreach (byte value in type)
+        {
+            crc ^= value;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+        }
+        foreach (byte value in payload)
+        {
+            crc ^= value;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+        }
+        return ~crc;
     }
 
     private static byte[] Jpeg(int width, int height, bool exif = false)
@@ -187,26 +569,42 @@ public sealed class AttachmentMediaBudgetTests
             stream.Write(System.Text.Encoding.ASCII.GetBytes("Exif\0\0"));
             stream.Write(new byte[8]);
         }
-        stream.Write([0xFF, 0xC0, 0x00, 0x0A, 0x08]);
+        stream.Write([0xFF, 0xC0, 0x00, 0x0B, 0x08]);
         stream.Write([(byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 0x01, 0x01, 0x11, 0x00]);
-        stream.Write([0xFF, 0xDA, 0x00, 0x02]);
+        stream.Write([0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xFF, 0xD9]);
         return stream.ToArray();
     }
 
-    private static byte[] WebP(int width, int height)
+    private static byte[] WebP(int width, int height, bool metadata = false)
     {
         using var stream = new MemoryStream();
         stream.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
         stream.Write(new byte[4]);
         stream.Write(System.Text.Encoding.ASCII.GetBytes("WEBPVP8X"));
         stream.Write([0x0A, 0, 0, 0]);
-        stream.Write(new byte[4]);
+        stream.Write([(byte)(metadata ? 0x0C : 0), 0, 0, 0]);
         int w = width - 1, h = height - 1;
         stream.Write([(byte)w, (byte)(w >> 8), (byte)(w >> 16)]);
         stream.Write([(byte)h, (byte)(h >> 8), (byte)(h >> 16)]);
+        if (metadata)
+        {
+            WriteWebPChunk(stream, "EXIF", "Exif GPS"u8);
+            WriteWebPChunk(stream, "XMP ", "GPS:42,17"u8);
+        }
+        WriteWebPChunk(stream, "VP8L", [0x2F, 0, 0, 0, 0]);
         byte[] data = stream.ToArray();
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4, 4), (uint)(data.Length - 8));
         return data;
+    }
+
+    private static void WriteWebPChunk(Stream stream, string type, ReadOnlySpan<byte> payload)
+    {
+        stream.Write(System.Text.Encoding.ASCII.GetBytes(type));
+        Span<byte> length = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)payload.Length);
+        stream.Write(length);
+        stream.Write(payload);
+        if ((payload.Length & 1) != 0) stream.WriteByte(0);
     }
 
     private static byte[] Box(string type, byte[] payload)

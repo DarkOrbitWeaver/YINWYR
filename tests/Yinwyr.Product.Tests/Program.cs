@@ -446,11 +446,11 @@ internal static partial class Program
         Require(Math.Abs(shell.TabIndicatorPosition - 2) < 0.02, "Reduced motion moves the active tab pill immediately.");
         shell.SetConnectionState(false);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Offline · messages will send when connected"),
+                t.IsEffectivelyVisible && t.Text == "Offline · drafts and messages stay on this device"),
             "Losing the connection shows a quiet offline banner.");
         shell.SetConnectionState(true);
         Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                t.IsEffectivelyVisible && t.Text == "Offline · messages will send when connected"),
+                t.IsEffectivelyVisible && t.Text == "Offline · drafts and messages stay on this device"),
             "Reconnecting clears the offline banner.");
         window.Width = 1040;
         window.Height = 720;
@@ -1227,6 +1227,9 @@ internal static partial class Program
                 case "composer-input":
                     await ExerciseComposerInputAsync(window);
                     return;
+                case "attachment-send-bridge":
+                    await ExerciseAttachmentSendBridgeAsync(window);
+                    return;
                 case "viewer-state":
                     await ExerciseViewerStateAsync(window, captures);
                     await ExerciseViewerTextFollowsItemAsync(window);
@@ -1239,6 +1242,12 @@ internal static partial class Program
                     return;
                 case "mobile-audio-review":
                     await ExerciseMobileAudioReviewAsync(window, captures);
+                    return;
+                case "send-drafts":
+                    await ExerciseSendDraftGuardsAsync(window);
+                    return;
+                case "profile-recovery":
+                    await ExerciseLocalProfileAndRecoveryAsync(window);
                     return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
@@ -1271,6 +1280,7 @@ internal static partial class Program
         await ExerciseAlbumAudioOrderingAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
+        await ExerciseAttachmentSendBridgeAsync(window);
         await ExerciseMediaLibraryAsync(window, captures);
         await ExercisePickerCaptionStateAsync(window, captures);
         await ExerciseMediaLibraryAlbumsAsync(window, captures);
@@ -1283,6 +1293,8 @@ internal static partial class Program
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         await ExerciseHostLockExportAsync(window, captures);
+        await ExerciseSendDraftGuardsAsync(window);
+        await ExerciseLocalProfileAndRecoveryAsync(window);
         await ExerciseThemeAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
@@ -1800,12 +1812,19 @@ internal static partial class Program
         Require(removed == selectedFiles[3], "Each file tray tile removes its exact draft.");
         IReadOnlyList<AttachmentDraft>? sentFiles = null;
         bool separateText = false;
-        pane.AttachmentSendRequested += (_, files, _, confirm) => { sentFiles = files; separateText = confirm; };
+        string? sentText = null;
+        pane.AttachmentSendRequested += (_, files, text, sendText) =>
+        {
+            sentFiles = files;
+            sentText = text;
+            separateText = sendText;
+        };
         Require(pane.GetVisualDescendants().OfType<Button>().Count(b => b.IsEffectivelyVisible &&
             AutomationProperties.GetName(b) is "Send 6 attachments" or "Send message") == 1, "Only one send action is visible.");
         composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
-        Require(sentFiles?.SequenceEqual(selectedFiles) == true && separateText && composer.Text == "Keep this draft",
-            "Enter requests a files-only confirmation and preserves the typed draft.");
+        Require(sentFiles?.SequenceEqual(selectedFiles) == true && separateText && sentText is null &&
+                composer.Text == "Keep this draft",
+            "Enter requests normal text-plus-attachment sending without a popup and keeps the draft until accepted.");
         window.Width = 1000;
         await SettleAsync(window);
         Require(Math.Abs(RemoveTile("notes.pdf").TranslatePoint(default, pane)!.Value.Y -
@@ -3173,6 +3192,47 @@ internal static partial class Program
         Require(composer.Text == "", "A whitespace-only draft restores as an empty composer.");
         composer.Text = "";
         await SettleAsync(window);
+    }
+
+    private static async Task ExerciseAttachmentSendBridgeAsync(MainWindow window)
+    {
+        var photo = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("photo.jpg", AttachmentKind.Image, 128), false);
+        var chat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = new string('a', 64),
+            AttachmentDrafts = [photo]
+        };
+        var shell = new AppShellView(WorkspaceSnapshot.Empty with
+        {
+            AccountHandle = "preview",
+            Conversations = [chat],
+            Friends = [new FriendEntry(chat.ContactId, "Mira", "mira", "M",
+                FriendTrustState.Verified, "fixture", null, true)]
+        });
+        shell.SetPreviewMessagingAccess(true);
+        window.SetView(shell);
+        await SettleAsync(window);
+        shell.SelectConversation("mira");
+        shell.DebugChatPane.SetMessagingAccess(true, false, attachmentsAllowed: true);
+        await SettleAsync(window);
+
+        string expectedText = "Keep this message with the photo.";
+        var composer = shell.GetVisualDescendants().OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Message");
+        composer.Text = expectedText;
+        await SettleAsync(window);
+        string? sentText = null;
+        long sentRevision = -1;
+        shell.AttachmentSendRequested += (_, _, _, text, revision) =>
+        {
+            sentText = text;
+            sentRevision = revision;
+        };
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        await SettleAsync(window);
+        Require(sentText == expectedText && sentRevision >= 0 && composer.Text == expectedText && !shell.SheetVisible,
+            "The app bridge sends the typed message with staged media, preserves the draft until accepted, and shows no confirmation.");
     }
 
     private static async Task ExerciseMessageSearchAsync(MainWindow window)
@@ -4750,6 +4810,12 @@ internal static partial class Program
         Require(!shell.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("Secure lock", StringComparison.Ordinal)) &&
                 !buttons.Any(b => (b.Content as string ?? "").Contains("Secure lock", StringComparison.Ordinal)),
             "Secure lock is gone from Privacy.");
+        bool? cleanMetadataRequested = null;
+        shell.CleanMediaMetadataRequested += enabled => cleanMetadataRequested = enabled;
+        var cleanMetadataToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Clean media metadata");
+        Require(cleanMetadataToggle.IsChecked == true, "Media metadata cleaning is enabled by default.");
+        cleanMetadataToggle.IsChecked = false;
+        Require(cleanMetadataRequested == false, "Changing media metadata cleaning requests persistence.");
         Require(buttons.Any(b => Equals(b.Content, "Change PIN")), "Change PIN is offered in PIN mode.");
         AppLockMode? requested = null;
         shell.LockModeRequested += mode => requested = mode;
@@ -4777,7 +4843,40 @@ internal static partial class Program
         Require(shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
             AutomationProperties.GetName(t) == "Verify downloads" && t.IsChecked == true),
             "The confirmed download preference is shown in Privacy.");
+        shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Pin, true, true, true, false), true, true);
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
+            AutomationProperties.GetName(t) == "Clean media metadata" && t.IsChecked == false),
+            "The saved metadata preference is reflected in Privacy.");
         Capture(window, captures, "settings-privacy.png");
+
+        var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+        settingsPane.SetLocalWorkspace();
+        shell.SetServiceAccess(true, false, signInNeeded: true);
+        shell.SetConnectionState(false);
+        shell.SelectSettings(SettingsSection.Account);
+        shell.SetLocalProfile(new LocalProfile("Device-only name", null));
+        await SettleAsync(window);
+        var accountButtons = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
+        Require(!accountButtons.Any(button => Equals(button.Content, "Sign in")) &&
+                accountButtons.Any(button => Equals(button.Content, "Sign out on this device")),
+            "Offline account settings keep local sign-out distinct and do not ask for service sign-in.");
+        Require(settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                text.Text?.Contains("only visible on this device", StringComparison.Ordinal) == true) &&
+                accountButtons.Any(button => Equals(button.Content, "Change profile photo")),
+            "Profile editing is explicitly local-only and includes photo controls.");
+        string? localNameRequested = null;
+        shell.LocalProfileDisplayNameRequested += name => localNameRequested = name;
+        var nameEditor = settingsPane.GetVisualDescendants().OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Display name on this device");
+        nameEditor.Text = "New local name";
+        accountButtons.Single(button => Equals(button.Content, "Save display name"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(localNameRequested == "New local name",
+            "Saving a profile name requests only a device-local update.");
+        shell.SetConnectionState(true);
+        Require(settingsPane.GetVisualDescendants().OfType<Button>().Any(button => Equals(button.Content, "Sign in")),
+            "A refused service session offers sign-in again when connected.");
         shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Normal, false), true, true);
         await SettleAsync(window);
         Require(!shell.GetVisualDescendants().OfType<Button>().Any(b =>
@@ -6205,6 +6304,554 @@ internal static partial class Program
             window.Height = 740;
         }
     }
+
+    private static async Task ExerciseSendDraftGuardsAsync(MainWindow window)
+    {
+        // 1. ChatPane: staged regular photo + composer text must NOT double-fire SendRequested.
+        var photo = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("photo.jpg", AttachmentKind.Image, 128), false);
+        var textFile = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("Message.txt", AttachmentKind.Text, 9000), true);
+        var peerHex = new string('b', 64);
+        var chat = MakeChat("mira", "Mira", []) with
+        {
+            PeerAccountId = peerHex,
+            AttachmentDrafts = [photo]
+        };
+        var pane = new ChatPane();
+        pane.SetLocalWorkspace();
+        pane.SetMessagingAccess(true, false, attachmentsAllowed: true);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(pane);
+        await SettleAsync(window);
+
+        int attachmentSendCalls = 0, textSendCalls = 0;
+        bool sawSeparateText = false;
+        pane.AttachmentSendRequested += (_, _, _, separate) =>
+        {
+            attachmentSendCalls++;
+            sawSeparateText = separate;
+        };
+        pane.SendRequested += (_, _, _) => textSendCalls++;
+        pane.LoadConversation(chat, "Hello with photo", null, true);
+        await SettleAsync(window);
+        var composer = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Message");
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        await SettleAsync(window);
+        Require(attachmentSendCalls == 1 && sawSeparateText && textSendCalls == 0,
+            $"Staged photo + composer text must fire AttachmentSendRequested once and never fall through to SendRequested (att={attachmentSendCalls}, txt={textSendCalls}).");
+
+        // Pasted/oversized text-file draft (IsTextDraft=true): Enter with empty composer must not send,
+        // and ordinary .txt file with <=8KB text must not fall through to SendRequested.
+        attachmentSendCalls = 0;
+        textSendCalls = 0;
+        pane.LoadConversation(chat with { AttachmentDrafts = [textFile] }, "", null, true);
+        await SettleAsync(window);
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        await SettleAsync(window);
+        Require(attachmentSendCalls == 0 && textSendCalls == 0,
+            "An empty composer with a text-file draft must not trigger send.");
+        var ordinaryDoc = new AttachmentDraft(Guid.NewGuid(),
+            new AttachmentInfo("notes.pdf", AttachmentKind.File, 1200), false);
+        pane.LoadConversation(chat with { AttachmentDrafts = [ordinaryDoc] }, "short note", null, true);
+        await SettleAsync(window);
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        await SettleAsync(window);
+        Require(attachmentSendCalls == 1 && sawSeparateText && textSendCalls == 0,
+            $"A regular file with short composer text sends once via AttachmentSendRequested and never falls through to SendRequested (att={attachmentSendCalls}, sep={sawSeparateText}, txt={textSendCalls}).");
+
+        // 2. AccountHost + ProtectedVault E2E: Saved Messages, Direct Chat offline/auth guards, draft preservation, dedup.
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-ws1-host-" + Guid.NewGuid().ToString("N"));
+        byte[] peer = FixtureId("ws1-peer");
+        byte[] group = RandomNumberGenerator.GetBytes(32);
+        string directChatId = Convert.ToHexString(group).ToLowerInvariant();
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        AccountHost? host = null;
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            var store = new ProtectedVault(root, protector);
+            using (var seeded = await store.CreateAsync())
+            {
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    cmd.CommandText = """
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'me','Me',$device,1,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
+                        """;
+                    cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
+                    cmd.Parameters.AddWithValue("$salt", RandomNumberGenerator.GetBytes(AccountPassword.SaltLength));
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+                seeded.EnsureConversation(new StoredConversation(directChatId, peer, group, false, false, false, 1));
+                seeded.UpsertContact(new StoredContact(peer, new byte[32], "mira", "Mira", FriendTrustState.Verified, null, null, "fp", null, 1));
+            }
+
+            var alerts = new AlertRecorder();
+            var login = new LoginView();
+            host = new AccountHost(login, root, new Uri("https://yinwyr.test"), _ => null, true, notifications: alerts,
+                deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            host.DebugStartOpen();
+            for (int i = 0; i < 100 && host.DebugShell is null; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugShell is not null && host.DebugVault is not null && host.DebugLifecycle is not null,
+                "The seeded WS1 host opens its workspace.");
+            var shell = host.DebugShell!;
+            var vault = host.DebugVault!;
+
+            // 2a. Saved Messages normalization, oversize rejection, and draft revision dedup.
+            string savedChatId = vault.EnsureSavedConversation()!.ChatId;
+            int SavedCount() => vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM events WHERE chat_id=$chat AND event_type='text';";
+                cmd.Parameters.AddWithValue("$chat", savedChatId);
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            });
+            await shell.RefreshLocalWorkspaceAsync();
+            shell.SelectConversation(savedChatId);
+            await SettleAsync(window);
+            await Task.Delay(120);
+            await SettleAsync(window);
+            shell.SetPreviewMessagingAccess(true);
+            shell.DebugChatPane.SetDraftPersistence(true);
+            await SettleAsync(window);
+
+            var shellComposer = shell.GetVisualDescendants().OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == "Message");
+            var shellSend = shell.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Send message");
+
+            // Whitespace-only send preserves draft and stores nothing.
+            shellComposer.Text = "   ";
+            await SettleAsync(window);
+            string beforeClick = shellComposer.Text ?? "<null>";
+            bool sendEnabled = shellSend.IsEnabled;
+            shellSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(120);
+            await SettleAsync(window);
+            Require(SavedCount() == 0 && shellComposer.Text == "   ",
+                $"WS fail: before='{beforeClick}', sendEn={sendEnabled}, count={SavedCount()}, after='{shellComposer.Text}', curChat={shell.DebugChatPane.CurrentConversationId}");
+
+            // Oversize UTF-8 message is rejected, disables Send with inline byte counter, and preserves the draft.
+            string oversized = new string('é', AuthenticatedAppEvent.MaxBodyUtf8Bytes);
+            shellComposer.Text = oversized;
+            await SettleAsync(window);
+            Require(!shellSend.IsEnabled &&
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                        (t.Text ?? "").Contains("over limit", StringComparison.OrdinalIgnoreCase)),
+                "An oversized UTF-8 message disables Send and shows the inline byte limit.");
+            shellComposer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            await Task.Delay(120);
+            await SettleAsync(window);
+            Require(SavedCount() == 0 && shellComposer.Text == oversized,
+                "An oversized UTF-8 message stores nothing and preserves the draft.");
+
+            // Valid message with surrounding whitespace is normalized to "hello saved" and sent only once.
+            shell.SetPreviewMessagingAccess(true);
+            shellComposer.Text = "  hello saved  ";
+            await SettleAsync(window);
+            shellSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            shellSend.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 60 && SavedCount() == 0; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            await Task.Delay(150);
+            await SettleAsync(window);
+            string[] savedBodies = vault.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT body_text FROM events WHERE chat_id=$chat AND event_type='text' ORDER BY logical_seq;";
+                cmd.Parameters.AddWithValue("$chat", savedChatId);
+                using var r = cmd.ExecuteReader();
+                var list = new List<string>();
+                while (r.Read()) list.Add(r.GetString(0));
+                return list.ToArray();
+            });
+            Require(savedBodies.SequenceEqual(["hello saved"]) && shellComposer.Text == "",
+                $"Saved Messages must normalize whitespace and send once without duplicates (bodies={string.Join("|", savedBodies)}).");
+
+            // 2b. Direct Chat offline & signInNeeded guards + draft preservation.
+            // Move to Direct Chat while offline (HasServiceSession is false due to OfflineHttpHandler).
+            shell.SetPreviewMessagingAccess(false);
+            shell.SetServiceAccess(true, false, signInNeeded: false);
+            shell.SetConnectionState(false);
+            shell.SelectConversation(directChatId);
+            shell.DebugChatPane.SetMessagingAccess(true, false, attachmentsAllowed: true, canQueue: true);
+            await SettleAsync(window);
+
+            // 1) Offline regular PDF + text queues both cleanly together without dropping text.
+            var pdfFile = Path.Combine(Path.GetTempPath(), $"yinwyr-ws1-doc-{Guid.NewGuid():N}.pdf");
+            try
+            {
+                await File.WriteAllBytesAsync(pdfFile, "%PDF-1.4\n%%EOF"u8.ToArray());
+                await host.DebugLifecycle!.StageDirectFileAsync(directChatId, "notes.pdf", new MemoryStream("%PDF-1.4\n%%EOF"u8.ToArray()));
+                await shell.RefreshLocalWorkspaceAsync();
+                shell.SelectConversation(directChatId);
+                shell.DebugChatPane.SetMessagingAccess(true, false, attachmentsAllowed: true, canQueue: true);
+                await SettleAsync(window);
+
+                shellComposer.Text = "Queue me with the file";
+                await SettleAsync(window);
+                shellComposer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                for (int i = 0; i < 60 && vault.LoadPendingTextSends(directChatId).Count < 1; i++)
+                {
+                    await Task.Delay(50);
+                    await SettleAsync(window);
+                }
+                await Task.Delay(150);
+                await SettleAsync(window);
+                Require(vault.LoadPendingTextSends(directChatId).Count == 1 && shellComposer.Text == "",
+                    "Offline regular file + text queues both cleanly and clears the composer once queued.");
+
+                // 2) Offline non-queueable pasted text draft + typed text refuses BEFORE sending text and keeps both intact!
+                await host.DebugLifecycle!.StageDirectPastedTextAsync(directChatId, "pasted body content");
+                await shell.RefreshLocalWorkspaceAsync();
+                shell.SelectConversation(directChatId);
+                shell.DebugChatPane.SetMessagingAccess(true, false, attachmentsAllowed: true, canQueue: true);
+                await SettleAsync(window);
+
+                shellComposer.Text = "Keep me safe";
+                await SettleAsync(window);
+                shellComposer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                await Task.Delay(200);
+                await SettleAsync(window);
+                Require(vault.LoadPendingTextSends(directChatId).Count == 1 &&
+                        shellComposer.Text == "Keep me safe" &&
+                        vault.BuildWorkspaceSnapshot(false, false).Conversations.First(c => c.Id == directChatId).AttachmentDrafts?.Count == 1 &&
+                        shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                            (t.Text ?? "").Contains("offline", StringComparison.OrdinalIgnoreCase)),
+                    "Offline non-queueable attachment + text send must refuse cleanly without sending text and keep both draft text and staged file.");
+            }
+            finally
+            {
+                if (File.Exists(pdfFile)) File.Delete(pdfFile);
+            }
+
+            // signInNeeded = true while offline: direct text send preserves draft, shows sign-in error, queues nothing.
+            shell.SetServiceAccess(true, false, signInNeeded: true);
+            shell.SetConnectionState(false);
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Account);
+            await SettleAsync(window);
+            var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign in")) &&
+                    settingsPane.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Sign out on this device")) &&
+                    settingsPane.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                        (t.Text ?? "").Contains("still on this device", StringComparison.OrdinalIgnoreCase)),
+                "Offline Account settings with signInNeeded keeps local sign-out and offline status without misleading Sign in.");
+
+            shell.Navigate(AppRoute.Messages);
+            shell.SelectConversation(directChatId);
+            await SettleAsync(window);
+            shell.DebugChatPane.SetMessagingAccess(false, false, attachmentsAllowed: true, sessionExpired: true, canQueue: false);
+            shellComposer.Text = "Do not lose me";
+            await SettleAsync(window);
+            shellComposer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            await Task.Delay(150);
+            await SettleAsync(window);
+            Require(vault.LoadPendingTextSends(directChatId).Count == 1 && shellComposer.Text == "Do not lose me",
+                "Direct text send while signInNeeded must refuse without queuing and keep the draft intact.");
+
+            // Tapping Sign in while offline shows a clean error without crashing or losing the workspace.
+            shell.SetConnectionState(true);
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Account);
+            await SettleAsync(window);
+            settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Sign in"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 60 && !shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                     (t.Text ?? "").Contains("Couldn't reach YINWYR", StringComparison.OrdinalIgnoreCase)); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugShell is not null && host.DebugVault is not null &&
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                        (t.Text ?? "").Contains("Couldn't reach YINWYR", StringComparison.OrdinalIgnoreCase)),
+                "Sign-in while offline surfaces an inline connection error without closing the workspace or vault.");
+
+            await host.StopAsync();
+            host = null;
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (host is not null) await host.StopAsync();
+            CryptographicOperations.ZeroMemory(peer);
+            CryptographicOperations.ZeroMemory(group);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
+
+    private static async Task ExerciseLocalProfileAndRecoveryAsync(MainWindow window)
+    {
+        // 1. LoginView standalone: LocalVaultNotice, RetryStorageButton, LocalRecoveryButton, WarningTextBrush error.
+        var login = new LoginView();
+        window.Width = 410;
+        window.Height = 780;
+        window.SetView(login);
+        await SettleAsync(window);
+        bool retried = false, openedRecovery = false;
+        login.RetryStorageRequested += () => retried = true;
+        login.LocalRecoveryRequested += () => openedRecovery = true;
+        login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
+            message: "YINWYR can't access this device's storage right now.",
+            canLink: false, canRecover: false, hasLocalVault: true, canRetryStorage: true, canOpenLocalRecovery: true);
+        login.SetAvailability(hasLocalAccount: true, canSignIn: true, canCreate: false, message: "");
+        login.FindControl<TextBox>("UsernameBox")!.Text = "someone";
+        login.FindControl<TextBox>("PasswordBox")!.Text = "";
+        login.FindControl<Button>("SignInButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
+            message: "YINWYR can't access this device's storage right now.",
+            canLink: false, canRecover: false, hasLocalVault: true, canRetryStorage: true, canOpenLocalRecovery: true);
+        var signInErr = login.FindControl<TextBlock>("SignInError")!;
+        Require(((ISolidColorBrush)signInErr.Foreground!).Color == Palette.WarningText.Color,
+            "LoginView sign-in error uses WarningTextBrush for readable warning contrast.");
+        signInErr.Text = "Enter your username and password.";
+        signInErr.IsVisible = true;
+        await SettleAsync(window);
+        var retryBtn = login.FindControl<Button>("RetryStorageButton")!;
+        var recoveryBtn = login.FindControl<Button>("LocalRecoveryButton")!;
+        var vaultNotice = login.FindControl<TextBlock>("LocalVaultNotice")!;
+        Require(vaultNotice.IsEffectivelyVisible && retryBtn.IsEffectivelyVisible && recoveryBtn.IsEffectivelyVisible,
+            "LoginView exposes the existing local vault notice, retry storage button, and local recovery options.");
+        retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        recoveryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(retried && openedRecovery, "LoginView retry and local recovery actions fire their events.");
+
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-ws35-host-" + Guid.NewGuid().ToString("N"));
+        string accountDir = Path.Combine(root, "account");
+        string blockedPath = Path.Combine(root, "not-a-directory");
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        AccountHost? host = null;
+        AccountAvailability.SetDebugOverride(true);
+        try
+        {
+            // 2. WS5 Interrupted vault recovery + explicit local-vs-online erase confirmation + cancel safety.
+            Directory.CreateDirectory(accountDir);
+            string strayTemp = Path.Combine(accountDir, "vault.key.dead.tmp");
+            File.WriteAllBytes(strayTemp, [1, 2, 3]);
+            var interruptedLogin = new LoginView();
+            host = new AccountHost(interruptedLogin, accountDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            Require(interruptedLogin.FindControl<Button>("LocalRecoveryButton")!.IsEffectivelyVisible,
+                "An interrupted local vault exposes Local vault options on entry.");
+            interruptedLogin.FindControl<Button>("LocalRecoveryButton")!
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Keep files intact")) &&
+                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault on this device")) &&
+                    host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                        (t.Text ?? "").Contains("does not delete your account online", StringComparison.OrdinalIgnoreCase)),
+                "Interrupted vault recovery clearly explains local-only scope and keeps erase behind explicit options.");
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase local vault on this device"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                    (t.Text ?? "").Contains("cannot be restored from the service", StringComparison.OrdinalIgnoreCase)),
+                "Erase confirmation warns that local history cannot be restored from the service.");
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(File.Exists(strayTemp), "Cancelling local vault erase leaves local vault files completely intact.");
+            Require(host.TryNavigateBack(), "Navigating back from recovery returns to sign-in cleanly.");
+            await SettleAsync(window);
+            Require(!File.Exists(Path.Combine(accountDir, "signed.out")),
+                "Navigating back from recovery does not create a signed.out marker.");
+            await host.StopAsync();
+            host = null;
+
+            // 3. WS5 VaultPresence.Unavailable: offers Check again & Back, never destructive erase; recovers when obstacle clears.
+            File.WriteAllText(blockedPath, "blocking-file");
+            var blockedLogin = new LoginView();
+            host = new AccountHost(blockedLogin, blockedPath, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            Require(blockedLogin.FindControl<Button>("RetryStorageButton")!.IsEffectivelyVisible &&
+                    blockedLogin.FindControl<Button>("LocalRecoveryButton")!.IsEffectivelyVisible,
+                "Unavailable storage shows both Check again and Local vault options on entry.");
+            blockedLogin.FindControl<Button>("LocalRecoveryButton")!
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Check again")) &&
+                    !host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault on this device")),
+                "Unavailable storage recovery offers retry/back and never offers destructive local erase.");
+            File.Delete(blockedPath);
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check again"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            Require(blockedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible,
+                "Retrying after storage recovers returns cleanly to the Get started screen.");
+            await host.StopAsync();
+            host = null;
+
+            // 4. WS3 Local Profile persistence in SettingsPane + ProtectedVault.
+            string profileDir = Path.Combine(root, "profile");
+            Directory.CreateDirectory(profileDir);
+            var store = new ProtectedVault(profileDir, protector);
+            using (var seeded = await store.CreateAsync())
+            {
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    cmd.CommandText = """
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'me','Account Name',$device,1,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);
+                        """;
+                    cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$device", new byte[16]);
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
+                    cmd.Parameters.AddWithValue("$salt", RandomNumberGenerator.GetBytes(AccountPassword.SaltLength));
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            var profileLogin = new LoginView();
+            host = new AccountHost(profileLogin, profileDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    CreateWireHandler = () => new OfflineHttpHandler()
+                });
+            window.Width = 1120;
+            window.Height = 740;
+            window.SetView(host);
+            await SettleAsync(window);
+            host.DebugStartOpen();
+            for (int i = 0; i < 100 && host.DebugShell is null; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugShell is not null && host.DebugVault is not null, "Seeded profile host opens workspace.");
+            var shell = host.DebugShell!;
+            shell.SetServiceAccess(true, false, signInNeeded: false);
+            shell.SetConnectionState(false);
+            shell.Navigate(AppRoute.Settings);
+            shell.SelectSettings(SettingsSection.Account);
+            await SettleAsync(window);
+            var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
+            var nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
+            nameBox.Text = "My Local Alias";
+            await SettleAsync(window);
+            nameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            for (int i = 0; i < 60 && host.DebugVault!.ReadLocalProfile().DisplayNameOverride != "My Local Alias"; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias",
+                "Pressing Enter in Settings saves the local display name override to the encrypted vault.");
+
+            // Reserved name shows error and preserves the previous valid local override.
+            nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
+            nameBox.Text = "admin";
+            await SettleAsync(window);
+            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save display name"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 60 && !shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                     (t.Text ?? "").Contains("reserved", StringComparison.OrdinalIgnoreCase)); i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias" &&
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                        (t.Text ?? "").Contains("reserved", StringComparison.OrdinalIgnoreCase)),
+                "A reserved local profile name surfaces an inline error without overwriting the saved local name.");
+
+            // Clearing local display name restores null in the vault.
+            nameBox = settingsPane.GetVisualDescendants().OfType<TextBox>()
+                .Single(t => AutomationProperties.GetName(t) == "Display name on this device");
+            nameBox.Text = "";
+            await SettleAsync(window);
+            settingsPane.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save display name"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 60 && host.DebugVault!.ReadLocalProfile().DisplayNameOverride is not null; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride is null,
+                "Clearing the local display name resets the override back to the account name.");
+            await host.StopAsync();
+            host = null;
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (host is not null) await host.StopAsync();
+            if (File.Exists(blockedPath)) File.Delete(blockedPath);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
+
     private static async Task ExerciseThemeAsync(MainWindow window, string? captures)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-theme-");

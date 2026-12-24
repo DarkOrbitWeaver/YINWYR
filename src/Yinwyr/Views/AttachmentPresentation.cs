@@ -27,10 +27,18 @@ internal static class AttachmentPresentation
     internal static bool IsPreviewableImage(AttachmentInfo info) => info.Kind == AttachmentKind.Image &&
         Path.GetExtension(info.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif";
 
-    internal static string? MetadataNote(AttachmentInfo info) =>
-        info.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio
-            ? AttachmentMediaBudget.OriginalMetadataPolicy
-            : null;
+    internal static string? MetadataNote(AttachmentInfo info, bool clean) =>
+        MetadataNote(info.Name, info.Kind, clean);
+
+    internal static string? MetadataNote(string name, AttachmentKind kind, bool clean)
+    {
+        if (kind is not (AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Audio or AttachmentKind.File))
+            return null;
+        if (!clean) return AttachmentMediaBudget.OriginalMetadataPolicy;
+        return kind == AttachmentKind.Image && AttachmentMetadataCleaner.Supports(name)
+            ? AttachmentMetadataCleaner.CleanedPhotoPolicy
+            : AttachmentMetadataCleaner.UnsupportedMediaPolicy;
+    }
 
     internal static Control Row(AttachmentInfo info, IBrush foreground, IBrush secondary, string? subtitle = null)
     {

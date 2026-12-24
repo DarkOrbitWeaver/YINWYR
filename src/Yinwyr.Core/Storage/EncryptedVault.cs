@@ -7,12 +7,13 @@ namespace Yinwyr.Core.Storage;
 // Fails closed on missing/wrong key or codec error; never opens a plaintext fallback.
 public sealed partial class EncryptedVault : IDisposable
 {
+    // 6 = add encrypted, device-local profile overrides.
     // 5 = first messages wait in pending_text_sends, outgoing_introductions
     // replaces introduction_outbox and pending contact links are gone.
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 5;
+    internal const int CurrentSchemaVersion = 6;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -246,6 +247,12 @@ public sealed partial class EncryptedVault : IDisposable
                 show_previews INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))
             );
 
+            CREATE TABLE IF NOT EXISTS local_profile (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                display_name_override TEXT NULL,
+                avatar_image BLOB NULL CHECK (avatar_image IS NULL OR length(avatar_image) <= 1048576)
+            );
+
             CREATE TABLE IF NOT EXISTS local_privacy (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 lock_mode INTEGER NOT NULL CHECK (lock_mode IN (0, 1, 2)),
@@ -254,6 +261,7 @@ public sealed partial class EncryptedVault : IDisposable
                 pin_iterations INTEGER NOT NULL DEFAULT 0,
                 screen_protection INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1)),
                 verify_downloads INTEGER NOT NULL DEFAULT 0 CHECK (verify_downloads IN (0, 1)),
+                clean_media_metadata INTEGER NOT NULL DEFAULT 1 CHECK (clean_media_metadata IN (0, 1)),
                 pin_failures INTEGER NOT NULL DEFAULT 0
             );
 
@@ -795,6 +803,8 @@ public sealed partial class EncryptedVault : IDisposable
                 "INTEGER NOT NULL DEFAULT 0 CHECK (screen_protection IN (0, 1))");
             EnsureColumn(conn, tx, "local_privacy", "verify_downloads",
                 "INTEGER NOT NULL DEFAULT 0 CHECK (verify_downloads IN (0, 1))");
+            EnsureColumn(conn, tx, "local_privacy", "clean_media_metadata",
+                "INTEGER NOT NULL DEFAULT 1 CHECK (clean_media_metadata IN (0, 1))");
             EnsureColumn(conn, tx, "local_privacy", "pin_failures", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(conn, tx, "local_notifications", "show_previews",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_previews IN (0, 1))");

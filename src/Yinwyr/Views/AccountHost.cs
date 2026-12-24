@@ -93,6 +93,8 @@ public sealed partial class AccountHost : UserControl
         public Func<HttpMessageHandler>? CreateWireHandler { get; init; }
         public Func<HttpFreshnessWitness?>? CreateWitness { get; init; }
         public Func<string, IVaultKeyProtector?>? OverrideProtector { get; init; }
+        public Func<IVaultKeyProtector?>? OverrideDeviceProtector { get; init; }
+        public Func<string, string>? OverrideDirectory { get; init; }
         public bool AllowImportedTestVault { get; init; }
         public bool AutoConfirmRecovery { get; init; }
         public Action<AccountHost>? OnEntryShown { get; init; }
@@ -152,6 +154,8 @@ public sealed partial class AccountHost : UserControl
         login.CreateRequested += () => ShowEnrollment();
         login.LinkRequested += ShowNewDeviceLink;
         login.RecoveryRequested += ShowRecovery;
+        login.RetryStorageRequested += () => ShowEntry(null, allowAutoOpen: false);
+        login.LocalRecoveryRequested += () => ShowLocalVaultRecovery();
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
@@ -198,6 +202,9 @@ public sealed partial class AccountHost : UserControl
 
     private IVaultKeyProtector? DeviceProtector()
     {
+#if DEBUG
+        if (debugHooks?.OverrideDeviceProtector is { } overrideDevice) return overrideDevice();
+#endif
         deviceProtectorInstance ??= deviceKeyProtector?.Invoke();
         return deviceProtectorInstance;
     }
@@ -214,11 +221,13 @@ public sealed partial class AccountHost : UserControl
     {
         var protector = Protector("vault");
         var deviceProtector = DeviceProtector();
+        string path = directory;
 #if DEBUG
+        if (debugHooks?.OverrideDirectory?.Invoke(directory) is { } overriddenDir) path = overriddenDir;
         if (debugHooks is { AllowImportedTestVault: true })
-            return ProtectedVault.ForImportedLocalTest(directory, protector, deviceProtector);
+            return ProtectedVault.ForImportedLocalTest(path, protector, deviceProtector);
 #endif
-        return new ProtectedVault(directory, protector, deviceProtector);
+        return new ProtectedVault(path, protector, deviceProtector);
     }
 
     private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
@@ -240,13 +249,17 @@ public sealed partial class AccountHost : UserControl
         pinLockView = null;
         var store = Store();
         var presence = store.Presence;
+        bool localPresent = presence is VaultPresence.Present or VaultPresence.Interrupted;
+        bool canRetryStorage = platformReady && presence != VaultPresence.Absent;
+        bool canOpenLocalRecovery = presence is VaultPresence.Present or VaultPresence.Interrupted or VaultPresence.Unavailable;
         if (presence != VaultPresence.Absent)
         {
             if (presence == VaultPresence.Present && store.IsSignedOut)
             {
                 bool canSignInAfterSignOut = CanSignInLocal();
                 login.SetAvailability(true, canSignInAfterSignOut, false,
-                    message ?? (canSignInAfterSignOut ? "" : "Account access is unavailable."), false, false);
+                    message ?? (canSignInAfterSignOut ? "" : "This device's existing vault could not be unlocked right now. Your saved data has not been erased or replaced."),
+                    false, false, hasLocalVault: true, canRetryStorage: canRetryStorage, canOpenLocalRecovery: true);
                 Content = login;
                 ApplyPrivacySurfaces();
 #if DEBUG
@@ -283,8 +296,10 @@ public sealed partial class AccountHost : UserControl
                 {
                     VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
                     VaultPresence.Unavailable => "Can't access your saved data. Check storage access.",
-                    _ => canSignIn ? "Sign in to continue." : "Account access is unavailable."
-                }), false, false);
+                    _ => canSignIn
+                        ? "An existing encrypted local vault is on this device. Sign in to continue."
+                        : "This device's existing local vault couldn't be unlocked right now. Your saved data has not been erased or replaced."
+                }), false, false, hasLocalVault: localPresent, canRetryStorage: canRetryStorage, canOpenLocalRecovery: canOpenLocalRecovery);
             Content = login;
             ApplyPrivacySurfaces();
 #if DEBUG
@@ -292,7 +307,6 @@ public sealed partial class AccountHost : UserControl
 #endif
             return;
         }
-
         lockMode = AppLockMode.Normal;
         bool canEnroll = CanEnroll(), canLink = CanLink(), canRecover = CanRecover();
         login.SetAvailability(false, false, canEnroll, message ??
@@ -463,19 +477,24 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR is busy right now. Try again later.");
         }
-        catch (UnauthorizedAccessException)
-        {
-            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
-        }
         catch (HttpRequestException)
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Couldn't reach YINWYR. Check your connection and try again.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Incorrect username or password.");
         }
         catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or
             ArgumentException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (fence.IsStillValid(generation))
-                await ReturnToEntryAsync("Couldn't access your account. Your existing data has not been replaced.");
+            {
+                if (Store().Presence != VaultPresence.Absent)
+                    ShowLocalVaultRecovery("Couldn't unlock the existing local vault on this device. Your saved data has not been erased or replaced.");
+                else
+                    await ReturnToEntryAsync("Couldn't access your account. Your existing data has not been replaced.");
+            }
         }
         finally
         {
@@ -488,6 +507,25 @@ public sealed partial class AccountHost : UserControl
             if (shell is not null && (pendingDocumentSelection is not null || documentPickerNotice is not null))
                 Dispatcher.UIThread.Post(ResumePendingDocument);
         }
+    }
+
+    private async Task SignInAsync(string username, string password, CancellationToken ct)
+    {
+        if (!CanSignInLocal()) throw new CryptographicException("Sign-in is unavailable.");
+        string normalized = HandleRules.NormalizeAndValidate(username);
+        var store = Store();
+        EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
+        vault = opened;
+        ct.ThrowIfCancellationRequested();
+        string? savedHandle = vault.ReadAccountHandle();
+        if (!string.Equals(savedHandle, normalized, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("Incorrect username or password.");
+        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        if (!await lifecycle.SignInAsync(password, ct))
+            throw new UnauthorizedAccessException("Incorrect username or password.");
+        ct.ThrowIfCancellationRequested();
+        store.SetSignedOut(false);
+        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
 
     private async Task TryAutoOpenAsync(CancellationToken ct)
@@ -524,7 +562,17 @@ public sealed partial class AccountHost : UserControl
         {
             suppressAutoOpen = true;
             await DisposeWorkspaceAsync();
-            ShowEntry("Sign in again to continue.", allowAutoOpen: false);
+            var presence = Store().Presence;
+            if (presence == VaultPresence.Unavailable)
+                ShowEntry("Couldn't access your saved data. Check storage access and try again.", allowAutoOpen: false);
+            else if (presence == VaultPresence.Interrupted)
+                ShowEntry("Your saved data is incomplete. Keep the existing files intact.", allowAutoOpen: false);
+            else if (presence == VaultPresence.Present && CanSignInLocal())
+                ShowEntry("Quick unlock didn't open your local vault. Sign in again to continue, or open local vault options below.", allowAutoOpen: false);
+            else if (presence == VaultPresence.Present)
+                ShowLocalVaultRecovery("This device couldn't unlock your existing local vault. Your saved data has not been erased or replaced.");
+            else
+                ShowEntry("Sign in again to continue.", allowAutoOpen: false);
         }
     }
 
@@ -585,26 +633,6 @@ public sealed partial class AccountHost : UserControl
         Store().SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
-
-    private async Task SignInAsync(string username, string password, CancellationToken ct)
-    {
-        if (!CanSignInLocal()) throw new CryptographicException("Sign-in is unavailable.");
-        string normalized = HandleRules.NormalizeAndValidate(username);
-        var store = Store();
-        EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
-        vault = opened;
-        ct.ThrowIfCancellationRequested();
-        string? savedHandle = vault.ReadAccountHandle();
-        if (!string.Equals(savedHandle, normalized, StringComparison.Ordinal))
-            throw new UnauthorizedAccessException("Incorrect username or password.");
-        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-        if (!await lifecycle.SignInAsync(password, ct))
-            throw new UnauthorizedAccessException("Incorrect username or password.");
-        ct.ThrowIfCancellationRequested();
-        store.SetSignedOut(false);
-        await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
-    }
-
     private async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct)
     {
         if (store.CanUseDeviceUnlock)
@@ -613,6 +641,140 @@ public sealed partial class AccountHost : UserControl
             catch (InvalidDataException) when (store.HasExternalUnlock) { return await store.OpenAsync(ct); }
         }
         return await store.OpenAsync(ct);
+    }
+
+    private void ShowLocalVaultRecovery(string? detail = null)
+    {
+        if (stopped || stopping || shell is not null || vault is not null) return;
+        UiTheme.Apply(UiTheme.Obsidian);
+        var store = Store();
+        var presence = store.Presence;
+        var message = new TextBlock
+        {
+            Text = detail ?? presence switch
+            {
+                VaultPresence.Unavailable => "YINWYR can't access this device's storage right now. Check storage permissions or free space and try again.",
+                VaultPresence.Interrupted => "This device has incomplete local vault files. Keep them intact unless you explicitly erase this device's local data.",
+                _ => store.CanOpenExisting
+                    ? "An encrypted local vault is already stored on this device. Your saved chats, drafts, and attachments stay here and cannot be restored from the service."
+                    : "This device's existing local vault couldn't be unlocked because its device unlock key is unavailable. Without a saved unlock key, the encrypted local files cannot be opened, though they remain intact unless you explicitly erase them."
+            },
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13.5,
+            LineHeight = 20,
+            Foreground = Palette.Secondary
+        };
+        var note = new TextBlock
+        {
+            Text = "Erasing a local vault only removes files on this device. It does not delete your account online.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+            LineHeight = 18,
+            Foreground = Palette.Muted
+        };
+        var buttons = new List<Control>();
+        if (presence == VaultPresence.Unavailable)
+        {
+            var retry = new Button { Content = "Check again", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+            retry.Classes.Add("primary");
+            retry.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            var back = Link("Back");
+            back.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            buttons.Add(retry);
+            buttons.Add(back);
+        }
+        else if (presence == VaultPresence.Interrupted)
+        {
+            var keep = new Button { Content = "Keep files intact", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+            keep.Classes.Add("primary");
+            keep.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            var retry = new Button { Content = "Check again", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            retry.Classes.Add("secondary");
+            retry.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            var erase = new Button { Content = "Erase local vault on this device", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            erase.Classes.Add("danger");
+            erase.Click += (_, _) => ShowConfirmEraseLocalVault(fromRecovery: true);
+            buttons.Add(keep);
+            buttons.Add(retry);
+            buttons.Add(erase);
+        }
+        else
+        {
+            if (presence == VaultPresence.Present && CanSignInLocal())
+            {
+                var signInAgain = new Button { Content = "Back to sign-in", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+                signInAgain.Classes.Add("primary");
+                signInAgain.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+                buttons.Add(signInAgain);
+            }
+            var keepIntact = new Button
+            {
+                Content = presence == VaultPresence.Present && CanSignInLocal() ? "Keep vault intact" : "Keep vault intact and go back",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                MinHeight = 42
+            };
+            keepIntact.Classes.Add(buttons.Count == 0 ? "primary" : "secondary");
+            keepIntact.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            var erase = new Button { Content = "Erase local vault on this device", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
+            erase.Classes.Add("danger");
+            erase.Click += (_, _) => ShowConfirmEraseLocalVault(fromRecovery: true);
+            buttons.Add(keepIntact);
+            buttons.Add(erase);
+        }
+        Control[] controls = [message, note, .. buttons];
+        Content = Page("Local vault options", "", controls);
+        Touch();
+    }
+
+    private void ShowConfirmEraseLocalVault(bool fromRecovery)
+    {
+        if (stopped || stopping || shell is not null || vault is not null) return;
+        UiTheme.Apply(UiTheme.Obsidian);
+        var warning = new TextBlock
+        {
+            Text = "This permanently deletes the encrypted vault and all local chats, drafts, and attachments on this device. It does not delete your account online, and local history cannot be restored from the service.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13.5,
+            LineHeight = 20,
+            Foreground = Palette.WarningText
+        };
+        var cancel = new Button { Content = "Cancel", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+        cancel.Classes.Add("primary");
+        cancel.Click += (_, _) =>
+        {
+            if (fromRecovery) ShowLocalVaultRecovery();
+            else ShowEntry(null, allowAutoOpen: false);
+        };
+        var confirmErase = new Button { Content = "Erase local vault", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
+        confirmErase.Classes.Add("danger");
+        confirmErase.Click += (_, _) => Begin(EraseLocalVaultAsync);
+        Content = Page("Erase local vault on this device?", "", warning, cancel, confirmErase);
+        Touch();
+        cancel.Focus();
+    }
+
+    private async Task EraseLocalVaultAsync(CancellationToken ct)
+    {
+        var store = Store();
+        try
+        {
+            await store.DestroyAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            ShowLocalVaultRecovery();
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+        {
+            ShowLocalVaultRecovery("Some local vault files could not be removed. Check storage access and try again.");
+            return;
+        }
+        ct.ThrowIfCancellationRequested();
+        if (store.Presence == VaultPresence.Absent)
+            ShowEntry("Local vault erased on this device. Your online account was not deleted.", allowAutoOpen: false);
+        else
+            ShowLocalVaultRecovery("Some local vault files remain on this device. Check storage access and try again.");
     }
 
     private void ShowPasswordReset()
@@ -819,6 +981,10 @@ public sealed partial class AccountHost : UserControl
         shell.LockModeRequested += RequestLockMode;
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
+        shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
+        shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
+        shell.LocalProfileAvatarRequested += RequestLocalProfileAvatar;
+        shell.LocalProfileAvatarRemoveRequested += RequestLocalProfileAvatarRemoval;
         shell.FindableRequested += RequestFindable;
         shell.DownloadVerificationRequested += RequestDownloadVerification;
         shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
@@ -1211,6 +1377,11 @@ public sealed partial class AccountHost : UserControl
             return shell.TryBack();
         }
         if (Content is LoginView or PinLockView) return false;
+        if (shell is null && vault is null)
+        {
+            ShowEntry(null, allowAutoOpen: false);
+            return true;
+        }
         _ = LockAsync();
         return true;
     }
@@ -1247,26 +1418,30 @@ public sealed partial class AccountHost : UserControl
     private async Task RenewSessionAsync(AccountLifecycle owner)
     {
         bool renewed = false;
+        bool networkFailed = false;
         try
         {
             renewed = await owner.RenewSessionAsync().ConfigureAwait(false);
             signInNeeded = !renewed;
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or
-            CryptographicException or InvalidDataException or InvalidOperationException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException or
+            OperationCanceledException or ObjectDisposedException or CryptographicException or InvalidDataException or InvalidOperationException)
         {
+            networkFailed = ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException;
             signInNeeded = IsRefusal(ex) || IsLocalRefusal(ex);
             Trace.TraceWarning($"Session renewal failed ({ex.GetType().Name}).");
         }
         if (!Dispatcher.UIThread.CheckAccess())
-            Dispatcher.UIThread.Post(() => FinishSessionRenewal(owner, renewed));
+            Dispatcher.UIThread.Post(() => FinishSessionRenewal(owner, renewed, networkFailed));
         else
-            FinishSessionRenewal(owner, renewed);
+            FinishSessionRenewal(owner, renewed, networkFailed);
     }
 
-    private void FinishSessionRenewal(AccountLifecycle owner, bool renewed)
+    private void FinishSessionRenewal(AccountLifecycle owner, bool renewed, bool networkFailed)
     {
         if (stopped || stopping || locking is not null || !ReferenceEquals(lifecycle, owner)) return;
+        if (networkFailed) shell?.SetConnectionState(false);
+        else if (renewed) shell?.SetConnectionState(true);
         UpdateServiceAccess();
         if (!renewed) return;
         StartInboxSync();
@@ -1276,16 +1451,28 @@ public sealed partial class AccountHost : UserControl
     private void RequestSignIn()
     {
         if (lifecycle is null || shell is null) return;
-        Begin(async ct =>
+        BeginWorkspace(async ct =>
         {
             string? removed = null;
+            bool networkFailed = false;
             try { signInNeeded = !await lifecycle.RenewSessionAsync(ct); }
             catch (DeviceRemovedException ex) { signInNeeded = true; removed = ex.Message; }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                ex is HttpRequestException or IOException or System.Net.WebSockets.WebSocketException)
+            {
+                networkFailed = true;
+                shell?.SetConnectionState(false);
+            }
             ct.ThrowIfCancellationRequested();
+            if (!networkFailed && !signInNeeded) shell?.SetConnectionState(true);
             UpdateServiceAccess();
             ShowShellContent();
-            if (removed is null) StartInboxSync();
-            else shell.ShowOperationError(removed);
+            if (networkFailed)
+                shell?.ShowOperationError("Couldn't reach YINWYR. Check your connection and try again.");
+            else if (removed is null)
+                StartInboxSync();
+            else
+                shell?.ShowOperationError(removed);
         });
     }
 
@@ -1323,21 +1510,27 @@ public sealed partial class AccountHost : UserControl
             }
             finally
             {
+                bool vaultAbsentAfterDestroy = false;
                 if (destroyLocalVault)
                 {
                     // Destroy the local vault and its hardware key, so a copy of the app
                     // data taken earlier cannot be reopened to guess the PIN again.
-                    try { await Store().DestroyAsync(CancellationToken.None); }
+                    try
+                    {
+                        var store = Store();
+                        await store.DestroyAsync(CancellationToken.None);
+                        vaultAbsentAfterDestroy = store.Presence == VaultPresence.Absent;
+                    }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
                     {
                         cleared = false;
                         Trace.TraceWarning($"Local vault cleanup after sign-out failed ({ex.GetType().Name}).");
                     }
                 }
+                if (!vaultAbsentAfterDestroy) Store().SetSignedOut(true);
+                ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)
+                    : "Signed out. Local data could not be fully cleared; clear this app's storage before signing in again.", allowAutoOpen: false);
             }
-            Store().SetSignedOut(true);
-            ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)
-                : "Signed out. Local data could not be fully cleared; clear this app's storage before signing in again.", allowAutoOpen: false);
         });
     }
 
@@ -1503,6 +1696,10 @@ public sealed partial class AccountHost : UserControl
                 closingShell.LockModeRequested -= RequestLockMode;
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
+                closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
+                closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
+                closingShell.LocalProfileAvatarRequested -= RequestLocalProfileAvatar;
+                closingShell.LocalProfileAvatarRemoveRequested -= RequestLocalProfileAvatarRemoval;
                 closingShell.FindableRequested -= RequestFindable;
                 closingShell.DownloadVerificationRequested -= RequestDownloadVerification;
                 closingShell.NotificationSettingsChanged -= UpdateBackgroundDeliveryState;

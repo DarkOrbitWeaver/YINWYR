@@ -9,8 +9,9 @@ public sealed record MediaBudgetMetadata(MediaContainerKind Container, TimeSpan?
 
 // Shared pre-decode policy for authenticated media bytes. Native decoders must
 // receive only containers whose size, duration, dimensions and media type fit
-// these bounds. Original bytes are preserved for every attachment; YINWYR does
-// not strip EXIF/GPS or audio/video metadata before sharing.
+// these bounds. When CleanMediaMetadata is enabled (the default), JPEG, PNG and
+// WebP photos are cleaned locally via AttachmentMetadataCleaner before staging;
+// original bytes are preserved when cleaning is off or for other media formats.
 public static class AttachmentMediaBudget
 {
     public const int MaxEncodedBytes = AttachmentDraft.MaxFileBytes;

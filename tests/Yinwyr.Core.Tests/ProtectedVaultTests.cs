@@ -578,14 +578,22 @@ public sealed class ProtectedVaultTests
         {
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
             {
-                Assert.Equal(5, EncryptedVault.CurrentSchemaVersion);
+                Assert.Equal(6, EncryptedVault.CurrentSchemaVersion);
                 vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
                     RandomNumberGenerator.GetBytes(32), false, false, false, 1));
                 vault.SaveDraft("chat", "zero revision", 1);
                 Assert.Equal("zero revision", vault.BuildWorkspaceSnapshot(false, false).Conversations.Single().Draft);
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "DROP TABLE local_profile; PRAGMA user_version = 5;";
+                    cmd.ExecuteNonQuery();
+                });
             }
             using (var vault = EncryptedVault.OpenExisting(path, key))
             {
+                Assert.Equal(new LocalProfile(null, null), vault.ReadLocalProfile());
                 vault.RunWriteTransaction((conn, tx) =>
                 {
                     using var cmd = conn.CreateCommand();
@@ -627,5 +635,30 @@ public sealed class ProtectedVaultTests
             if (File.Exists(path)) File.Delete(path);
             if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
             if (File.Exists(path + "-journal")) File.Delete(path + "-journal");
+        }
+    }
+
+    [Fact]
+    public async Task SetSignedOutAndDestroyRemoveSignedOutArtifacts()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var primary = new Protector();
+        try
+        {
+            var store = new ProtectedVault(root, primary);
+            using (var vault = await store.CreateAsync())
+                Assert.Equal("ok", vault.VerifyIntegrity());
+
+            store.SetSignedOut(true);
+            Assert.True(store.IsSignedOut);
+            Assert.True(File.Exists(Path.Combine(root, "signed.out")));
+
+            await store.DestroyAsync();
+            Assert.False(File.Exists(Path.Combine(root, "signed.out")));
+            Assert.Equal(VaultPresence.Absent, store.Presence);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
         }
     }}

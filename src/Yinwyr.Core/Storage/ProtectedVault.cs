@@ -350,6 +350,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
                         name.StartsWith("vault.key.", StringComparison.OrdinalIgnoreCase) ||
                         name.Equals("vault.device", StringComparison.OrdinalIgnoreCase) ||
                         name.StartsWith("vault.device.", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("signed.out", StringComparison.OrdinalIgnoreCase) ||
                         name.Contains(".vault", StringComparison.OrdinalIgnoreCase);
                     if (!vaultArtifact) continue;
                     try { File.Delete(path); }

@@ -213,6 +213,21 @@ public sealed partial class AccountHost
         PresentPrivacy(vault.ReadPrivacyPreferences());
     }
 
+    private void RequestCleanMediaMetadata(bool enabled)
+    {
+        if (!CanUseWorkspace() || vault is null || shell is null) return;
+        try
+        {
+            vault.SetCleanMediaMetadata(enabled);
+            PresentPrivacy(vault.ReadPrivacyPreferences());
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell.ShowOperationError("Couldn't save the media metadata setting.");
+            shell.RefreshPrivacy();
+        }
+    }
+
     private void PresentPrivacy(PrivacyPreferences privacy)
     {
         var store = Store();

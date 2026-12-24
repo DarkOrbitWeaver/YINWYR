@@ -59,6 +59,15 @@
                    LineHeight="19"
                    Foreground="{StaticResource SecondaryBrush}"/>
 
+        <TextBlock x:Name="LocalVaultNotice"
+                   IsVisible="False"
+                   TextWrapping="Wrap"
+                   TextAlignment="Center"
+                   FontSize="13"
+                   LineHeight="19"
+                   Foreground="{StaticResource SecondaryBrush}"
+                   Text="An encrypted local vault is already stored on this device."/>
+
         <StackPanel x:Name="SignInPanel" Spacing="12" IsVisible="False">
           <TextBox x:Name="UsernameBox"
                    PlaceholderText="Username"
@@ -89,7 +98,7 @@
                      TextAlignment="Center"
                      FontSize="13"
                      LineHeight="19"
-                     Foreground="{StaticResource WarningText}"/>
+                     Foreground="{StaticResource WarningTextBrush}"/>
           <Button x:Name="SignInButton"
                   Content="Sign in"
                   Classes="primary"
@@ -97,6 +106,20 @@
                   MinHeight="44"/>
           <Button x:Name="ResetPasswordButton"
                   Content="Forgot password?"
+                  Classes="link"
+                  HorizontalAlignment="Center"
+                  IsVisible="False"/>
+        </StackPanel>
+
+        <StackPanel x:Name="LocalRecoveryPanel" Spacing="10" IsVisible="False">
+          <Button x:Name="RetryStorageButton"
+                  Content="Check again"
+                  Classes="secondary"
+                  HorizontalAlignment="Stretch"
+                  MinHeight="42"
+                  IsVisible="False"/>
+          <Button x:Name="LocalRecoveryButton"
+                  Content="Local vault options"
                   Classes="link"
                   HorizontalAlignment="Center"
                   IsVisible="False"/>

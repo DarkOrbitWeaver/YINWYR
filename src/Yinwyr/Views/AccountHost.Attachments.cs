@@ -451,7 +451,12 @@ public sealed partial class AccountHost
             drafts.Count is < 1 or > AttachmentDraft.MaxFiles || drafts.Count > 1 && drafts.Any(d => !d.IsRegularFile)) return;
         bool saved = vault!.IsSavedConversation(chatId);
         byte[]? peer = null;
-        if (!saved && !TryHex(peerId, 32, out peer)) return;
+        if (!saved && (!AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out peer))) return;
+        if (!saved && signInNeeded)
+        {
+            shell?.ShowOperationError("Sign in to send this attachment. Your draft is kept.");
+            return;
+        }
         BeginWorkspace(ct => SendDraftAttachmentsAsync(peerId, peer, chatId, drafts, originalText, ct,
             draftRevision: draftRevision));
     }
@@ -466,6 +471,34 @@ public sealed partial class AccountHost
             return false;
         }
         bool saved = vault!.IsSavedConversation(chatId);
+        bool hasTextDraft = drafts.Any(d => d.IsTextDraft);
+        string? textDraftBody = hasTextDraft ? MessageText.Normalize(originalText) : null;
+        if (hasTextDraft && string.IsNullOrEmpty(textDraftBody))
+        {
+            shell!.ShowOperationError("The text draft is empty.");
+            return false;
+        }
+        string? separateText = !hasTextDraft && !string.IsNullOrWhiteSpace(originalText)
+            ? MessageText.Normalize(originalText)
+            : null;
+        if (separateText is not null)
+        {
+            if (!saved && (signInNeeded || !AccountAvailability.CanSendMessages))
+            {
+                shell!.ShowOperationError("Sign in to send this message. Your draft is kept.");
+                return false;
+            }
+            if (!saved && !HasServiceSession() && drafts.Any(d => !d.CanQueueOffline))
+            {
+                shell!.ShowOperationError(signInNeeded
+                    ? "Sign in to send this message and file. Your draft is kept."
+                    : "You're offline. Reconnect to send this message and file. Your draft is kept.");
+                return false;
+            }
+            bool textSent = await SendTextAsync(shell!, lifecycle!, vault!, peer, chatId, separateText, null, draftRevision);
+            if (!textSent) return false;
+            ct.ThrowIfCancellationRequested();
+        }
         var accepted = acceptedDraftIds ?? [];
         if (drafts.Count > 1) await lifecycle!.BindDirectDraftAlbumAsync(chatId, drafts.Select(draft => draft.Id).ToArray(), ct);
         for (int i = 0; i < drafts.Count; i++)
@@ -488,9 +521,10 @@ public sealed partial class AccountHost
                 {
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     await Task.Run(() => vault.AppendSavedAttachment(chatId, draft.Id,
-                        draft.IsTextDraft ? originalText : null, now, ct, draftRevision), ct);
+                        draft.IsTextDraft ? textDraftBody : null, now, ct, draftRevision), ct);
                     ct.ThrowIfCancellationRequested();
                     accepted.Add(draft.Id);
+                    if (draft.IsTextDraft && draftRevision > 0) sentDrafts[chatId] = draftRevision;
                     await shell!.RefreshLocalWorkspaceAsync();
                     continue;
                 }
@@ -501,21 +535,24 @@ public sealed partial class AccountHost
                 shell?.ShowAttachmentProgress(chatId, new AttachmentProgress(AttachmentPhase.Uploading, 0, draft.Info.Size),
                     draft.Info.Name, number, drafts.Count);
                 var result = await lifecycle!.SendDirectAttachmentAsync(peer!, chatId, draft.Id,
-                    draft.IsTextDraft ? originalText : null, progress, ct, draftRevision);
+                    draft.IsTextDraft ? textDraftBody : null, progress, ct, draftRevision);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (result.EventId.Length == 0)
                 {
+                    if (draft.IsTextDraft) ForgetSentDraft(chatId, draftRevision);
                     shell.ShowOperationError(result.ErrorMessage ?? "Couldn't confirm the file. Unsent drafts remain local.");
                     break;
                 }
                 accepted.Add(draft.Id);
+                if (draft.IsTextDraft && draftRevision > 0) sentDrafts[chatId] = draftRevision;
                 if (result.State == MessageDeliveryState.Queued)
                     Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
                 else if (result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered)
                     Avalonia.Threading.Dispatcher.UIThread.Post(() => shell?.SetConnectionState(true));
                 if (result.State is MessageDeliveryState.Failed or MessageDeliveryState.Uncertain)
                 {
+                    if (draft.IsTextDraft) ForgetSentDraft(chatId, draftRevision);
                     shell.ShowOperationError(result.State == MessageDeliveryState.Uncertain
                         ? "Not confirmed yet. It will be sent again."
                         : result.ErrorMessage ?? "The service didn't accept this file. It was not delivered.");
@@ -528,6 +565,7 @@ public sealed partial class AccountHost
                 HttpRequestException or Microsoft.Data.Sqlite.SqliteException)
             {
                 ct.ThrowIfCancellationRequested();
+                if (draft.IsTextDraft) ForgetSentDraft(chatId, draftRevision);
                 shell!.ShowOperationError(AttachmentFailureMessage(ex,
                     "Couldn't confirm the file. Unsent drafts remain local."));
                 break;
