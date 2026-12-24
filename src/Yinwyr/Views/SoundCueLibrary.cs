@@ -11,9 +11,7 @@ public enum SoundCue
     CallEnded = 4
 }
 
-// Generates tiny, warm, conservative-gain 22.05 kHz 16-bit mono PCM WAV cues in memory.
-// Zero third-party audio dependencies, zero harsh clipping, and gentle fade envelopes
-// so high-volume headphones stay comfortable (per YINWYR Blueprint sound policy).
+// Generates short, quiet 22.05 kHz 16-bit mono PCM WAV cues in memory.
 public static class SoundCueLibrary
 {
     private const int SampleRate = 22_050;
@@ -35,7 +33,7 @@ public static class SoundCueLibrary
 
     private static byte[] BuildMessage()
     {
-        // Soft single warm bell tone (E5 + subtle octave overtone), 260 ms, conservative -13 dBFS peak.
+        // Short message chime (E5, 260 ms).
         int count = (int)(SampleRate * 0.26);
         float[] pcm = new float[count];
         AddTone(pcm, 0.0, 0.24, 659.25, 0.19, overtone: 0.04, decay: 11.0);
@@ -44,7 +42,7 @@ public static class SoundCueLibrary
 
     private static byte[] BuildIncomingRing()
     {
-        // Calm double-pulse harmonic interval (A4+E5) followed by quiet rest, 2.4 s loopable.
+        // Double-pulse incoming ring (A4+E5, 2.4 s loop).
         int count = (int)(SampleRate * 2.40);
         float[] pcm = new float[count];
         AddTone(pcm, 0.00, 0.34, 440.00, 0.14, overtone: 0.025, decay: 3.5);
@@ -56,7 +54,7 @@ public static class SoundCueLibrary
 
     private static byte[] BuildOutgoingRing()
     {
-        // Subtle distant single ringback pulse (392 Hz), 2.2 s loopable.
+        // Single ringback pulse (392 Hz, 2.2 s loop).
         int count = (int)(SampleRate * 2.20);
         float[] pcm = new float[count];
         AddTone(pcm, 0.00, 0.55, 392.00, 0.09, overtone: 0.015, decay: 2.0);
@@ -65,7 +63,7 @@ public static class SoundCueLibrary
 
     private static byte[] BuildCallConnected()
     {
-        // Gentle rising two-note interval (C5 -> E5), 260 ms.
+        // Rising two-note connect cue (C5 to E5).
         int count = (int)(SampleRate * 0.26);
         float[] pcm = new float[count];
         AddTone(pcm, 0.00, 0.13, 523.25, 0.14, overtone: 0.02, decay: 9.0);
@@ -75,7 +73,7 @@ public static class SoundCueLibrary
 
     private static byte[] BuildCallEnded()
     {
-        // Gentle falling two-note interval (E5 -> B4), 280 ms.
+        // Falling two-note end cue (E5 to B4).
         int count = (int)(SampleRate * 0.28);
         float[] pcm = new float[count];
         AddTone(pcm, 0.00, 0.13, 659.25, 0.13, overtone: 0.015, decay: 9.0);
