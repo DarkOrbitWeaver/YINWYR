@@ -7960,6 +7960,46 @@ internal static partial class Program
         await SettleAsync(window);
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "groups-info-snow.png");
+
+        // 4. SoundCueLibrary integrity + conservative peak gain (Blueprint sound policy)
+        foreach (SoundCue cue in Enum.GetValues<SoundCue>())
+        {
+            byte[] wav = SoundCueLibrary.GetWav(cue);
+            Require(wav.Length > 44 && wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F' &&
+                    wav[8] == 'W' && wav[9] == 'A' && wav[10] == 'V' && wav[11] == 'E',
+                $"SoundCue.{cue} must emit valid RIFF/WAVE PCM.");
+            short peak = 0;
+            for (int i = 44; i + 1 < wav.Length; i += 2)
+            {
+                short s = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(wav.AsSpan(i, 2));
+                if (s == short.MinValue) s = short.MaxValue;
+                if (Math.Abs(s) > peak) peak = Math.Abs(s);
+            }
+            Require(peak > 100 && peak <= 16_384, $"SoundCue.{cue} peak {peak} must be audible and conservative (<= -6 dBFS).");
+        }
+
+        // 5. Settings -> Notifications & Sounds (Obsidian & Snow)
+        var settings = new SettingsPane();
+        settings.SetNotificationsAvailable(true);
+        settings.SetNotifications(enabled: true, sound: true, showPreview: true);
+        settings.SetSoundSettings(callRingtone: true, callCues: true);
+        settings.ShowSection(SettingsSection.Notifications, snap, compact: false, currentTextScale: 1.0, currentEnterSends: true, currentReduceMotion: false, currentTheme: UiTheme.Obsidian);
+        window.Width = 520; window.Height = 640;
+        window.Content = settings;
+        UiTheme.Apply(UiTheme.Obsidian);
+        await SettleAsync(window);
+        Require(settings.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Sounds") &&
+                settings.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Call ringtone") &&
+                settings.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Call connected & ended"),
+            "Notifications settings must show independent Sounds toggles.");
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "notifications-sounds-obsidian.png");
+
+        UiTheme.Apply(UiTheme.Snow);
+        settings.ShowSection(SettingsSection.Notifications, snap, compact: false, currentTextScale: 1.0, currentEnterSends: true, currentReduceMotion: false, currentTheme: UiTheme.Snow);
+        await SettleAsync(window);
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "notifications-sounds-snow.png");
         UiTheme.Apply(UiTheme.Obsidian);
     }
 }

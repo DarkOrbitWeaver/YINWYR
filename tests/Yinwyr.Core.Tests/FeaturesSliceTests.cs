@@ -316,4 +316,85 @@ public sealed class FeaturesSliceTests
             cmd.ExecuteNonQuery();
         });
     }
+
+    [Fact]
+    public void GroupMessageEditDeleteAndAuthorGuardWork()
+    {
+        byte[] gid = SHA256.HashData("group-edit-delete"u8);
+        var edit = new GroupMessagePayload(gid, "mut-1", "Updated text", null, 1_700_000_010,
+            GroupMessageAction.Edit, "orig-1", 1_700_000_010);
+        var decodedEdit = GroupMessagePayload.Decode(edit.Encode());
+        Assert.Equal(GroupMessageAction.Edit, decodedEdit.Action);
+        Assert.Equal("orig-1", decodedEdit.TargetEventId);
+        Assert.Equal(1_700_000_010, decodedEdit.EditRevision);
+        Assert.Equal("Updated text", decodedEdit.BodyText);
+
+        var del = new GroupMessagePayload(gid, "mut-2", "", null, 1_700_000_020,
+            GroupMessageAction.Delete, "orig-1", 1_700_000_020);
+        var decodedDel = GroupMessagePayload.Decode(del.Encode());
+        Assert.Equal(GroupMessageAction.Delete, decodedDel.Action);
+        Assert.Equal("orig-1", decodedDel.TargetEventId);
+
+        var badEdit = new GroupMessagePayload(gid, "mut-3", "x", null, 1_700_000_030, GroupMessageAction.Edit, null, 1);
+        Assert.Throws<InvalidDataException>(() => GroupMessagePayload.Decode(badEdit.Encode()));
+
+        string path = Path.Combine(Path.GetTempPath(), $"yinwyr-grp-ctrl-{Guid.NewGuid():N}.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            SeedOwnAccount(vault);
+            byte[] bobId = RandomNumberGenerator.GetBytes(32);
+            byte[] otherId = RandomNumberGenerator.GetBytes(32);
+            SeedContact(vault, bobId, "Bob", "bob");
+            SeedContact(vault, otherId, "Eve", "eve");
+            string chatId = vault.CreateLocalGroup("Trip", [bobId, otherId], 1_700_000_000);
+            string origId = vault.AppendLocalGroupTextMessage(chatId, bobId, "Hello group", null, 1_700_000_001, isOwn: false, "bob-msg-1");
+
+            // Non-author (otherId) MUST NOT edit or delete Bob's message.
+            Assert.False(vault.ApplyRemoteGroupMessageControl(chatId, otherId, origId, GroupMessageAction.Edit, "Hijack", 1_700_000_050, "hijack-1", 1_700_000_050));
+            Assert.False(vault.ApplyRemoteGroupMessageControl(chatId, otherId, origId, GroupMessageAction.Delete, "", 1_700_000_051, "hijack-2", 1_700_000_051));
+
+            // Original author (bobId) CAN edit and then delete their own message.
+            Assert.True(vault.ApplyRemoteGroupMessageControl(chatId, bobId, origId, GroupMessageAction.Edit, "Hello edited", 1_700_000_060, "edit-1", 1_700_000_060));
+            Assert.True(vault.ApplyRemoteGroupMessageControl(chatId, bobId, origId, GroupMessageAction.Delete, "", 1_700_000_070, "del-1", 1_700_000_070));
+            Assert.True(vault.IsGroupConversation(chatId));
+        }
+        finally
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            try { if (File.Exists(path + "-wal")) File.Delete(path + "-wal"); } catch { }
+            try { if (File.Exists(path + "-shm")) File.Delete(path + "-shm"); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SoundPreferencesPersistAcrossReads()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"yinwyr-sounds-{Guid.NewGuid():N}.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(path, key);
+            var initial = vault.ReadSoundPreferences();
+            Assert.True(initial.CallRingtone);
+            Assert.True(initial.CallCues);
+
+            vault.SaveSoundPreferences(new SoundPreferences(CallRingtone: false, CallCues: true));
+            var updated = vault.ReadSoundPreferences();
+            Assert.False(updated.CallRingtone);
+            Assert.True(updated.CallCues);
+
+            vault.SaveSoundPreferences(new SoundPreferences(CallRingtone: false, CallCues: false));
+            var bothOff = vault.ReadSoundPreferences();
+            Assert.False(bothOff.CallRingtone);
+            Assert.False(bothOff.CallCues);
+        }
+        finally
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            try { if (File.Exists(path + "-wal")) File.Delete(path + "-wal"); } catch { }
+            try { if (File.Exists(path + "-shm")) File.Delete(path + "-shm"); } catch { }
+        }
+    }
 }

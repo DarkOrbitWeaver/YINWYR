@@ -301,8 +301,13 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         return builder.Build()!;
     }
 
+    private readonly object soundGate = new();
+    private CancellationTokenSource? ringCts;
+    private AudioTrack? activeTone;
+
     public void ClearCall()
     {
+        StopRinging();
         if (incomingCallOnService)
         {
             incomingCallOnService = false;
@@ -314,6 +319,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
     public void ClearAll()
     {
+        StopRinging();
         if (incomingCallOnService)
         {
             incomingCallOnService = false;
@@ -410,5 +416,95 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
             hash *= 16777619;
         }
         return (int)(hash % 100000);
+    }
+
+    public void PlaySoundCue(SoundCue cue)
+    {
+        if (IsContentHidden || !CanPlayCue()) return;
+        byte[] wav = SoundCueLibrary.GetWav(cue);
+        _ = System.Threading.Tasks.Task.Run(() => PlayPcmOnce(wav, CancellationToken.None));
+    }
+
+    public void StartRinging(SoundCue cue)
+    {
+        if (IsContentHidden || !CanPlayCue()) return;
+        StopRinging();
+        var cts = new CancellationTokenSource();
+        lock (soundGate) ringCts = cts;
+        byte[] wav = SoundCueLibrary.GetWav(cue);
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            while (!cts.IsCancellationRequested && CanPlayCue())
+                PlayPcmOnce(wav, cts.Token);
+        }, cts.Token);
+    }
+
+    public void StopRinging()
+    {
+        CancellationTokenSource? cts;
+        AudioTrack? track;
+        lock (soundGate)
+        {
+            cts = ringCts;
+            ringCts = null;
+            track = activeTone;
+            activeTone = null;
+        }
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { track?.Stop(); track?.Release(); } catch (Exception) { }
+        cts?.Dispose();
+    }
+
+    private bool CanPlayCue()
+    {
+        var audio = context.GetSystemService(Context.AudioService) as AudioManager;
+        return audio is not null && audio.RingerMode == RingerMode.Normal;
+    }
+
+    private void PlayPcmOnce(byte[] wav, CancellationToken ct)
+    {
+        if (wav.Length <= 44 || ct.IsCancellationRequested) return;
+        int pcmLen = wav.Length - 44;
+        var attrs = new AudioAttributes.Builder()
+            .SetUsage(AudioUsageKind.NotificationRingtone)!
+            .SetContentType(AudioContentType.Sonification)!
+            .Build();
+        var fmt = new AudioFormat.Builder()
+            .SetEncoding(Encoding.Pcm16bit)!
+            .SetSampleRate(22050)!
+            .SetChannelMask(ChannelOut.Mono)!
+            .Build();
+        AudioTrack? track = null;
+        try
+        {
+            track = new AudioTrack.Builder()
+                .SetAudioAttributes(attrs!)!
+                .SetAudioFormat(fmt!)!
+                .SetBufferSizeInBytes(Math.Max(pcmLen, 4096))!
+                .SetTransferMode(AudioTrackMode.Stream)!
+                .Build();
+            lock (soundGate)
+            {
+                if (ct.IsCancellationRequested) { track.Release(); return; }
+                activeTone = track;
+            }
+            track.Play();
+            int offset = 44;
+            while (offset < wav.Length && !ct.IsCancellationRequested)
+            {
+                int chunk = Math.Min(2048, wav.Length - offset);
+                int wrote = track.Write(wav, offset, chunk);
+                if (wrote <= 0) break;
+                offset += wrote;
+            }
+            if (!ct.IsCancellationRequested)
+                ct.WaitHandle.WaitOne(120);
+        }
+        catch (Exception) { }
+        finally
+        {
+            lock (soundGate) { if (ReferenceEquals(activeTone, track)) activeTone = null; }
+            try { track?.Stop(); track?.Release(); } catch (Exception) { }
+        }
     }
 }

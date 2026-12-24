@@ -146,19 +146,31 @@ public sealed record GroupMetaPayload(
     }
 }
 
+public enum GroupMessageAction : byte
+{
+    Text = 0,
+    Edit = 1,
+    Delete = 2
+}
+
 public sealed record GroupMessagePayload(
     byte[] GroupId,
     string EventId,
     string BodyText,
     string? ReplyToId,
-    long SentAtUnixSeconds)
+    long SentAtUnixSeconds,
+    GroupMessageAction Action = GroupMessageAction.Text,
+    string? TargetEventId = null,
+    long EditRevision = 0)
 {
     public byte[] Encode()
     {
         if (GroupId.Length != 32) throw new ArgumentException("Group ID must be 32 bytes.", nameof(GroupId));
         if (string.IsNullOrWhiteSpace(EventId) || EventId.Length > 64) throw new ArgumentException("Invalid event ID.", nameof(EventId));
         using var w = new CborCanonicalWriter(256 + BodyText.Length * 4);
-        w.WriteMapHeader(ReplyToId is not null ? 5 : 4);
+        int mapLen = 4 + (ReplyToId is not null ? 1 : 0) + (Action != GroupMessageAction.Text ? 1 : 0)
+            + (TargetEventId is not null ? 1 : 0) + (EditRevision > 0 ? 1 : 0);
+        w.WriteMapHeader(mapLen);
         w.WriteUInt(1);
         w.WriteBytes(GroupId);
         w.WriteUInt(2);
@@ -172,6 +184,21 @@ public sealed record GroupMessagePayload(
         }
         w.WriteUInt(5);
         w.WriteInt(SentAtUnixSeconds);
+        if (Action != GroupMessageAction.Text)
+        {
+            w.WriteUInt(6);
+            w.WriteUInt((ulong)Action);
+        }
+        if (TargetEventId is not null)
+        {
+            w.WriteUInt(7);
+            w.WriteText(TargetEventId);
+        }
+        if (EditRevision > 0)
+        {
+            w.WriteUInt(8);
+            w.WriteInt(EditRevision);
+        }
         return w.ToArray();
     }
 
@@ -184,6 +211,9 @@ public sealed record GroupMessagePayload(
         string? body = null;
         string? replyTo = null;
         long sentAt = 0;
+        var action = GroupMessageAction.Text;
+        string? targetEventId = null;
+        long editRevision = 0;
         for (int i = 0; i < count; i++)
         {
             long key = r.ReadInt64();
@@ -194,13 +224,23 @@ public sealed record GroupMessagePayload(
                 case 3: body = r.ReadText(AuthenticatedAppEvent.MaxBodyUtf8Bytes); break;
                 case 4: replyTo = r.ReadText(64); break;
                 case 5: sentAt = r.ReadInt64(); break;
+                case 6:
+                    long rawAction = r.ReadInt64();
+                    if (rawAction is < 0 or > 2) throw new InvalidDataException("Unknown group message action.");
+                    action = (GroupMessageAction)rawAction;
+                    break;
+                case 7: targetEventId = r.ReadText(64); break;
+                case 8: editRevision = r.ReadInt64(); break;
                 default: throw new InvalidDataException("Unknown field in group message.");
             }
         }
         r.EnsureConsumed();
-        if (groupId is not { Length: 32 } || string.IsNullOrWhiteSpace(eventId) || string.IsNullOrWhiteSpace(body) || sentAt <= 0)
+        if (groupId is not { Length: 32 } || string.IsNullOrWhiteSpace(eventId) || sentAt <= 0 || body is null || (action != GroupMessageAction.Delete && string.IsNullOrWhiteSpace(body)))
             throw new InvalidDataException("Invalid group message payload.");
-        return new GroupMessagePayload(groupId, eventId, body, replyTo, sentAt);
+        if (action != GroupMessageAction.Text && string.IsNullOrWhiteSpace(targetEventId))
+            throw new InvalidDataException("Group edit/delete requires target event ID.");
+        if (editRevision < 0) throw new InvalidDataException("Invalid group edit revision.");
+        return new GroupMessagePayload(groupId, eventId, body, replyTo, sentAt, action, targetEventId, editRevision);
     }
 }
 

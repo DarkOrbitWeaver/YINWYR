@@ -53,6 +53,7 @@ public sealed partial class AccountHost
         };
         Action decline = () => HandleCallNotificationAction(CallNotificationActions.Decline, call.ChatId, callToken);
         notifications.ShowCall(call.ChatId, caller, shell.NotificationSoundEnabled, open, answer, decline, callToken);
+        if (shell.CallRingtoneEnabled) notifications.StartRinging(SoundCue.IncomingRing);
     }
 
     private static string CallIdToken(IncomingDirectCall call) => Convert.ToHexString(call.Pending.CallId);
@@ -387,6 +388,7 @@ public sealed partial class AccountHost
         callSetupCancellation = cancellation;
         callBusy = true;
         shell.ShowOutgoingCall(chatId, shell.ConversationDisplayName(chatId), CallConnectionState.Connecting);
+        if (shell.CallCuesEnabled) notifications?.StartRinging(SoundCue.OutgoingRing);
         _ = StartCallCoreAsync(owner, chatId, video, cancellation);
     }
 
@@ -551,8 +553,16 @@ public sealed partial class AccountHost
     private void OnCallStateChanged(ICallMedia media, CallConnectionState next)
     {
         if (!ReferenceEquals(activeCall, media)) return;
+        if (next is CallConnectionState.Connected)
+        {
+            notifications?.StopRinging();
+            if (shell?.CallCuesEnabled == true) notifications?.PlaySoundCue(SoundCue.CallConnected);
+        }
         if (next is CallConnectionState.Ended or CallConnectionState.Failed)
         {
+            notifications?.StopRinging();
+            if (next == CallConnectionState.Ended && shell?.CallCuesEnabled == true)
+                notifications?.PlaySoundCue(SoundCue.CallEnded);
             BeginCallShutdownAsync(notifyServer: true);
             return;
         }
@@ -562,6 +572,7 @@ public sealed partial class AccountHost
     private void OnCallFailed(ICallMedia media, string message)
     {
         if (!ReferenceEquals(activeCall, media)) return;
+        notifications?.StopRinging();
         shell?.ShowOperationError(message);
         BeginCallShutdownAsync(notifyServer: true);
     }
@@ -682,6 +693,8 @@ public sealed partial class AccountHost
 
     private void RequestHangUpCall()
     {
+        notifications?.StopRinging();
+        if (activeCall is not null && shell?.CallCuesEnabled == true) notifications?.PlaySoundCue(SoundCue.CallEnded);
         if (activeCall is null && callBusy)
         {
             // The service may already know this call. The setup runs on and leaves a call that is no longer its own.
@@ -761,6 +774,7 @@ public sealed partial class AccountHost
 
     private void FailCallSetup(CancellationTokenSource cancellation, Exception ex)
     {
+        notifications?.StopRinging();
         if (!ReferenceEquals(callSetupCancellation, cancellation)) return;
         notifications?.ClearCall();
         shell?.HideCallUi();

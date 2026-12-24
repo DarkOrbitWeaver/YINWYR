@@ -12,10 +12,12 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private const uint SndAsync = 0x0001;
     private const uint SndNoDefault = 0x0002;
     private const uint SndMemory = 0x0004;
+    private const uint SndLoop = 0x0008;
     private const int MaxToasts = 3;
     private readonly List<NotificationToastWindow> active = [];
     private readonly byte[] chime = NotificationChime.CreateWav();
     private GCHandle sound;
+    private bool ringing;
     private bool playing;
     private bool contentHidden;
 
@@ -98,6 +100,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
 
     public void ClearCall()
     {
+        StopRinging();
         foreach (var toast in active.Where(t => t.IsCall).ToArray())
         {
             active.Remove(toast);
@@ -114,12 +117,40 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         foreach (var toast in closing) toast.Close();
     }
 
+    public void PlaySoundCue(SoundCue cue)
+    {
+        if (contentHidden) return;
+        byte[] wav = cue == SoundCue.Message ? chime : SoundCueLibrary.GetWav(cue);
+        PlayBuffer(wav, loop: false);
+    }
+
+    public void StartRinging(SoundCue cue)
+    {
+        if (contentHidden) return;
+        ringing = true;
+        PlayBuffer(SoundCueLibrary.GetWav(cue), loop: true);
+    }
+
+    public void StopRinging()
+    {
+        if (!ringing) return;
+        ringing = false;
+        StopChime();
+    }
+
     private void PlayChime()
     {
+        if (ringing) return;
+        PlayBuffer(chime, loop: false);
+    }
+
+    private void PlayBuffer(byte[] wav, bool loop)
+    {
         StopChime();
-        sound = GCHandle.Alloc(chime, GCHandleType.Pinned);
+        sound = GCHandle.Alloc(wav, GCHandleType.Pinned);
         playing = true;
-        PlaySound(sound.AddrOfPinnedObject(), IntPtr.Zero, SndAsync | SndMemory | SndNoDefault);
+        uint flags = SndAsync | SndMemory | SndNoDefault | (loop ? SndLoop : 0u);
+        PlaySound(sound.AddrOfPinnedObject(), IntPtr.Zero, flags);
     }
 
     private void StopChime()
@@ -127,6 +158,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         if (playing) PlaySound(IntPtr.Zero, IntPtr.Zero, 0);
         if (sound.IsAllocated) sound.Free();
         playing = false;
+        ringing = false;
     }
 
     public void Dispose() => StopChime();

@@ -33,6 +33,9 @@ public interface INotificationPresenter
     // Local lock/background state for surfaces that outlive individual alerts,
     // such as Android call and media notifications.
     void SetContentHidden(bool hidden);
+    void PlaySoundCue(SoundCue cue) { }
+    void StartRinging(SoundCue cue) { }
+    void StopRinging() { }
 }
 
 // Platform-owned background sync and permission hook. Windows leaves this null;

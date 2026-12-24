@@ -1,6 +1,7 @@
 namespace Yinwyr.Core.Storage;
 
 public readonly record struct NotificationPreferences(bool Enabled, bool Sound, bool ShowPreview = true);
+public readonly record struct SoundPreferences(bool CallRingtone = true, bool CallCues = true);
 
 public sealed partial class EncryptedVault
 {
@@ -80,4 +81,29 @@ public sealed partial class EncryptedVault
                 : !reader.IsDBNull(3) ? reader.GetString(3) : "Attachment";
         });
     }
+
+    public SoundPreferences ReadSoundPreferences() => RunRead(conn =>
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='local_sounds';";
+        if (Convert.ToInt64(check.ExecuteScalar()) == 0) return new SoundPreferences(true, true);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT call_ringtone, call_cues FROM local_sounds WHERE id=1;";
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? new SoundPreferences(row.GetBoolean(0), row.GetBoolean(1)) : new SoundPreferences(true, true);
+    });
+
+    public void SaveSoundPreferences(SoundPreferences preferences) => RunWriteTransaction((conn, tx) =>
+    {
+        using var ddl = conn.CreateCommand();
+        ddl.Transaction = tx;
+        ddl.CommandText = "CREATE TABLE IF NOT EXISTS local_sounds (id INTEGER PRIMARY KEY CHECK(id=1), call_ringtone INTEGER NOT NULL, call_cues INTEGER NOT NULL);";
+        ddl.ExecuteNonQuery();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO local_sounds(id, call_ringtone, call_cues) VALUES(1, $r, $c) ON CONFLICT(id) DO UPDATE SET call_ringtone=$r, call_cues=$c;";
+        cmd.Parameters.AddWithValue("$r", preferences.CallRingtone ? 1 : 0);
+        cmd.Parameters.AddWithValue("$c", preferences.CallCues ? 1 : 0);
+        cmd.ExecuteNonQuery();
+    });
 }

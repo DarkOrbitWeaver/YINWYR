@@ -481,6 +481,8 @@ public sealed partial class AppShellView : UserControl
     internal bool NotificationsEnabled { get; private set; }
     internal bool NotificationSoundEnabled { get; private set; }
     internal bool NotificationShowPreview { get; private set; } = true;
+    internal bool CallRingtoneEnabled { get; private set; } = true;
+    internal bool CallCuesEnabled { get; private set; } = true;
     internal bool ProtectScreenContent => privacyProtectScreens;
     internal string? SelectedConversationId => selectedConversationId;
     internal event Action<AppLockMode>? LockModeRequested;
@@ -551,6 +553,8 @@ public sealed partial class AppShellView : UserControl
             shell.chatPane.CachedVoiceReader = (chatId, eventId, token) => ReadCachedVoiceAttachmentAsync(vault, chatId, eventId, token);
             shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
             shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
+            var sounds = await Task.Run(vault.ReadSoundPreferences, ct);
+            shell.SetSoundSettings(sounds.CallRingtone, sounds.CallCues);
             shell.SetPrivacyState(privacy, configurable: true, downloadVerificationAvailable: true);
             shell.ProjectLayout();
             return shell;
@@ -1127,6 +1131,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.UnblockContactRequested += ConfirmUnblockContact;
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
+        settingsPane.SoundSettingsChanged += ApplySoundSettings;
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
         settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
         settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
@@ -1305,6 +1310,28 @@ public sealed partial class AppShellView : UserControl
         NotificationSoundEnabled = sound;
         NotificationShowPreview = showPreview;
         settingsPane.SetNotifications(enabled, sound, showPreview);
+    }
+
+    internal void SetSoundSettings(bool callRingtone, bool callCues)
+    {
+        CallRingtoneEnabled = callRingtone;
+        CallCuesEnabled = callCues;
+        settingsPane.SetSoundSettings(callRingtone, callCues);
+    }
+
+    private void ApplySoundSettings(bool callRingtone, bool callCues)
+    {
+        if (closed) return;
+        bool prevRing = CallRingtoneEnabled;
+        bool prevCues = CallCuesEnabled;
+        SetSoundSettings(callRingtone, callCues);
+        if (localVault is not { } vault) return;
+        try { vault.SaveSoundPreferences(new SoundPreferences(callRingtone, callCues)); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            SetSoundSettings(prevRing, prevCues);
+            ShowLocalError("Could not save sound settings.");
+        }
     }
 
     internal void SetNotificationPermissionState(bool required, bool granted)

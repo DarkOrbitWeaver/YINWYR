@@ -250,4 +250,18 @@ public sealed partial class AccountLifecycle
         }
         return sent;
     }
+
+    public async Task<int> BroadcastGroupControlAsync(
+        string chatId, string targetEventId, GroupMessageAction action, string bodyText,
+        long revisionOrder, long sentAtUnixSeconds, CancellationToken ct = default)
+    {
+        if (action == GroupMessageAction.Text || string.IsNullOrWhiteSpace(targetEventId)) return 0;
+        byte[] groupId = Convert.FromHexString(chatId);
+        if (groupId.Length != 32) return 0;
+        string mutationId = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        byte[] payload = new GroupMessagePayload(groupId, mutationId, bodyText, null, sentAtUnixSeconds,
+            action, targetEventId, Math.Max(1, revisionOrder)).Encode();
+        var members = vault.LoadGroupMembers(chatId).Select(m => m.AccountId).ToList();
+        return await FanOutToGroupMembersAsync(chatId, members, ApplicationEventKind.GroupMessage, payload, ct).ConfigureAwait(false);
+    }
 }

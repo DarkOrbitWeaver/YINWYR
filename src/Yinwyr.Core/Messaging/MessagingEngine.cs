@@ -1250,8 +1250,16 @@ public sealed class MessagingEngine
                                 {
                                     if (vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
                                     {
-                                        vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
-                                            msg.BodyText, msg.ReplyToId, msg.SentAtUnixSeconds, isOwn: false, msg.EventId);
+                                        if (msg.Action == GroupMessageAction.Text)
+                                        {
+                                            vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
+                                                msg.BodyText, msg.ReplyToId, msg.SentAtUnixSeconds, isOwn: false, msg.EventId);
+                                        }
+                                        else if (msg.TargetEventId is { Length: > 0 } targetId)
+                                        {
+                                            vault.ApplyRemoteGroupMessageControl(groupChatId, appEvent.AuthorAccountId,
+                                                targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, msg.SentAtUnixSeconds);
+                                        }
                                         OnGroupMetaUpdated?.Invoke(groupChatId);
                                     }
                                     processed++;

@@ -1,3 +1,4 @@
+using Yinwyr.Core.Messaging;
 using System.Security.Cryptography;
 
 namespace Yinwyr.Core.Storage;
@@ -533,5 +534,67 @@ public sealed partial class EncryptedVault
         if (trimmed.Length == 0 || trimmed.Length > MaxGroupTitleLength)
             throw new ArgumentException($"Group name must be 1 to {MaxGroupTitleLength} characters.", nameof(title));
         return trimmed;
+    }
+
+    public bool IsGroupConversation(string chatId) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT conversation_kind FROM conversations WHERE chat_id = $chat;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        var val = cmd.ExecuteScalar();
+        return val is not null && val != DBNull.Value && Convert.ToInt32(val) == (int)ConversationKind.Group;
+    });
+
+    public (bool Applied, long RevisionOrder) EditLocalGroupMessage(
+        string chatId, string targetEventId, string bodyText, MessageRevision expectedRevision, long nowUnixSeconds)
+    {
+        string normalized = MessageText.Normalize(bodyText);
+        if (string.IsNullOrWhiteSpace(normalized)) return (false, 0);
+        return RunWriteTransaction((conn, tx) =>
+        {
+            using var acctCmd = conn.CreateCommand();
+            acctCmd.Transaction = tx;
+            acctCmd.CommandText = "SELECT account_id FROM account_meta WHERE id = 1;";
+            if (acctCmd.ExecuteScalar() is not byte[] ownAccountId || ownAccountId.Length != 32) return (false, 0);
+            var current = ReadEditRevisionInTx(conn, tx, chatId, targetEventId, ownAccountId);
+            if (current != expectedRevision) return (false, 0);
+            long order = Math.Max(nowUnixSeconds, expectedRevision.Order + 1);
+            string mutationId = NewLocalEventId();
+            bool ok = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, ownAccountId,
+                ApplicationEventKind.EditMessage, normalized, order, mutationId, nowUnixSeconds, deferMissing: false);
+            if (ok) TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+            return (ok, order);
+        });
+    }
+
+    public bool DeleteLocalGroupMessage(string chatId, string targetEventId, long nowUnixSeconds) =>
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var acctCmd = conn.CreateCommand();
+            acctCmd.Transaction = tx;
+            acctCmd.CommandText = "SELECT account_id FROM account_meta WHERE id = 1;";
+            if (acctCmd.ExecuteScalar() is not byte[] ownAccountId || ownAccountId.Length != 32) return false;
+            string mutationId = NewLocalEventId();
+            bool ok = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, ownAccountId,
+                ApplicationEventKind.WithdrawMessage, "", nowUnixSeconds, mutationId, nowUnixSeconds, deferMissing: false);
+            if (ok) TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+            return ok;
+        });
+
+    public bool ApplyRemoteGroupMessageControl(
+        string chatId, byte[] authorAccountId, string targetEventId, GroupMessageAction action,
+        string bodyText, long revisionOrder, string mutationEventId, long nowUnixSeconds)
+    {
+        if (action == GroupMessageAction.Text || string.IsNullOrWhiteSpace(targetEventId)) return false;
+        return RunWriteTransaction((conn, tx) =>
+        {
+            var kind = action == GroupMessageAction.Edit ? ApplicationEventKind.EditMessage : ApplicationEventKind.WithdrawMessage;
+            string payload = action == GroupMessageAction.Edit ? MessageText.Normalize(bodyText) : "";
+            if (action == GroupMessageAction.Edit && string.IsNullOrWhiteSpace(payload)) return false;
+            bool ok = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
+                kind, payload, Math.Max(1, revisionOrder), mutationEventId, nowUnixSeconds, deferMissing: false);
+            if (ok) TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+            return ok;
+        });
     }
 }

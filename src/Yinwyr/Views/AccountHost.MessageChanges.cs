@@ -50,6 +50,27 @@ public sealed partial class AccountHost
             });
             return;
         }
+        if (vault.IsGroupConversation(chatId))
+        {
+            bool canSend = AccountAvailability.CanSendMessages;
+            if (!canSend) return;
+            BeginWorkspace(async ct =>
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var (applied, order) = await Task.Run(() => vault.EditLocalGroupMessage(chatId, eventId, body, revision, now), ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                if (!applied)
+                {
+                    shell.ShowOperationError("The message changed before this edit was saved.");
+                    return;
+                }
+                shell.CompleteMessageEdit(chatId, eventId);
+                if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                    _ = Task.Run(() => lc.BroadcastGroupControlAsync(chatId, eventId, GroupMessageAction.Edit, body, order, now, CancellationToken.None));
+            });
+            return;
+        }
         if (!AccountAvailability.CanSendMessages || !TryHex(peerId, 32, out var peer)) return;
         BeginWorkspace(async ct =>
         {
@@ -75,6 +96,26 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (!saved) shell.ShowOperationError("The saved message is no longer available.");
+            });
+            return;
+        }
+        if (vault.IsGroupConversation(chatId))
+        {
+            bool canSend = AccountAvailability.CanSendMessages;
+            if (!canSend) return;
+            BeginWorkspace(async ct =>
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                bool deleted = await Task.Run(() => vault.DeleteLocalGroupMessage(chatId, eventId, now), ct);
+                ct.ThrowIfCancellationRequested();
+                await shell!.RefreshLocalWorkspaceAsync();
+                if (!deleted)
+                {
+                    shell.ShowOperationError("The message is no longer available.");
+                    return;
+                }
+                if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                    _ = Task.Run(() => lc.BroadcastGroupControlAsync(chatId, eventId, GroupMessageAction.Delete, "", now, now, CancellationToken.None));
             });
             return;
         }

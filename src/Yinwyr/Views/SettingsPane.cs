@@ -39,6 +39,8 @@ internal sealed class SettingsPane : UserControl
     private bool notificationEnabled;
     private bool notificationSound;
     private bool notificationShowPreview = true;
+    private bool callRingtoneEnabled = true;
+    private bool callCuesEnabled = true;
     private bool notificationsAvailable;
     private bool notificationPermissionRequired;
     private bool notificationPermissionGranted = true;
@@ -157,6 +159,13 @@ internal sealed class SettingsPane : UserControl
     internal event Action<bool>? TypingIndicatorsRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
+    internal event Action<bool, bool>? SoundSettingsChanged;
+    internal void SetSoundSettings(bool callRingtone, bool callCues)
+    {
+        callRingtoneEnabled = callRingtone;
+        callCuesEnabled = callCues;
+        if (currentSection == SettingsSection.Notifications) Rebuild();
+    }
     internal event Action? OpenNotificationSettingsRequested;
     public event Action? ClearDownloadsRequested;
     internal event Action? EditProfileRequested;
@@ -280,6 +289,7 @@ internal sealed class SettingsPane : UserControl
         snapshot = WorkspaceSnapshot.Empty;
         storageUsage = null;
         notificationEnabled = notificationSound = notificationsAvailable = false;
+        callRingtoneEnabled = callCuesEnabled = true;
         notificationShowPreview = true;
         notificationPermissionRequired = false;
         notificationPermissionGranted = true;
@@ -892,7 +902,7 @@ internal sealed class SettingsPane : UserControl
             IsChecked = notificationShowPreview, OnContent = "", OffContent = ""
         };
         AutomationProperties.SetName(previews, "Message previews");
-        var soundRow = SettingRow("Sound", sound);
+        var soundRow = SettingRow("Message sounds", sound);
         var previewsRow = SettingRow("Message previews", previews);
         soundRow.IsVisible = notificationEnabled;
         previewsRow.IsVisible = notificationEnabled;
@@ -918,6 +928,25 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(soundRow);
         body.Children.Add(previewsRow);
+
+        var ringToggle = new ToggleSwitch { IsChecked = callRingtoneEnabled, OnContent = "", OffContent = "" };
+        AutomationProperties.SetName(ringToggle, "Call ringtone");
+        ringToggle.IsCheckedChanged += (_, _) =>
+        {
+            callRingtoneEnabled = ringToggle.IsChecked == true;
+            SoundSettingsChanged?.Invoke(callRingtoneEnabled, callCuesEnabled);
+        };
+        var cuesToggle = new ToggleSwitch { IsChecked = callCuesEnabled, OnContent = "", OffContent = "" };
+        AutomationProperties.SetName(cuesToggle, "Call connected and ended");
+        cuesToggle.IsCheckedChanged += (_, _) =>
+        {
+            callCuesEnabled = cuesToggle.IsChecked == true;
+            SoundSettingsChanged?.Invoke(callRingtoneEnabled, callCuesEnabled);
+        };
+        body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 12, 0, 4) });
+        body.Children.Add(SettingLabel("Sounds"));
+        body.Children.Add(SettingRow("Call ringtone", ringToggle));
+        body.Children.Add(SettingRow("Call connected & ended", cuesToggle));
         if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
         {
             body.Children.Add(Note("Blocked in Android settings."));
