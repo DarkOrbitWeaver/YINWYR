@@ -112,6 +112,13 @@ public sealed partial class AccountLifecycle
             return wire.GetCallStateAsync(call.CallId, call.ContextHash, token);
         }, ct);
 
+    public Task<IReadOnlyList<CallIceServer>> GetCallIceServersAsync(DirectCallSession call, CancellationToken ct = default) =>
+        RunAsync(token =>
+        {
+            RequireServiceSession();
+            return wire.GetCallIceServersAsync(call.CallId, token);
+        }, ct);
+
     public Task<bool> LeaveCallAsync(byte[] callId, CancellationToken ct = default) =>
         RunAsync(async token =>
         {

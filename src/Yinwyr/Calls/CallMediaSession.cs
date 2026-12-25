@@ -111,6 +111,7 @@ public sealed class CallMediaSession : ICallMedia
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
         try
         {
+            await RefreshIceServersAsync(linked.Token).ConfigureAwait(false);
             SfuSessionInfo audioSession = await GetSfuSessionAsync(CallTrackKind.Audio, linked.Token).ConfigureAwait(false);
             await StartPublisherAsync(audioSession, linked.Token).ConfigureAwait(false);
             SetState(call.Snapshot.Phase == CallPhase.Ringing && call.IsCaller
@@ -193,6 +194,34 @@ public sealed class CallMediaSession : ICallMedia
         finally
         {
             videoGate.Release();
+        }
+    }
+
+    private async Task RefreshIceServersAsync(CancellationToken ct)
+    {
+        try
+        {
+            IReadOnlyList<CallIceServer> fetched = await lifecycle.GetCallIceServersAsync(call, ct).ConfigureAwait(false);
+            var list = new List<RTCIceServer>();
+            foreach (var server in fetched)
+            {
+                foreach (string url in server.Urls)
+                {
+                    if (string.IsNullOrWhiteSpace(url)) continue;
+                    list.Add(new RTCIceServer
+                    {
+                        urls = url,
+                        username = server.Username,
+                        credential = server.Credential
+                    });
+                }
+            }
+            if (list.Count > 0) rtcConfiguration.iceServers = list;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"ICE server fetch fell back to STUN ({ex.GetType().Name}).");
         }
     }
 

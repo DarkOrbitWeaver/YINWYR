@@ -81,6 +81,8 @@ export async function handleCallRoute(
       return await sfuUnpublish(env, session, body, nowSec);
     case "sfu/rotate-receive":
       return await sfuRotateReceive(env, sfu, session, body, nowSec);
+    case "ice-servers":
+      return await issueIceServers(env, session, body, nowSec);
     default:
       throw new ApiError(404, "not_found", "Unknown call route.");
   }
@@ -811,4 +813,74 @@ function ok(): Uint8Array {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+async function issueIceServers(
+  env: Env,
+  session: SessionContext,
+  body: Uint8Array,
+  nowSec: number
+): Promise<Uint8Array> {
+  const callIdHex = readCallId(body, 1);
+  await requireUsableCall(env, callIdHex, nowSec);
+  await requireJoinedMember(env, callIdHex, session, nowSec);
+
+  const turnKeyId = env.YINWYR_TURN_KEY_ID ?? "";
+  const turnToken = env.YINWYR_TURN_API_TOKEN ?? "";
+  if (!/^[0-9a-f]{32}$/.test(turnKeyId) || turnToken.length < 32 || turnToken.length > 256 || /[\s\x00-\x1f]/.test(turnToken)) {
+    return encodeCbor([
+      new Map<number, CborValue>([[1, ["stun:stun.cloudflare.com:3478"]]]),
+    ]);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${SFU_BASE_URL}/turn/keys/${turnKeyId}/credentials/generate-ice-servers`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${turnToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ttl: CALL_LIFETIME_SECONDS }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new ApiError(502, "turn_unreachable", "Realtime relay credential service is unavailable.");
+  }
+  const text = await readBoundedSfuText(response, 32_768);
+  if (!response.ok) {
+    throw new ApiError(502, "turn_rejected", "Realtime relay credential request failed.", response.status === 429 ? 30 : undefined);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new ApiError(502, "turn_invalid_response", "Realtime relay returned an invalid response.");
+  }
+  const rawServers = typeof parsed === "object" && parsed !== null && "iceServers" in parsed
+    ? (parsed as { iceServers?: unknown }).iceServers
+    : undefined;
+  if (!Array.isArray(rawServers) || rawServers.length === 0 || rawServers.length > 8) {
+    throw new ApiError(502, "turn_invalid_response", "Realtime relay returned no ICE servers.");
+  }
+  const out: CborValue[] = [];
+  for (const entry of rawServers) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const srv = entry as { urls?: unknown; username?: unknown; credential?: unknown };
+    const urlsRaw = Array.isArray(srv.urls) ? srv.urls : typeof srv.urls === "string" ? [srv.urls] : [];
+    const urls = urlsRaw.filter((u): u is string =>
+      typeof u === "string" && u.length <= 256 && /^(stun|turns?):[A-Za-z0-9.:\-_?=]+$/.test(u)
+    );
+    if (urls.length === 0) continue;
+    const item = new Map<number, CborValue>([[1, urls]]);
+    if (typeof srv.username === "string" && srv.username.length > 0 && srv.username.length <= 256)
+      item.set(2, srv.username);
+    if (typeof srv.credential === "string" && srv.credential.length > 0 && srv.credential.length <= 256)
+      item.set(3, srv.credential);
+    out.push(item);
+  }
+  if (out.length === 0) {
+    throw new ApiError(502, "turn_invalid_response", "Realtime relay returned no usable ICE URLs.");
+  }
+  return encodeCbor(out);
 }

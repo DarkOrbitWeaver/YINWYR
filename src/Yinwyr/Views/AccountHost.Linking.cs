@@ -302,12 +302,24 @@ public sealed partial class AccountHost
         else
         {
             string serviceOrigin = origin.GetLeftPart(UriPartial.Authority);
-            if (!LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Offer, now, out var derived))
+            Content = Page("Linking device", "Connecting...", Progress());
+            Touch();
+            var deriveScope = BeginLinkFlowScope();
+            _ = Task.Run(() =>
             {
-                ShowNewDeviceLinkWithError("Enter the 10-character code shown on your signed-in device.");
-                return;
-            }
-            resolvedCreds = derived!;
+                bool ok = LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Offer, now, out var derived);
+                return (ok, derived);
+            }).ContinueWith(t => Dispatcher.UIThread.Post(() =>
+            {
+                if (deriveScope.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, deriveScope) || !CanLink()) return;
+                if (!t.IsCompletedSuccessfully || !t.Result.ok || t.Result.derived is null)
+                {
+                    ShowNewDeviceLinkWithError("Enter the 10-character code shown on your signed-in device.");
+                    return;
+                }
+                _ = RunNewDeviceOfferSubmitAsync(t.Result.derived, null, deriveScope);
+            }), TaskScheduler.Default);
+            return;
         }
 
         var capturedCreds = resolvedCreds;
@@ -992,12 +1004,24 @@ public sealed partial class AccountHost
         else
         {
             string serviceOrigin = origin.GetLeftPart(UriPartial.Authority);
-            if (!LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Join, now, out var derived))
+            Content = Page("Linking device", "Connecting...", Progress());
+            Touch();
+            var deriveScope = BeginLinkFlowScope();
+            _ = Task.Run(() =>
             {
-                ShowApproverScanError(activeLifecycle, "Enter the 10-character code shown on your new device.");
-                return;
-            }
-            joinCreds = derived!;
+                bool ok = LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Join, now, out var derived);
+                return (ok, derived);
+            }).ContinueWith(t => Dispatcher.UIThread.Post(() =>
+            {
+                if (deriveScope.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, deriveScope) || !CanLink()) return;
+                if (!t.IsCompletedSuccessfully || !t.Result.ok || t.Result.derived is null)
+                {
+                    ShowApproverScanError(activeLifecycle, "Enter the 10-character code shown on your new device.");
+                    return;
+                }
+                _ = ClaimAndPollApproverJoinDropAsync(activeLifecycle, t.Result.derived, deriveScope);
+            }), TaskScheduler.Default);
+            return;
         }
 
         var creds = joinCreds;

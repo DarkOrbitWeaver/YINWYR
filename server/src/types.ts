@@ -17,6 +17,8 @@ export interface Env {
   YINWYR_ENABLE_CALLS?: string;
   YINWYR_SFU_APP_ID?: string;
   YINWYR_SFU_SECRET?: string;
+  YINWYR_TURN_KEY_ID?: string;
+  YINWYR_TURN_API_TOKEN?: string;
 }
 
 export interface SessionContext {

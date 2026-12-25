@@ -75,3 +75,5 @@ public static class CallContextHash
         }
     }
 }
+
+public sealed record CallIceServer(IReadOnlyList<string> Urls, string? Username = null, string? Credential = null);

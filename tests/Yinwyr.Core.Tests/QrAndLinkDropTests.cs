@@ -114,6 +114,18 @@ public sealed class QrAndLinkDropTests
     }
 
     [Fact]
+    public void LinkDropProtocol_ShortCode_IsStretchedBeforeAnyValueReachesTheRelay()
+    {
+        const string code = "0123456789";
+        Assert.True(LinkDropProtocol.TryDeriveFromShortCode(code, "https://yinwyr.example.com",
+            LinkDropMode.Offer, 1_800_000_000, out var derived));
+        byte[] unstretched = HKDF.DeriveKey(HashAlgorithmName.SHA256, System.Text.Encoding.ASCII.GetBytes(code),
+            derived!.BoxId.Length, System.Text.Encoding.ASCII.GetBytes("yinwyr-short-code-salt-v1"),
+            System.Text.Encoding.ASCII.GetBytes("yinwyr-link-drop-id-v1"));
+        Assert.NotEqual(unstretched, derived.BoxId);
+    }
+
+    [Fact]
     public void LinkDropProtocol_E2EE_EnvelopesAndSafetyCode_FailClosedOnTampering()
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

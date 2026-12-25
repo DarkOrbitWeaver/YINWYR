@@ -71,6 +71,7 @@ public static class LinkDropProtocol
     public const int AccountIdLength = 32;
     public const int SafetyCodeLength = 8; // XXXX-XXXX Crockford Base32 (40 bits)
     public const int ShortCodeRawLength = 10; // XXXXX-XXXXX Crockford Base32 (50 bits)
+    public const int ShortCodeKdfIterations = 600_000;
     public const int MaxInitEnvelopeBytes = 2_048;
     public const int MaxRequestEnvelopeBytes = 24_576;
     public const int MaxReplyEnvelopeBytes = 49_152;
@@ -446,8 +447,12 @@ public static class LinkDropProtocol
 
     private static void DeriveFromShortCode(string normalized10, out byte[] boxId, out byte[] authToken, out byte[] pairingSecret)
     {
-        byte[] ikm = System.Text.Encoding.ASCII.GetBytes(normalized10);
-        byte[] salt = System.Text.Encoding.ASCII.GetBytes("yinwyr-short-code-salt-v1");
+        // Stretch the 50-bit short code before deriving relay-visible values so
+        // offline guesses cost as much as password guesses.
+        byte[] salt = System.Text.Encoding.ASCII.GetBytes("yinwyr-short-code-salt-v2");
+        byte[] code = System.Text.Encoding.ASCII.GetBytes(normalized10);
+        byte[] ikm = Rfc2898DeriveBytes.Pbkdf2(code, salt, ShortCodeKdfIterations, HashAlgorithmName.SHA256, 32);
+        CryptographicOperations.ZeroMemory(code);
         try
         {
             boxId = new byte[BoxIdLength];

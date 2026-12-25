@@ -54,3 +54,6 @@ new_sqlite_classes = ["AttachmentStore"]
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["IntroductionMailbox"]
+
+[triggers]
+crons = ["*/15 * * * *"]

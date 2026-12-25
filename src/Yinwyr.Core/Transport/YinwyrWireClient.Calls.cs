@@ -165,6 +165,42 @@ public sealed partial class YinwyrWireClient
         ParseAck(response);
     }
 
+    public async Task<IReadOnlyList<CallIceServer>> GetCallIceServersAsync(byte[] callId, CancellationToken ct = default)
+    {
+        byte[] response = await SendCallRequestAsync("ice-servers", CallOnly(callId), 32_768, ct).ConfigureAwait(false);
+        var reader = new CborCanonicalReader(response);
+        int count = reader.ReadArrayHeader(8);
+        var servers = new List<CallIceServer>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int fields = reader.ReadMapHeader(3);
+            if (fields < 1) throw new InvalidDataException("Invalid ICE server entry.");
+            byte[]? previousKey = null;
+            ReadCallKey(ref reader, 1, ref previousKey);
+            int urlCount = reader.ReadArrayHeader(16);
+            var urls = new string[urlCount];
+            for (int u = 0; u < urlCount; u++) urls[u] = reader.ReadText(256);
+            string? username = null;
+            string? credential = null;
+            for (int f = 1; f < fields; f++)
+            {
+                ReadOnlySpan<byte> keyBytes = reader.ReadEncodedMapKeyAndAdvance(out long key);
+                if (previousKey is not null && CborCanonicalWriter.CompareCanonicalBytes(previousKey, keyBytes) >= 0)
+                    throw new InvalidDataException("ICE server fields must be canonical.");
+                previousKey = keyBytes.ToArray();
+                switch (key)
+                {
+                    case 2: username = reader.ReadText(256); break;
+                    case 3: credential = reader.ReadText(256); break;
+                    default: throw new InvalidDataException("Unknown ICE server field.");
+                }
+            }
+            if (urls.Length > 0) servers.Add(new CallIceServer(urls, username, credential));
+        }
+        reader.EnsureConsumed();
+        return servers;
+    }
+
     public async Task RenegotiateCallAsync(byte[] callId, string sessionId, string answerSdp,
         CancellationToken ct = default)
     {
