@@ -163,7 +163,7 @@ public sealed partial class AccountHost
         ClearLinkPage();
         var input = new TextBox
         {
-            PlaceholderText = "QR code or 10-character code",
+            PlaceholderText = "10-character code or QR text",
             MaxLength = 720,
             IsUndoEnabled = false,
             MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
@@ -172,33 +172,43 @@ public sealed partial class AccountHost
         TextInputOptions.SetAutoCapitalization(input, false);
         TextInputOptions.SetIsSensitive(input, true);
         input.Classes.Add("login");
-        AutomationProperties.SetName(input, "QR code or 10-character code");
+        AutomationProperties.SetName(input, "10-character code or QR text");
 
         var error = ErrorNote();
         if (!string.IsNullOrWhiteSpace(initialError)) error.Text = initialError;
         var continueBtn = Primary("Continue");
         continueBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
 
-        var stack = new StackPanel { Spacing = 12 };
+        var stack = new StackPanel { Spacing = 14 };
         if (CanScanQrCamera)
         {
+            var scanLabel = Note("Scan the QR code");
+            scanLabel.FontSize = 12.5;
+            scanLabel.FontWeight = FontWeight.SemiBold;
+            scanLabel.Foreground = Palette.Primary;
+
             var scanBtn = Primary("Scan QR code");
             scanBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             scanBtn.Click += (_, _) => StartNewDeviceCameraScan();
-            stack.Children.Add(scanBtn);
+
+            stack.Children.Add(new StackPanel { Spacing = 8, Children = { scanLabel, scanBtn } });
+            stack.Children.Add(new Border { Height = 1, Background = Palette.Divider, Margin = new Thickness(0, 2) });
+
             continueBtn.Classes.Clear();
             continueBtn.Classes.Add("secondary");
         }
 
-        stack.Children.Add(input);
-        stack.Children.Add(error);
-        stack.Children.Add(continueBtn);
+        var codeLabel = Note(CanScanQrCamera ? "Or enter the code" : "Enter the code");
+        codeLabel.FontSize = 12.5;
+        codeLabel.FontWeight = FontWeight.SemiBold;
+        codeLabel.Foreground = Palette.Primary;
 
-        var showQr = SecondaryActionButton("Show QR code instead");
-        showQr.Click += (_, _) => ShowNewDeviceJoinQr();
+        stack.Children.Add(new StackPanel { Spacing = 8, Children = { codeLabel, input, error, continueBtn } });
 
-        var manual = Link("Use manual code instead");
-        manual.Click += (_, _) => ShowNewDeviceLinkManual();
+        var moreOptions = Link("More options");
+        moreOptions.FontSize = 12.5;
+        moreOptions.Opacity = 0.8;
+        moreOptions.Click += (_, _) => ShowNewDeviceLinkOptions();
 
         var back = Link("Back");
         back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
@@ -210,7 +220,7 @@ public sealed partial class AccountHost
             string raw = input.Text?.Trim() ?? "";
             if (string.IsNullOrWhiteSpace(raw))
             {
-                error.Text = CanScanQrCamera ? "Scan the QR code or enter the 10-character code." : "Enter the QR code or 10-character code.";
+                error.Text = CanScanQrCamera ? "Scan the QR code or enter the 10-character code." : "Enter the 10-character code or QR text.";
                 return;
             }
             input.Text = "";
@@ -225,16 +235,37 @@ public sealed partial class AccountHost
 
         var links = new StackPanel
         {
-            Spacing = 8,
+            Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { showQr, manual, back }
+            Children = { moreOptions, back }
         };
         stack.Children.Add(links);
 
-        Content = Page("Link this device",
-            "Scan the QR code on your signed-in device, or enter its 10-character code.",
+        Content = Page("Connect this device",
+            "On your signed-in device, open Settings → Devices → Link a device.",
             stack);
         if (!CanScanQrCamera) input.Focus();
+        Touch();
+    }
+
+    private void ShowNewDeviceLinkOptions()
+    {
+        if (!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
+        ClearLinkPage();
+        var showQr = SecondaryActionButton("Show a QR code instead");
+        showQr.HorizontalAlignment = HorizontalAlignment.Stretch;
+        showQr.Click += (_, _) => ShowNewDeviceJoinQr();
+
+        var manual = SecondaryActionButton("Use manual request code");
+        manual.HorizontalAlignment = HorizontalAlignment.Stretch;
+        manual.Click += (_, _) => ShowNewDeviceLinkManual();
+
+        var back = Link("Back");
+        back.Click += (_, _) => { ClearLinkPage(); ShowNewDeviceLink(); };
+
+        Content = Page("More ways to connect",
+            "Use these if your signed-in device prefers to scan this one, or if you're pairing manually.",
+            showQr, manual, back);
         Touch();
     }
 
@@ -777,11 +808,25 @@ public sealed partial class AccountHost
                 status.HorizontalAlignment = HorizontalAlignment.Center;
                 var error = ErrorNote();
 
-                var scanNew = SecondaryActionButton(CanScanQrCamera ? "Scan new device's QR" : "Enter new device's code");
-                scanNew.Click += (_, _) => StartApproverScanJoinFlow(activeLifecycle);
+                var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
 
-                var manual = Link("Use manual code instead");
+                var morePanel = new StackPanel { Spacing = 8, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
+                var scanNew = SecondaryActionButton(CanScanQrCamera ? "Scan new device's QR" : "Enter new device's code");
+                scanNew.HorizontalAlignment = HorizontalAlignment.Stretch;
+                scanNew.Click += (_, _) => StartApproverScanJoinFlow(activeLifecycle);
+                var manual = Link("Use manual request code");
                 manual.Click += (_, _) => ShowApproveDeviceLinkManual();
+                morePanel.Children.Add(scanNew);
+                morePanel.Children.Add(manual);
+
+                var moreToggle = Link("More options");
+                moreToggle.FontSize = 12.5;
+                moreToggle.Opacity = 0.8;
+                moreToggle.Click += (_, _) =>
+                {
+                    morePanel.IsVisible = !morePanel.IsVisible;
+                    moreToggle.Content = morePanel.IsVisible ? "Hide options" : "More options";
+                };
 
                 var back = Link("Back");
                 back.Click += (_, _) =>
@@ -791,19 +836,16 @@ public sealed partial class AccountHost
                     ShowShellContent();
                 };
 
-                var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
                 var actions = new StackPanel
                 {
-                    Spacing = 10,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children = { scanNew, manual, back }
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Children = { moreToggle, morePanel, back }
                 };
 
                 clearLinkPage = () => { LeaveSensitiveSurface(); };
-                Content = Page("Link a device",
-                    CanScanQrCamera
-                        ? "Scan this QR code from your new device, or scan the new device's QR code."
-                        : "Enter this 10-character code on your new device.",
+                Content = Page("Connect a new device",
+                    "Scan this QR code or enter the 10-character code on your new device.",
                     card, error, actions);
                 Touch();
 

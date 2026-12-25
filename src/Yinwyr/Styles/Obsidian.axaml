@@ -456,6 +456,32 @@
   <Style Selector="CheckBox">
     <Setter Property="VerticalContentAlignment" Value="Center"/>
   </Style>
+  <Style Selector="CheckBox /template/ Border#NormalRectangle">
+    <Setter Property="BorderBrush" Value="{StaticResource StrongBorderBrush}"/>
+    <Setter Property="CornerRadius" Value="4"/>
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource PrimaryBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:checked:pointerover /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{StaticResource PrimaryHoverBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource PrimaryHoverBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:checked:pressed /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{StaticResource PrimaryPressedBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource PrimaryPressedBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Path#CheckGlyph">
+    <Setter Property="Fill" Value="{StaticResource PrimaryInkBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:indeterminate /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource PrimaryBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:indeterminate /template/ Path#CheckGlyph">
+    <Setter Property="Fill" Value="{StaticResource PrimaryInkBrush}"/>
+  </Style>
   <Style Selector="ComboBox, ComboBoxItem, Expander">
     <Setter Property="CornerRadius" Value="7"/>
   </Style>

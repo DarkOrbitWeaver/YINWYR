@@ -380,85 +380,225 @@ public sealed partial class AccountHost : UserControl
     private void ShowEnrollment(bool resume = false)
     {
         if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
-        var handle = new TextBox { PlaceholderText = "Username", MaxLength = 32, IsUndoEnabled = false };
-        TextInputOptions.SetShowSuggestions(handle, false);
-        TextInputOptions.SetAutoCapitalization(handle, false);
-        AutomationProperties.SetName(handle, "Username");
-        handle.Classes.Add("login");
-        var name = new TextBox { PlaceholderText = "Display name (optional)", MaxLength = 64, IsUndoEnabled = false };
-        name.Classes.Add("login");
-        AutomationProperties.SetName(name, "Display name (optional)");
+        string savedHandle = "";
+        string savedPassword = "";
+        string savedDisplayName = SpyCodenameGenerator.Generate();
 
-        var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
-        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
-        var error = ErrorNote();
-        var next = Primary("Create account");
-        var back = Link("Back");
-
-        void Submit()
+        void ClearSecrets()
         {
-            string normalized;
-            try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
-            catch (ReservedNameException ex)
-            {
-                error.Text = ex.Message;
-                handle.Focus();
-                return;
-            }
-            catch (ArgumentException)
-            {
-                error.Text = "Use 3-32 letters, numbers or underscores.";
-                handle.Focus();
-                return;
-            }
-            string displayName;
-            try { displayName = HandleRules.ValidateDisplayName(name.Text ?? "", 64); }
-            catch (ReservedNameException ex)
-            {
-                error.Text = ex.Message;
-                name.Focus();
-                return;
-            }
-            AccountPasswordCheck check = AccountPassword.Validate(password.Text);
-            if (!check.IsValid)
-            {
-                error.Text = check.ErrorMessage ?? "Choose a password.";
-                password.FocusInput();
-                return;
-            }
-            string first = password.Text.Normalize(System.Text.NormalizationForm.FormC);
-            string second = confirm.Text.Normalize(System.Text.NormalizationForm.FormC);
-            if (!string.Equals(first, second, StringComparison.Ordinal))
-            {
-                error.Text = "Passwords don't match.";
-                confirm.Clear();
-                confirm.FocusInput();
-                return;
-            }
-            string secret = password.Text;
-            handle.Text = name.Text = "";
-            password.Clear();
-            confirm.Clear();
-            Begin(ct => EnrollAsync(normalized, displayName, secret, ct));
+            savedPassword = "";
         }
 
-        next.Click += (_, _) => Submit();
-        back.Click += (_, _) =>
+        void ShowUsernameStep()
         {
-            handle.Text = name.Text = "";
-            password.Clear();
-            confirm.Clear();
             ClearLinkPage();
-            ShowEntry();
-        };
-        handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { name.Focus(); e.Handled = true; } };
-        name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { password.FocusInput(); e.Handled = true; } };
-        password.OnKeyDown(Key.Enter, confirm.FocusInput);
-        confirm.OnKeyDown(Key.Enter, () => next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            var handle = new TextBox
+            {
+                Text = savedHandle,
+                PlaceholderText = "Username",
+                MaxLength = 32,
+                IsUndoEnabled = false
+            };
+            TextInputOptions.SetShowSuggestions(handle, false);
+            TextInputOptions.SetAutoCapitalization(handle, false);
+            AutomationProperties.SetName(handle, "Username");
+            handle.Classes.Add("login");
 
-        Content = Page("Create account", "", handle, name, password, confirm, error, next, back);
-        Touch();
-        handle.Focus();
+            bool normalizing = false;
+            handle.TextChanged += (_, _) =>
+            {
+                if (normalizing) return;
+                string current = handle.Text ?? "";
+                string lower = current.ToLowerInvariant();
+                if (!string.Equals(current, lower, StringComparison.Ordinal))
+                {
+                    normalizing = true;
+                    int caret = handle.CaretIndex;
+                    handle.Text = lower;
+                    handle.CaretIndex = Math.Min(caret, lower.Length);
+                    normalizing = false;
+                }
+            };
+
+            var hint = Note("3–32 lowercase letters, numbers, or underscores.");
+            hint.FontSize = 12.5;
+            var error = ErrorNote();
+            var next = Primary("Continue");
+            var back = Link("Back");
+
+            void Next()
+            {
+                string normalized;
+                try { normalized = HandleRules.NormalizeAndValidate(handle.Text ?? ""); }
+                catch (ReservedNameException ex)
+                {
+                    error.Text = ex.Message;
+                    handle.Focus();
+                    return;
+                }
+                catch (ArgumentException)
+                {
+                    error.Text = "Use 3–32 lowercase letters, numbers, or underscores.";
+                    handle.Focus();
+                    return;
+                }
+                savedHandle = normalized;
+                handle.Text = "";
+                ShowPasswordStep();
+            }
+
+            clearLinkPage = () => { handle.Text = ""; };
+            next.Click += (_, _) => Next();
+            back.Click += (_, _) =>
+            {
+                ClearSecrets();
+                savedHandle = "";
+                ClearLinkPage();
+                ShowEntry();
+            };
+            handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Next(); e.Handled = true; } };
+
+            Content = Page("Choose a username", "Step 1 of 3 · Unique and always lowercase.",
+                handle, hint, error, next, back);
+            Touch();
+            handle.Focus();
+        }
+
+        void ShowPasswordStep()
+        {
+            ClearLinkPage();
+            var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
+            var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+            var error = ErrorNote();
+            var next = Primary("Continue");
+            var back = Link("Back");
+
+            void Next()
+            {
+                AccountPasswordCheck check = AccountPassword.Validate(password.Text);
+                if (!check.IsValid)
+                {
+                    error.Text = check.ErrorMessage ?? "Choose a password.";
+                    password.FocusInput();
+                    return;
+                }
+                string first = password.Text.Normalize(System.Text.NormalizationForm.FormC);
+                string second = confirm.Text.Normalize(System.Text.NormalizationForm.FormC);
+                if (!string.Equals(first, second, StringComparison.Ordinal))
+                {
+                    error.Text = "Passwords don't match.";
+                    confirm.Clear();
+                    confirm.FocusInput();
+                    return;
+                }
+                savedPassword = password.Text;
+                password.Clear();
+                confirm.Clear();
+                ShowDisplayNameStep();
+            }
+
+            clearLinkPage = () =>
+            {
+                password.Clear();
+                confirm.Clear();
+            };
+            next.Click += (_, _) => Next();
+            back.Click += (_, _) =>
+            {
+                ClearSecrets();
+                ClearLinkPage();
+                ShowUsernameStep();
+            };
+            password.OnKeyDown(Key.Enter, confirm.FocusInput);
+            confirm.OnKeyDown(Key.Enter, Next);
+
+            Content = Page("Set a password", "Step 2 of 3 · Protects your account on this device.",
+                password, confirm, error, next, back);
+            Touch();
+            password.FocusInput();
+        }
+
+        void ShowDisplayNameStep()
+        {
+            ClearLinkPage();
+            var name = new TextBox
+            {
+                Text = savedDisplayName,
+                PlaceholderText = "Display name",
+                MaxLength = 40,
+                IsUndoEnabled = false
+            };
+            name.Classes.Add("login");
+            AutomationProperties.SetName(name, "Display name");
+
+            var shuffle = new Button
+            {
+                Content = Icons.Stroke(Icons.Refresh, 18, Palette.Secondary),
+                Width = 46,
+                Height = 46,
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            shuffle.Classes.Add("icon-btn");
+            ToolTip.SetTip(shuffle, "Generate another codename");
+            AutomationProperties.SetName(shuffle, "Generate another codename");
+
+            var nameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            nameRow.Children.Add(name);
+            Grid.SetColumn(shuffle, 1);
+            nameRow.Children.Add(shuffle);
+
+            var hint = Note("Shown in chats. Letters, numbers, spaces, or up to 3 emojis.");
+            hint.FontSize = 12.5;
+            var error = ErrorNote();
+            var create = Primary("Create account");
+            var back = Link("Back");
+
+            shuffle.Click += (_, _) =>
+            {
+                string nextCodename = SpyCodenameGenerator.Generate(avoid: name.Text?.Trim());
+                savedDisplayName = nextCodename;
+                name.Text = nextCodename;
+                name.CaretIndex = nextCodename.Length;
+                error.Text = "";
+            };
+
+            void Submit()
+            {
+                if (!HandleRules.TryValidateCleanDisplayName(name.Text ?? "", out string displayName, out string validationError))
+                {
+                    error.Text = validationError;
+                    name.Focus();
+                    return;
+                }
+                string handleValue = savedHandle;
+                string secret = savedPassword;
+                ClearSecrets();
+                savedHandle = "";
+                savedDisplayName = "";
+                name.Text = "";
+                ClearLinkPage();
+                Begin(ct => EnrollAsync(handleValue, displayName, secret, ct));
+            }
+
+            clearLinkPage = () => { name.Text = ""; };
+            create.Click += (_, _) => Submit();
+            back.Click += (_, _) =>
+            {
+                savedDisplayName = name.Text?.Trim() is { Length: > 0 } current ? current : savedDisplayName;
+                ClearLinkPage();
+                ShowPasswordStep();
+            };
+            name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
+
+            Content = Page("Pick your display name", "Step 3 of 3 · We picked a random codename — change it anytime.",
+                nameRow, hint, error, create, back);
+            Touch();
+            name.Focus();
+            name.SelectAll();
+        }
+
+        ShowUsernameStep();
     }
     private void Begin(Func<CancellationToken, Task> action, bool showWaitPage = true)
     {
@@ -2119,7 +2259,17 @@ public sealed partial class AccountHost : UserControl
 
     private static Button Link(string text)
     {
-        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
+        bool isBack = string.Equals(text, "Back", StringComparison.Ordinal);
+        var button = new Button
+        {
+            Content = text,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            MinWidth = isBack ? 136 : 96,
+            MinHeight = OperatingSystem.IsAndroid() ? 46 : 44,
+            Padding = new Thickness(isBack ? 24 : 14, 10)
+        };
         button.Classes.Add("link");
         return button;
     }

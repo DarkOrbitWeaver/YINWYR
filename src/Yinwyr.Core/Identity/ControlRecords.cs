@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using System.Text;
 using Yinwyr.Core.Encoding;
@@ -458,7 +458,7 @@ public static class HandleRules
 
     private static readonly HashSet<string> ReservedDisplayKeys = new(StringComparer.Ordinal)
     {
-        "support", "official", "admin", "administrator", "system", "help", "moderator", "savedmessages"
+        "support", "official", "officialsupport", "supportteam", "admin", "administrator", "system", "help", "moderator", "savedmessages"
     };
 
     public static bool IsValidNormalized(string handle)
@@ -501,6 +501,175 @@ public static class HandleRules
         return sanitized;
     }
 
+    public static bool TryValidateCleanDisplayName(string rawDisplayName, out string clean, out string error, int maxLength = 40)
+    {
+        clean = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawDisplayName))
+        {
+            error = "Enter a display name.";
+            return false;
+        }
+
+        string normalized = rawDisplayName.Normalize(System.Text.NormalizationForm.FormC).Trim();
+        var sb = new StringBuilder(normalized.Length);
+        int letterOrDigitCount = 0;
+        int emojiCount = 0;
+        int combiningRun = 0;
+        bool lastWasSpace = false;
+        bool prevWasEmoji = false;
+        bool afterZwj = false;
+
+        foreach (var rune in normalized.EnumerateRunes())
+        {
+            int v = rune.Value;
+            if (IsInvisibleOrSpoofRune(v))
+            {
+                error = "Remove invisible or special formatting characters.";
+                return false;
+            }
+            if (v == 0x200D) // ZWJ allowed only to join adjacent emoji glyphs (e.g., 🧑‍🍳)
+            {
+                if (!prevWasEmoji)
+                {
+                    error = "Remove invisible or special formatting characters.";
+                    return false;
+                }
+                sb.Append(rune.ToString());
+                combiningRun = 0;
+                afterZwj = true;
+                continue;
+            }
+            if (v is 0xFE0F or 0xFE0E) // Emoji variation selector allowed only right after an emoji base
+            {
+                if (!prevWasEmoji)
+                {
+                    error = "Remove unsupported symbols.";
+                    return false;
+                }
+                sb.Append(rune.ToString());
+                continue;
+            }
+            if (v is >= 0x1F3FB and <= 0x1F3FF) // Skin-tone modifier right after an emoji base
+            {
+                if (!prevWasEmoji)
+                {
+                    error = "Remove unsupported symbols.";
+                    return false;
+                }
+                sb.Append(rune.ToString());
+                continue;
+            }
+            if (IsKnownEmojiRune(v))
+            {
+                if (afterZwj || (v is >= 0x1F1E6 and <= 0x1F1FF && prevWasEmoji))
+                {
+                    // Continuation of a ZWJ sequence or second regional indicator in a flag emoji.
+                }
+                else
+                {
+                    emojiCount++;
+                    if (emojiCount > 3)
+                    {
+                        error = "Use up to 3 emojis.";
+                        return false;
+                    }
+                }
+                sb.Append(rune.ToString());
+                lastWasSpace = false;
+                prevWasEmoji = true;
+                afterZwj = false;
+                combiningRun = 0;
+                continue;
+            }
+
+            afterZwj = false;
+
+            if (Rune.IsWhiteSpace(rune))
+            {
+                if (!lastWasSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastWasSpace = true;
+                }
+                prevWasEmoji = false;
+                combiningRun = 0;
+                continue;
+            }
+
+            var cat = Rune.GetUnicodeCategory(rune);
+            if (cat is System.Globalization.UnicodeCategory.NonSpacingMark or
+                System.Globalization.UnicodeCategory.SpacingCombiningMark or
+                System.Globalization.UnicodeCategory.EnclosingMark)
+            {
+                combiningRun++;
+                if (combiningRun > 2 || sb.Length == 0 || prevWasEmoji)
+                {
+                    error = "Remove excessive accents or symbols.";
+                    return false;
+                }
+                sb.Append(rune.ToString());
+                continue;
+            }
+
+            if (Rune.IsLetterOrDigit(rune))
+            {
+                letterOrDigitCount++;
+                sb.Append(rune.ToString());
+                lastWasSpace = false;
+                prevWasEmoji = false;
+                combiningRun = 0;
+                continue;
+            }
+
+            if (v is '\'' or '’' or '-' or '.' or '_')
+            {
+                sb.Append(rune.ToString());
+                lastWasSpace = false;
+                prevWasEmoji = false;
+                combiningRun = 0;
+                continue;
+            }
+
+            error = "Use letters, numbers, spaces, basic punctuation, or up to 3 emojis.";
+            return false;
+        }
+
+        string candidate = sb.ToString().Trim();
+        if (candidate.Length == 0 || letterOrDigitCount == 0)
+        {
+            error = "Include at least one letter or number.";
+            return false;
+        }
+        if (candidate.Length > maxLength)
+        {
+            error = $"Use {maxLength} characters or fewer.";
+            return false;
+        }
+        if (IsReservedDisplayName(candidate))
+        {
+            error = "That display name is reserved.";
+            return false;
+        }
+
+        clean = candidate;
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool IsInvisibleOrSpoofRune(int v) =>
+        v <= 0x1F || (v is >= 0x7F and <= 0x9F) ||
+        v is 0x00AD or 0x034F or 0x061C or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x180E or
+            0x200B or 0x200C or 0x200E or 0x200F or 0x2060 or 0x2800 or 0x3164 or 0xFEFF or 0xFFA0 ||
+        v is >= 0x202A and <= 0x202E ||
+        v is >= 0x2066 and <= 0x2069;
+
+    private static bool IsKnownEmojiRune(int v) =>
+        v is >= 0x1F300 and <= 0x1FAFF ||
+        v is >= 0x2600 and <= 0x27BF ||
+        v is >= 0x2B00 and <= 0x2BFF ||
+        v is 0x231A or 0x231B or 0x23E9 or 0x23EA or 0x23F0 or 0x23F3 or 0x25FD or 0x25FE or
+            0x2764 or 0x2728 or 0x2B50 or 0x2B55 or 0x3030 or 0x303D or 0x3297 or 0x3299;
+
     public static string SanitizeDisplayText(string input, int maxLength)
     {
         if (string.IsNullOrEmpty(input))
@@ -512,8 +681,8 @@ public static class HandleRules
         foreach (char c in normalized)
         {
             if (char.IsControl(c)) continue;
-            // Strip bidirectional override/isolate controls to prevent spoofing in display names/device labels.
-            if (c is '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))
+            // Strip invisible fillers, zero-width chars, and bidirectional override/isolate controls.
+            if (IsInvisibleOrSpoofRune(c))
                 continue;
             buf[count++] = c;
             if (count == buf.Length) break;
