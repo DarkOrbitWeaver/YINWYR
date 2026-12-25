@@ -121,6 +121,15 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   }
 
+  // Cap concurrent open calls per initiator to prevent ringing spam.
+  const activeCount = await env.YINWYR_ACCOUNTS.prepare(
+    `SELECT COUNT(*) AS count FROM call_sessions
+     WHERE initiator_account_id = ? AND expires_at > ?
+       AND (state = 'active' OR (state = 'ringing' AND created_at > ?))`
+  ).bind(session.accountId, nowSec, nowSec - CALL_RING_SECONDS).first<{ count: number }>();
+  if ((activeCount?.count ?? 0) >= 3)
+    throw new ApiError(429, "call_limit", "Too many active calls. End an existing call first.", 15);
+
   const expiresAt = nowSec + CALL_LIFETIME_SECONDS;
   const statements: D1PreparedStatement[] = [
     env.YINWYR_ACCOUNTS.prepare(

@@ -254,6 +254,12 @@ public sealed partial class AccountHost
             scanned = await scanQrCamera!(ct);
         }
         catch (OperationCanceledException) { return; }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                ShowNewDeviceLinkWithError(ex.Message);
+            return;
+        }
         catch (Exception)
         {
             if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
@@ -834,6 +840,12 @@ public sealed partial class AccountHost
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired.";
                         error.Text = "Generate a fresh code to link a device.";
+                        if (error.Parent is StackPanel panel && !panel.Children.OfType<Button>().Any(b => Equals(b.Content, "New code")))
+                        {
+                            var refresh = Primary("New code");
+                            refresh.Click += (_, _) => ShowApproveDeviceLink();
+                            panel.Children.Add(refresh);
+                        }
                     });
                     return;
                 }

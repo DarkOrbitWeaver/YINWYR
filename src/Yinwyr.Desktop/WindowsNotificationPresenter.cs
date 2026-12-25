@@ -80,6 +80,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         };
         active.Add(toast);
         toast.Show();
+        WindowsWindowSecurity.SetCaptureExclusion(toast, contentHidden);
         Reposition(animate: true);
         if (playSound) PlayChime();
     }

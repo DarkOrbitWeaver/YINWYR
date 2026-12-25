@@ -164,10 +164,12 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
     }
 
-    private Task<string?> ScanQrWithCameraAsync(CancellationToken ct)
+    private async Task<string?> ScanQrWithCameraAsync(CancellationToken ct)
     {
+        if (!await RequestCameraPermissionAsync(ct))
+            throw new UnauthorizedAccessException("Camera permission is off. Allow it in system settings or enter the 10-character code.");
         qrScanner ??= new AndroidQrScanner(this, RequestCameraPermissionAsync);
-        return qrScanner.ScanAsync(ct);
+        return await qrScanner.ScanAsync(ct);
     }
 
     internal bool HasImageAccess()

@@ -479,11 +479,18 @@ export default {
         headers: {
           "Content-Type": "application/cbor",
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
         },
       });
     } catch (err) {
       if (err instanceof ApiError) {
-        const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        };
         if (err.retryAfterSeconds) headers["Retry-After"] = String(err.retryAfterSeconds);
         return new Response(JSON.stringify({ error: err.code, message: err.message, ...err.details }), {
           status: err.status,
@@ -492,7 +499,12 @@ export default {
       }
       return new Response(JSON.stringify({ error: "internal_error" }), {
         status: 500,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        },
       });
     }
   },
