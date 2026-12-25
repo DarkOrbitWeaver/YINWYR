@@ -85,6 +85,13 @@ public sealed partial class AccountHost
         var check = ConfirmCheck("Old devices are signed out. Messages are not restored.");
         var error = ErrorNote();
         var recover = Primary("Recover account");
+        recover.IsEnabled = false;
+        check.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = check.IsChecked == true;
+            recover.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var back = Link("Back");
         clearLinkPage = () =>
         {
@@ -1205,6 +1212,13 @@ public sealed partial class AccountHost
         var matchCheck = ConfirmCheck("Codes match on both devices.");
         var error = ErrorNote();
         var approve = Primary("Approve device");
+        approve.IsEnabled = false;
+        matchCheck.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = matchCheck.IsChecked == true;
+            approve.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var deny = Link("Deny");
 
         clearLinkPage = () =>
@@ -1627,6 +1641,13 @@ public sealed partial class AccountHost
         var confirmed = ConfirmCheck("I received this link code directly from my trusted device.");
         var error = ErrorNote();
         var finish = Primary("Finish linking");
+        finish.IsEnabled = false;
+        confirmed.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = confirmed.IsChecked == true;
+            finish.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var resume = Link("Retry approval");
         finish.Click += (_, _) =>
         {
@@ -1712,6 +1733,13 @@ public sealed partial class AccountHost
         var check = ConfirmCheck("I checked this exact request directly with the device I want to link.");
         var error = ErrorNote();
         var approve = Primary("Approve");
+        approve.IsEnabled = false;
+        check.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = check.IsChecked == true;
+            approve.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var back = Link("Back");
         clearLinkPage = () => { digest.Text = ""; check.IsChecked = false; };
         approve.Click += (_, _) =>
@@ -1791,6 +1819,13 @@ public sealed partial class AccountHost
         var check = ConfirmCheck("I received this code directly from my trusted device.");
         var error = ErrorNote();
         var join = Primary("Connect");
+        join.IsEnabled = false;
+        check.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = check.IsChecked == true;
+            join.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var back = Link("Back");
         clearLinkPage = () => { input.Text = ""; check.IsChecked = false; };
         join.Click += (_, _) =>

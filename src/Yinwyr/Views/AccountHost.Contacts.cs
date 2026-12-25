@@ -263,8 +263,14 @@ public sealed partial class AccountHost
         var peerCode = TransferField($"@{person.Handle}'s safety code", Convert.ToHexString(person.Fingerprint), true, 64);
         var check = ConfirmCheck($"I compared both full safety codes with @{person.Handle} directly.");
         var error = ErrorNote();
-        check.Click += (_, _) => { if (check.IsChecked == true) error.Text = ""; };
         var confirm = Primary("They match");
+        confirm.IsEnabled = false;
+        check.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = check.IsChecked == true;
+            confirm.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var back = Link("Back");
         clearLinkPage = () => { ownCode.Text = peerCode.Text = ""; check.IsChecked = false; };
         confirm.Click += (_, _) =>
@@ -419,6 +425,13 @@ public sealed partial class AccountHost
         var check=ConfirmCheck("I received this exact code through a channel I already trust.");
         var error=ErrorNote();
         var next=Primary("Continue");
+        next.IsEnabled = false;
+        check.IsCheckedChanged += (_, _) =>
+        {
+            bool agreed = check.IsChecked == true;
+            next.IsEnabled = agreed;
+            if (agreed) error.Text = "";
+        };
         var back=Link("Back");
         clearLinkPage=()=>{field.Text="";check.IsChecked=false;};
         next.Click+=(_,_) =>
