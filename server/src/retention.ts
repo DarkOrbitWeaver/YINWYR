@@ -105,4 +105,60 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
     `DELETE FROM released_handles WHERE handle IN
        (SELECT handle FROM released_handles WHERE released_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(handleCutoff).run();
+  await retryPendingPurges(env, nowSec);
+}
+
+export async function retryPendingPurges(env: Env, nowSec: number): Promise<number> {
+  let rows: Array<{ id: number; kind: string; target_id: string; account_id: string; attempts: number }>;
+  try {
+    const res = await env.YINWYR_ACCOUNTS.prepare(
+      `SELECT id, kind, target_id, account_id, attempts FROM pending_purges
+       WHERE next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 16`
+    ).bind(nowSec).all<{ id: number; kind: string; target_id: string; account_id: string; attempts: number }>();
+    rows = res.results ?? [];
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) return 0;
+    throw err;
+  }
+  let cleared = 0;
+  for (const row of rows) {
+    let ok = false;
+    try {
+      let resp: Response | null = null;
+      if (row.kind === "intro") {
+        resp = await env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(row.target_id))
+          .fetch(new Request("https://yinwyr-introductions/purge", { method: "POST" }));
+      } else if (row.kind === "history") {
+        resp = await env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(row.target_id))
+          .fetch(new Request("https://yinwyr-history/purge", { method: "POST" }));
+      } else if (row.kind === "media") {
+        if (!env.YINWYR_MEDIA) { ok = true; }
+        else {
+          resp = await env.YINWYR_MEDIA.get(env.YINWYR_MEDIA.idFromName("bounded-pilot-v1"))
+            .fetch(new Request("https://yinwyr-media/purge-account", {
+              method: "POST", headers: { "X-Account": row.account_id },
+            }));
+        }
+      } else if (row.kind === "inbox") {
+        resp = await env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(row.target_id))
+          .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" }));
+      } else if (row.kind === "inbox_owner") {
+        resp = await env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:" + row.target_id))
+          .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" }));
+      }
+      if (resp && resp.ok) ok = true;
+    } catch { ok = false; }
+
+    if (ok) {
+      await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pending_purges WHERE id = ?").bind(row.id).run();
+      cleared++;
+    } else {
+      const nextAttempts = row.attempts + 1;
+      const delay = Math.min(86400, 60 * (2 ** Math.min(nextAttempts, 10)));
+      await env.YINWYR_ACCOUNTS.prepare(
+        "UPDATE pending_purges SET attempts = ?, next_attempt_at = ? WHERE id = ?"
+      ).bind(nextAttempts, nowSec + delay, row.id).run();
+    }
+  }
+  return cleared;
 }

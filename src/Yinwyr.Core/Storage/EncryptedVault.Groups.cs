@@ -254,14 +254,25 @@ public sealed partial class EncryptedVault
         IReadOnlyList<byte[]> memberAccountIds,
         IReadOnlyList<byte[]> adminAccountIds,
         byte[] senderAccountId,
+        long nowUnixSeconds) =>
+        RunWriteTransaction((conn, tx) =>
+            UpsertRemoteGroupMetaInTx(conn, tx, groupId, title, revision, memberAccountIds, adminAccountIds, senderAccountId, nowUnixSeconds));
+
+    internal bool UpsertRemoteGroupMetaInTx(
+        Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx,
+        byte[] groupId,
+        string title,
+        long revision,
+        IReadOnlyList<byte[]> memberAccountIds,
+        IReadOnlyList<byte[]> adminAccountIds,
+        byte[] senderAccountId,
         long nowUnixSeconds)
     {
         if (groupId.Length != 32 || senderAccountId.Length != 32 || revision <= 0) return false;
         string normalizedTitle = NormalizeGroupTitle(title);
         string chatId = Convert.ToHexString(groupId);
         var adminSet = new HashSet<string>(adminAccountIds.Where(a => a.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
-
-        return RunWriteTransaction((conn, tx) =>
         {
             var memberSet = new HashSet<string>(memberAccountIds.Where(m => m.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
             if (memberSet.Count == 0 || !adminSet.IsSubsetOf(memberSet)) return false;
@@ -417,7 +428,27 @@ public sealed partial class EncryptedVault
                 purge.ExecuteNonQuery();
             }
             return true;
-        });
+        }
+    }
+
+    internal static bool IsGroupConversationInTx(Microsoft.Data.Sqlite.SqliteConnection conn, Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id = $chat AND conversation_kind = 2 AND is_hidden_local = 0;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    internal static bool IsGroupMemberInTx(Microsoft.Data.Sqlite.SqliteConnection conn, Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId, byte[] accountId)
+    {
+        if (accountId.Length != 32) return false;
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM group_members WHERE chat_id = $chat AND account_id = $aid;";
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$aid", accountId);
+        return cmd.ExecuteScalar() is not null;
     }
 
     public bool IsGroupMember(string chatId, byte[] accountId)
@@ -441,6 +472,19 @@ public sealed partial class EncryptedVault
         string eventId = !string.IsNullOrWhiteSpace(explicitEventId) ? explicitEventId : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
         RunWriteTransaction((conn, tx) =>
+            AppendLocalGroupTextMessageInTx(conn, tx, chatId, authorAccountId, bodyText, replyToId, nowUnixSeconds, isOwn, eventId));
+        return eventId;
+    }
+
+    internal static string AppendLocalGroupTextMessageInTx(
+        Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx,
+        string chatId, byte[] authorAccountId, string bodyText,
+        string? replyToId, long nowUnixSeconds, bool isOwn, string? explicitEventId = null)
+    {
+        string normalized = MessageText.Normalize(bodyText);
+        if (string.IsNullOrEmpty(normalized)) throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
+        string eventId = !string.IsNullOrWhiteSpace(explicitEventId) ? explicitEventId : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         {
             long seq = 1;
             using (var seqCmd = conn.CreateCommand())
@@ -487,7 +531,7 @@ public sealed partial class EncryptedVault
             touch.Parameters.AddWithValue("$now", nowUnixSeconds);
             touch.Parameters.AddWithValue("$chat", chatId);
             touch.ExecuteNonQuery();
-        });
+        }
         return eventId;
     }
 
@@ -657,18 +701,24 @@ public sealed partial class EncryptedVault
 
     public bool ApplyRemoteGroupMessageControl(
         string chatId, byte[] authorAccountId, string targetEventId, GroupMessageAction action,
+        string bodyText, long revisionOrder, string mutationEventId, long nowUnixSeconds) =>
+        action != GroupMessageAction.Text && !string.IsNullOrWhiteSpace(targetEventId) &&
+        RunWriteTransaction((conn, tx) =>
+            ApplyRemoteGroupMessageControlInTx(conn, tx, chatId, authorAccountId, targetEventId, action, bodyText, revisionOrder, mutationEventId, nowUnixSeconds));
+
+    internal bool ApplyRemoteGroupMessageControlInTx(
+        Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx,
+        string chatId, byte[] authorAccountId, string targetEventId, GroupMessageAction action,
         string bodyText, long revisionOrder, string mutationEventId, long nowUnixSeconds)
     {
         if (action == GroupMessageAction.Text || string.IsNullOrWhiteSpace(targetEventId)) return false;
-        return RunWriteTransaction((conn, tx) =>
-        {
-            var kind = action == GroupMessageAction.Edit ? ApplicationEventKind.EditMessage : ApplicationEventKind.WithdrawMessage;
-            string payload = action == GroupMessageAction.Edit ? MessageText.Normalize(bodyText) : "";
-            if (action == GroupMessageAction.Edit && string.IsNullOrWhiteSpace(payload)) return false;
-            bool ok = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
-                kind, payload, Math.Max(1, revisionOrder), mutationEventId, nowUnixSeconds, deferMissing: false);
-            if (ok) TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
-            return ok;
-        });
+        var kind = action == GroupMessageAction.Edit ? ApplicationEventKind.EditMessage : ApplicationEventKind.WithdrawMessage;
+        string payload = action == GroupMessageAction.Edit ? MessageText.Normalize(bodyText) : "";
+        if (action == GroupMessageAction.Edit && string.IsNullOrWhiteSpace(payload)) return false;
+        bool ok = ApplyMessageControlInTx(conn, tx, chatId, targetEventId, authorAccountId,
+            kind, payload, Math.Max(1, revisionOrder), mutationEventId, nowUnixSeconds, deferMissing: false);
+        if (ok) TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
+        return ok;
     }
 }

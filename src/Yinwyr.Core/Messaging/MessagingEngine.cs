@@ -1180,11 +1180,14 @@ public sealed class MessagingEngine
                             {
                                 bool applied = false;
                                 if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "profile",
-                                        session, meta, nowUnixSeconds, authority, token))
+                                        session, meta, nowUnixSeconds, authority, token,
+                                        onCommit: (conn, tx) =>
+                                        {
+                                            applied = vault.TryUpsertPeerProfileInTx(conn, tx,
+                                                appEvent.AuthorAccountId, profile.Revision, profile.DisplayName,
+                                                profile.AvatarBytes, profile.AvatarSha256, profile.Visibility, nowUnixSeconds);
+                                        }))
                                 {
-                                    applied = vault.UpsertPeerProfile(
-                                        appEvent.AuthorAccountId, profile.Revision, profile.DisplayName,
-                                        profile.AvatarBytes, profile.AvatarSha256, profile.Visibility, nowUnixSeconds);
                                     processed++;
                                 }
                                 if (applied) OnProfileUpdated?.Invoke(senderHex, profile.Revision);
@@ -1210,17 +1213,20 @@ public sealed class MessagingEngine
                             catch (InvalidDataException) { }
                             if (gm is not null)
                             {
-                                if (gm.GroupId is { Length: 32 } targetGroupId &&
-                                    vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_meta",
-                                        session, meta, nowUnixSeconds, authority, token))
+                                if (gm.GroupId is { Length: 32 } targetGroupId)
                                 {
-                                    string groupChatId = Convert.ToHexString(targetGroupId);
-                                    if (vault.UpsertRemoteGroupMeta(targetGroupId, gm.Title, gm.Revision,
-                                            gm.MemberIds, gm.AdminIds, appEvent.AuthorAccountId, nowUnixSeconds))
+                                    bool updated = false;
+                                    if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_meta",
+                                            session, meta, nowUnixSeconds, authority, token,
+                                            onCommit: (conn, tx) =>
+                                            {
+                                                updated = vault.UpsertRemoteGroupMetaInTx(conn, tx, targetGroupId, gm.Title, gm.Revision,
+                                                    gm.MemberIds, gm.AdminIds, appEvent.AuthorAccountId, nowUnixSeconds);
+                                            }))
                                     {
-                                        OnGroupMetaUpdated?.Invoke(groupChatId);
+                                        if (updated) OnGroupMetaUpdated?.Invoke(Convert.ToHexString(targetGroupId));
+                                        processed++;
                                     }
-                                    processed++;
                                 }
                             }
                             else
@@ -1245,33 +1251,37 @@ public sealed class MessagingEngine
                             if (msg is not null)
                             {
                                 string groupChatId = Convert.ToHexString(msg.GroupId);
+                                bool updated = false;
+                                // Bound peer-supplied timestamps so one member cannot pin messages far in the past or future.
+                                long sentAt = Math.Clamp(msg.SentAtUnixSeconds, nowUnixSeconds - 3600, nowUnixSeconds + 300);
                                 if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_msg",
-                                        session, meta, nowUnixSeconds, authority, token))
+                                        session, meta, nowUnixSeconds, authority, token,
+                                        onCommit: (conn, tx) =>
+                                        {
+                                            if (!EncryptedVault.IsGroupConversationInTx(conn, tx, groupChatId) ||
+                                                !EncryptedVault.IsGroupMemberInTx(conn, tx, groupChatId, appEvent.AuthorAccountId))
+                                                return;
+                                            try
+                                            {
+                                                if (msg.Action == GroupMessageAction.Text)
+                                                {
+                                                    EncryptedVault.AppendLocalGroupTextMessageInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
+                                                        msg.BodyText, msg.ReplyToId, sentAt, isOwn: false, msg.EventId);
+                                                }
+                                                else if (msg.TargetEventId is { Length: > 0 } targetId)
+                                                {
+                                                    vault.ApplyRemoteGroupMessageControlInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
+                                                        targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, sentAt);
+                                                }
+                                                updated = true;
+                                            }
+                                            catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
+                                            {
+                                                System.Diagnostics.Trace.TraceWarning($"Ignored malformed group message ({ex.GetType().Name}).");
+                                            }
+                                        }))
                                 {
-                                    if (vault.IsGroupConversation(groupChatId) &&
-                                        vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
-                                    {
-                                        // Bound peer-supplied timestamps so one member cannot pin messages far in the past or future.
-                                        long sentAt = Math.Clamp(msg.SentAtUnixSeconds, nowUnixSeconds - 3600, nowUnixSeconds + 300);
-                                        try
-                                        {
-                                            if (msg.Action == GroupMessageAction.Text)
-                                            {
-                                                vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
-                                                    msg.BodyText, msg.ReplyToId, sentAt, isOwn: false, msg.EventId);
-                                            }
-                                            else if (msg.TargetEventId is { Length: > 0 } targetId)
-                                            {
-                                                vault.ApplyRemoteGroupMessageControl(groupChatId, appEvent.AuthorAccountId,
-                                                    targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, sentAt);
-                                            }
-                                            OnGroupMetaUpdated?.Invoke(groupChatId);
-                                        }
-                                        catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
-                                        {
-                                            System.Diagnostics.Trace.TraceWarning($"Ignored malformed group message ({ex.GetType().Name}).");
-                                        }
-                                    }
+                                    if (updated) OnGroupMetaUpdated?.Invoke(groupChatId);
                                     processed++;
                                 }
                             }

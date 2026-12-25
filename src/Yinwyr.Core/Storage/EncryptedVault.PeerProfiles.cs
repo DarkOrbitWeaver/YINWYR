@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Identity;
 
 namespace Yinwyr.Core.Storage;
@@ -54,50 +55,98 @@ public sealed partial class EncryptedVault
         }
 
         return RunWriteTransaction((conn, tx) =>
+            UpsertPeerProfileInTx(conn, tx, accountId, revision, normalizedName, avatarBytes, hashToStore, visibility, updatedAtUnixSeconds));
+    }
+
+    internal static bool UpsertPeerProfileInTx(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        byte[] accountId,
+        long revision,
+        string? normalizedName,
+        byte[]? avatarBytes,
+        byte[]? hashToStore,
+        ProfileVisibility visibility,
+        long updatedAtUnixSeconds)
+    {
+        using (var check = conn.CreateCommand())
         {
-            using (var check = conn.CreateCommand())
-            {
-                check.Transaction = tx;
-                check.CommandText = "SELECT revision FROM peer_profiles WHERE account_id = $aid;";
-                check.Parameters.AddWithValue("$aid", accountId);
-                object? existing = check.ExecuteScalar();
-                if (existing is not null && existing is not DBNull && Convert.ToInt64(existing) >= revision)
-                    return false;
-            }
+            check.Transaction = tx;
+            check.CommandText = "SELECT revision FROM peer_profiles WHERE account_id = $aid;";
+            check.Parameters.AddWithValue("$aid", accountId);
+            object? existing = check.ExecuteScalar();
+            if (existing is not null && existing is not DBNull && Convert.ToInt64(existing) >= revision)
+                return false;
+        }
 
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO peer_profiles(account_id, revision, display_name, avatar_bytes, avatar_sha256, visibility, updated_at)
-                VALUES($aid, $rev, $name, $avatar, $hash, $vis, $ts)
-                ON CONFLICT(account_id) DO UPDATE SET
-                    revision = excluded.revision,
-                    display_name = excluded.display_name,
-                    avatar_bytes = excluded.avatar_bytes,
-                    avatar_sha256 = excluded.avatar_sha256,
-                    visibility = excluded.visibility,
-                    updated_at = excluded.updated_at;
-                """;
-            cmd.Parameters.AddWithValue("$aid", accountId);
-            cmd.Parameters.AddWithValue("$rev", revision);
-            cmd.Parameters.AddWithValue("$name", (object?)normalizedName ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$avatar", (object?)avatarBytes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$hash", (object?)hashToStore ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$vis", (int)visibility);
-            cmd.Parameters.AddWithValue("$ts", updatedAtUnixSeconds);
-            cmd.ExecuteNonQuery();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO peer_profiles(account_id, revision, display_name, avatar_bytes, avatar_sha256, visibility, updated_at)
+            VALUES($aid, $rev, $name, $avatar, $hash, $vis, $ts)
+            ON CONFLICT(account_id) DO UPDATE SET
+                revision = excluded.revision,
+                display_name = excluded.display_name,
+                avatar_bytes = excluded.avatar_bytes,
+                avatar_sha256 = excluded.avatar_sha256,
+                visibility = excluded.visibility,
+                updated_at = excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$aid", accountId);
+        cmd.Parameters.AddWithValue("$rev", revision);
+        cmd.Parameters.AddWithValue("$name", (object?)normalizedName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$avatar", (object?)avatarBytes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$hash", (object?)hashToStore ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$vis", (int)visibility);
+        cmd.Parameters.AddWithValue("$ts", updatedAtUnixSeconds);
+        cmd.ExecuteNonQuery();
 
-            if (normalizedName is not null)
-            {
-                using var contact = conn.CreateCommand();
-                contact.Transaction = tx;
-                contact.CommandText = "UPDATE contacts SET display_name = $name WHERE account_id = $aid;";
-                contact.Parameters.AddWithValue("$name", normalizedName);
-                contact.Parameters.AddWithValue("$aid", accountId);
-                contact.ExecuteNonQuery();
-            }
-            return true;
-        });
+        if (normalizedName is not null)
+        {
+            using var contact = conn.CreateCommand();
+            contact.Transaction = tx;
+            contact.CommandText = "UPDATE contacts SET display_name = $name WHERE account_id = $aid;";
+            contact.Parameters.AddWithValue("$name", normalizedName);
+            contact.Parameters.AddWithValue("$aid", accountId);
+            contact.ExecuteNonQuery();
+        }
+        return true;
+    }
+
+    internal bool TryUpsertPeerProfileInTx(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        byte[] accountId,
+        long revision,
+        string? displayName,
+        byte[]? avatarBytes,
+        byte[]? avatarSha256,
+        ProfileVisibility visibility,
+        long updatedAtUnixSeconds)
+    {
+        if (accountId.Length != 32 || revision <= 0 || !Enum.IsDefined(visibility)) return false;
+        string? normalizedName = null;
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            string trimmed = displayName.Trim();
+            if (trimmed.Length > 64) return false;
+            try { normalizedName = HandleRules.ValidateDisplayName(trimmed, 64); }
+            catch (Exception ex) when (ex is ReservedNameException or ArgumentException) { return false; }
+        }
+        if (avatarBytes is { Length: > MaxSyncedAvatarBytes }) return false;
+        byte[]? hashToStore = null;
+        if (avatarBytes is { Length: > 0 })
+        {
+            byte[] computed = SHA256.HashData(avatarBytes);
+            if (avatarSha256 is { Length: 32 } && !CryptographicOperations.FixedTimeEquals(computed, avatarSha256))
+                return false;
+            hashToStore = computed;
+        }
+        else if (avatarSha256 is not null && avatarSha256.Length != 0)
+        {
+            return false;
+        }
+        return UpsertPeerProfileInTx(conn, tx, accountId, revision, normalizedName, avatarBytes, hashToStore, visibility, updatedAtUnixSeconds);
     }
 
     public PeerProfileRecord? ReadPeerProfile(byte[] accountId)

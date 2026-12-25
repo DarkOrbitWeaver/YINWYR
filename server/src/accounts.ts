@@ -131,35 +131,67 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
   } else if (p.operation === 8) {
     // Use the pre-batch roster because DELETE FROM devices has already removed these rows.
     const deviceIds = devices.map(device => device.device_id);
-    const tasks: Promise<unknown>[] = [
-      env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(accountHex))
-        .fetch(new Request("https://yinwyr-introductions/purge", { method: "POST" })),
-      env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(accountHex))
-        .fetch(new Request("https://yinwyr-history/purge", { method: "POST" })),
+    const jobs: Array<{ kind: string; targetId: string; run: () => Promise<unknown> }> = [
+      {
+        kind: "intro", targetId: accountHex,
+        run: () => env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(accountHex))
+          .fetch(new Request("https://yinwyr-introductions/purge", { method: "POST" })),
+      },
+      {
+        kind: "history", targetId: accountHex,
+        run: () => env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(accountHex))
+          .fetch(new Request("https://yinwyr-history/purge", { method: "POST" })),
+      },
     ];
     if (env.YINWYR_MEDIA) {
-      tasks.push(env.YINWYR_MEDIA.get(env.YINWYR_MEDIA.idFromName("bounded-pilot-v1"))
-        .fetch(new Request("https://yinwyr-media/purge-account", {
-          method: "POST",
-          headers: { "X-Account": accountHex },
-        })));
+      jobs.push({
+        kind: "media", targetId: accountHex,
+        run: () => env.YINWYR_MEDIA!.get(env.YINWYR_MEDIA!.idFromName("bounded-pilot-v1"))
+          .fetch(new Request("https://yinwyr-media/purge-account", {
+            method: "POST",
+            headers: { "X-Account": accountHex },
+          })),
+      });
     }
+    const wakeTasks: Promise<unknown>[] = [];
     for (const deviceId of deviceIds) {
-      tasks.push(closeWakeSockets(env, accountHex, deviceId));
-      tasks.push(env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(deviceId))
-        .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })));
-      tasks.push(env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:" + deviceId))
-        .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })));
+      wakeTasks.push(closeWakeSockets(env, accountHex, deviceId));
+      jobs.push({
+        kind: "inbox", targetId: deviceId,
+        run: () => env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(deviceId))
+          .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })),
+      });
+      jobs.push({
+        kind: "inbox_owner", targetId: deviceId,
+        run: () => env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:" + deviceId))
+          .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })),
+      });
     }
-    tasks.push(env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE account_id=?").bind(accountHex).run());
-    const results = await Promise.allSettled(tasks);
+    wakeTasks.push(env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE account_id=?").bind(accountHex).run());
+    const [jobResults] = await Promise.all([
+      Promise.allSettled(jobs.map(job => job.run())),
+      Promise.allSettled(wakeTasks),
+    ]);
     let incomplete = 0;
-    for (const result of results) {
-      if (result.status === "rejected") incomplete++;
-      else if (result.value instanceof Response && !result.value.ok) incomplete++;
+    for (let i = 0; i < jobResults.length; i++) {
+      const result = jobResults[i];
+      const job = jobs[i];
+      if (!result || !job) continue;
+      const ok = result.status === "fulfilled" && !(result.value instanceof Response && !result.value.ok);
+      if (ok) continue;
+      incomplete++;
+      try {
+        await db.prepare(
+          `INSERT INTO pending_purges(kind, target_id, account_id, attempts, next_attempt_at, created_at)
+           VALUES(?, ?, ?, 1, ?, ?)
+           ON CONFLICT(kind, target_id) DO UPDATE SET attempts = attempts + 1, next_attempt_at = excluded.next_attempt_at`
+        ).bind(job.kind, job.targetId, accountHex, nowSec + 60, nowSec).run();
+      } catch (err) {
+        if (!(err instanceof Error && /no such table/i.test(err.message))) throw err;
+      }
     }
     if (incomplete > 0)
-      console.error("account_purge_incomplete", { account: accountHex.slice(0, 8), incomplete, total: results.length });
+      console.error("account_purge_incomplete", { account: accountHex.slice(0, 8), incomplete, total: jobs.length });
   }
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }

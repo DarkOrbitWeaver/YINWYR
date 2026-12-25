@@ -99,6 +99,7 @@ describe("Control parsing and admission quota shedding", () => {
         prepare: () => ({
           bind: () => ({
             first: async () => ({ request_count: 0 }),
+            all: async () => ({ results: [] }),
             run: async () => ({ meta: { changes: 1 } }),
           }),
         }),
