@@ -1,9 +1,11 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -45,16 +47,34 @@ public sealed partial class LoginView : UserControl
         usernameRequired = hasLocalAccount && showAccountName;
         bool isGuest = !hasLocalAccount && !showRelink;
         bool isBareUnlock = hasLocalAccount && !showRelink && !showAccountName;
-        Heading.Text = showRelink
-            ? "Device removed"
-            : hasLocalAccount
-                ? (showAccountName ? "Sign in" : "")
-                : "Do you believe in security?";
+        Heading.Inlines?.Clear();
+        if (isGuest)
+        {
+            Heading.Text = null;
+            Heading.FontSize = 20;
+            Heading.FontWeight = FontWeight.Normal;
+            Heading.Foreground = Palette.Secondary;
+            // Subtle typographic emphasis on "lie" inside "believe" — noticeable on a second look, not shouting.
+            Heading.Inlines ??= new InlineCollection();
+            Heading.Inlines.Add(new Run("Do you be") { FontWeight = FontWeight.Normal, Foreground = Palette.Secondary });
+            Heading.Inlines.Add(new Run("lie") { FontWeight = FontWeight.SemiBold, Foreground = Palette.Secondary });
+            Heading.Inlines.Add(new Run("ve in security?") { FontWeight = FontWeight.Normal, Foreground = Palette.Secondary });
+            AutomationProperties.SetName(Heading, "Do you believe in security?");
+        }
+        else
+        {
+            string headingText = showRelink
+                ? "Device removed"
+                : hasLocalAccount
+                    ? (showAccountName ? "Sign in" : "")
+                    : "";
+            Heading.Text = headingText;
+            Heading.FontSize = 22;
+            Heading.FontWeight = FontWeight.SemiBold;
+            Heading.Foreground = Palette.Primary;
+            AutomationProperties.SetName(Heading, headingText);
+        }
         Heading.IsVisible = !isBareUnlock;
-        Heading.FontSize = isGuest ? 19 : 22;
-        Heading.FontWeight = isGuest ? Avalonia.Media.FontWeight.Medium : Avalonia.Media.FontWeight.SemiBold;
-        Heading.Foreground = isGuest ? Palette.Secondary : Palette.Primary;
-        TaglineAccent.IsVisible = isGuest;
         SignInPanel.IsVisible = hasLocalAccount;
         GuestPanel.IsVisible = isGuest;
         LocalVaultNotice.Text = !hasLocalAccount && hasLocalVault && !showRelink

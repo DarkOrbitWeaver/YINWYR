@@ -44,21 +44,13 @@
                  AutomationProperties.Name="YINWYR"/>
         </StackPanel>
 
-        <StackPanel Spacing="6" HorizontalAlignment="Center">
-          <TextBlock x:Name="Heading"
-                     FontSize="20"
-                     FontWeight="Medium"
-                     Foreground="{StaticResource SecondaryBrush}"
-                     TextAlignment="Center"
-                     Text="Do you believe in security?"/>
-          <TextBlock x:Name="TaglineAccent"
-                     FontSize="24"
-                     FontWeight="Bold"
-                     LetterSpacing="0.8"
-                     Foreground="{StaticResource PrimaryBrush}"
-                     TextAlignment="Center"
-                     Text="Lie."/>
-        </StackPanel>
+        <TextBlock x:Name="Heading"
+                   FontSize="20"
+                   FontWeight="Normal"
+                   Foreground="{StaticResource SecondaryBrush}"
+                   TextAlignment="Center"
+                   HorizontalAlignment="Center"
+                   AutomationProperties.Name="Do you believe in security?"/>
 
         <TextBlock x:Name="AccessNotice"
                    IsVisible="False"
