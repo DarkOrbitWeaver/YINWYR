@@ -2,7 +2,7 @@ name = "yinwyr-api"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["webcrypto_modern_algorithms"]
-workers_dev = false
+workers_dev = true
 preview_urls = false
 
 [observability]
@@ -19,11 +19,12 @@ YINWYR_ENABLE_OWNER_RELAY = "false"
 YINWYR_ENABLE_HISTORY = "false"
 YINWYR_ENABLE_ATTACHMENTS = "false"
 YINWYR_ENABLE_CALLS = "false"
+YINWYR_SFU_APP_ID = "732978b2bb4bbc46d196db4ab70286c3"
 
 [[d1_databases]]
 binding = "YINWYR_ACCOUNTS"
 database_name = "yinwyr-accounts"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "f66ae2e7-9e1b-4d15-91e8-fc70d1978d89"
 migrations_dir = "migrations"
 
 [[durable_objects.bindings]]

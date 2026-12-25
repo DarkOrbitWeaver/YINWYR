@@ -264,8 +264,17 @@ public sealed partial class AccountHost
         {
             Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { moreOptions, back }
+            Children = { moreOptions }
         };
+        if (CanRecover() && vault?.HasAccount() != true && vault?.HasPendingDeviceLink() != true)
+        {
+            var recoverLink = Link("Recover with recovery key");
+            recoverLink.FontSize = 12.5;
+            recoverLink.Opacity = 0.72;
+            recoverLink.Click += (_, _) => { ClearLinkPage(); ShowRecovery(); };
+            links.Children.Add(recoverLink);
+        }
+        links.Children.Add(back);
         stack.Children.Add(links);
 
         Content = Page("Connect this device",

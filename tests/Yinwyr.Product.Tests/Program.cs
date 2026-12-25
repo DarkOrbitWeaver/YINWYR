@@ -2060,13 +2060,12 @@ internal static partial class Program
         Require(hero.Source is Bitmap { PixelSize.Height: 1024 }, "The wide sign-in view loads the wide artwork.");
         var heading = login.FindControl<TextBlock>("Heading")!;
         var available = login.GetVisualDescendants().OfType<Button>().ToArray();
-        Require(heading.Text == "Get started", "Signed-out guest is offered account choices.");
-        Require(available.Any(b => Equals(b.Content, "Create account")) &&
-            available.Any(b => Equals(b.Content, "Link existing account")) &&
-            available.Any(b => Equals(b.Content, "Recover with recovery key")),
-            "Guest screen offers create, link and recovery with current copy.");
-        Require(!login.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("believe", StringComparison.OrdinalIgnoreCase) == true),
-            "Generic login slogan is gone.");
+        Require(heading.Text == "Do you believe in security?", "Signed-out guest sees the restored security tagline.");
+        Require(available.Any(b => Equals(b.Content, "Create account") && b.IsVisible) &&
+            available.Any(b => Equals(b.Content, "Link existing account") && b.IsVisible),
+            "Guest screen offers Create account and Link existing account cleanly.");
+        Require(!login.FindControl<Button>("RecoveryButton")!.IsVisible,
+            "Recovery link stays off the minimal guest screen and lives inside Connect this device.");
 
         login.SetAvailability(true, true, false, "", showAccountName: true, accountHandle: "alice_w");
         await SettleAsync(window);
@@ -7086,13 +7085,12 @@ internal static partial class Program
             // First-launch empty state shows clean Get started copy.
             window.SetView(host);
             await SettleAsync(window);
-            Require(login.FindControl<TextBlock>("Heading")!.Text == "Get started",
-                "First-launch entry uses clear Get started heading.");
+            Require(login.FindControl<TextBlock>("Heading")!.Text == "Do you believe in security?",
+                "First-launch entry uses the restored security tagline.");
             var guestButtons = login.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(guestButtons.Any(b => Equals(b.Content, "Create account")) &&
-                    guestButtons.Any(b => Equals(b.Content, "Link existing account")) &&
-                    guestButtons.Any(b => Equals(b.Content, "Recover with recovery key")),
-                "First-launch entry offers Create account, Link existing account, and Recover with recovery key.");
+            Require(guestButtons.Any(b => Equals(b.Content, "Create account") && b.IsVisible) &&
+                    guestButtons.Any(b => Equals(b.Content, "Link existing account") && b.IsVisible),
+                "First-launch entry offers Create account and Link existing account cleanly.");
 
             // Seed an approving account + password.
             const string password = "correct horse battery staple 9!";

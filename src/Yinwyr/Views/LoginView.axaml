@@ -44,12 +44,21 @@
                  AutomationProperties.Name="YINWYR"/>
         </StackPanel>
 
-        <TextBlock x:Name="Heading"
-                   FontSize="22"
-                   FontWeight="SemiBold"
-                   Foreground="{StaticResource PrimaryBrush}"
-                   TextAlignment="Center"
-                   Text="Get started"/>
+        <StackPanel Spacing="6" HorizontalAlignment="Center">
+          <TextBlock x:Name="Heading"
+                     FontSize="20"
+                     FontWeight="Medium"
+                     Foreground="{StaticResource SecondaryBrush}"
+                     TextAlignment="Center"
+                     Text="Do you believe in security?"/>
+          <TextBlock x:Name="TaglineAccent"
+                     FontSize="24"
+                     FontWeight="Bold"
+                     LetterSpacing="0.8"
+                     Foreground="{StaticResource PrimaryBrush}"
+                     TextAlignment="Center"
+                     Text="Lie."/>
+        </StackPanel>
 
         <TextBlock x:Name="AccessNotice"
                    IsVisible="False"
@@ -59,13 +68,22 @@
                    LineHeight="19"
                    Foreground="{StaticResource SecondaryBrush}"/>
 
-        <TextBlock x:Name="LocalVaultNotice"
-                   IsVisible="False"
-                   TextWrapping="Wrap"
-                   TextAlignment="Center"
-                   FontSize="13.5"
-                   LineHeight="19"
-                   Foreground="{StaticResource SecondaryBrush}"/>
+        <Border x:Name="LocalVaultBadge"
+                IsVisible="False"
+                Background="{StaticResource InsetBrush}"
+                BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="1"
+                CornerRadius="999"
+                Padding="14,6"
+                HorizontalAlignment="Center">
+          <TextBlock x:Name="LocalVaultNotice"
+                     IsVisible="False"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     FontSize="12.5"
+                     FontWeight="Medium"
+                     Foreground="{StaticResource SecondaryBrush}"/>
+        </Border>
 
         <StackPanel x:Name="SignInPanel" Spacing="12" IsVisible="False">
           <TextBox x:Name="UsernameBox"
@@ -145,17 +163,20 @@
                   Content="Create account"
                   Classes="primary"
                   HorizontalAlignment="Stretch"
-                  MinHeight="44"/>
+                  MinHeight="46"/>
           <Button x:Name="LinkButton"
                   Content="Link existing account"
                   Classes="link"
-                  HorizontalAlignment="Center"/>
+                  HorizontalAlignment="Center"
+                  MinHeight="44"
+                  Padding="18,10"/>
           <Button x:Name="RecoveryButton"
                   Content="Recover with recovery key"
                   Classes="link"
                   FontSize="12.5"
                   Opacity="0.72"
-                  HorizontalAlignment="Center"/>
+                  HorizontalAlignment="Center"
+                  IsVisible="False"/>
         </StackPanel>
       </StackPanel>
     </Grid>

@@ -3768,7 +3768,13 @@ public sealed partial class AppShellView : UserControl
         if (e.Handled) return;
         if (e.Key == Key.Escape) { Back(); e.Handled = true; return; }
         if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left) { Back(); e.Handled = true; return; }
-        if (AppLockEnabled && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.L) { LockRequested?.Invoke(); e.Handled = true; return; }
+        if (AppLockEnabled && e.Key == Key.L &&
+            (e.KeyModifiers == KeyModifiers.Control || e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)))
+        {
+            LockRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
         if (callSurface.IsVisible) return;
         if (sheetScrim.IsVisible || inspectorOpen || e.KeyModifiers != KeyModifiers.Control) return;
 

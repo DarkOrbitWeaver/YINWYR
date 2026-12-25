@@ -43,17 +43,23 @@ public sealed partial class LoginView : UserControl
     {
         savedAccountHandle = accountHandle;
         usernameRequired = hasLocalAccount && showAccountName;
+        bool isGuest = !hasLocalAccount && !showRelink;
         Heading.Text = showRelink
             ? "Device removed"
             : hasLocalAccount
                 ? (showAccountName ? "Sign in" : "Unlock YINWYR")
-                : "Get started";
+                : "Do you believe in security?";
+        Heading.FontSize = isGuest ? 19 : 22;
+        Heading.FontWeight = isGuest ? Avalonia.Media.FontWeight.Medium : Avalonia.Media.FontWeight.SemiBold;
+        Heading.Foreground = isGuest ? Palette.Secondary : Palette.Primary;
+        TaglineAccent.IsVisible = isGuest;
         SignInPanel.IsVisible = hasLocalAccount;
-        GuestPanel.IsVisible = !hasLocalAccount && !showRelink;
+        GuestPanel.IsVisible = isGuest;
         LocalVaultNotice.Text = !hasLocalAccount && hasLocalVault && !showRelink
-            ? "Saved account on this device."
+            ? "Saved account on this device"
             : "";
         LocalVaultNotice.IsVisible = !string.IsNullOrWhiteSpace(LocalVaultNotice.Text);
+        LocalVaultBadge.IsVisible = LocalVaultNotice.IsVisible;
         AccessNotice.Text = message;
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
@@ -80,7 +86,7 @@ public sealed partial class LoginView : UserControl
         CreateButton.IsEnabled = canCreate;
         LinkButton.IsVisible = !hasLocalAccount;
         LinkButton.IsEnabled = canLink;
-        RecoveryButton.IsVisible = !hasLocalAccount;
+        RecoveryButton.IsVisible = false;
         RecoveryButton.IsEnabled = canRecover;
 
         RetryStorageButton.IsVisible = canRetryStorage;
