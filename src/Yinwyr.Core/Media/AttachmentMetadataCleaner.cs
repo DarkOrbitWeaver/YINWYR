@@ -5,10 +5,8 @@ namespace Yinwyr.Core.Media;
 
 public static class AttachmentMetadataCleaner
 {
-    public const string CleanedPhotoPolicy =
-        "Common EXIF/GPS, IPTC and XMP metadata is removed locally before staging. Drafts staged while cleaning was off are unchanged; other embedded data may remain.";
-    public const string UnsupportedMediaPolicy =
-        "This file format is not cleaned. Its metadata may reveal location or device details.";
+    public const string CleanedPhotoPolicy = "EXIF/GPS stripped";
+    public const string UnsupportedMediaPolicy = "Not cleaned · metadata kept";
 
     private const int MaxContainerChunks = 4096;
     private static readonly uint[] PngCrcTable = CreatePngCrcTable();

@@ -78,6 +78,8 @@ public sealed partial class AppShellView : UserControl
     private readonly Border statusBanner;
     private readonly Border connectionBanner = new();
     private readonly TextBlock connectionBannerText = new();
+    private DispatcherTimer? offlineBannerTimer;
+    private static readonly TimeSpan OfflineBannerDelay = TimeSpan.FromSeconds(3.5);
     private bool serviceConnected = true;
     private CancellationTokenSource? statusBannerHide;
     private readonly bool UseCompactCallBanner;
@@ -272,14 +274,46 @@ public sealed partial class AppShellView : UserControl
         _ = ShowProfileOverlayAsync<bool>((onDone, _) => new NewGroupView(friends, (title, ids) => { onDone(true); NewGroupRequested?.Invoke(title, ids); }, () => onDone(false)));
     }
 
-    internal void SetConnectionState(bool connected)
+    internal void SetConnectionState(bool connected, bool immediate = false)
     {
-        if (serviceConnected == connected) return;
+        if (serviceConnected == connected && !(!connected && immediate && !connectionBanner.IsVisible)) return;
         serviceConnected = connected;
-        connectionBanner.IsVisible = !connected;
-        connectionBannerText.Text = connected ? "" : "Offline";
-        AutomationProperties.SetName(connectionBanner, connectionBannerText.Text);
         settingsPane.SetConnectionState(connected);
+        if (connected)
+        {
+            offlineBannerTimer?.Stop();
+            connectionBanner.IsVisible = false;
+            connectionBannerText.Text = "";
+            AutomationProperties.SetName(connectionBanner, "");
+            return;
+        }
+        if (immediate)
+        {
+            offlineBannerTimer?.Stop();
+            ShowOfflineBanner();
+            return;
+        }
+        if (connectionBanner.IsVisible || offlineBannerTimer?.IsEnabled == true) return;
+        offlineBannerTimer ??= CreateOfflineBannerTimer();
+        offlineBannerTimer.Start();
+    }
+
+    private DispatcherTimer CreateOfflineBannerTimer()
+    {
+        var timer = new DispatcherTimer { Interval = OfflineBannerDelay };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!serviceConnected) ShowOfflineBanner();
+        };
+        return timer;
+    }
+
+    private void ShowOfflineBanner()
+    {
+        connectionBanner.IsVisible = true;
+        connectionBannerText.Text = "Offline";
+        AutomationProperties.SetName(connectionBanner, "Offline");
     }
 
     internal void SetWorkspaceBusy(bool busy)
@@ -825,23 +859,23 @@ public sealed partial class AppShellView : UserControl
         workspaceGrid.Children.Add(listContainer);
         workspaceGrid.Children.Add(detailContainer);
 
-        connectionBannerText.FontSize = 12.5;
+        connectionBannerText.FontSize = 11.5;
         connectionBannerText.Foreground = WarningText;
         connectionBannerText.VerticalAlignment = VerticalAlignment.Center;
         connectionBannerText.TextTrimming = TextTrimming.CharacterEllipsis;
         connectionBanner.Background = Palette.WarningFill;
         connectionBanner.BorderBrush = Palette.WarningBorder;
         connectionBanner.BorderThickness = new Thickness(0, 0, 0, 1);
-        connectionBanner.Padding = new Thickness(12, 6);
+        connectionBanner.Padding = new Thickness(12, 3);
         connectionBanner.IsVisible = false;
         connectionBanner.Child = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center,
+            Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center,
             Children =
             {
                 new Border
                 {
-                    Width = 6, Height = 6, CornerRadius = new CornerRadius(3),
+                    Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5),
                     Background = WarningText, VerticalAlignment = VerticalAlignment.Center
                 },
                 connectionBannerText
@@ -1088,6 +1122,7 @@ public sealed partial class AppShellView : UserControl
         DetachedFromVisualTree += (_, _) =>
         {
             StopNavigationMotion();
+            offlineBannerTimer?.Stop();
             if (readWindow is not null) readWindow.Activated -= WindowActivated;
             readWindow = null;
             readInCurrentWindow.Clear();

@@ -21,7 +21,7 @@ public static class AttachmentMediaBudget
     public const int MaxChannels = 8;
     public const int MaxSampleRate = 192_000;
     public const int MaxTracks = 32;
-    public const string OriginalMetadataPolicy = "Original file; EXIF/GPS and other metadata are not removed.";
+    public const string OriginalMetadataPolicy = "Original file · EXIF/GPS kept";
     private const int MaxElements = 4096;
     private const int MaxDepth = 6;
 

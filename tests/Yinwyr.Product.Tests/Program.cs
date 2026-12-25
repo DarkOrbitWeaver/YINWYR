@@ -446,7 +446,7 @@ internal static partial class Program
         TouchRelease(friends, window, pointer, halfway);
         Require(shell.CurrentRoute == AppRoute.Settings, "Reduced motion skips the settle animation.");
         Require(Math.Abs(shell.TabIndicatorPosition - 2) < 0.02, "Reduced motion moves the active tab pill immediately.");
-        shell.SetConnectionState(false);
+        shell.SetConnectionState(false, immediate: true);
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
                 t.IsEffectivelyVisible && t.Text == "Offline"),
             "Losing the connection shows a clean single Offline banner.");
@@ -6574,7 +6574,7 @@ internal static partial class Program
 
             // signInNeeded = true while offline: direct text send preserves draft, shows sign-in error, queues nothing.
             shell.SetServiceAccess(true, false, signInNeeded: true);
-            shell.SetConnectionState(false);
+            shell.SetConnectionState(false, immediate: true);
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Account);
             await SettleAsync(window);

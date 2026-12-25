@@ -124,8 +124,8 @@ public sealed class AttachmentMediaBudgetTests
         Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateAudio(OggOpus(2, 48000UL * 20000), "long.opus"));
         Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateAudio(OggOpus(2, 48000)[..24], "cut.opus"));
         Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateAudio([.. "OggS"u8, .. new byte[20]], "bad.ogg"));
-        Assert.Contains("original file", AttachmentMediaBudget.OriginalMetadataPolicy, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("not removed", AttachmentMediaBudget.OriginalMetadataPolicy, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Original file", AttachmentMediaBudget.OriginalMetadataPolicy, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("EXIF/GPS kept", AttachmentMediaBudget.OriginalMetadataPolicy, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -972,7 +972,7 @@ internal sealed partial class ChatPane
             ? AttachmentMediaBudget.OriginalMetadataPolicy
             : cleanablePhotosOnly
                 ? AttachmentMetadataCleaner.CleanedPhotoPolicy
-                : "Supported photos are cleaned locally; videos and unsupported files may retain metadata.";
+                : "Photos stripped · video metadata kept";
         note.IsVisible = true;
         AutomationProperties.SetName(note, note.Text);
     }
