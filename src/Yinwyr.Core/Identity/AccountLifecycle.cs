@@ -339,6 +339,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         CryptographicOperations.ZeroMemory(account.ServiceP256PrivateKey);
         CryptographicOperations.ZeroMemory(account.MlsSigningPrivateSeed);
         CryptographicOperations.ZeroMemory(account.ArchiveWriterPrivateSeed);
+        if (account.WrappedAdminPrivateSeed is not null)
+            CryptographicOperations.ZeroMemory(account.WrappedAdminPrivateSeed);
     }
 
     private async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)

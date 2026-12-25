@@ -102,6 +102,7 @@ export default {
           (url.pathname.startsWith("/v1/attachments/") && (env.YINWYR_ENABLE_ATTACHMENTS !== "true" || !env.YINWYR_MEDIA)) ||
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
+          (url.pathname.startsWith("/v1/link/drop/") && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "This feature is not enabled.");
       }
@@ -159,8 +160,14 @@ export default {
         }
         case "/v1/auth/password/reset":
           await enforceRouteRateLimit(env, request, "auth", nowSec);
-          await charge("unauthenticated");
-          responseBytes = await handlePasswordReset(env, body, nowSec);
+          try {
+            responseBytes = await handlePasswordReset(env, body, nowSec, async () => { await charge("unauthenticated"); });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }
+            }
+            throw error;
+          }
           break;
         case "/v1/auth/logout": {
           await enforceRouteRateLimit(env, request, "auth", nowSec);
@@ -172,7 +179,14 @@ export default {
         }
         case "/v1/auth/revoke-self": {
           await enforceRouteRateLimit(env, request, "auth", nowSec, 20);
-          responseBytes = await handleRevokeSelf(env, body, nowSec);
+          try {
+            responseBytes = await handleRevokeSelf(env, body, nowSec, async () => { await charge("unauthenticated"); });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              try { await checkAndIncrementDailyBudget(env, "failed_critical", nowSec); } catch { /* keep the 401 */ }
+            }
+            throw error;
+          }
           break;
         }
         case "/v1/recovery/reset":

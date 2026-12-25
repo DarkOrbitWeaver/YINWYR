@@ -91,13 +91,11 @@ async function loadAndAuthorizeDrop(
   const suppliedHash = await sha256(authToken);
   const expectedHash = fromHex(drop.auth_hash);
   if (!constantTimeEqual(suppliedHash, expectedHash)) {
-    const nextAttempts = drop.failed_attempts + 1;
-    if (nextAttempts >= MAX_FAILED_DROP_ATTEMPTS) {
+    const bumped = await env.YINWYR_ACCOUNTS.prepare(
+      "UPDATE link_drops SET failed_attempts = failed_attempts + 1 WHERE box_id = ? AND failed_attempts < ? RETURNING failed_attempts"
+    ).bind(boxIdHex, MAX_FAILED_DROP_ATTEMPTS).first<{ failed_attempts: number }>();
+    if (!bumped || bumped.failed_attempts >= MAX_FAILED_DROP_ATTEMPTS) {
       await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE box_id = ?").bind(boxIdHex).run();
-    } else {
-      await env.YINWYR_ACCOUNTS.prepare(
-        "UPDATE link_drops SET failed_attempts = failed_attempts + 1 WHERE box_id = ?"
-      ).bind(boxIdHex).run();
     }
     throw new ApiError(401, "invalid_drop_auth", "Invalid link drop credentials.");
   }

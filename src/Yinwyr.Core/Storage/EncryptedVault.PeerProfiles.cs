@@ -39,7 +39,7 @@ public sealed partial class EncryptedVault
             catch (Exception ex) when (ex is ReservedNameException or ArgumentException) { return false; }
         }
 
-        if (avatarBytes is { Length: > MaxLocalProfileAvatarBytes }) return false;
+        if (avatarBytes is { Length: > MaxSyncedAvatarBytes }) return false;
         byte[]? hashToStore = null;
         if (avatarBytes is { Length: > 0 })
         {

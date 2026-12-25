@@ -233,7 +233,7 @@ public sealed partial class AccountLifecycle
             if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 } ||
                 account.IsRetired || account.IsFrozenEquivocation)
                 throw new InvalidOperationException("Approving device required.");
-            wrapped = account.WrappedAdminPrivateSeed;
+            wrapped = account.WrappedAdminPrivateSeed.ToArray();
             context = [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId];
         }
         finally { ClearAccountSecrets(account); }

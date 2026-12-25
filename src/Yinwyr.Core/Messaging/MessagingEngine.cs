@@ -1248,7 +1248,8 @@ public sealed class MessagingEngine
                                 if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_msg",
                                         session, meta, nowUnixSeconds, authority, token))
                                 {
-                                    if (vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
+                                    if (vault.IsGroupConversation(groupChatId) &&
+                                        vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
                                     {
                                         if (msg.Action == GroupMessageAction.Text)
                                         {
@@ -1702,13 +1703,17 @@ public sealed class MessagingEngine
             var contact = vault.FindContact(peerAccountId);
             if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
                 !MatchesDirectChat(account, ownChain, peerChain, peerAccountId, groupId) ||
-                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds))
+                !ownProof.IsCurrentFor(ownChain, nowUnixSeconds) || !peerProof.IsCurrentFor(peerChain, nowUnixSeconds) ||
+                ownProof.WitnessTimestamp < account.HighWaterWitnessTimestamp ||
+                !MatchesDurablePeerAuthority(vault, peerChain, peerProof))
                 return false;
 
             var loaded = vault.LoadMlsGroupSessionWithDigest(groupId);
             using var session = loaded?.Session;
             var token = loaded?.Token;
             if (session is null || token is null || vault.HasPendingGroupAdvance(groupId) ||
+                vault.HasBlockingHandshakeGap(groupId, session.GroupContext.Epoch) ||
+                session.IsOwnApplicationSenderExhausted ||
                 !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
                 return false;
 
@@ -1742,15 +1747,22 @@ public sealed class MessagingEngine
             if (cap is null) continue;
             try
             {
-                long expiry = nowUnixSeconds + EnvelopeTtlSeconds;
+                long ttl = kind switch
+                {
+                    ApplicationEventKind.TypingIndicator => 30,
+                    ApplicationEventKind.PresencePing => 180,
+                    _ => EnvelopeTtlSeconds
+                };
+                long expiry = nowUnixSeconds + ttl;
                 var put = attempt.IsSibling
                     ? await transport.PutSiblingInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
                         attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false)
                     : await transport.PutInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
                         attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false);
-                if (put.Accepted) anySent = true;
+                if (!attempt.IsSibling && put.Accepted) anySent = true;
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException) { }
+            finally { CryptographicOperations.ZeroMemory(cap); }
         }
         return anySent;
     }

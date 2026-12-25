@@ -913,7 +913,12 @@ public sealed partial class EncryptedVault : IDisposable
             {
                 abandoned.Transaction = tx;
                 // The vault writer lock proves no forward from the previous process is still running.
-                abandoned.CommandText = "DELETE FROM staged_attachments WHERE is_forward=1;";
+                abandoned.CommandText = """
+                    DELETE FROM staged_attachment_chunks WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM draft_attachments WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM pending_attachment_sends WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM staged_attachments WHERE is_forward=1;
+                    """;
                 abandoned.ExecuteNonQuery();
             }
             if (EnsureColumn(conn, tx, "message_attachments", "file_name", "TEXT NULL"))
@@ -1003,6 +1008,9 @@ public sealed partial class EncryptedVault : IDisposable
     // EnsureSchema also performs; skipping the DDL keeps a warm open quick.
     private static void RunOpenMaintenance(SqliteConnection conn)
     {
+        // Keep foreign keys off for table rebuilds so DROP TABLE conversations does
+        // not cascade-delete draft_attachments; verify before commit.
+        Exec(conn, "PRAGMA foreign_keys = OFF;");
         using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
         try
         {
@@ -1010,7 +1018,12 @@ public sealed partial class EncryptedVault : IDisposable
             {
                 abandoned.Transaction = tx;
                 // The writer lock proves no forward from the previous process is still running.
-                abandoned.CommandText = "DELETE FROM staged_attachments WHERE is_forward=1;";
+                abandoned.CommandText = """
+                    DELETE FROM staged_attachment_chunks WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM draft_attachments WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM pending_attachment_sends WHERE attachment_id IN (SELECT id FROM staged_attachments WHERE is_forward=1);
+                    DELETE FROM staged_attachments WHERE is_forward=1;
+                    """;
                 abandoned.ExecuteNonQuery();
             }
             using (var prune = conn.CreateCommand())
@@ -1071,12 +1084,23 @@ public sealed partial class EncryptedVault : IDisposable
             }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            using (var fkCheck = conn.CreateCommand())
+            {
+                fkCheck.Transaction = tx;
+                fkCheck.CommandText = "PRAGMA foreign_key_check;";
+                if (fkCheck.ExecuteScalar() is not null)
+                    throw new InvalidDataException("Foreign key violations during open maintenance.");
+            }
             tx.Commit();
         }
         catch
         {
             try { tx.Rollback(); } catch (Exception ex) when (ex is SqliteException or InvalidOperationException) { }
             throw;
+        }
+        finally
+        {
+            Exec(conn, "PRAGMA foreign_keys = ON;");
         }
     }
     private static int ReadSchemaVersion(SqliteConnection conn)

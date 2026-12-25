@@ -129,18 +129,15 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
     await closeWakeSockets(env, accountHex, toHex(p.revokedDeviceId));
     try { await db.prepare("DELETE FROM link_drops WHERE approving_device_id=? AND account_id=?").bind(toHex(p.revokedDeviceId), accountHex).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   } else if (p.operation === 8) {
-    const revoked = await db.prepare("SELECT device_id FROM devices WHERE account_id=?").bind(accountHex)
-      .all<{ device_id: string }>();
-    const deviceIds = (revoked.results ?? []).map(device => device.device_id);
+    // Use the pre-batch roster because DELETE FROM devices has already removed these rows.
+    const deviceIds = devices.map(device => device.device_id);
     const tasks: Promise<unknown>[] = [
       env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(accountHex))
         .fetch(new Request("https://yinwyr-introductions/purge", { method: "POST" })),
+      env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(accountHex))
+        .fetch(new Request("https://yinwyr-history/purge", { method: "POST" })),
     ];
-    if (env.YINWYR_ENABLE_HISTORY === "true") {
-      tasks.push(env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(accountHex))
-        .fetch(new Request("https://yinwyr-history/purge", { method: "POST" })));
-    }
-    if (env.YINWYR_ENABLE_ATTACHMENTS === "true" && env.YINWYR_MEDIA) {
+    if (env.YINWYR_MEDIA) {
       tasks.push(env.YINWYR_MEDIA.get(env.YINWYR_MEDIA.idFromName("bounded-pilot-v1"))
         .fetch(new Request("https://yinwyr-media/purge-account", {
           method: "POST",

@@ -85,7 +85,7 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
        (SELECT rowid FROM intro_recipients WHERE contacted_on < ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(contactDayCutoff).run();
   // Who called whom is not kept once the call can no longer be joined.
-  for (const table of ["call_tracks", "call_members", "call_sessions"]) {
+  for (const table of ["call_tracks", "call_track_sessions", "call_members", "call_sessions"]) {
     await db.prepare(
       `DELETE FROM ${table} WHERE call_id IN
          (SELECT call_id FROM call_sessions WHERE expires_at <= ? ORDER BY expires_at LIMIT ${SWEEP_BATCH_LIMIT})`

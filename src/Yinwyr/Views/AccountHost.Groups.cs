@@ -33,7 +33,7 @@ public sealed partial class AccountHost
         }
         if (pingTimer is null)
         {
-            pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+            pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(180) };
             pingTimer.Tick += (_, _) => BroadcastPresencePings();
             pingTimer.Start();
         }
@@ -104,7 +104,7 @@ public sealed partial class AccountHost
         foreach (var friend in snap.Friends)
         {
             if (friend.Trust != FriendTrustState.Verified) continue;
-            if (lastPingSentUtc.TryGetValue(friend.Id, out var prev) && (now - prev).TotalSeconds < 45) continue;
+            if (lastPingSentUtc.TryGetValue(friend.Id, out var prev) && (now - prev).TotalSeconds < 150) continue;
             lastPingSentUtc[friend.Id] = now;
             byte[] peerId;
             try { peerId = Convert.FromHexString(friend.Id); }

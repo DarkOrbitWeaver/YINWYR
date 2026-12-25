@@ -131,7 +131,7 @@ function refuseRemovedDevice(device: { is_revoked: number }): void {
 
 // The recovery seed authorizes a new service password, while the registered
 // device key proves this is an active installation of the same account.
-export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: number, admit?: () => Promise<void>): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
   const accountId = fields.get(2);
@@ -188,6 +188,7 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
     encodeCbor(["yinwyr-password-reset-device-v1", nonce, binding]), deviceSig))
     throw new ApiError(401, "invalid_recovery_key", "Recovery key or device was not accepted.");
   refuseRemovedDevice(credential);
+  await admit?.();
 
   if (!await verifyMlDsa44(new Uint8Array(credential.recovery_pub), recoverySig,
     encodeCbor(["yinwyr-password-reset-proof-v1", nonce, binding]),
@@ -485,7 +486,7 @@ export async function handleAuthLogout(request: Request, env: Env, body: Uint8Ar
 // Lets a device revoke its own server access directly using a fresh single-use
 // challenge signed by its registered ECDSA P-256 device key. Works even when the
 // user is locked out of an expired session. Never retires the online account.
-export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
+export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: number, admit?: () => Promise<void>): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
   const accountId = fields.get(2);
@@ -517,6 +518,7 @@ export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: numbe
   if (!await verifyP256Signature(new Uint8Array(row.service_p256_pub), transcript, deviceSig)) {
     throw new ApiError(401, "invalid_device_proof", "Device proof failed.");
   }
+  await admit?.();
 
   await env.YINWYR_ACCOUNTS.batch([
     env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),

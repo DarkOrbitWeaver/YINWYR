@@ -22,6 +22,7 @@ public sealed partial class EncryptedVault
 {
     public const int MaxGroupTitleLength = 64;
     public const int MaxGroupMembers = 256;
+    private const long MaxGroupRevisionStep = 1024;
 
     public string CreateLocalGroup(
         string title,
@@ -177,6 +178,14 @@ public sealed partial class EncryptedVault
             int removed = cmd.ExecuteNonQuery();
             if (removed == 1)
             {
+                using var purge = conn.CreateCommand();
+                purge.Transaction = tx;
+                purge.CommandText = "DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind;";
+                purge.Parameters.AddWithValue("$chat", chatId);
+                purge.Parameters.AddWithValue("$aid", memberAccountId);
+                purge.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
+                purge.ExecuteNonQuery();
+
                 using var bump = conn.CreateCommand();
                 bump.Transaction = tx;
                 bump.CommandText = "UPDATE group_meta SET revision = revision + 1, updated_at = $now WHERE chat_id = $chat;";
@@ -197,6 +206,7 @@ public sealed partial class EncryptedVault
         cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id = $chat AND conversation_kind = 2 AND is_hidden_local = 0;";
         if (cmd.ExecuteScalar() is null) return false;
         cmd.CommandText = """
+            DELETE FROM pending_group_sends WHERE chat_id = $chat;
             DELETE FROM group_members WHERE chat_id = $chat;
             DELETE FROM group_meta WHERE chat_id = $chat;
             DELETE FROM drafts WHERE chat_id = $chat;
@@ -253,6 +263,23 @@ public sealed partial class EncryptedVault
 
         return RunWriteTransaction((conn, tx) =>
         {
+            var memberSet = new HashSet<string>(memberAccountIds.Where(m => m.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
+            if (memberSet.Count == 0 || !adminSet.IsSubsetOf(memberSet)) return false;
+
+            using (var convCheck = conn.CreateCommand())
+            {
+                convCheck.Transaction = tx;
+                convCheck.CommandText = "SELECT conversation_kind, is_hidden_local FROM conversations WHERE chat_id = $chat;";
+                convCheck.Parameters.AddWithValue("$chat", chatId);
+                using var cr = convCheck.ExecuteReader();
+                if (cr.Read())
+                {
+                    // Never let a group metadata frame collide with a direct/saved chat or resurrect a left group.
+                    if (cr.GetInt32(0) != (int)ConversationKind.Group || cr.GetInt32(1) != 0)
+                        return false;
+                }
+            }
+
             long currentRev = 0;
             using (var check = conn.CreateCommand())
             {
@@ -264,6 +291,41 @@ public sealed partial class EncryptedVault
                     currentRev = Convert.ToInt64(val);
             }
             if (currentRev >= revision) return false;
+            string senderKey = Convert.ToHexString(senderAccountId);
+            bool senderListed = memberSet.Contains(senderKey);
+            if (currentRev == 0)
+            {
+                if (!senderListed || !adminSet.Contains(senderKey)) return false;
+            }
+            else
+            {
+                if (revision - currentRev > MaxGroupRevisionStep) return false;
+                using var auth = conn.CreateCommand();
+                auth.Transaction = tx;
+                auth.CommandText = "SELECT role FROM group_members WHERE chat_id = $chat AND account_id = $sender;";
+                auth.Parameters.AddWithValue("$chat", chatId);
+                auth.Parameters.AddWithValue("$sender", senderAccountId);
+                object? role = auth.ExecuteScalar();
+                if (role is null or DBNull) return false;
+                if (Convert.ToInt32(role) == 0)
+                {
+                    // A non-admin member may only remove itself (leave).
+                    if (senderListed) return false;
+                    using var leaveCmd = conn.CreateCommand();
+                    leaveCmd.Transaction = tx;
+                    leaveCmd.Parameters.AddWithValue("$chat", chatId);
+                    leaveCmd.Parameters.AddWithValue("$aid", senderAccountId);
+                    leaveCmd.Parameters.AddWithValue("$rev", revision);
+                    leaveCmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+                    leaveCmd.CommandText = """
+                        DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid;
+                        DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid;
+                        UPDATE group_meta SET revision = $rev, updated_at = $now WHERE chat_id = $chat;
+                        """;
+                    leaveCmd.ExecuteNonQuery();
+                    return true;
+                }
+            }
 
             using (var conv = conn.CreateCommand())
             {
@@ -271,7 +333,8 @@ public sealed partial class EncryptedVault
                 conv.CommandText = """
                     INSERT INTO conversations(chat_id, peer_account_id, group_id_hex, is_pinned, is_muted, is_archived, last_activity, conversation_kind, is_hidden_local)
                     VALUES($chat, $peer, $chat, 0, 0, 0, $now, $kind, 0)
-                    ON CONFLICT(chat_id) DO UPDATE SET last_activity = MAX(conversations.last_activity, excluded.last_activity), is_hidden_local = 0;
+                    ON CONFLICT(chat_id) DO UPDATE SET last_activity = MAX(conversations.last_activity, excluded.last_activity)
+                    WHERE conversations.conversation_kind = 2 AND conversations.is_hidden_local = 0;
                     """;
                 conv.Parameters.AddWithValue("$chat", chatId);
                 conv.Parameters.AddWithValue("$peer", senderAccountId);
@@ -341,6 +404,17 @@ public sealed partial class EncryptedVault
                     }
                 }
                 InsertGroupMemberInTx(conn, tx, chatId, memberId, display, handle, adminSet.Contains(key), nowUnixSeconds);
+            }
+            using (var purge = conn.CreateCommand())
+            {
+                purge.Transaction = tx;
+                purge.CommandText = """
+                    DELETE FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind
+                        AND target_account_id NOT IN (SELECT account_id FROM group_members WHERE chat_id = $chat);
+                    """;
+                purge.Parameters.AddWithValue("$chat", chatId);
+                purge.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
+                purge.ExecuteNonQuery();
             }
             return true;
         });

@@ -91,7 +91,7 @@ public sealed partial class AccountLifecycle
         foreach (var friend in snap.Friends)
         {
             if (ct.IsCancellationRequested) break;
-            if (friend.Trust != FriendTrustState.Verified) continue;
+            if (friend.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned)) continue;
             byte[] peerId;
             try { peerId = Convert.FromHexString(friend.Id); }
             catch (FormatException) { continue; }
@@ -146,7 +146,16 @@ public sealed partial class AccountLifecycle
             ApplicationEventKind.GroupMessage, payload, ct).ConfigureAwait(false);
     }
 
+    private readonly SemaphoreSlim pendingGroupFlushGate = new(1, 1);
+
     public async Task<int> FlushPendingGroupSendsAsync(CancellationToken ct = default)
+    {
+        if (!pendingGroupFlushGate.Wait(0)) return 0;
+        try { return await FlushPendingGroupSendsCoreAsync(ct).ConfigureAwait(false); }
+        finally { pendingGroupFlushGate.Release(); }
+    }
+
+    private async Task<int> FlushPendingGroupSendsCoreAsync(CancellationToken ct)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var due = vault.LoadDuePendingGroupSends(now);
@@ -165,13 +174,18 @@ public sealed partial class AccountLifecycle
         {
             if (ct.IsCancellationRequested) break;
             var contact = vault.FindContact(item.TargetAccountId);
-            if (contact?.Trust is not FriendTrustState.Verified)
+            if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             {
                 vault.DeletePendingGroupSend(item.QueueId);
                 continue;
             }
             var kind = (ApplicationEventKind)item.EventKind;
             if (kind is not (ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage))
+            {
+                vault.DeletePendingGroupSend(item.QueueId);
+                continue;
+            }
+            if (kind == ApplicationEventKind.GroupMessage && !vault.IsGroupMember(item.ChatId, item.TargetAccountId))
             {
                 vault.DeletePendingGroupSend(item.QueueId);
                 continue;
@@ -225,7 +239,7 @@ public sealed partial class AccountLifecycle
             if (peerId.Length != 32 || peerId.AsSpan().SequenceEqual(ownId)) continue;
             if (!seen.Add(Convert.ToHexString(peerId))) continue;
             var contact = vault.FindContact(peerId);
-            if (contact?.Trust is not FriendTrustState.Verified) continue;
+            if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned)) continue;
             if (own is null || engine is null)
             {
                 vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
@@ -256,7 +270,9 @@ public sealed partial class AccountLifecycle
         long revisionOrder, long sentAtUnixSeconds, CancellationToken ct = default)
     {
         if (action == GroupMessageAction.Text || string.IsNullOrWhiteSpace(targetEventId)) return 0;
-        byte[] groupId = Convert.FromHexString(chatId);
+        byte[] groupId;
+        try { groupId = Convert.FromHexString(chatId); }
+        catch (FormatException) { return 0; }
         if (groupId.Length != 32) return 0;
         string mutationId = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         byte[] payload = new GroupMessagePayload(groupId, mutationId, bodyText, null, sentAtUnixSeconds,
