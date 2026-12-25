@@ -261,7 +261,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.SetServiceAccess(available, authenticated, serviceConnected, this.signInNeeded, deviceRemoved);
         inspectorPane.SetServiceAccess(serviceAuthenticated);
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
-        page.NewGroup.IsVisible = route == AppRoute.Messages;
+        page.NewGroup.IsVisible = route == AppRoute.Messages && !viewingArchived;
         if (route == AppRoute.Friends) RefreshList();
         UpdateMessagingAccess();
     }
@@ -456,6 +456,7 @@ public sealed partial class AppShellView : UserControl
         }
         if (selectedFriendId is not null && !friends.Any(f => f.Id == selectedFriendId)) selectedFriendId = null;
 
+        if (inspectorOpen && selectedConversationId is { } inspId) RefreshInspectorIfOpen(inspId);
         RefreshList();
         ProjectLayout();
     }
@@ -1330,7 +1331,7 @@ public sealed partial class AppShellView : UserControl
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
             SetSoundSettings(prevRing, prevCues);
-            ShowLocalError("Could not save sound settings.");
+            ShowLocalError("Couldn't save sound settings.");
         }
     }
 
@@ -1379,7 +1380,7 @@ public sealed partial class AppShellView : UserControl
         {
             SetNotificationSettings(previousEnabled, previousSound, previousPreview);
             if (route == AppRoute.Settings) RefreshList();
-            ShowLocalError("Could not save notification settings.");
+            ShowLocalError("Couldn't save notification settings.");
         }
         NotificationSettingsChanged?.Invoke();
     }
@@ -2142,7 +2143,7 @@ public sealed partial class AppShellView : UserControl
     }
 
     private bool HasVisibleActivity(ConversationEntry chat) =>
-        chat.IsSelfConversation || chat.Messages.Count > 0 || chat.StagedFiles.Count > 0 ||
+        chat.IsSelfConversation || chat.IsGroup || chat.Messages.Count > 0 || chat.StagedFiles.Count > 0 ||
         drafts.GetValueOrDefault(chat.Id, "").Length > 0;
 
     private List<ListRow> MessageRows(RootPage target, ListState state)
@@ -2199,6 +2200,7 @@ public sealed partial class AppShellView : UserControl
     {
         viewingArchived = archived;
         listHeading.Text = archived ? "Archived" : "Messages";
+        if (route == AppRoute.Messages) page.NewGroup.IsVisible = !archived;
         RefreshList();
     }
 
@@ -2818,7 +2820,18 @@ public sealed partial class AppShellView : UserControl
     {
         if (!inspectorOpen) return;
         var conv = conversations.FirstOrDefault(c => c.Id == id);
-        if (conv is null || selectedFriendId != conv.ContactId) return;
+        if (conv is null)
+        {
+            if (selectedConversationId == id) inspectorOpen = false;
+            return;
+        }
+        if (conv.IsGroup)
+        {
+            if (selectedConversationId == id)
+                inspectorPane.ShowGroup(conv, friends, CurrentSnapshot.AccountId);
+            return;
+        }
+        if (selectedFriendId != conv.ContactId) return;
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId);
         if (friend is not null) inspectorPane.ShowContact(friend, conv, fromChat: true);
     }
@@ -3771,7 +3784,7 @@ public sealed partial class AppShellView : UserControl
         compactNavigation.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
 
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
-        page.NewGroup.IsVisible = route == AppRoute.Messages;
+        page.NewGroup.IsVisible = route == AppRoute.Messages && !viewingArchived;
         UpdateLockVisibility();
         page.SearchRow.IsVisible = route != AppRoute.Settings;
 

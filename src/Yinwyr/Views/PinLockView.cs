@@ -15,6 +15,7 @@ public sealed class PinLockView : UserControl
     private readonly PasswordInput input;
     private readonly TextBlock error;
     private readonly Button unlockButton;
+    private readonly Button usePasswordButton;
     private readonly Button eraseButton;
     private readonly StackPanel lockPanel;
     private readonly StackPanel confirmErasePanel;
@@ -34,15 +35,32 @@ public sealed class PinLockView : UserControl
         AutomationProperties.SetName(this, "Enter PIN");
 
         var mark = new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Center };
-        using var wordmarkStream = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/wordmark.png"));
-        var wordmark = new Image
+        Control wordmark;
+        if (string.Equals(UiTheme.Current, UiTheme.Snow, StringComparison.Ordinal))
         {
-            Source = new Bitmap(wordmarkStream),
-            Width = 140,
-            Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        RenderOptions.SetBitmapInterpolationMode(wordmark, BitmapInterpolationMode.HighQuality);
+            wordmark = new TextBlock
+            {
+                Text = "YINWYR",
+                FontSize = 22,
+                FontWeight = FontWeight.Bold,
+                LetterSpacing = 4,
+                Foreground = Palette.Primary,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+        }
+        else
+        {
+            using var wordmarkStream = AssetLoader.Open(new Uri("avares://Yinwyr/Assets/wordmark.png"));
+            var img = new Image
+            {
+                Source = new Bitmap(wordmarkStream),
+                Width = 140,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.HighQuality);
+            wordmark = img;
+        }
         AutomationProperties.SetName(wordmark, "YINWYR");
 
         var subtitle = new TextBlock
@@ -78,10 +96,10 @@ public sealed class PinLockView : UserControl
         unlockButton.Classes.Add("primary");
         unlockButton.Click += (_, _) => Submit();
 
-        var recovered = new Button { Content = "Use password instead", HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
-        recovered.Classes.Add("link");
-        AutomationProperties.SetName(recovered, "Use password instead");
-        recovered.Click += (_, _) => UsePasswordRequested?.Invoke();
+        usePasswordButton = new Button { Content = "Use password instead", HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
+        usePasswordButton.Classes.Add("link");
+        AutomationProperties.SetName(usePasswordButton, "Use password instead");
+        usePasswordButton.Click += (_, _) => UsePasswordRequested?.Invoke();
 
         eraseButton = new Button
         {
@@ -93,17 +111,27 @@ public sealed class PinLockView : UserControl
         AutomationProperties.SetName(eraseButton, AccountHost.EraseDeviceButtonText);
         eraseButton.Click += (_, _) => ShowEraseConfirmation();
 
+        var heading = new TextBlock
+        {
+            Text = "Enter PIN",
+            FontSize = 20,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Palette.Primary,
+            TextAlignment = TextAlignment.Center
+        };
+
         lockPanel = new StackPanel
         {
             Spacing = 18,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children =
             {
+                heading,
                 subtitle,
                 input,
                 error,
                 unlockButton,
-                recovered,
+                usePasswordButton,
                 eraseButton
             }
         };
@@ -177,6 +205,14 @@ public sealed class PinLockView : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && confirmErasePanel.IsVisible)
+            {
+                HideEraseConfirmation();
+                e.Handled = true;
+            }
+        };
     }
 
     internal void FocusPrimary() => input.FocusInput();
@@ -185,6 +221,7 @@ public sealed class PinLockView : UserControl
     {
         input.SetEnabled(!busy);
         unlockButton.IsEnabled = !busy;
+        usePasswordButton.IsEnabled = !busy;
         eraseButton.IsEnabled = !busy;
     }
 

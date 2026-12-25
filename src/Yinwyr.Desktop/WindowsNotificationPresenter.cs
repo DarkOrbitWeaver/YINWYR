@@ -127,7 +127,6 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     public void StartRinging(SoundCue cue)
     {
         if (contentHidden) return;
-        ringing = true;
         PlayBuffer(SoundCueLibrary.GetWav(cue), loop: true);
     }
 
@@ -149,6 +148,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         StopChime();
         sound = GCHandle.Alloc(wav, GCHandleType.Pinned);
         playing = true;
+        ringing = loop;
         uint flags = SndAsync | SndMemory | SndNoDefault | (loop ? SndLoop : 0u);
         PlaySound(sound.AddrOfPinnedObject(), IntPtr.Zero, flags);
     }

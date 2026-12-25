@@ -22,7 +22,7 @@ public sealed partial class AppShellView
         {
             ShowSheet("Add friend", new TextBlock
             {
-                Text = "Adding friends isn't available in this preview.",
+                Text = "Adding friends is currently unavailable.",
                 FontSize = 13.5, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
             }, close);
             return;

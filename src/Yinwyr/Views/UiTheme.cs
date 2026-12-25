@@ -55,7 +55,7 @@ internal static class UiTheme
         SetBrush("StrongBorderBrush", "#484848");
         SetBrush("PrimaryBrush", "#F5F5F5");
         SetBrush("SecondaryBrush", "#AAAAAA");
-        SetBrush("MutedBrush", "#888888");
+        SetBrush("MutedBrush", "#949494");
         SetBrush("DisabledSurfaceBrush", "#1E1E1E");
         SetBrush("DisabledBorderBrush", "#2A2A2A");
         SetBrush("DisabledTextBrush", "#8A8A8A");
@@ -95,13 +95,13 @@ internal static class UiTheme
         SetBrush("StrongBorderBrush", "#9C9C96");
         SetBrush("PrimaryBrush", "#1A1A19");
         SetBrush("SecondaryBrush", "#575752");
-        SetBrush("MutedBrush", "#6E6E6A");
+        SetBrush("MutedBrush", "#62625E");
         SetBrush("DisabledSurfaceBrush", "#EFEFEC");
         SetBrush("DisabledBorderBrush", "#DDDDD8");
-        SetBrush("DisabledTextBrush", "#777772");
+        SetBrush("DisabledTextBrush", "#686863");
         SetBrush("WarningSurfaceBrush", "#FFF7E6");
         SetBrush("WarningBorderBrush", "#D8B469");
-        SetBrush("WarningTextBrush", "#8F650D");
+        SetBrush("WarningTextBrush", "#855C08");
         SetBrush("PrimaryInkBrush", "#FFFFFF");
         SetBrush("PrimaryHoverBrush", "#333331");
         SetBrush("PrimaryPressedBrush", "#484844");

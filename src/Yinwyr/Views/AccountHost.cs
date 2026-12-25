@@ -1039,7 +1039,6 @@ public sealed partial class AccountHost : UserControl
         shell.ChangePinRequested += RequestChangePin;
         shell.ScreenProtectionRequested += RequestScreenProtection;
         shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
-        shell.ShowAccountNameOnLockScreenRequested += RequestShowAccountNameOnLockScreen;
         WireGroupAndPresenceShell(shell);
         shell.EditProfileRequested += RequestEditProfile;
         shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
@@ -1771,7 +1770,6 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ChangePinRequested -= RequestChangePin;
                 closingShell.ScreenProtectionRequested -= RequestScreenProtection;
                 closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
-                closingShell.ShowAccountNameOnLockScreenRequested -= RequestShowAccountNameOnLockScreen;
                 UnwireGroupAndPresenceShell(closingShell);
                 closingShell.EditProfileRequested -= RequestEditProfile;
                 closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
@@ -1984,7 +1982,6 @@ public sealed partial class AccountHost : UserControl
         TextInputOptions.SetAutoCapitalization(input, false);
         input.CopyingToClipboard += (_, e) => e.Handled = true;
         input.CuttingToClipboard += (_, e) => e.Handled = true;
-        input.PastingFromClipboard += (_, e) => e.Handled = true;
         AutomationProperties.SetName(input, "Enter your key");
         var error = ErrorNote();
         var continueButton = Primary("Continue");

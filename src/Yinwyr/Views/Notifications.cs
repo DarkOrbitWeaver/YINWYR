@@ -341,6 +341,7 @@ public sealed class NotificationToastWindow : Window
         view.DeclineRequested += () => DeclineRequested?.Invoke();
         view.ReplyFocusRequested += () =>
         {
+            dismiss.Stop();
             if (!IsActive) Activate();
             Dispatcher.UIThread.Post(() =>
             {

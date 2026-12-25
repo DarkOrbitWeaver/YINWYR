@@ -335,8 +335,8 @@ internal sealed class AvatarCropView : UserControl
             dialog = new Window
             {
                 Title = "Crop photo",
-                Width = 396,
-                Height = 492,
+                Width = 408,
+                Height = 548,
                 CanResize = false,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Background = Palette.Panel,

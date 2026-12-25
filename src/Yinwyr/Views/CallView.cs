@@ -61,7 +61,7 @@ internal sealed class CallView : UserControl
     private readonly TextBlock muteLabel = ControlLabel("Mute");
     private readonly TextBlock deafenLabel = ControlLabel("Deafen");
     private readonly TextBlock endLabel = ControlLabel("End");
-    private readonly TextBlock acceptLabel = ControlLabel("Accept");
+    private readonly TextBlock acceptLabel = ControlLabel("Answer");
     private readonly TextBlock declineLabel = ControlLabel("Decline");
     private readonly StackPanel cameraSlot;
     private readonly StackPanel screenSlot;
@@ -133,7 +133,7 @@ internal sealed class CallView : UserControl
         muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", 52);
         deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", 52);
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", 52, destructive: true);
-        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", 52, selected: true);
+        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Answer call", 52, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", 52, destructive: true);
 
         cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
@@ -509,7 +509,7 @@ internal sealed class CallStripView : UserControl
         muteButton = CallVisuals.CreateButton(Icons.Mic, "Mute microphone", buttonSize);
         deafenButton = CallVisuals.CreateButton(Icons.Headphones, "Deafen", buttonSize);
         endButton = CallVisuals.CreateButton(Icons.PhoneEnd, "End call", buttonSize, destructive: true);
-        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Accept call", buttonSize, selected: true);
+        acceptButton = CallVisuals.CreateButton(Icons.Phone, "Answer call", buttonSize, selected: true);
         declineButton = CallVisuals.CreateButton(Icons.PhoneEnd, "Decline call", buttonSize, destructive: true);
         cameraButton.Click += (_, _) => ToggleCameraRequested?.Invoke();
         screenButton.Click += (_, _) => ToggleScreenShareRequested?.Invoke();
@@ -785,7 +785,9 @@ internal static class CallVisuals
     internal static void SetButton(Button button, string icon, string name, bool selected)
     {
         double iconSize = button.Width >= 48 ? 22 : 19;
-        IBrush color = selected ? Palette.Canvas : Palette.Primary;
+        IBrush color = button.Classes.Contains("call-end")
+            ? Brushes.White
+            : selected ? Palette.Canvas : Palette.Primary;
         button.Content = Icons.Stroke(icon, iconSize, color);
         if (selected) button.Classes.Add("call-selected");
         else button.Classes.Remove("call-selected");

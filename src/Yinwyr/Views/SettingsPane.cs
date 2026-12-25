@@ -98,7 +98,7 @@ internal sealed class SettingsPane : UserControl
         privacy = preferences;
         privacyConfigurable = configurable;
         downloadVerificationAvailable = verificationAvailable;
-        if (currentSection == SettingsSection.Privacy) Rebuild();
+        if (currentSection is SettingsSection.Privacy or SettingsSection.Account) Rebuild();
     }
 
     private bool serviceAuthenticated;
@@ -135,7 +135,7 @@ internal sealed class SettingsPane : UserControl
 
     internal void RefreshPrivacy()
     {
-        if (currentSection == SettingsSection.Privacy) Rebuild();
+        if (currentSection is SettingsSection.Privacy or SettingsSection.Account) Rebuild();
     }
 
     public event Action? SignInRequested;
@@ -315,7 +315,7 @@ internal sealed class SettingsPane : UserControl
         SettingsSection.Privacy => "Privacy",
         SettingsSection.Devices => "Devices",
         SettingsSection.CloudSync => "Online sync",
-        SettingsSection.Notifications => "Notifications",
+        SettingsSection.Notifications => "Notifications & sounds",
         SettingsSection.Appearance => "Appearance",
         SettingsSection.Storage => "Storage",
         SettingsSection.About => "About",
@@ -511,7 +511,7 @@ internal sealed class SettingsPane : UserControl
             Margin = new Thickness(0, 8, 0, 0)
         };
         if (pinOn && !deviceRemoved)
-            actionsList.Children.Add(IconActionButton("Lock app now", Icons.Lock, () => LockRequested?.Invoke()));
+            actionsList.Children.Add(IconActionButton("Lock now", Icons.Lock, () => LockRequested?.Invoke()));
         actionsList.Children.Add(IconActionButton("Sign out", Icons.SignOut, () => SignOutRequested?.Invoke()));
         body.Children.Add(actionsList);
 
@@ -616,7 +616,7 @@ internal sealed class SettingsPane : UserControl
             var pinActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             pinActions.Children.Add(ActionButton("Change PIN", () => ChangePinRequested?.Invoke()));
             if (privacyConfigurable)
-                pinActions.Children.Add(ActionButton("Lock app now", () => LockRequested?.Invoke()));
+                pinActions.Children.Add(ActionButton("Lock now", () => LockRequested?.Invoke()));
             body.Children.Add(pinActions);
         }
 
@@ -822,8 +822,11 @@ internal sealed class SettingsPane : UserControl
             var activity = new StackPanel
             {
                 IsVisible = false, Spacing = 6, Margin = new Thickness(54, 0, 0, 12),
-                Children = { Note($"Added {d.AddedDate}"), Note($"Last checked {d.LastChecked}") }
+                Children = { Note($"Added {d.AddedDate}") }
             };
+            if (!string.IsNullOrWhiteSpace(d.LastChecked) &&
+                !string.Equals(d.LastChecked, "Not checked", StringComparison.OrdinalIgnoreCase))
+                activity.Children.Add(Note($"Last checked {d.LastChecked}"));
             var expand = new Button { Content = row, MinHeight = 64 };
             expand.Classes.Add("list-row");
             AutomationProperties.SetName(expand, $"{d.Label}, {status}. Show details");
@@ -896,7 +899,7 @@ internal sealed class SettingsPane : UserControl
         {
             IsChecked = notificationSound, OnContent = "", OffContent = ""
         };
-        AutomationProperties.SetName(sound, "Notification sound");
+        AutomationProperties.SetName(sound, "Message sounds");
         var previews = new ToggleSwitch
         {
             IsChecked = notificationShowPreview, OnContent = "", OffContent = ""
@@ -928,6 +931,11 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingRow("Notifications", enable));
         body.Children.Add(soundRow);
         body.Children.Add(previewsRow);
+        if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
+        {
+            body.Children.Add(Note("Blocked in Android settings."));
+            body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
+        }
 
         var ringToggle = new ToggleSwitch { IsChecked = callRingtoneEnabled, OnContent = "", OffContent = "" };
         AutomationProperties.SetName(ringToggle, "Call ringtone");
@@ -947,17 +955,12 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(SettingLabel("Sounds"));
         body.Children.Add(SettingRow("Call ringtone", ringToggle));
         body.Children.Add(SettingRow("Call connected & ended", cuesToggle));
-        if (OperatingSystem.IsAndroid() && notificationPermissionRequired && !notificationPermissionGranted)
-        {
-            body.Children.Add(Note("Blocked in Android settings."));
-            body.Children.Add(ActionButton("Open system settings", () => OpenNotificationSettingsRequested?.Invoke()));
-        }
     }
 
     private void BuildAppearance()
     {
         var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        themeRow.Children.Add(ThemePreset("Dark", UiTheme.Obsidian, theme == UiTheme.Obsidian,
+        themeRow.Children.Add(ThemePreset("Obsidian", UiTheme.Obsidian, theme == UiTheme.Obsidian,
             "#080808", "#111111", "#262626", "#F5F5F5", "#333333"));
         themeRow.Children.Add(ThemePreset("Snow", UiTheme.Snow, theme == UiTheme.Snow,
             "#F7F7F5", "#FFFFFF", "#FFFFFF", "#1A1A19", "#D4D4D0"));
@@ -1132,7 +1135,7 @@ internal sealed class SettingsPane : UserControl
                 Spacing = 2,
                 Children =
                 {
-                    KeyValueRow("Chats / Friends / Settings", "Ctrl+1 / 2 / 3"),
+                    KeyValueRow("Messages / Friends / Settings", "Ctrl+1 / 2 / 3"),
                     KeyValueRow("Search", "Ctrl+K"),
                     KeyValueRow("Search in chat", "Ctrl+F")
                 }

@@ -155,7 +155,9 @@ public sealed partial class AccountHost
     }
 
 
-    private void ShowNewDeviceLink()
+    private void ShowNewDeviceLink() => ShowNewDeviceLink(null);
+
+    private void ShowNewDeviceLink(string? initialError)
     {
         if (!CanLink() || stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
@@ -173,6 +175,7 @@ public sealed partial class AccountHost
         AutomationProperties.SetName(input, "QR code or 10-character code");
 
         var error = ErrorNote();
+        if (!string.IsNullOrWhiteSpace(initialError)) error.Text = initialError;
         var continueBtn = Primary("Continue");
         continueBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
 
@@ -264,14 +267,7 @@ public sealed partial class AccountHost
 
     private void ShowNewDeviceLinkWithError(string message)
     {
-        ShowNewDeviceLink();
-        if (Content is StackPanel p)
-        {
-            var note = ErrorNote();
-            note.Text = message;
-            p.Children.Insert(Math.Min(2, p.Children.Count), note);
-        }
-        Touch();
+        ShowNewDeviceLink(message);
     }
 
     private void StartNewDeviceOfferJoin(string rawInput)

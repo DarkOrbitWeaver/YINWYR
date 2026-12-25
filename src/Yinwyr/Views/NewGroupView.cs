@@ -23,11 +23,10 @@ public sealed class NewGroupView : Border
         this.onCreate = onCreate;
         this.onClose = onClose;
 
-        Classes.Add("card");
         MaxWidth = 420;
         CornerRadius = new CornerRadius(14);
         Padding = new Thickness(20);
-        HorizontalAlignment = HorizontalAlignment.Center;
+        HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Center;
 
         var title = new TextBlock
@@ -44,15 +43,16 @@ public sealed class NewGroupView : Border
             MaxLength = 64,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        nameBox.Classes.Add("login");
         nameBox.TextChanged += (_, _) => UpdateButton();
 
         var memberList = new StackPanel { Spacing = 4 };
-        var available = friends.Where(f => f.Trust != FriendTrustState.Blocked).ToList();
+        var available = friends.Where(f => f.Trust == FriendTrustState.Verified).ToList();
         if (available.Count == 0)
         {
             memberList.Children.Add(new TextBlock
             {
-                Text = "Add a friend first to start a group.",
+                Text = "Verify a friend first to start a group.",
                 FontSize = 13,
                 Foreground = Palette.Secondary,
                 Margin = new Thickness(0, 6)
@@ -130,7 +130,7 @@ public sealed class NewGroupView : Border
         var cancelButton = new Button
         {
             Content = "Cancel",
-            Classes = { "ghost" }
+            Classes = { "link" }
         };
         cancelButton.Click += (_, _) => this.onClose();
 

@@ -141,6 +141,7 @@ internal sealed class ContactInspectorView : UserControl
         currentFriend = null;
         currentChat = group;
         headerTitle.Text = "Group info";
+        AutomationProperties.SetName(backButton, OperatingSystem.IsAndroid() ? "Back" : "Close group info");
         body.Children.Clear();
 
         var avatar = new Border
@@ -173,19 +174,24 @@ internal sealed class ContactInspectorView : UserControl
             FontSize = 13, Foreground = SecondaryBrush, HorizontalAlignment = HorizontalAlignment.Center
         });
 
-        var renameBox = new TextBox { Text = group.DisplayName, MaxLength = 64, PlaceholderText = "Group name" };
-        var renameBtn = new Button { Content = "Rename", Classes = { "secondary" } };
-        renameBtn.Click += (_, _) =>
+        bool isOwnAdmin = ownAccountId is not null && members.Any(m => m.AccountId == ownAccountId && m.IsAdmin);
+        if (isOwnAdmin)
         {
-            string trimmed = (renameBox.Text ?? "").Trim();
-            if (trimmed.Length > 0 && trimmed != group.DisplayName)
-                RenameGroupRequested?.Invoke(group.Id, trimmed);
-        };
-        var renameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        renameRow.Children.Add(renameBox);
-        Grid.SetColumn(renameBtn, 1);
-        renameRow.Children.Add(renameBtn);
-        body.Children.Add(renameRow);
+            var renameBox = new TextBox { Text = group.DisplayName, MaxLength = 64, PlaceholderText = "Group name" };
+            renameBox.Classes.Add("login");
+            var renameBtn = new Button { Content = "Rename", Classes = { "secondary" } };
+            renameBtn.Click += (_, _) =>
+            {
+                string trimmed = (renameBox.Text ?? "").Trim();
+                if (trimmed.Length > 0 && trimmed != group.DisplayName)
+                    RenameGroupRequested?.Invoke(group.Id, trimmed);
+            };
+            var renameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+            renameRow.Children.Add(renameBox);
+            Grid.SetColumn(renameBtn, 1);
+            renameRow.Children.Add(renameBtn);
+            body.Children.Add(renameRow);
+        }
 
         body.Children.Add(new TextBlock
         {
@@ -193,7 +199,6 @@ internal sealed class ContactInspectorView : UserControl
             Foreground = SecondaryBrush, Margin = new Thickness(0, 6, 0, 0)
         });
         var memberIds = new HashSet<string>(members.Select(m => m.AccountId), StringComparer.Ordinal);
-        bool isOwnAdmin = ownAccountId is not null && members.Any(m => m.AccountId == ownAccountId && m.IsAdmin);
         foreach (var member in members)
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10, MinHeight = 42 };
@@ -211,26 +216,39 @@ internal sealed class ContactInspectorView : UserControl
                 }
             });
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = member.DisplayName, FontSize = 13.5, Foreground = PrimaryBrush });
+            info.Children.Add(new TextBlock { Text = member.DisplayName, FontSize = 13.5, Foreground = PrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis });
             info.Children.Add(new TextBlock
             {
                 Text = member.IsAdmin ? "@" + member.Handle + " · Admin" : "@" + member.Handle,
-                FontSize = 11.5, Foreground = SecondaryBrush
+                FontSize = 11.5, Foreground = SecondaryBrush, TextTrimming = TextTrimming.CharacterEllipsis
             });
             Grid.SetColumn(info, 1);
             row.Children.Add(info);
             if (isOwnAdmin && member.AccountId != ownAccountId)
             {
-                var removeBtn = new Button { Content = "Remove", Classes = { "ghost" }, FontSize = 12 };
+                var removeBtn = new Button { Content = "Remove", Classes = { "link" }, FontSize = 12 };
+                AutomationProperties.SetName(removeBtn, $"Remove {member.DisplayName}");
                 string mId = member.AccountId;
-                removeBtn.Click += (_, _) => RemoveGroupMemberRequested?.Invoke(group.Id, mId);
+                bool confirmRemove = false;
+                removeBtn.Click += (_, _) =>
+                {
+                    if (!confirmRemove)
+                    {
+                        confirmRemove = true;
+                        removeBtn.Content = "Confirm";
+                        removeBtn.Classes.Add("danger");
+                        removeBtn.Foreground = Brushes.White;
+                        return;
+                    }
+                    RemoveGroupMemberRequested?.Invoke(group.Id, mId);
+                };
                 Grid.SetColumn(removeBtn, 2);
                 row.Children.Add(removeBtn);
             }
             body.Children.Add(row);
         }
 
-        var addable = allFriends.Where(f => f.Trust != FriendTrustState.Blocked && !memberIds.Contains(f.Id)).ToList();
+        var addable = isOwnAdmin ? allFriends.Where(f => f.Trust == FriendTrustState.Verified && !memberIds.Contains(f.Id)).ToList() : [];
         if (addable.Count > 0)
         {
             body.Children.Add(new TextBlock
@@ -244,7 +262,8 @@ internal sealed class ContactInspectorView : UserControl
                 addRow.Children.Add(new TextBlock
                 {
                     Text = f.DisplayName + " (@" + f.Handle + ")", FontSize = 13,
-                    Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center
+                    Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 });
                 var addBtn = new Button { Content = "Add", Classes = { "secondary" }, FontSize = 12 };
                 string fid = f.Id;
@@ -263,8 +282,19 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 12, 0, 0)
         };
-        leaveBtn.Click += (_, _) => LeaveGroupRequested?.Invoke(group.Id);
+        bool confirmLeave = false;
+        leaveBtn.Click += (_, _) =>
+        {
+            if (!confirmLeave)
+            {
+                confirmLeave = true;
+                leaveBtn.Content = "Confirm leave";
+                return;
+            }
+            LeaveGroupRequested?.Invoke(group.Id);
+        };
         body.Children.Add(leaveBtn);
+        UiTextScale.Apply(this, UiTextScale.Current);
     }
 
     internal void FocusCloseButton() => backButton.Focus();

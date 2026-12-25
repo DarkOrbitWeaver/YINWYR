@@ -350,7 +350,7 @@ public sealed partial class AccountHost
         int remaining = LocalCodePolicy.MaxFailuresBeforeCancel - failures;
         if (remaining > 0)
         {
-            view.ShowError($"That PIN doesn't match. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left.");
+            view.ShowError($"Wrong PIN. {remaining} {(remaining == 1 ? "attempt" : "attempts")} left before this device is erased.");
             return;
         }
 

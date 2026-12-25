@@ -1991,7 +1991,7 @@ internal sealed partial class ChatPane : UserControl
 
     private bool CanReact(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && !message.IsWithdrawn && !message.IsPendingSend &&
-        current is { IsSelfConversation: false, Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null } && IsCurrentMessage(message);
+        current is { IsSelfConversation: false, IsGroup: false, Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null } && IsCurrentMessage(message);
 
     private bool CanChangeOwnMessage(MessageEntry message) =>
         !workspaceBusy && message.IsOwn && !message.IsWithdrawn && !message.IsPendingSend && IsCurrentMessage(message) &&
@@ -2001,7 +2001,7 @@ internal sealed partial class ChatPane : UserControl
     private bool CanForwardMessage(MessageEntry message) =>
         !workspaceBusy && selectedMessages.Count == 0 && IsMessagingEnabled() && message.CanForward && !message.IsWithdrawn && !message.IsPendingSend &&
         (message.Attachment is null || CanUseAttachments()) &&
-        current is { } chat && (chat.IsSelfConversation ||
+        current is { } chat && !chat.IsGroup && (chat.IsSelfConversation ||
             chat is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null }) && IsCurrentMessage(message);
 
     private void OpenReactionPicker(Control anchor, MessageEntry message, bool fullCatalog = false)

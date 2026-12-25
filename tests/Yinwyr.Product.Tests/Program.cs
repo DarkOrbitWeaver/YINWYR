@@ -4700,7 +4700,7 @@ internal static partial class Program
         await SettleAsync(window);
         var toggles = shell.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
         var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
-        var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Notification sound");
+        var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Message sounds");
         var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Message previews");
         Require(!enable.IsChecked == true && !sound.IsChecked == true, "Notifications default to off.");
         Require(!sound.IsEffectivelyVisible && !previews.IsEffectivelyVisible,
@@ -4709,7 +4709,7 @@ internal static partial class Program
         enable.IsChecked = true;
         await SettleAsync(window);
         Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
-        sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Notification sound");
+        sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message sounds");
         previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
         Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible, "Sound and previews appear once notifications are on.");
         sound.IsChecked = true;
@@ -4874,7 +4874,7 @@ internal static partial class Program
             .Where(t => t.IsEffectivelyVisible).Select(t => t.Text ?? "").ToArray();
         Require(!accountButtons.Any(button => Equals(button.Content, "Sign in again") || AutomationProperties.GetName(button) == "Sign in again") &&
                 accountButtons.Any(button => AutomationProperties.GetName(button) == "Sign out") &&
-                accountButtons.Any(button => AutomationProperties.GetName(button) == "Lock app now"),
+                accountButtons.Any(button => AutomationProperties.GetName(button) == "Lock now"),
             "Offline account settings expose Lock app now (when PIN is on) and Sign out without prompting service sign-in.");
         Require(!accountTexts.Any(text => text.Contains("only visible on this device", StringComparison.OrdinalIgnoreCase) ||
                                          text.Contains("stored on this device", StringComparison.OrdinalIgnoreCase) ||
@@ -5786,7 +5786,7 @@ internal static partial class Program
         Require(!shell.CallSurfaceVisible && shell.CallStripVisible,
             "Compact call mode shows a banner instead of the full call surface.");
         Require(shell.IsEnabled, "The incoming call banner leaves the app usable.");
-        var accept = VisibleButton("Accept call");
+        var accept = VisibleButton("Answer call");
         var decline = VisibleButton("Decline call");
         Require(accept.TranslatePoint(default, shell)!.Value.Y < 120,
             "The call banner sits at the top of the app.");
@@ -5882,7 +5882,7 @@ internal static partial class Program
         shell.ShowIncomingCall("mira", "Mira");
         await SettleAsync(window);
         Require(shell.CallSurfaceVisible && !shell.CallStripVisible, "Incoming calls open the full call surface.");
-        var accept = VisibleButton("Accept call");
+        var accept = VisibleButton("Answer call");
         var decline = VisibleButton("Decline call");
         Require(accept.IsVisible && decline.IsVisible, "Incoming calls expose Accept and Decline.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(text => Shown(text) && text.Text == "Incoming voice call"),
@@ -5896,7 +5896,7 @@ internal static partial class Program
         VisibleButton("Minimize call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
         Require(!shell.CallSurfaceVisible && shell.CallStripVisible, "Minimize docks the active call strip.");
-        Require(VisibleButton("Accept call").IsVisible && VisibleButton("Decline call").IsVisible,
+        Require(VisibleButton("Answer call").IsVisible && VisibleButton("Decline call").IsVisible,
             "Docked incoming call keeps Accept and Decline available.");
         Capture(window, captures, "call-strip-incoming.png");
         VisibleButton("Return to call").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -6953,7 +6953,7 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Appearance);
             await SettleAsync(window);
             pane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Dark theme")
+            pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Obsidian theme")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(UiTheme.Current == UiTheme.Obsidian, "Switching back to Dark restores the dark palette.");
@@ -7203,7 +7203,7 @@ internal static partial class Program
             await SettleAsync(window);
             var settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             var accountBtns = settingsPane.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(!accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock app now") &&
+            Require(!accountBtns.Any(b => AutomationProperties.GetName(b) == "Lock now") &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == "Sign out") &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == AccountHost.EraseDeviceButtonText) &&
                     accountBtns.Any(b => AutomationProperties.GetName(b) == "Delete account"),
@@ -7262,7 +7262,7 @@ internal static partial class Program
             shell.SelectSettings(SettingsSection.Privacy);
             await SettleAsync(window);
             settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
-            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock app now"),
+            Require(!settingsPane.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Lock now"),
                 "Privacy settings hides Lock app now when PIN is disabled.");
             Require(settingsPane.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
                     AutomationProperties.GetName(t) == "Show username on lock screen" && t.IsChecked == false),
@@ -8000,6 +8000,15 @@ internal static partial class Program
         await SettleAsync(window);
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "notifications-sounds-snow.png");
+
+        // 6. PinLockView in Snow theme (verifies theme-aware wordmark & Enter PIN heading)
+        var pinSnow = new PinLockView();
+        window.Width = 460; window.Height = 640;
+        window.Content = pinSnow;
+        await SettleAsync(window);
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "pinlock-snow.png");
+
         UiTheme.Apply(UiTheme.Obsidian);
     }
 }

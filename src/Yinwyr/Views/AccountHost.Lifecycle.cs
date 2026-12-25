@@ -90,6 +90,12 @@ public sealed partial class AccountHost
     internal void ShowEraseDeviceConfirmation()
     {
         if (!CanUseWorkspace() || shell is null || vault is null) return;
+        ShowEraseDeviceConfirmationCore();
+    }
+
+    private void ShowEraseDeviceConfirmationCore()
+    {
+        if (shell is null || vault is null) return;
         ClearLinkPage();
         EnterSensitiveSurface();
 
@@ -244,7 +250,7 @@ public sealed partial class AccountHost
         }
         if (!eligibility.IsApprovingDevice)
         {
-            ShowEraseDeviceConfirmation();
+            ShowEraseDeviceConfirmationCore();
             return;
         }
         if (!eligibility.CanDelete)
@@ -260,7 +266,7 @@ public sealed partial class AccountHost
             lifecycle.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var error = ErrorNote();
         PasswordInput? passwordInput = needsPassword
-            ? new PasswordInput("Password", AccountPassword.MaxLength, "Password", "Password to confirm")
+            ? new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password")
             : null;
         RenderDeleteAccountConfirmation(passwordInput, error);
     }
@@ -335,13 +341,14 @@ public sealed partial class AccountHost
         {
             if (passwordInput is not null)
             {
+                passwordInput.Clear();
                 error.Text = "Incorrect password.";
-                passwordInput.FocusInput();
             }
             else
             {
                 error.Text = "Account deletion could not be authorized on this device.";
             }
+            RenderDeleteAccountConfirmation(passwordInput, error);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or CryptographicException or DeviceVerificationUnavailableException)
         {

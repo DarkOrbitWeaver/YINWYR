@@ -113,7 +113,7 @@ internal sealed partial class ChatPane
 
     private bool CanShowAttachments => CanViewAttachments;
 
-    private bool CanUseAttachmentsForDisplay => CanViewAttachments && current is { } chat &&
+    private bool CanUseAttachmentsForDisplay => CanViewAttachments && current is { } chat && !chat.IsGroup &&
         (chat.IsSelfConversation || (messagingAccess || canQueueMessages) && chat is { Trust: FriendTrustState.Verified or FriendTrustState.Pinned, PeerAccountId: not null });
 
     private bool CanUseAttachments() => !workspaceBusy && CanUseAttachmentsForDisplay;
