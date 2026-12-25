@@ -45,7 +45,7 @@ async function verifyRootRecord(cose: Uint8Array, recovery: boolean): Promise<Pa
       (recovery ? typeof fields.get(3) !== "number" || !Number.isSafeInteger(fields.get(3)) || (fields.get(3) as number) < 2 ||
           typeof fields.get(16) !== "number" || !Number.isSafeInteger(fields.get(16)) || (fields.get(16) as number) < 1 :
           fields.get(3) !== 1 || fields.get(16) !== 0) ||
-      typeof fields.get(17) !== "number" || !Number.isSafeInteger(fields.get(17)) ||
+      typeof fields.get(17) !== "number" || !Number.isSafeInteger(fields.get(17)) || (fields.get(17) as number) < 0 ||
       !keyLength(fields.get(2), 32) || !keyLength(fields.get(7), 1312) || !keyLength(fields.get(8), 1312)) invalid();
   const device = fields.get(10);
   if (!(device instanceof Map) || !exactKeys(device, [1,2,3,4,5,6]) ||

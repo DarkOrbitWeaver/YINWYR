@@ -663,9 +663,11 @@ public static class QrCodeCodec
         if (m[7, 8]) bits1 |= 1 << 6;
         for (int i = 9; i < 15; i++) if (m[14 - i, 8]) bits1 |= 1 << (14 - i);
 
+        // Copy 2 is read MSB-first: bottom-left bits 14..8 upward, then
+        // top-right bits 7..0 from column size-8 through the final column.
         int bits2 = 0;
-        for (int i = 0; i < 8; i++) if (m[8, size - 1 - i]) bits2 |= 1 << (14 - i);
-        for (int i = 0; i < 7; i++) if (m[size - 7 + i, 8]) bits2 |= 1 << (6 - i);
+        for (int r = size - 1; r >= size - 7; r--) bits2 = (bits2 << 1) | (m[r, 8] ? 1 : 0);
+        for (int c = size - 8; c < size; c++) bits2 = (bits2 << 1) | (m[8, c] ? 1 : 0);
 
         foreach (int rawBits in new[] { bits1, bits2 })
         {

@@ -209,6 +209,31 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }
 
+const MAX_LOOKUP_RESPONSE_BYTES = 524_288;
+
+function encodeLookupWhole(records: Uint8Array[]): Uint8Array {
+  const response = encodeCbor(new Map<number, CborValue>([[1, records]]));
+  if (response.length > MAX_LOOKUP_RESPONSE_BYTES)
+    throw new ApiError(413, "lookup_too_large", "Lookup response exceeds the client limit; use paged lookup.");
+  return response;
+}
+
+function encodeLookupPage(records: Uint8Array[], offset: number, hasMore: boolean): Uint8Array {
+  let pageRecords = records;
+  let more = hasMore;
+  while (true) {
+    const response = encodeCbor(new Map<number, CborValue>([
+      [1, pageRecords], [2, offset + pageRecords.length], [3, more ? 1 : 0],
+    ]));
+    if (response.length <= MAX_LOOKUP_RESPONSE_BYTES) return response;
+    if (pageRecords.length <= 1)
+      throw new ApiError(413, "lookup_too_large", "Lookup page exceeds the client limit.");
+    // The removed records remain available at the returned next offset.
+    pageRecords = pageRecords.slice(0, -1);
+    more = true;
+  }
+}
+
 // POST /v1/lookup - exact account ID or normalized handle lookup (no prefix search).
 export async function handleLookup(env: Env, body: Uint8Array): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
@@ -254,19 +279,20 @@ export async function handleLookup(env: Env, body: Uint8Array): Promise<Uint8Arr
     const fetched: Uint8Array[] = (page.results ?? []).map((r) => new Uint8Array(r.cose_bytes));
     const hasMore = fetched.length > limit;
     const records = hasMore ? fetched.slice(0, limit) : fetched;
-    return encodeCbor(new Map<number, CborValue>([
-      [1, records],
-      [2, offset + records.length],
-      [3, hasMore ? 1 : 0],
-    ]));
+    return encodeLookupPage(records, offset, hasMore);
   }
 
+  // Preserve the legacy whole-log shape only for a bounded small result.
+  // Longer logs must use the paging fields above instead of allocating an
+  // unbounded D1 result and exceeding the client's 512 KiB response cap.
   const log = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT cose_bytes FROM control_log WHERE account_id = ? ORDER BY recovery_generation ASC, sequence ASC"
+    "SELECT cose_bytes FROM control_log WHERE account_id = ? ORDER BY recovery_generation ASC, sequence ASC LIMIT 33"
   ).bind(row.account_id).all<{ cose_bytes: ArrayBuffer }>();
 
-  const records: Uint8Array[] = (log.results ?? []).map((r) => new Uint8Array(r.cose_bytes));
-  return encodeCbor(new Map<number, CborValue>([[1, records]]));
+  const fetched = (log.results ?? []).map((r) => new Uint8Array(r.cose_bytes));
+  if (fetched.length > 32)
+    throw new ApiError(413, "lookup_too_large", "Lookup log is too large; use paged lookup.");
+  return encodeLookupWhole(fetched);
 }
 
 // POST /v1/packages/upload - upload signed public KeyPackages (max 16 unclaimed per device).

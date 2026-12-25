@@ -88,6 +88,17 @@ export async function handleCallRoute(
   }
 }
 
+async function canReturnInitiatorState(
+  env: Env, call: CallRow, session: SessionContext, contextHex: string, nowSec: number
+): Promise<boolean> {
+  if (call.initiator_account_id !== session.accountId || call.initiator_device_id !== session.deviceId ||
+      call.context_hash !== contextHex || call.state === "ended" || call.expires_at <= nowSec ||
+      (call.state === "ringing" && call.created_at <= nowSec - CALL_RING_SECONDS))
+    return false;
+  const member = await loadMember(env, call.call_id, session.accountId);
+  return member?.role === "initiator" && member.state === "joined" && member.device_id === session.deviceId;
+}
+
 async function openCall(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
   const fields = decodeExact(body, 3);
   const callId = readBytes(fields.get(1), 32, "call_id");
@@ -116,10 +127,10 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
     throw new ApiError(404, "invitee_unavailable", "One or more invitee accounts are unavailable.");
 
   const callIdHex = toHex(callId);
+  const contextHex = toHex(contextHash);
   const existing = await loadCall(env, callIdHex);
   if (existing) {
-    if (existing.initiator_account_id === session.accountId &&
-        existing.context_hash === toHex(contextHash) && existing.expires_at > nowSec)
+    if (await canReturnInitiatorState(env, existing, session, contextHex, nowSec))
       return await encodeState(env, existing);
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   }
@@ -127,7 +138,6 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
   // Cap concurrent open calls per initiator to prevent ringing spam. The count
   // lives inside the INSERT so parallel opens cannot all pass a prior read.
   const expiresAt = nowSec + CALL_LIFETIME_SECONDS;
-  const contextHex = toHex(contextHash);
   const ownsNewSession = "EXISTS (SELECT 1 FROM call_sessions WHERE call_id = ? AND initiator_account_id = ? AND context_hash = ?)";
   const statements: D1PreparedStatement[] = [
     env.YINWYR_ACCOUNTS.prepare(
@@ -154,15 +164,14 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
     await env.YINWYR_ACCOUNTS.batch(statements);
   } catch {
     const raced = await loadCall(env, callIdHex);
-    if (raced && raced.initiator_account_id === session.accountId && raced.context_hash === contextHex &&
-        raced.expires_at > nowSec)
+    if (raced && (await canReturnInitiatorState(env, raced, session, contextHex, nowSec)))
       return await encodeState(env, raced);
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   }
 
   const stored = await loadCall(env, callIdHex);
   if (!stored) throw new ApiError(429, "call_limit", "Too many active calls. End an existing call first.", 15);
-  if (stored.initiator_account_id !== session.accountId || stored.context_hash !== contextHex)
+  if (!(await canReturnInitiatorState(env, stored, session, contextHex, nowSec)))
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   await wakeAccounts(env, inviteeHex);
   return await encodeState(env, stored);
