@@ -152,7 +152,14 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
         .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" })));
     }
     tasks.push(env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE account_id=?").bind(accountHex).run());
-    await Promise.allSettled(tasks);
+    const results = await Promise.allSettled(tasks);
+    let incomplete = 0;
+    for (const result of results) {
+      if (result.status === "rejected") incomplete++;
+      else if (result.value instanceof Response && !result.value.ok) incomplete++;
+    }
+    if (incomplete > 0)
+      console.error("account_purge_incomplete", { account: accountHex.slice(0, 8), incomplete, total: results.length });
   }
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }

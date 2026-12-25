@@ -469,7 +469,7 @@ public static class QrCodeCodec
     public static bool TryDecodeLuminance(byte[] luma, int width, int height, out string text)
     {
         text = "";
-        if (luma.Length < width * height || width < 21 || height < 21) return false;
+        if (width < 21 || height < 21 || (long)width * height > luma.Length) return false;
 
         // Compute adaptive threshold from min/max luminance.
         byte min = 255, max = 0;
