@@ -49,6 +49,9 @@ internal sealed class CallView : UserControl
     private readonly TextBlock visualStatusText;
     private readonly Border dock;
     private readonly Button minimizeButton;
+    private readonly Button videoFitButton;
+    private bool videoFill;
+    private readonly Avalonia.Threading.DispatcherTimer dockHideTimer;
     private readonly Button cameraButton;
     private readonly Button screenButton;
     private readonly Button muteButton;
@@ -127,6 +130,42 @@ internal sealed class CallView : UserControl
         AutomationProperties.SetName(minimizeButton, "Minimize call");
         ToolTip.SetTip(minimizeButton, "Minimize call");
         minimizeButton.Click += (_, _) => MinimizeRequested?.Invoke();
+
+        videoFitButton = new Button
+        {
+            Content = "Fill",
+            IsVisible = false,
+            MinHeight = 36,
+            Padding = new Thickness(12, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        videoFitButton.Classes.Add("secondary");
+        AutomationProperties.SetName(videoFitButton, "Toggle video fill");
+        ToolTip.SetTip(videoFitButton, "Switch between Fit and Fill");
+        videoFitButton.Click += (_, _) =>
+        {
+            if (videoHost is null) return;
+            videoFill = !videoFill;
+            videoImage.Stretch = videoFill ? Stretch.UniformToFill : Stretch.Uniform;
+            videoFitButton.Content = videoFill ? "Fit" : "Fill";
+            videoHost.MaxWidth = videoFill ? double.PositiveInfinity : 860;
+            videoHost.MaxHeight = videoFill ? double.PositiveInfinity : 440;
+            videoHost.HorizontalAlignment = videoFill ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+            videoHost.VerticalAlignment = videoFill ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+            RevealDock();
+        };
+
+        dockHideTimer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+        dockHideTimer.Tick += (_, _) =>
+        {
+            dockHideTimer.Stop();
+            if (videoHost is not null && dock is not null && videoHost.IsVisible && !incomingDock.IsVisible)
+            {
+                dock.Opacity = 0.0;
+                dock.IsHitTestVisible = false;
+            }
+        };
 
         cameraButton = CallVisuals.CreateButton(Icons.Video, "Turn camera on", 52);
         screenButton = CallVisuals.CreateButton(Icons.Monitor, "Share screen", 52);
@@ -208,8 +247,10 @@ internal sealed class CallView : UserControl
             VerticalContentAlignment = VerticalAlignment.Center
         };
 
-        var header = new Grid { Margin = new Thickness(16, 12, 16, 0) };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(16, 12, 16, 0) };
         header.Children.Add(minimizeButton);
+        Grid.SetColumn(videoFitButton, 2);
+        header.Children.Add(videoFitButton);
 
         var stageLayer = new Grid();
         stageLayer.Children.Add(stageScroll);
@@ -221,7 +262,18 @@ internal sealed class CallView : UserControl
         Grid.SetRow(dock, 2);
         root.Children.Add(dock);
         Content = root;
+        PointerMoved += (_, _) => RevealDock();
+        PointerPressed += (_, _) => RevealDock();
         SizeChanged += (_, e) => SetCompact(e.NewSize.Width < 480);
+    }
+
+    private void RevealDock()
+    {
+        dock.Opacity = 1.0;
+        dock.IsHitTestVisible = true;
+        dockHideTimer.Stop();
+        if (videoHost.IsVisible && !incomingDock.IsVisible)
+            dockHideTimer.Start();
     }
 
     private void SetAvatarIdentity(string? identity)
@@ -416,6 +468,33 @@ internal sealed class CallView : UserControl
     private void UpdateVisualStatus()
     {
         bool visible = videoHost?.IsVisible == true;
+        if (videoFitButton is not null)
+        {
+            videoFitButton.IsVisible = visible;
+            if (!visible)
+            {
+                videoFill = false;
+                videoImage.Stretch = Stretch.Uniform;
+                videoFitButton.Content = "Fill";
+                if (videoHost is not null)
+                {
+                    videoHost.MaxWidth = 860;
+                    videoHost.MaxHeight = 440;
+                    videoHost.HorizontalAlignment = HorizontalAlignment.Center;
+                    videoHost.VerticalAlignment = VerticalAlignment.Center;
+                }
+                dockHideTimer?.Stop();
+                if (dock is not null)
+                {
+                    dock.Opacity = 1.0;
+                    dock.IsHitTestVisible = true;
+                }
+            }
+            else if (!incomingDock.IsVisible)
+            {
+                RevealDock();
+            }
+        }
         if (visualStatusPill is null) return;
         visualStatusPill.IsVisible = visible;
         if (!visible) return;

@@ -1100,7 +1100,6 @@ public sealed partial class AccountHost
         var error = ErrorNote();
         var approve = Primary("Approve device");
         var deny = Link("Deny");
-        var cancel = Link("Cancel");
 
         clearLinkPage = () =>
         {
@@ -1145,18 +1144,11 @@ public sealed partial class AccountHost
             ShowShellContent();
         };
 
-        cancel.Click += (_, _) =>
-        {
-            CancelActiveLinkFlow(cancelRemoteOffer: true);
-            LeaveSensitiveSurface();
-            ShowShellContent();
-        };
-
         var footer = new StackPanel
         {
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { deny, cancel }
+            Children = { deny }
         };
 
         Content = Page("Confirm device",
@@ -1543,6 +1535,8 @@ public sealed partial class AccountHost
         if (target is null) return;
         ClearLinkPage();
         var remove = Primary("Remove device");
+        remove.Classes.Remove("primary");
+        remove.Classes.Add("danger");
         var cancel = Link("Cancel");
         remove.Click += (_, _) => Begin(async ct =>
         {

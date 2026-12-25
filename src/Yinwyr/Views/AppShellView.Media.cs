@@ -454,8 +454,10 @@ public sealed partial class AppShellView
             () => CloseMediaPlayer());
         fullMediaPreviousButton = CreatePlayerButton(Icons.Previous, 25, fullControl, "Full player previous track",
             () => MediaPreviousRequested?.Invoke());
+        if (!android) ToolTip.SetTip(fullMediaPreviousButton, "Previous track");
         fullMediaNextButton = CreatePlayerButton(Icons.Next, 25, fullControl, "Full player next track",
             () => MediaNextRequested?.Invoke());
+        if (!android) ToolTip.SetTip(fullMediaNextButton, "Next track");
         fullMediaPlayPauseButton = new Button
         {
             Width = playControl,
@@ -476,9 +478,11 @@ public sealed partial class AppShellView
         fullMediaPlayPauseButton.Click += (_, _) => RequestMediaPlayOrRetry();
         fullMediaSpeedButton = CreatePlayerTextButton(fullMediaRateText, "Full player playback speed",
             () => MediaPlaybackRateRequested?.Invoke(), android ? 60 : 54, toolControl);
+        if (!android) ToolTip.SetTip(fullMediaSpeedButton, "Playback speed");
         fullMediaRateText.FontSize = android ? 13.5 : 12.5;
         fullMediaRepeatButton = CreatePlayerButton(Icons.Repeat, android ? 22 : 19, toolControl, "Full player repeat off",
             () => MediaRepeatRequested?.Invoke());
+        if (!android) ToolTip.SetTip(fullMediaRepeatButton, "Repeat off");
         fullMediaQueueButton = new Button
         {
             Content = new StackPanel
@@ -1070,10 +1074,11 @@ public sealed partial class AppShellView
             MediaRepeatMode.One => "repeat one",
             _ => "repeat off"
         };
-        AutomationProperties.SetName(mediaRepeatButton, char.ToUpperInvariant(state[0]) + state[1..]);
+        string repeatLabel = char.ToUpperInvariant(state[0]) + state[1..];
+        AutomationProperties.SetName(mediaRepeatButton, repeatLabel);
         AutomationProperties.SetName(fullMediaRepeatButton, "Full player " + state);
-        ToolTip.SetTip(mediaRepeatButton, char.ToUpperInvariant(state[0]) + state[1..]);
-        ToolTip.SetTip(fullMediaRepeatButton, "Full player " + state);
+        ToolTip.SetTip(mediaRepeatButton, repeatLabel);
+        ToolTip.SetTip(fullMediaRepeatButton, repeatLabel);
     }
 
     internal void UpdateMediaQueue(IReadOnlyList<AudioPlaybackItem> items, int currentIndex, string? chatId = null)

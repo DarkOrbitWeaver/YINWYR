@@ -441,7 +441,7 @@ internal sealed class EditProfileView : UserControl
         };
 
         visEveryoneBtn = CreateSegmentButton("Everyone", "Everyone");
-        visContactsBtn = CreateSegmentButton("Contacts", "Contacts");
+        visContactsBtn = CreateSegmentButton("Friends", "Friends");
         visNobodyBtn = CreateSegmentButton("Nobody", "Nobody");
         visEveryoneBtn.Click += (_, _) => SetVisibility(ProfileVisibility.Everyone);
         visContactsBtn.Click += (_, _) => SetVisibility(ProfileVisibility.ContactsOnly);
@@ -591,11 +591,14 @@ internal sealed class EditProfileView : UserControl
         ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
         visibilityHint.Text = visibility switch
         {
-            ProfileVisibility.Everyone => "Shared with friends and contacts.",
+            ProfileVisibility.Everyone => "Shared with friends and verified peers.",
             ProfileVisibility.ContactsOnly => "Shared with your friends.",
             ProfileVisibility.Nobody => "Only on this device.",
             _ => "Shared with your friends."
         };
+        photoHint.Text = visibility == ProfileVisibility.Nobody
+            ? "Only on this device."
+            : "Syncs to friends and your devices.";
     }
 
     private static void ApplySegmentStyle(Button btn, bool active)

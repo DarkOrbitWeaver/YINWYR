@@ -6819,8 +6819,8 @@ internal static partial class Program
                     shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved here. Syncs when online." || t.Text == "Syncs to friends and your devices."),
                 "Local profile photo stays editable offline and states its device-local scope honestly.");
             nameBox.Text = "My Local Alias";
-            shell.GetVisualDescendants().OfType<Button>()
-                .Single(b => AutomationProperties.GetName(b) == "Contacts")
+            shell.GetVisualDescendants().OfType<EditProfileView>().Single().GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == "Friends")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             shell.GetVisualDescendants().OfType<Button>()
