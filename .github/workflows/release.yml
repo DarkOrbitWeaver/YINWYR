@@ -1,10 +1,7 @@
-# YINWYR release workflow — PROPOSED (finding F-03). Owner review required before installing
-# as .github/workflows/release.yml. Manual only: no push/pull_request/tag triggers.
+# YINWYR release workflow. Manual dispatch only: no push, pull_request, or tag triggers.
 # GitHub Releases is the sole distribution channel; the workflow produces a DRAFT release
-# that the owner publishes by hand. No auto-update, no update notifications anywhere.
-#
-# Action pins resolved via `git ls-remote` (peeled commits) on the audit date — see
-# EVIDENCE/action-shas.txt. Re-verify pins when bumping versions.
+# that is published manually after verifying checksums and the APK signing certificate.
+# No auto-update or update notifications exist in the app.
 name: release
 
 on:
@@ -31,7 +28,20 @@ env:
   VERSION: ${{ inputs.version }}
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: pin
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   server-gate:
+    needs: resolve
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -39,48 +49,56 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: "26" # hard requirement: PQ WebCrypto (ML-DSA-44), finding F-06
+          node-version: "26"
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm audit --omit=dev
 
   dotnet-gate:
+    needs: resolve
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          global-json-file: global.json
+      - name: Prepare test fixtures
+        shell: pwsh
+        run: ./scripts/Prepare-TestFixtures.ps1
       - name: Core tests (Release)
         run: dotnet test tests/Yinwyr.Core.Tests -c Release
       - name: Product interaction suite (Debug)
         run: dotnet run --project tests/Yinwyr.Product.Tests -c Debug
       - name: Dependency CVE gate
-        run: dotnet list Yinwyr.slnx package --vulnerable --include-transitive
+        shell: pwsh
+        run: |
+          $out = dotnet list Yinwyr.slnx package --vulnerable --include-transitive 2>&1 | Out-String
+          Write-Host $out
+          if ($out -match 'has the following vulnerable packages') {
+            throw "Vulnerable NuGet package(s) detected."
+          }
 
   windows-artifact:
-    needs: [server-gate, dotnet-gate]
+    needs: [resolve, server-gate, dotnet-gate]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          global-json-file: global.json
       - name: Publish (Release, PublishAot from project)
         run: dotnet publish src/Yinwyr.Desktop -c Release -r win-x64 -o publish
-      # Optional Authenticode signing step goes here once the owner has a cert.
-      # Never commit certs; use a protected environment secret + signtool /tr timestamp.
       - name: Package portable zip
         shell: pwsh
         run: Compress-Archive -Path publish/* -DestinationPath "YINWYR-$env:VERSION-win-x64.zip"
@@ -91,13 +109,13 @@ jobs:
           if-no-files-found: error
 
   android-artifact:
-    needs: [server-gate, dotnet-gate]
+    needs: [resolve, server-gate, dotnet-gate]
     runs-on: ubuntu-latest
-    environment: release # protected: required reviewers; keystore secrets live ONLY here
+    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -105,14 +123,14 @@ jobs:
           java-version: "17"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          global-json-file: global.json
       - name: Android workload
         run: dotnet workload install android
       - name: Publish (Release, arm64, AOT)
         run: >
           dotnet publish src/Yinwyr.Android -c Release -f net10.0-android36.0 -r android-arm64
           /p:RunAOTCompilation=true /p:AndroidPackageFormat=apk -o publish
-      - name: Sign with dedicated release keystore (never debug)
+      - name: Sign with dedicated release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -135,10 +153,10 @@ jobs:
           if-no-files-found: error
 
   draft-release:
-    needs: [windows-artifact, android-artifact]
+    needs: [resolve, windows-artifact, android-artifact]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # only this job may write; everything else is read-only
+      contents: write
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -149,18 +167,16 @@ jobs:
           cd artifacts
           sha256sum YINWYR-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      # Optional: add a minisign signature of SHA256SUMS.txt here using a protected
-      # environment secret; publish the minisign public key in README beforehand.
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: v${{ inputs.version }}
-          target_commitish: ${{ inputs.ref }}
-          draft: true # owner publishes manually after verifying checksums + APK cert
+          target_commitish: ${{ needs.resolve.outputs.sha }}
+          draft: true
           files: artifacts/*
           body: |
-            YINWYR ${{ inputs.version }} — manual GitHub release.
-            No auto-updates. No update notifications. Verify before installing:
+            YINWYR ${{ inputs.version }} (manual GitHub release).
+            No auto-updates or update notifications. Verify before installing:
             1. `sha256sum -c SHA256SUMS.txt` (Linux) or `Get-FileHash` (Windows).
-            2. Android: `apksigner verify --print-certs` — compare the certificate
-               fingerprint with the release-keystore fingerprint pinned in README.
+            2. Android: verify with `apksigner verify --print-certs` against the release certificate SHA-256 listed here.
+            APK certificate SHA-256: <fill in before publishing>.
             Changes: <fill in>. Known issues: <fill in>.

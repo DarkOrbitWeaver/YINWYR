@@ -7,7 +7,7 @@ namespace Yinwyr.Android;
 
 // Keeps the existing authenticated inbox connection alive while the app is
 // backgrounded. It does not use Firebase or any third-party push provider.
-[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeRemoteMessaging | ForegroundService.TypeDataSync)]
+[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeRemoteMessaging)]
 public sealed class AndroidInboxService : Service
 {
     internal static AndroidInboxService? Current { get; private set; }

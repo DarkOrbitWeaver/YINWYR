@@ -258,6 +258,14 @@ public sealed partial class EncryptedVault
         return Convert.ToInt32(read.ExecuteScalar());
     });
 
+    public int ReadPinFailures() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT pin_failures FROM local_privacy WHERE id=1;";
+        object? value = cmd.ExecuteScalar();
+        return value is null or DBNull ? 0 : Convert.ToInt32(value);
+    });
+
     public void ResetPinFailures() => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();

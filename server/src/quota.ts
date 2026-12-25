@@ -100,7 +100,8 @@ async function reserveDailyRow(env: Env, row: string, ceiling: number, cost = 1)
 // row, so pacing requests through the minute window cannot spend the whole day.
 export async function admitAddressDaily(env: Env, request: Request, family: string, nowSec: number): Promise<void> {
   const configured = configuredBudget(env);
-  const percent = family === "auth" ? 3 : family === "recovery" ? 1 : family === "directory" ? 4 : 2;
+  // Keep per-IP auth daily allowance tight (0.5% of budget, min 30) so a handful of IPs cannot exhaust the shared row.
+  const percent = family === "auth" ? 0.5 : family === "recovery" ? 1 : family === "directory" ? 4 : 2;
   const minimum = family === "auth" ? 30 : family === "recovery" ? 10 : family === "directory" ? 60 : 20;
   const ceiling = Math.max(minimum, Math.floor(configured * percent / 100));
   const address = clientBucket(request);
@@ -212,7 +213,7 @@ export async function checkAndIncrementDailyBudget(
   const dayUtc = utcDay(nowSec);
   const percent = priority === "registration" ? 80 : priority === "bulk_sync" ? 90 :
     priority === "ordinary" ? 95 : priority === "unauthenticated" ? 20 : priority === "failed_critical" ? 10 :
-    priority === "directory" ? 30 : priority === "device_renewal" ? 10 : priority === "recovery" ? 5 : 100;
+    priority === "directory" ? 30 : priority === "device_renewal" ? 25 : priority === "recovery" ? 5 : 100;
   const ceiling = Math.floor(configured * percent / 100);
   // Each kind of traffic spends its own row: junk traffic, failed critical probes,
   // directory lookups and recovery cannot exhaust the budget for the others.

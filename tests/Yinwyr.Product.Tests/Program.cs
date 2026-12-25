@@ -7159,7 +7159,7 @@ internal static partial class Program
             var heading = lockedLogin.FindControl<TextBlock>("Heading")!;
             var eraseBtn = lockedLogin.FindControl<Button>("EraseDeviceButton")!;
             Require(!userBox.IsEffectivelyVisible, "Existing local vault hides UsernameBox by default.");
-            Require(heading.Text == "Unlock YINWYR", "Existing local vault shows Unlock YINWYR without leaking username.");
+            Require(!heading.IsVisible && string.IsNullOrEmpty(heading.Text), "Existing local vault hides redundant unlock heading without leaking username.");
             Require(!lockedLogin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("nadia_secure", StringComparison.OrdinalIgnoreCase)),
                 "Default lock screen never leaks @username.");
             Require(eraseBtn.IsEffectivelyVisible && eraseBtn.IsEnabled && Equals(eraseBtn.Content, AccountHost.EraseDeviceButtonText),

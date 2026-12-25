@@ -122,6 +122,12 @@ public sealed partial class AccountLifecycle
         {
             current = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
             var chain = current.Chain;
+            if (chain.IsRetired)
+            {
+                // A previous op=8 already retired the account (e.g. reply dropped on the network).
+                ClearSession();
+                return true;
+            }
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (!current.OwnDeviceActive || !current.Freshness.IsCurrentFor(chain, now) ||
                 !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44, seed).AsSpan().SequenceEqual(chain.AdminPublicKey))

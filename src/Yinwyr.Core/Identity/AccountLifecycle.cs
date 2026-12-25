@@ -105,11 +105,21 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             vault.SavePendingEnrollment(account, genesis, enrollment);
             token.ThrowIfCancellationRequested();
             passwordKey = await Task.Run(() => AccountPassword.DeriveKey(password, passwordSalt), token).ConfigureAwait(false);
-            var challenge = await wire.BeginEnrollmentAsync(accountId, genesis, capabilityHash,
-                passwordKey, passwordSalt, AccountPassword.KdfIterations, token).ConfigureAwait(false);
-            var session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash,
-                passwordKey, passwordSalt, AccountPassword.KdfIterations, service, token).ConfigureAwait(false);
-            Activate(account, enrollment, session, true, token);
+            try
+            {
+                var challenge = await wire.BeginEnrollmentAsync(accountId, genesis, capabilityHash,
+                    passwordKey, passwordSalt, AccountPassword.KdfIterations, token).ConfigureAwait(false);
+                var session = await wire.CompleteEnrollmentAsync(challenge, genesis, capabilityHash,
+                    passwordKey, passwordSalt, AccountPassword.KdfIterations, service, token).ConfigureAwait(false);
+                Activate(account, enrollment, session, true, token);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                // Definite server rejection (e.g. username taken or on hold) means nothing committed remotely.
+                // Never discard on timeouts or network errors, because enrollment may have succeeded.
+                vault.DiscardPendingEnrollment();
+                throw;
+            }
         }
         finally
         {

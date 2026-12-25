@@ -132,7 +132,14 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
         }
         return Task.CompletedTask;
     }
+    private static readonly object KeyGate = new();
+
     private static IKey? GetOrCreateKey(out KeyProtectionKind level, bool create)
+    {
+        lock (KeyGate) return GetOrCreateKeyLocked(out level, create);
+    }
+
+    private static IKey? GetOrCreateKeyLocked(out KeyProtectionKind level, bool create)
     {
         level = KeyProtectionKind.Unsupported;
         using var store = KeyStore.GetInstance(AndroidKeyStore)!;

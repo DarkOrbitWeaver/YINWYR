@@ -16,7 +16,6 @@ using Avalonia.Android;
 [assembly: UsesPermission(global::Android.Manifest.Permission.PostNotifications)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundService)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundServiceRemoteMessaging)]
-[assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundServiceDataSync)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ForegroundServiceMicrophone)]
 [assembly: UsesPermission(global::Android.Manifest.Permission.ModifyAudioSettings)]
 

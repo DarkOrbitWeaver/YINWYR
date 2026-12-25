@@ -377,12 +377,31 @@ public sealed partial class AccountHost : UserControl
             login.PlayReveal(platformReducedMotion || !firstLaunch);
     }
 
-    private void ShowEnrollment(bool resume = false)
+    private void ShowGuestEntry(string? message = null)
+    {
+        if (stopped || stopping) return;
+        idleTimer.Stop();
+        UiTheme.Apply(UiTheme.Obsidian);
+        pinLocked = false;
+        pinLockView = null;
+        lockMode = AppLockMode.Normal;
+        bool canEnroll = CanEnroll(), canLink = CanLink(), canRecover = CanRecover();
+        login.SetAvailability(false, false, canEnroll, message ??
+            (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
+        Content = login;
+        ApplyPrivacySurfaces();
+#if DEBUG
+        debugHooks?.OnEntryShown?.Invoke(this);
+#endif
+    }
+
+    private void ShowEnrollment(bool resume = false, string? initialError = null)
     {
         if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
         string savedHandle = "";
         string savedPassword = "";
         string savedDisplayName = SpyCodenameGenerator.Generate();
+        string? pendingError = initialError;
 
         void ClearSecrets()
         {
@@ -423,6 +442,11 @@ public sealed partial class AccountHost : UserControl
             var hint = Note("3–32 lowercase letters, numbers, or underscores.");
             hint.FontSize = 12.5;
             var error = ErrorNote();
+            if (!string.IsNullOrWhiteSpace(pendingError))
+            {
+                error.Text = pendingError;
+                pendingError = null;
+            }
             var next = Primary("Continue");
             var back = Link("Back");
 
@@ -454,7 +478,10 @@ public sealed partial class AccountHost : UserControl
                 ClearSecrets();
                 savedHandle = "";
                 ClearLinkPage();
-                ShowEntry();
+                if (vault is not null && !vault.HasAccount() && !vault.HasPendingDeviceLink())
+                    ShowGuestEntry();
+                else
+                    ShowEntry(null, allowAutoOpen: false);
             };
             handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Next(); e.Handled = true; } };
 
@@ -623,7 +650,13 @@ public sealed partial class AccountHost : UserControl
         }
         catch (OperationCanceledException)
         {
-            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("Cancelled.");
+            if (fence.IsStillValid(generation))
+            {
+                if (vault is not null && !vault.HasAccount() && !vault.HasPendingDeviceLink())
+                    ShowGuestEntry("Cancelled.");
+                else
+                    await ReturnToEntryAsync("Cancelled.");
+            }
         }
         catch (EntryException ex)
         {
@@ -650,6 +683,20 @@ public sealed partial class AccountHost : UserControl
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.ServiceUnavailable)
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR is busy right now. Try again later.");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            if (fence.IsStillValid(generation))
+            {
+                if (vault is not null && !vault.HasAccount() && CanEnroll())
+                    ShowEnrollment(resume: false, initialError: "That username is taken. Choose another.");
+                else
+                    await ReturnToEntryAsync("That username is taken. Choose another.");
+            }
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is not null)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR couldn't finish that. Try again later.");
         }
         catch (HttpRequestException)
         {
@@ -772,7 +819,7 @@ public sealed partial class AccountHost : UserControl
                 return;
             }
             if (!CanEnroll()) throw new CryptographicException("Enrollment is unavailable.");
-            ShowEnrollment(resume: true);
+            ShowGuestEntry();
             return;
         }
 

@@ -275,6 +275,11 @@ public sealed partial class AccountHost
             _ = LockAsync();
             return;
         }
+        if (vault.ReadPinFailures() >= LocalCodePolicy.MaxFailuresBeforeCancel)
+        {
+            RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
+            return;
+        }
         if (cancelOperation) operationCancellation?.Cancel();
         bool showAccountName = vault.ReadPrivacyPreferences().ShowAccountNameOnLockScreen;
         string? lockMessage = message;
@@ -308,6 +313,12 @@ public sealed partial class AccountHost
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
             view.ShowError("Couldn't check your PIN. Try again.");
+            return;
+        }
+        if (failures > LocalCodePolicy.MaxFailuresBeforeCancel)
+        {
+            // Cap was already exhausted (e.g. process killed before erase completed); finish erase now.
+            RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
             return;
         }
         bool valid;
@@ -412,7 +423,7 @@ public sealed partial class AccountHost
     public void HandleAppBackground()
     {
         if (stopped || stopping || vault is null) return;
-        _ = ClearOwnedSensitiveClipboardAsync();
+        // Platform schedules a grace-period sensitive clipboard clear so users can leave to paste a recovery key.
         if (shell?.ActiveViewer is AttachmentImageView viewer) viewer.PauseForBackground();
         if (lockMode == AppLockMode.Pin && shell is not null)
         {

@@ -96,6 +96,10 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
     const introRecipientHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-recipient-v1:${accountHex}`)));
     const dayUtc = new Date(nowSec * 1000).toISOString().slice(0, 10);
     const accountQuotaKey = `${dayUtc}:account:${toHex(await sha256(new TextEncoder().encode(`yinwyr-account-quota-v1:${accountHex}`)))}`;
+    const perDeviceRateKeys: string[] = [];
+    for (const device of devices) {
+      perDeviceRateKeys.push(toHex(await sha256(new TextEncoder().encode(`yinwyr-inbox-put-v1:${device.device_id}`))));
+    }
     const groupAdvanceKey = `${dayUtc}:group-advance:${toHex(await sha256(new TextEncoder().encode(`yinwyr-group-advance-v1:${accountHex}`)))}`;
     statements.push(
       db.prepare("INSERT INTO released_handles(handle, released_at) VALUES(?, ?) ON CONFLICT(handle) DO UPDATE SET released_at = excluded.released_at").bind(current.handle, nowSec),
@@ -113,7 +117,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM call_track_sessions WHERE account_id=?").bind(accountHex),
       db.prepare("UPDATE call_members SET state='left', sfu_session_id=NULL, sfu_receive_session_id=NULL, updated_at=? WHERE account_id=?").bind(nowSec, accountHex),
       db.prepare("UPDATE call_sessions SET state='ended', ended_at=? WHERE initiator_account_id=? AND state != 'ended'").bind(nowSec, accountHex),
-      db.prepare("DELETE FROM route_rate_limits WHERE bucket_hash IN (SELECT 'yinwyr-inbox-put-v1:' || device_id FROM devices WHERE account_id=?)").bind(accountHex),
+      ...perDeviceRateKeys.map(key => db.prepare("DELETE FROM route_rate_limits WHERE bucket_hash=?").bind(key)),
       db.prepare("DELETE FROM intro_recipients WHERE sender_hash=? OR recipient_hash=?").bind(introSenderHash, introRecipientHash),
       db.prepare("DELETE FROM daily_quotas WHERE day_utc IN (?, ?)").bind(accountQuotaKey, groupAdvanceKey),
       db.prepare("DELETE FROM devices WHERE account_id=?").bind(accountHex)

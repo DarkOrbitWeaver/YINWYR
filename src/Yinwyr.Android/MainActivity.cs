@@ -532,6 +532,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.Always;
             Window.Attributes = attributes;
         }
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)) SetRecentsScreenshotEnabled(false);
         AndroidCallActions.Attach(this);
         pendingNotificationChat = TakeNotificationChat(Intent) ?? pendingNotificationChat;
         if (AndroidCallActions.IsCallAction(Intent?.Action))
@@ -792,16 +793,31 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         public override void OnReceive(Context? context, Intent? intent) => changed();
     }
 
+    // Leaving the app to paste a copied recovery key must not erase it. Clear after a grace period instead.
+    private const long SensitiveClipboardGraceMs = 60_000;
+    private Handler? clipboardHandler;
+    private Java.Lang.IRunnable? clipboardClear;
+
+    private void ScheduleSensitiveClipboardClear()
+    {
+        if (sensitiveClipboard is null) return;
+        clipboardHandler ??= new Handler(Looper.MainLooper!);
+        clipboardClear ??= new Java.Lang.Runnable(() => _ = sensitiveClipboard?.ClearIfCurrentAsync());
+        clipboardHandler.RemoveCallbacks(clipboardClear);
+        clipboardHandler.PostDelayed(clipboardClear, SensitiveClipboardGraceMs);
+    }
+
     protected override void OnPause()
     {
         resumed = false;
-        _ = sensitiveClipboard?.ClearIfCurrentAsync();
+        ScheduleSensitiveClipboardClear();
         host?.PauseVoiceOnInterruption();
         base.OnPause();
     }
 
     protected override void OnStop()
     {
+        _ = qrScanner?.HandleBackPressed();
         SyncPlatformLockState();
         host?.HandleAppBackground();
         base.OnStop();
@@ -810,6 +826,8 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     protected override void OnDestroy()
     {
         UnregisterPlatformPrivacyMonitoring();
+        if (clipboardHandler is not null && clipboardClear is not null) clipboardHandler.RemoveCallbacks(clipboardClear);
+        _ = sensitiveClipboard?.ClearIfCurrentAsync();
         AndroidCallActions.Detach(this);
         if (connectivityManager is not null && networkCallback is not null)
         {

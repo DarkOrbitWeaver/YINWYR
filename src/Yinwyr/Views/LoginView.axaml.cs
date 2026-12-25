@@ -44,11 +44,13 @@ public sealed partial class LoginView : UserControl
         savedAccountHandle = accountHandle;
         usernameRequired = hasLocalAccount && showAccountName;
         bool isGuest = !hasLocalAccount && !showRelink;
+        bool isBareUnlock = hasLocalAccount && !showRelink && !showAccountName;
         Heading.Text = showRelink
             ? "Device removed"
             : hasLocalAccount
-                ? (showAccountName ? "Sign in" : "Unlock YINWYR")
+                ? (showAccountName ? "Sign in" : "")
                 : "Do you believe in security?";
+        Heading.IsVisible = !isBareUnlock;
         Heading.FontSize = isGuest ? 19 : 22;
         Heading.FontWeight = isGuest ? Avalonia.Media.FontWeight.Medium : Avalonia.Media.FontWeight.SemiBold;
         Heading.Foreground = isGuest ? Palette.Secondary : Palette.Primary;

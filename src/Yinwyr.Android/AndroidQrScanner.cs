@@ -241,6 +241,16 @@ internal sealed class AndroidQrScanner
         }
     }
 
+    private void Fail()
+    {
+        activity.RunOnUiThread(() =>
+        {
+            if (finished || overlayRoot is null) return;
+            if (hintText is not null) hintText.Text = "Camera stopped. Enter the code instead.";
+            new Handler(Looper.MainLooper!).PostDelayed(() => FinishScan(null), 1200);
+        });
+    }
+
     private void OnSurfaceDestroyed(object? sender, TextureView.SurfaceTextureDestroyedEventArgs e)
     {
         StopCamera();
@@ -324,17 +334,18 @@ internal sealed class AndroidQrScanner
                                 reqBuilder.Set(CaptureRequest.ControlAfMode!, Java.Lang.Integer.ValueOf((int)ControlAFMode.ContinuousPicture));
                                 session.SetRepeatingRequest(reqBuilder.Build(), null, cameraHandler);
                             }
-                            catch (Java.Lang.Exception) { }
-                        });
+                            catch (Java.Lang.Exception) { Fail(); }
+                        }, onFailed: Fail);
                     sessionExecutor = Java.Util.Concurrent.Executors.NewSingleThreadExecutor();
                     var sessionConfig = new SessionConfiguration((int)SessionType.Regular, outputs, sessionExecutor!, sessionCallback);
                     device.CreateCaptureSession(sessionConfig);
                 }
-                catch (Java.Lang.Exception) { }
+                catch (Java.Lang.Exception) { Fail(); }
             },
             onDisconnected: device =>
             {
                 device.Close();
+                activity.RunOnUiThread(Fail);
                 lock (cameraLock) { if (ReferenceEquals(cameraDevice, device)) cameraDevice = null; }
             },
             onError: (device, _) =>

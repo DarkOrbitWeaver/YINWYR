@@ -426,6 +426,13 @@ export async function handleLinkDropCancel(
   const sessionMatches = session !== null && drop.account_id !== null &&
     drop.account_id === session.accountId && drop.approving_device_id === session.deviceId;
   if (!authMatches && !sessionMatches) {
+    // Count wrong tokens like loadAndAuthorizeDrop so cancel cannot be used as an unlimited guessing oracle.
+    const bumped = await env.YINWYR_ACCOUNTS.prepare(
+      "UPDATE link_drops SET failed_attempts = failed_attempts + 1 WHERE box_id = ? AND failed_attempts < ? RETURNING failed_attempts"
+    ).bind(boxIdHex, MAX_FAILED_DROP_ATTEMPTS).first<{ failed_attempts: number }>();
+    if (!bumped || bumped.failed_attempts >= MAX_FAILED_DROP_ATTEMPTS) {
+      await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE box_id = ?").bind(boxIdHex).run();
+    }
     throw new ApiError(401, "invalid_drop_auth", "Invalid link drop credentials.");
   }
   await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE box_id = ?").bind(boxIdHex).run();

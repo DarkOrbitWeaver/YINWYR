@@ -71,6 +71,25 @@ public sealed partial class EncryptedVault
         SaveInitialAccountCore(account, [.. predecessorLog, reset], candidate, enrollment);
     }
 
+    public bool DiscardPendingEnrollment() => RunWriteTransaction((conn, tx) =>
+    {
+        using var check = conn.CreateCommand();
+        check.Transaction = tx;
+        check.CommandText = "SELECT EXISTS(SELECT 1 FROM account_enrollment WHERE id=1 AND is_confirmed=0);";
+        if (Convert.ToInt64(check.ExecuteScalar()) != 1)
+            return false;
+        using var del = conn.CreateCommand();
+        del.Transaction = tx;
+        del.CommandText = """
+            DELETE FROM account_enrollment WHERE id=1 AND is_confirmed=0;
+            DELETE FROM devices;
+            DELETE FROM control_log;
+            DELETE FROM account_meta WHERE id=1;
+            """;
+        del.ExecuteNonQuery();
+        return true;
+    });
+
     public StoredEnrollment? LoadEnrollment()
     {
         return RunRead(conn =>

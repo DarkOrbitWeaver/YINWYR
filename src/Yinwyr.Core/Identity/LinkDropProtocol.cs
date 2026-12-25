@@ -398,7 +398,10 @@ public static class LinkDropProtocol
         w.WriteBytes(admissionDigest);
         byte[] aad = BuildAad(ReplyAadPrefix, boxId, accountId, requestCommitment);
         string keyInfo = ReplyKeyInfoPrefix + ":" + Convert.ToHexStringLower(requestCommitment);
-        return SealAesGcm(pairingSecret, boxId, keyInfo, w.ToArray(), aad);
+        byte[] sealedReply = SealAesGcm(pairingSecret, boxId, keyInfo, w.ToArray(), aad);
+        if (sealedReply.Length > MaxReplyEnvelopeBytes)
+            throw new ArgumentException("Approval reply is too large for one link drop.", nameof(ownerGroupWelcome));
+        return sealedReply;
     }
 
     public static LinkDropReplyEnvelopePayload DecryptReplyEnvelope(

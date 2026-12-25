@@ -77,7 +77,10 @@ public sealed partial class AccountHost
     private void ShowRecovery()
     {
         if (!CanRecover() || stopped || stopping || operation is not null || locking is not null ||
-            vault?.HasAccount() == true || vault?.HasPendingDeviceLink() == true) return;
+            vault?.HasAccount() == true) return;
+        // Never leave a cancelled or stale pending link silently blocking account recovery.
+        if (vault?.HasPendingDeviceLink() == true)
+            vault.DiscardPendingDeviceLink();
         ClearLinkPage();
         var record = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");
         var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "password");
@@ -381,7 +384,7 @@ public sealed partial class AccountHost
             var deriveScope = BeginLinkFlowScope();
             _ = Task.Run(() =>
             {
-                bool ok = LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Offer, now, out var derived);
+                bool ok = LinkDropProtocol.TryDeriveFromShortCode(rawInput, serviceOrigin, LinkDropMode.Offer, now + LinkDropProtocol.TtlSeconds, out var derived);
                 return (ok, derived);
             }).ContinueWith(t => Dispatcher.UIThread.Post(() =>
             {
@@ -427,6 +430,9 @@ public sealed partial class AccountHost
 
             vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
             lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+            // Clear any leftover cancelled/expired pending link before starting a new attempt.
+            if (vault.HasPendingDeviceLink() && !vault.HasAccount())
+                vault.DiscardPendingDeviceLink();
             string deviceLabel = OperatingSystem.IsAndroid() ? "Android" : "Windows";
             byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(accountId, deviceLabel, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -451,6 +457,7 @@ public sealed partial class AccountHost
         catch (Exception ex)
         {
             creds.Zero();
+            vault?.DiscardPendingDeviceLink();
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
@@ -491,6 +498,7 @@ public sealed partial class AccountHost
         cancel.Click += (_, _) =>
         {
             ClearLinkPage();
+            vault?.DiscardPendingDeviceLink();
             _ = CancelDropBestEffortAsync(creds);
             ShowNewDeviceLink();
         };
@@ -515,6 +523,7 @@ public sealed partial class AccountHost
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (now >= creds.ExpiresAtUnixSeconds)
                 {
+                    vault?.DiscardPendingDeviceLink();
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
@@ -1629,7 +1638,7 @@ public sealed partial class AccountHost
         if (origin is null) throw new CryptographicException("Account service unavailable.");
         using var wire = CreateWire();
         var log = await wire.LookupControlLogAsync(null, normalizedHandle, ct).ConfigureAwait(false);
-        if (log.Count == 0) throw new InvalidDataException("Account not found.");
+        if (log.Count == 0) throw new EntryException("No account with that username.");
         return ControlChainState.ReplayLog(log).AccountId.ToArray();
     }
 
@@ -1662,12 +1671,19 @@ public sealed partial class AccountHost
             Begin(ct => FinishDeviceLinkAsync(approval, welcome, ct));
         };
         resume.Click += (_, _) => Begin(ct => FinishDeviceLinkAsync(null, null, ct));
+        var startOver = Link("Start over");
+        startOver.Click += (_, _) =>
+        {
+            ClearLinkPage();
+            vault?.DiscardPendingDeviceLink();
+            ShowNewDeviceLink();
+        };
         var lockNow = Link("Lock");
         lockNow.Click += (_, _) => _ = LockAsync();
         clearLinkPage = () => { outgoing.Text = incoming.Text = ""; confirmed.IsChecked = false; };
         Content = Page("Link this device",
             "Send this request to a device you already use. Paste the link code it gives you here.",
-            outgoing, Note("Link code from your trusted device"), incoming, confirmed, error, finish, resume, lockNow);
+            outgoing, Note("Link code from your trusted device"), incoming, confirmed, error, finish, resume, startOver, lockNow);
         Touch();
     }
 

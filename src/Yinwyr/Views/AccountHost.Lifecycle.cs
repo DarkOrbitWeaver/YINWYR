@@ -384,7 +384,7 @@ public sealed partial class AccountHost
             if (passwordInput is not null) passwordInput.Clear();
             error.Text = ex is DeviceVerificationUnavailableException
                 ? ex.Message
-                : "Account wasn't deleted. Check your connection and try again.";
+                : "Couldn't confirm deletion. Check your connection and try again.";
             RenderDeleteAccountConfirmation(passwordInput, error);
         }
     }
