@@ -148,12 +148,13 @@
                   MinHeight="44"/>
           <Button x:Name="LinkButton"
                   Content="Link existing account"
-                  Classes="secondary"
-                  HorizontalAlignment="Stretch"
-                  MinHeight="42"/>
+                  Classes="link"
+                  HorizontalAlignment="Center"/>
           <Button x:Name="RecoveryButton"
                   Content="Recover with recovery key"
                   Classes="link"
+                  FontSize="12.5"
+                  Opacity="0.72"
                   HorizontalAlignment="Center"/>
         </StackPanel>
       </StackPanel>
