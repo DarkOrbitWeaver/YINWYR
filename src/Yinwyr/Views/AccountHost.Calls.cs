@@ -30,6 +30,7 @@ public sealed partial class AccountHost
     private CancellationTokenSource? callSetupCancellation;
     private Task? callShutdown;
     private bool callBusy;
+    private DispatcherTimer? incomingCallTimer;
     private readonly object pendingCallRefreshGate = new();
     private bool pendingCallRefreshBusy;
     private bool pendingCallRefreshQueued;
@@ -268,8 +269,32 @@ public sealed partial class AccountHost
             NotifyIncomingCall(owner, call, locked || !visible || platformContentHidden ? null : caller);
         if (locked || !visible) return;
         incomingCall = call;
+        StartIncomingCallTimeout(call);
         shell.ShowIncomingCall(call.ChatId, caller);
         ApplyPendingCallAction(call);
+    }
+
+    private void StartIncomingCallTimeout(IncomingDirectCall call)
+    {
+        StopIncomingCallTimeout();
+        string token = CallIdToken(call);
+        incomingCallTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(120) };
+        incomingCallTimer.Tick += (_, _) =>
+        {
+            StopIncomingCallTimeout();
+            if (incomingCall is not { } current || CallIdToken(current) != token) return;
+            incomingCall = null;
+            notifications?.ClearCall();
+            shell?.HideCallUi();
+        };
+        incomingCallTimer.Start();
+    }
+
+    private void StopIncomingCallTimeout()
+    {
+        if (incomingCallTimer is null) return;
+        incomingCallTimer.Stop();
+        incomingCallTimer = null;
     }
 
     public void HandleCallNotificationAction(string action, string? chatId, string? callToken = null)
@@ -697,9 +722,12 @@ public sealed partial class AccountHost
         if (activeCall is not null && shell?.CallCuesEnabled == true) notifications?.PlaySoundCue(SoundCue.CallEnded);
         if (activeCall is null && callBusy)
         {
-            // The service may already know this call. The setup runs on and leaves a call that is no longer its own.
+            StopIncomingCallTimeout();
+            callSetupCancellation?.Cancel();
             callSetupCancellation = null;
             callBusy = false;
+            incomingCall = null;
+            notifications?.ClearCall();
             shell?.HideCallUi();
             return;
         }
@@ -710,6 +738,7 @@ public sealed partial class AccountHost
     private Task? BeginCallShutdownAsync(bool notifyServer)
     {
         pendingCallNotificationAction = null;
+        StopIncomingCallTimeout();
         notifications?.ClearCall();
         incomingCall = null;
         callStartsWithCamera = false;

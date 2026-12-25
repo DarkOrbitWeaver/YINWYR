@@ -605,20 +605,29 @@ public sealed class CallMediaSession : ICallMedia
         remoteVideoDetectedAt = null;
         _ = Task.Run(async () =>
         {
-            CallVideoReceiver? current = Interlocked.Exchange(ref remoteVideo, null);
+            bool acquired = false;
+            bool cleared = false;
             try
             {
+                await videoGate.WaitAsync().ConfigureAwait(false);
+                acquired = true;
+                CallVideoReceiver? current = Interlocked.Exchange(ref remoteVideo, null);
                 if (current is not null) await current.DisposeAsync().ConfigureAwait(false);
+                if (activeRemoteVideoKind is not null)
+                {
+                    activeRemoteVideoKind = null;
+                    cleared = true;
+                }
             }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
             {
                 Trace.TraceWarning($"Video stop failed ({ex.GetType().Name}).");
             }
-            if (activeRemoteVideoKind is not null)
+            finally
             {
-                activeRemoteVideoKind = null;
-                VideoStateChanged?.Invoke();
+                if (acquired) videoGate.Release();
             }
+            if (cleared) VideoStateChanged?.Invoke();
             VideoFailed?.Invoke(message);
         });
     }

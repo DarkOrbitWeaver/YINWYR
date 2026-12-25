@@ -1251,17 +1251,26 @@ public sealed class MessagingEngine
                                     if (vault.IsGroupConversation(groupChatId) &&
                                         vault.IsGroupMember(groupChatId, appEvent.AuthorAccountId))
                                     {
-                                        if (msg.Action == GroupMessageAction.Text)
+                                        // Bound peer-supplied timestamps so one member cannot pin messages far in the past or future.
+                                        long sentAt = Math.Clamp(msg.SentAtUnixSeconds, nowUnixSeconds - 3600, nowUnixSeconds + 300);
+                                        try
                                         {
-                                            vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
-                                                msg.BodyText, msg.ReplyToId, msg.SentAtUnixSeconds, isOwn: false, msg.EventId);
+                                            if (msg.Action == GroupMessageAction.Text)
+                                            {
+                                                vault.AppendLocalGroupTextMessage(groupChatId, appEvent.AuthorAccountId,
+                                                    msg.BodyText, msg.ReplyToId, sentAt, isOwn: false, msg.EventId);
+                                            }
+                                            else if (msg.TargetEventId is { Length: > 0 } targetId)
+                                            {
+                                                vault.ApplyRemoteGroupMessageControl(groupChatId, appEvent.AuthorAccountId,
+                                                    targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, sentAt);
+                                            }
+                                            OnGroupMetaUpdated?.Invoke(groupChatId);
                                         }
-                                        else if (msg.TargetEventId is { Length: > 0 } targetId)
+                                        catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
                                         {
-                                            vault.ApplyRemoteGroupMessageControl(groupChatId, appEvent.AuthorAccountId,
-                                                targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, msg.SentAtUnixSeconds);
+                                            System.Diagnostics.Trace.TraceWarning($"Ignored malformed group message ({ex.GetType().Name}).");
                                         }
-                                        OnGroupMetaUpdated?.Invoke(groupChatId);
                                     }
                                     processed++;
                                 }

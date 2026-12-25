@@ -578,6 +578,12 @@ async function encodeState(env: Env, call: CallRow, includeMediaKeys = true): Pr
 async function requireUsableCall(env: Env, callIdHex: string, nowSec: number): Promise<CallRow> {
   const call = await loadCall(env, callIdHex);
   if (!call) throw new ApiError(404, "call_not_found", "Call session was not found.");
+  if (call.state === "ringing" && call.created_at <= nowSec - CALL_RING_SECONDS) {
+    await env.YINWYR_ACCOUNTS.prepare(
+      "UPDATE call_sessions SET state = 'ended', ended_at = ? WHERE call_id = ? AND state = 'ringing'"
+    ).bind(nowSec, callIdHex).run();
+    throw new ApiError(410, "call_ended", "This call has ended.");
+  }
   if (call.state === "ended" || call.expires_at <= nowSec)
     throw new ApiError(410, "call_ended", "This call has ended.");
   return call;

@@ -265,19 +265,25 @@ internal sealed class AndroidQrScanner
         var stateCallback = new ScannerCameraStateCallback(
             onOpened: device =>
             {
-                if (finished) { device.Close(); device.Dispose(); return; }
-                lock (cameraLock) { cameraDevice = device; }
+                lock (cameraLock)
+                {
+                    if (finished) { device.Close(); device.Dispose(); return; }
+                    cameraDevice = device;
+                }
                 try
                 {
                     var outputs = new List<OutputConfiguration> { new(previewSurface), new(readerSurface) };
                     var sessionCallback = new ScannerSessionStateCallback(
                         onConfigured: session =>
                         {
-                            if (finished) { session.Close(); session.Dispose(); return; }
-                            lock (cameraLock) { captureSession = session; }
+                            lock (cameraLock)
+                            {
+                                if (finished) { session.Close(); session.Dispose(); return; }
+                                captureSession = session;
+                            }
                             try
                             {
-                                var reqBuilder = device.CreateCaptureRequest(CameraTemplate.Preview);
+                                using var reqBuilder = device.CreateCaptureRequest(CameraTemplate.Preview);
                                 reqBuilder.AddTarget(previewSurface);
                                 reqBuilder.AddTarget(readerSurface);
                                 reqBuilder.Set(CaptureRequest.ControlAfMode!, Java.Lang.Integer.ValueOf((int)ControlAFMode.ContinuousPicture));
@@ -505,12 +511,17 @@ internal sealed class AndroidQrScanner
         }
         if (cameraThread is not null)
         {
-            try { cameraThread.QuitSafely(); } catch { }
-            try { cameraThread.Join(300); } catch { }
-            try { cameraThread.Dispose(); } catch { }
+            var thread = cameraThread;
+            var handler = cameraHandler;
             cameraThread = null;
-            cameraHandler?.Dispose();
             cameraHandler = null;
+            try { thread.QuitSafely(); } catch { }
+            try { thread.Join(1500); } catch { }
+            if (!thread.IsAlive)
+            {
+                try { thread.Dispose(); } catch { }
+                try { handler?.Dispose(); } catch { }
+            }
         }
         if (previewSurface is not null)
         {

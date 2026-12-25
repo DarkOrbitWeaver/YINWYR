@@ -16,6 +16,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private const int MaxToasts = 3;
     private readonly List<NotificationToastWindow> active = [];
     private readonly byte[] chime = NotificationChime.CreateWav();
+    private readonly object soundGate = new();
     private GCHandle sound;
     private bool ringing;
     private bool playing;
@@ -121,39 +122,58 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     {
         if (contentHidden) return;
         byte[] wav = cue == SoundCue.Message ? chime : SoundCueLibrary.GetWav(cue);
-        PlayBuffer(wav, loop: false);
+        lock (soundGate)
+        {
+            if (ringing && cue == SoundCue.Message) return;
+            PlayBufferLocked(wav, loop: false);
+        }
     }
 
     public void StartRinging(SoundCue cue)
     {
         if (contentHidden) return;
-        PlayBuffer(SoundCueLibrary.GetWav(cue), loop: true);
+        lock (soundGate) PlayBufferLocked(SoundCueLibrary.GetWav(cue), loop: true);
     }
 
     public void StopRinging()
     {
-        if (!ringing) return;
-        ringing = false;
-        StopChime();
+        lock (soundGate)
+        {
+            if (!ringing) return;
+            StopChimeLocked();
+        }
     }
 
     private void PlayChime()
     {
-        if (ringing) return;
-        PlayBuffer(chime, loop: false);
+        lock (soundGate)
+        {
+            if (ringing) return;
+            PlayBufferLocked(chime, loop: false);
+        }
     }
 
-    private void PlayBuffer(byte[] wav, bool loop)
+    private void PlayBufferLocked(byte[] wav, bool loop)
     {
-        StopChime();
+        StopChimeLocked();
         sound = GCHandle.Alloc(wav, GCHandleType.Pinned);
         playing = true;
         ringing = loop;
         uint flags = SndAsync | SndMemory | SndNoDefault | (loop ? SndLoop : 0u);
-        PlaySound(sound.AddrOfPinnedObject(), IntPtr.Zero, flags);
+        if (!PlaySound(sound.AddrOfPinnedObject(), IntPtr.Zero, flags))
+        {
+            if (sound.IsAllocated) sound.Free();
+            playing = false;
+            ringing = false;
+        }
     }
 
     private void StopChime()
+    {
+        lock (soundGate) StopChimeLocked();
+    }
+
+    private void StopChimeLocked()
     {
         if (playing) PlaySound(IntPtr.Zero, IntPtr.Zero, 0);
         if (sound.IsAllocated) sound.Free();

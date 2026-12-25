@@ -48,9 +48,13 @@ public sealed record ProfileUpdatePayload(
         byte[]? hash = null;
         byte[]? avatar = null;
         bool sawRev = false, sawVis = false;
+        byte[]? prevKey = null;
         for (int i = 0; i < count; i++)
         {
-            long key = r.ReadInt64();
+            ReadOnlySpan<byte> keyBytes = r.ReadEncodedMapKeyAndAdvance(out long key);
+            if (prevKey is not null && CborCanonicalWriter.CompareCanonicalBytes(prevKey, keyBytes) >= 0)
+                throw new InvalidDataException("Profile update map keys must be canonical and unique.");
+            prevKey = keyBytes.ToArray();
             switch (key)
             {
                 case 1: rev = r.ReadInt64(); sawRev = true; break;
@@ -68,6 +72,10 @@ public sealed record ProfileUpdatePayload(
         {
             if (hash is not { Length: 32 } || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(avatar), hash))
                 throw new InvalidDataException("Profile avatar digest mismatch.");
+        }
+        else if (hash is not null)
+        {
+            throw new InvalidDataException("Profile avatar hash present without avatar data.");
         }
         return new ProfileUpdatePayload(rev, name, (ProfileVisibility)vis, avatar, hash);
     }
@@ -112,12 +120,17 @@ public sealed record GroupMetaPayload(
         int count = r.ReadMapHeader(8);
         string? title = null;
         long rev = 0, updated = 0;
+        bool sawUpdated = false;
         var members = new List<byte[]>();
         var admins = new List<byte[]>();
         byte[]? groupId = null;
+        byte[]? prevKey = null;
         for (int i = 0; i < count; i++)
         {
-            long key = r.ReadInt64();
+            ReadOnlySpan<byte> keyBytes = r.ReadEncodedMapKeyAndAdvance(out long key);
+            if (prevKey is not null && CborCanonicalWriter.CompareCanonicalBytes(prevKey, keyBytes) >= 0)
+                throw new InvalidDataException("Group metadata map keys must be canonical and unique.");
+            prevKey = keyBytes.ToArray();
             switch (key)
             {
                 case 1: title = r.ReadText(EncryptedVault.MaxGroupTitleLength); break;
@@ -134,14 +147,28 @@ public sealed record GroupMetaPayload(
                     for (int j = 0; j < n; j++) admins.Add(r.ReadBytes(32).ToArray());
                     break;
                 }
-                case 5: updated = r.ReadInt64(); break;
+                case 5: updated = r.ReadInt64(); sawUpdated = true; break;
                 case 6: groupId = r.ReadBytes(32).ToArray(); break;
                 default: throw new InvalidDataException("Unknown field in group metadata.");
             }
         }
         r.EnsureConsumed();
-        if (string.IsNullOrWhiteSpace(title) || rev <= 0)
+        if (string.IsNullOrWhiteSpace(title) || rev <= 0 || !sawUpdated || updated < 0)
             throw new InvalidDataException("Invalid group metadata payload.");
+        if (members.Count == 0 || admins.Count == 0)
+            throw new InvalidDataException("Group metadata requires at least one member and admin.");
+        var memberSet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (byte[] id in members)
+            if (id.Length != 32 || !memberSet.Add(Convert.ToHexString(id)))
+                throw new InvalidDataException("Group metadata contains invalid or duplicate member ID.");
+        var adminSet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (byte[] id in admins)
+        {
+            if (id.Length != 32) throw new InvalidDataException("Group metadata contains invalid admin ID.");
+            string hex = Convert.ToHexString(id);
+            if (!adminSet.Add(hex) || !memberSet.Contains(hex))
+                throw new InvalidDataException("Group metadata admins must be unique members.");
+        }
         return new GroupMetaPayload(title, rev, members, admins, updated, groupId);
     }
 }
@@ -214,9 +241,13 @@ public sealed record GroupMessagePayload(
         var action = GroupMessageAction.Text;
         string? targetEventId = null;
         long editRevision = 0;
+        byte[]? prevKey = null;
         for (int i = 0; i < count; i++)
         {
-            long key = r.ReadInt64();
+            ReadOnlySpan<byte> keyBytes = r.ReadEncodedMapKeyAndAdvance(out long key);
+            if (prevKey is not null && CborCanonicalWriter.CompareCanonicalBytes(prevKey, keyBytes) >= 0)
+                throw new InvalidDataException("Group message map keys must be canonical and unique.");
+            prevKey = keyBytes.ToArray();
             switch (key)
             {
                 case 1: groupId = r.ReadBytes(32).ToArray(); break;
@@ -235,11 +266,25 @@ public sealed record GroupMessagePayload(
             }
         }
         r.EnsureConsumed();
-        if (groupId is not { Length: 32 } || string.IsNullOrWhiteSpace(eventId) || sentAt <= 0 || body is null || (action != GroupMessageAction.Delete && string.IsNullOrWhiteSpace(body)))
+        if (groupId is not { Length: 32 } || string.IsNullOrWhiteSpace(eventId) || sentAt <= 0 || body is null)
             throw new InvalidDataException("Invalid group message payload.");
-        if (action != GroupMessageAction.Text && string.IsNullOrWhiteSpace(targetEventId))
-            throw new InvalidDataException("Group edit/delete requires target event ID.");
         if (editRevision < 0) throw new InvalidDataException("Invalid group edit revision.");
+        if (action == GroupMessageAction.Text)
+        {
+            if (targetEventId is not null || editRevision != 0)
+                throw new InvalidDataException("Group text message cannot set edit/delete fields.");
+            if (string.IsNullOrWhiteSpace(MessageText.Normalize(body)))
+                throw new InvalidDataException("Group text message body is empty.");
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(targetEventId) || string.Equals(eventId, targetEventId, StringComparison.Ordinal))
+                throw new InvalidDataException("Group edit/delete requires a distinct target event ID.");
+            if (action == GroupMessageAction.Edit && string.IsNullOrWhiteSpace(MessageText.Normalize(body)))
+                throw new InvalidDataException("Group edit body is empty.");
+            if (action == GroupMessageAction.Delete && body.Length != 0)
+                throw new InvalidDataException("Group delete body must be empty.");
+        }
         return new GroupMessagePayload(groupId, eventId, body, replyTo, sentAt, action, targetEventId, editRevision);
     }
 }

@@ -303,7 +303,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
 
     private readonly object soundGate = new();
     private CancellationTokenSource? ringCts;
-    private AudioTrack? activeTone;
 
     public void ClearCall()
     {
@@ -348,6 +347,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         catch (Java.Lang.Exception ex)
         {
             global::Android.Util.Log.Warn("Yinwyr", "Notification scrub failed: " + ex.GetType().Name);
+            // Retain previously shown IDs so a subsequent ClearAll retries cancelling them.
+            lock (gate) foreach (int id in ids) shown.Add(id);
         }
         lock (ReplyHandlers) ReplyHandlers.Clear();
     }
@@ -421,8 +422,12 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     public void PlaySoundCue(SoundCue cue)
     {
         if (IsContentHidden || !CanPlayCue()) return;
+        lock (soundGate)
+        {
+            if (ringCts is not null && cue == SoundCue.Message) return;
+        }
         byte[] wav = SoundCueLibrary.GetWav(cue);
-        _ = System.Threading.Tasks.Task.Run(() => PlayPcmOnce(wav, CancellationToken.None));
+        _ = System.Threading.Tasks.Task.Run(() => PlayPcmOnce(wav, CancellationToken.None, isRing: false));
     }
 
     public void StartRinging(SoundCue cue)
@@ -434,25 +439,31 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         byte[] wav = SoundCueLibrary.GetWav(cue);
         _ = System.Threading.Tasks.Task.Run(() =>
         {
-            while (!cts.IsCancellationRequested && CanPlayCue())
-                PlayPcmOnce(wav, cts.Token);
-        }, cts.Token);
+            try
+            {
+                while (!cts.IsCancellationRequested && CanPlayCue())
+                {
+                    if (!PlayPcmOnce(wav, cts.Token, isRing: true)) break;
+                }
+            }
+            finally
+            {
+                lock (soundGate) { if (ReferenceEquals(ringCts, cts)) ringCts = null; }
+                cts.Dispose();
+            }
+        });
     }
 
     public void StopRinging()
     {
         CancellationTokenSource? cts;
-        AudioTrack? track;
         lock (soundGate)
         {
             cts = ringCts;
             ringCts = null;
-            track = activeTone;
-            activeTone = null;
         }
+        // Only signal cancellation here; the ring worker owns its AudioTrack and disposes cts in finally.
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
-        try { track?.Stop(); track?.Release(); } catch (Exception) { }
-        cts?.Dispose();
     }
 
     private bool CanPlayCue()
@@ -461,50 +472,54 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         return audio is not null && audio.RingerMode == RingerMode.Normal;
     }
 
-    private void PlayPcmOnce(byte[] wav, CancellationToken ct)
+    private bool PlayPcmOnce(byte[] wav, CancellationToken ct, bool isRing)
     {
-        if (wav.Length <= 44 || ct.IsCancellationRequested) return;
+        if (wav.Length <= 44 || ct.IsCancellationRequested) return false;
         int pcmLen = wav.Length - 44;
-        var attrs = new AudioAttributes.Builder()
-            .SetUsage(AudioUsageKind.NotificationRingtone)!
+        using var attrsBuilder = new AudioAttributes.Builder();
+        using var attrs = attrsBuilder
+            .SetUsage(isRing ? AudioUsageKind.NotificationRingtone : AudioUsageKind.Notification)!
             .SetContentType(AudioContentType.Sonification)!
             .Build();
-        var fmt = new AudioFormat.Builder()
+        using var fmtBuilder = new AudioFormat.Builder();
+        using var fmt = fmtBuilder
             .SetEncoding(Encoding.Pcm16bit)!
             .SetSampleRate(22050)!
             .SetChannelMask(ChannelOut.Mono)!
             .Build();
+        using var trackBuilder = new AudioTrack.Builder();
         AudioTrack? track = null;
         try
         {
-            track = new AudioTrack.Builder()
+            track = trackBuilder
                 .SetAudioAttributes(attrs!)!
                 .SetAudioFormat(fmt!)!
                 .SetBufferSizeInBytes(Math.Max(pcmLen, 4096))!
                 .SetTransferMode(AudioTrackMode.Stream)!
                 .Build();
-            lock (soundGate)
-            {
-                if (ct.IsCancellationRequested) { track.Release(); return; }
-                activeTone = track;
-            }
+            if (track is null || ct.IsCancellationRequested) return false;
             track.Play();
             int offset = 44;
             while (offset < wav.Length && !ct.IsCancellationRequested)
             {
                 int chunk = Math.Min(2048, wav.Length - offset);
                 int wrote = track.Write(wav, offset, chunk);
-                if (wrote <= 0) break;
+                if (wrote <= 0) return false;
                 offset += wrote;
             }
             if (!ct.IsCancellationRequested)
                 ct.WaitHandle.WaitOne(120);
+            return !ct.IsCancellationRequested;
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Yinwyr", "Audio cue playback failed: " + ex.GetType().Name);
+            return false;
+        }
         finally
         {
-            lock (soundGate) { if (ReferenceEquals(activeTone, track)) activeTone = null; }
-            try { track?.Stop(); track?.Release(); } catch (Exception) { }
+            try { track?.Stop(); } catch (Exception) { }
+            try { track?.Release(); } catch (Exception) { }
         }
     }
 }
