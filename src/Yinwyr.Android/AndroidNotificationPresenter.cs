@@ -426,8 +426,9 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         {
             if (ringCts is not null && cue == SoundCue.Message) return;
         }
+        bool inCallCue = cue is SoundCue.CallConnected or SoundCue.CallEnded;
         byte[] wav = SoundCueLibrary.GetWav(cue);
-        _ = System.Threading.Tasks.Task.Run(() => PlayPcmOnce(wav, CancellationToken.None, isRing: false));
+        _ = System.Threading.Tasks.Task.Run(() => PlayPcmOnce(wav, CancellationToken.None, isRing: false, inCallCue: inCallCue));
     }
 
     public void StartRinging(SoundCue cue)
@@ -469,16 +470,23 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     private bool CanPlayCue()
     {
         var audio = context.GetSystemService(Context.AudioService) as AudioManager;
-        return audio is not null && audio.RingerMode == RingerMode.Normal;
+        if (audio is null || audio.RingerMode != RingerMode.Normal) return false;
+        // Respect Android Do Not Disturb (Priority / Alarms / Total Silence).
+        return manager.CurrentInterruptionFilter == InterruptionFilter.All;
     }
 
-    private bool PlayPcmOnce(byte[] wav, CancellationToken ct, bool isRing)
+    private bool PlayPcmOnce(byte[] wav, CancellationToken ct, bool isRing, bool inCallCue = false)
     {
         if (wav.Length <= 44 || ct.IsCancellationRequested) return false;
         int pcmLen = wav.Length - 44;
         using var attrsBuilder = new AudioAttributes.Builder();
+        var usage = isRing
+            ? AudioUsageKind.NotificationRingtone
+            : inCallCue
+                ? AudioUsageKind.VoiceCommunicationSignalling
+                : AudioUsageKind.Notification;
         using var attrs = attrsBuilder
-            .SetUsage(isRing ? AudioUsageKind.NotificationRingtone : AudioUsageKind.Notification)!
+            .SetUsage(usage)!
             .SetContentType(AudioContentType.Sonification)!
             .Build();
         using var fmtBuilder = new AudioFormat.Builder();

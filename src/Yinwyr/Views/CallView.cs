@@ -383,6 +383,9 @@ internal sealed class CallView : UserControl
         compact = value;
         activeDock.Spacing = compact ? 8 : 14;
         dock.Padding = compact ? new Thickness(14, 10, 14, 8) : new Thickness(20, 12, 20, 10);
+        double slotMinWidth = compact ? 52 : 72;
+        foreach (var child in activeDock.Children)
+            if (child is StackPanel slot) slot.MinWidth = slotMinWidth;
         cameraLabel.IsVisible = !compact;
         screenLabel.IsVisible = !compact;
         muteLabel.IsVisible = !compact;

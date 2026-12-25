@@ -189,7 +189,42 @@ internal sealed class AndroidQrScanner
         preview.SurfaceTextureAvailable += OnSurfaceAvailable;
         preview.SurfaceTextureDestroyed += OnSurfaceDestroyed;
 
+        root.SetOnApplyWindowInsetsListener(new ScannerInsetsListener(topBar, hint, Px(8), Px(12), Px(16), Px(64)));
         contentRoot.AddView(root);
+        root.RequestApplyInsets();
+    }
+
+    private sealed class ScannerInsetsListener(LinearLayout topBar, TextView hint, int padLeft, int padTop, int padRight, int baseBottom)
+        : Java.Lang.Object, global::Android.Views.View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(global::Android.Views.View? v, WindowInsets? insets)
+        {
+            if (insets is not null)
+            {
+                int topInset = 0;
+                int bottomInset = 0;
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+                    topInset = bars.Top;
+                    bottomInset = bars.Bottom;
+                }
+                else
+                {
+#pragma warning disable CA1422
+                    topInset = insets.SystemWindowInsetTop;
+                    bottomInset = insets.SystemWindowInsetBottom;
+#pragma warning restore CA1422
+                }
+                topBar.SetPadding(padLeft, padTop + topInset, padRight, padTop);
+                if (hint.LayoutParameters is FrameLayout.LayoutParams hp)
+                {
+                    hp.BottomMargin = baseBottom + bottomInset;
+                    hint.LayoutParameters = hp;
+                }
+            }
+            return insets!;
+        }
     }
 
     private void OnSurfaceAvailable(object? sender, TextureView.SurfaceTextureAvailableEventArgs e)

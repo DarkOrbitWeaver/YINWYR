@@ -91,11 +91,14 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         var screen = screens.Primary ?? screens.All.FirstOrDefault();
         var area = screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080);
         double scaling = screen?.Scaling ?? 1.0;
-        for (int i = 0; i < active.Count; i++)
+        int gap = (int)Math.Ceiling(8 * scaling);
+        int offset = 0;
+        for (int i = active.Count - 1; i >= 0; i--)
         {
-            // Newest sits closest to the corner; older toasts move upward as they age.
+            // Newest sits closest to the corner; accumulate actual toast heights so mixed-height toasts never overlap.
             int slot = active.Count - 1 - i;
-            active[i].Place(area, scaling, slot, animate);
+            active[i].Place(area, scaling, slot, animate, offset);
+            offset += (int)Math.Ceiling(active[i].Height * scaling) + gap;
         }
     }
 
@@ -120,7 +123,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
 
     public void PlaySoundCue(SoundCue cue)
     {
-        if (contentHidden) return;
+        if (contentHidden || !CanPlayCue()) return;
         byte[] wav = cue == SoundCue.Message ? chime : SoundCueLibrary.GetWav(cue);
         lock (soundGate)
         {
@@ -131,8 +134,22 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
 
     public void StartRinging(SoundCue cue)
     {
-        if (contentHidden) return;
+        if (contentHidden || !CanPlayCue()) return;
         lock (soundGate) PlayBufferLocked(SoundCueLibrary.GetWav(cue), loop: true);
+    }
+
+    private static bool CanPlayCue()
+    {
+        try
+        {
+            if (SHQueryUserNotificationState(out int state) == 0)
+            {
+                // QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4, QUNS_QUIET_TIME=6.
+                if (state is 2 or 3 or 4 or 6) return false;
+            }
+        }
+        catch (Exception) { }
+        return true;
     }
 
     public void StopRinging()
@@ -146,6 +163,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
 
     private void PlayChime()
     {
+        if (!CanPlayCue()) return;
         lock (soundGate)
         {
             if (ringing) return;
@@ -185,4 +203,7 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
 
     [DllImport("winmm.dll", EntryPoint = "PlaySoundW", SetLastError = true)]
     private static extern bool PlaySound(IntPtr data, IntPtr module, uint flags);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
 }

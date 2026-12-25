@@ -68,12 +68,7 @@ public sealed partial class AccountHost
             LeaveSensitiveSurface();
             RequestSignOutCore(null, destroyLocalVault: false);
         };
-        eraseDevice.Click += (_, _) =>
-        {
-            clearPrompt = null;
-            LeaveSensitiveSurface();
-            RequestSignOutAndEraseDeviceAsync();
-        };
+        eraseDevice.Click += (_, _) => ShowEraseDeviceConfirmationCore();
         cancel.Click += (_, _) => ClosePrompt();
 
         clearPrompt = ClosePrompt;
@@ -123,6 +118,40 @@ public sealed partial class AccountHost
             "Erase this device?",
             "Erases local data and revokes this device if online. Cannot be undone.",
             error,
+            cancel,
+            confirm);
+        Dispatcher.UIThread.Post(() => cancel.Focus(), DispatcherPriority.Loaded);
+        Touch();
+    }
+
+    internal void ShowLockedEraseConfirmation()
+    {
+        if (stopped || stopping || locking is not null) return;
+        ClearLinkPage();
+        EnterSensitiveSurface();
+
+        var cancel = Primary("Cancel");
+        var confirm = DangerAction("Erase now");
+
+        void ClosePrompt()
+        {
+            clearPrompt = null;
+            LeaveSensitiveSurface();
+            ShowEntry(null, allowAutoOpen: false);
+        }
+
+        cancel.Click += (_, _) => ClosePrompt();
+        confirm.Click += (_, _) =>
+        {
+            clearPrompt = null;
+            LeaveSensitiveSurface();
+            RequestLockedEraseAndRevoke();
+        };
+
+        clearPrompt = ClosePrompt;
+        Content = Page(
+            "Erase this device?",
+            "Erases local data and revokes this device if online. Cannot be undone.",
             cancel,
             confirm);
         Dispatcher.UIThread.Post(() => cancel.Focus(), DispatcherPriority.Loaded);

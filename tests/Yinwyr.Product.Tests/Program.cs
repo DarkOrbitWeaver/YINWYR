@@ -7311,6 +7311,9 @@ internal static partial class Program
             signInHandler.AllowSignIn = false;
             lockedAgain.FindControl<Button>("EraseDeviceButton")!
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase now"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 120 && (Directory.Exists(approvingDir) || !lockedAgain.FindControl<Button>("CreateButton")!.IsEffectivelyVisible); i++)
             {
                 await Task.Delay(40);
@@ -7441,6 +7444,9 @@ internal static partial class Program
             Require(!linkedLogin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("linked_user", StringComparison.OrdinalIgnoreCase)),
                 "Linked device lock screen hides @username by default.");
             linkedLogin.FindControl<Button>("EraseDeviceButton")!
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await SettleAsync(window);
+            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase now"))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 120 && (Directory.Exists(linkedDir) || !linkedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible); i++)
             {

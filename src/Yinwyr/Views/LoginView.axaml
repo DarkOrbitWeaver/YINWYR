@@ -109,6 +109,9 @@
                   Classes="link"
                   HorizontalAlignment="Center"
                   IsVisible="False"/>
+        </StackPanel>
+
+        <StackPanel x:Name="AccountActionsPanel" Spacing="10" IsVisible="False">
           <Button x:Name="LinkAgainButton"
                   Content="Link this device again"
                   Classes="primary"

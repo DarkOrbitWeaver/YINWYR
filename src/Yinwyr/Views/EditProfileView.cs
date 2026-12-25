@@ -192,6 +192,7 @@ internal sealed class EditProfileView : UserControl
                 }
             };
             Grid.SetColumn(closeBtn, 1);
+            headerGrid.Margin = new Thickness(0, 0, 0, 8);
             header = headerGrid;
         }
 
@@ -538,7 +539,17 @@ internal sealed class EditProfileView : UserControl
             Grid.SetColumn(saveButton, 1);
             formBody.Children.Add(footer);
 
-            Content = new StackPanel { Spacing = 6, Children = { header, formBody } };
+            var scroller = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                Content = formBody
+            };
+            var layout = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(header, Dock.Top);
+            layout.Children.Add(header);
+            layout.Children.Add(scroller);
+            Content = layout;
         }
 
         SetVisibility(selectedVisibility);

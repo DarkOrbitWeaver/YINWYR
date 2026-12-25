@@ -353,16 +353,24 @@ public sealed class NotificationToastWindow : Window
         dismiss.Tick += (_, _) => DismissAnimated();
         Opened += (_, _) => { lastPosition = Position; if (!IsCall) dismiss.Start(); };
         Closed += (_, _) => { dismiss.Stop(); closing = true; };
+        PointerEntered += (_, _) => dismiss.Stop();
+        PointerExited += (_, _) =>
+        {
+            if (!closing && !IsCall && view.ReplyBox is not { IsFocused: true })
+                dismiss.Start();
+        };
     }
 
-    public void Place(PixelRect area, double scaling, int stackIndex, bool animate = true)
+    public void Place(PixelRect area, double scaling, int stackIndex, bool animate = true, int offsetFromBottom = -1)
     {
         int pixelWidth = (int)Math.Ceiling(Width * scaling);
         int pixelHeight = (int)Math.Ceiling(Height * scaling);
         int margin = (int)Math.Ceiling(16 * scaling);
         int gap = (int)Math.Ceiling(8 * scaling);
-        var target = new PixelPoint(area.Right - pixelWidth - margin,
-            area.Bottom - pixelHeight - margin - stackIndex * (pixelHeight + gap));
+        int y = offsetFromBottom >= 0
+            ? area.Bottom - margin - offsetFromBottom - pixelHeight
+            : area.Bottom - pixelHeight - margin - stackIndex * (pixelHeight + gap);
+        var target = new PixelPoint(area.Right - pixelWidth - margin, y);
         if (!placed)
         {
             Position = target;

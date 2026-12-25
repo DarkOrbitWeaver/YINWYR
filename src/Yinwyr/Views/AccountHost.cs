@@ -164,7 +164,7 @@ public sealed partial class AccountHost : UserControl
         login.RecoveryRequested += ShowRecovery;
         login.RetryStorageRequested += () => ShowEntry(null, allowAutoOpen: false);
         login.LocalRecoveryRequested += () => ShowLocalVaultRecovery();
-        login.EraseDeviceRequested += RequestLockedEraseAndRevoke;
+        login.EraseDeviceRequested += ShowLockedEraseConfirmation;
         login.LinkAgainRequested += ShowNewDeviceLink;
         AddHandler(InputElement.KeyDownEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Touch(), RoutingStrategies.Tunnel, true);

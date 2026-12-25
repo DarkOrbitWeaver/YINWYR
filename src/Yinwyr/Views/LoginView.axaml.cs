@@ -46,7 +46,7 @@ public sealed partial class LoginView : UserControl
         Heading.Text = showRelink
             ? "Device removed"
             : hasLocalAccount
-                ? (showAccountName && !string.IsNullOrWhiteSpace(accountHandle) ? "Sign in" : "Unlock YINWYR")
+                ? (showAccountName ? "Sign in" : "Unlock YINWYR")
                 : "Get started";
         SignInPanel.IsVisible = hasLocalAccount;
         GuestPanel.IsVisible = !hasLocalAccount && !showRelink;
@@ -76,6 +76,7 @@ public sealed partial class LoginView : UserControl
         LinkAgainButton.IsEnabled = showRelink && canLink;
         EraseDeviceButton.IsVisible = hasLocalVault;
         EraseDeviceButton.IsEnabled = hasLocalVault;
+        AccountActionsPanel.IsVisible = LinkAgainButton.IsVisible || EraseDeviceButton.IsVisible;
         CreateButton.IsEnabled = canCreate;
         LinkButton.IsVisible = !hasLocalAccount;
         LinkButton.IsEnabled = canLink;
