@@ -57,20 +57,6 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
     });
 
-    // Clears a cancelled, expired, or never-submitted device link so the device can start a new link or recover.
-    public bool DiscardPendingDeviceLink() => RunWriteTransaction((conn, tx) =>
-    {
-        using var check = conn.CreateCommand();
-        check.Transaction = tx;
-        check.CommandText = "SELECT EXISTS(SELECT 1 FROM account_meta WHERE id=1);";
-        if (Convert.ToInt64(check.ExecuteScalar()) != 0)
-            return false;
-        using var del = conn.CreateCommand();
-        del.Transaction = tx;
-        del.CommandText = "DELETE FROM pending_link WHERE id=1;";
-        return del.ExecuteNonQuery() > 0;
-    });
-
     internal void SavePendingDeviceLink(PendingDeviceLink pending)
     {
         RunWriteTransaction((conn, tx) =>

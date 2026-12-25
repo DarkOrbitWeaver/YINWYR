@@ -64,6 +64,11 @@ public sealed class AndroidVaultKeyProtector
             cipher.Init(CipherMode.DecryptMode, key, new GCMParameterSpec(128, iv));
             return cipher;
         }
+        catch (global::Android.Security.Keystore.KeyPermanentlyInvalidatedException ex)
+        {
+            cipher.Dispose();
+            throw new CryptographicException("Biometrics changed. Unlock with your password or relink this device.", ex);
+        }
         catch (Java.Lang.Exception ex)
         {
             cipher.Dispose();

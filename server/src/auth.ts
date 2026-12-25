@@ -520,13 +520,14 @@ export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: numbe
   }
   await admit?.();
 
+  const inboxRateLimitKey = toHex(await sha256(new TextEncoder().encode(`yinwyr-inbox-put-v1:${deviceHex}`)));
   await env.YINWYR_ACCOUNTS.batch([
     env.YINWYR_ACCOUNTS.prepare("UPDATE devices SET is_revoked = 1 WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM key_packages WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("UPDATE mailbox_capabilities SET is_active = 0 WHERE device_id = ? OR source_device_id = ?").bind(deviceHex, deviceHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM linked_devices WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
-    env.YINWYR_ACCOUNTS.prepare("DELETE FROM route_rate_limits WHERE bucket_hash = ?").bind(`yinwyr-inbox-put-v1:${deviceHex}`),
+    env.YINWYR_ACCOUNTS.prepare("DELETE FROM route_rate_limits WHERE bucket_hash = ?").bind(inboxRateLimitKey),
   ]);
   try { await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE approving_device_id = ? AND account_id = ?").bind(deviceHex, accountHex).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   await closeWakeSockets(env, accountHex, deviceHex);
