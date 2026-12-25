@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -15,6 +16,7 @@ namespace Yinwyr.Views;
 internal sealed partial class ChatPane
 {
     private Border? touchActionTarget;
+    private readonly ConditionalWeakTable<Border, IReadOnlyList<TouchAction>> bubbleTouchActions = new();
     internal event Action<Control>? TouchActionsRequested;
     internal event Action? TouchActionsClosed;
 
@@ -58,6 +60,27 @@ internal sealed partial class ChatPane
 
     internal void BindTouchMessageActions(Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
     {
+        bubbleTouchActions.AddOrUpdate(bubble, actions);
+        AttachTouchActionSurface(bubble, bubble, message, actions);
+    }
+
+    // Bind press feedback and long-press sheet across the full horizontal row so
+    // users do not need to hit a small bubble on touch screens.
+    internal void AttachRowTouchHold(Grid row, Border bubble, MessageEntry message)
+    {
+        if (!bubbleTouchActions.TryGetValue(bubble, out var actions)) return;
+        AttachTouchActionSurface(row, bubble, message, actions);
+        row.AddHandler(InputElement.TappedEvent, (_, e) =>
+        {
+            if (selectedMessages.Count == 0 || workspaceBusy || e.Handled) return;
+            if (e.Source is Visual source && IsNestedMessageControl(source, row)) return;
+            e.Handled = true;
+            ToggleMessageSelection(message);
+        }, RoutingStrategies.Bubble, true);
+    }
+
+    private void AttachTouchActionSurface(Control surface, Border bubble, MessageEntry message, IReadOnlyList<TouchAction> actions)
+    {
         IPointer? pressed = null;
         Point pressAt = default;
         var pressOverlay = (bubble as MessageBubble)?.PressOverlay;
@@ -76,10 +99,10 @@ internal sealed partial class ChatPane
             if (pressOverlay is not null) pressOverlay.IsVisible = false;
         }
 
-        bubble.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        surface.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (pressed is not null || e.Pointer.Type != PointerType.Touch || workspaceBusy ||
-                e.Source is Visual source && IsNestedMessageControl(source, bubble)) return;
+                e.Source is Visual source && IsNestedMessageControl(source, surface)) return;
             pressed = e.Pointer;
             pressAt = e.GetPosition(this);
             historyScroll.AddHandler(InputElement.ScrollGestureEvent, OnScroll,
@@ -91,25 +114,25 @@ internal sealed partial class ChatPane
                 if (pressed is not null && pressOverlay is not null && showPressOverlay) pressOverlay.IsVisible = true;
             }, TimeSpan.FromMilliseconds(100));
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        bubble.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        surface.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
             if (pressed != e.Pointer) return;
             Vector movement = e.GetPosition(this) - pressAt;
             if (movement.Length > 8) ClearPress(e.Pointer);
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        bubble.AddHandler(InputElement.PointerReleasedEvent, (_, e) => ClearPress(e.Pointer),
+        surface.AddHandler(InputElement.PointerReleasedEvent, (_, e) => ClearPress(e.Pointer),
             RoutingStrategies.Tunnel, handledEventsToo: true);
-        bubble.PointerCaptureLost += (_, e) => ClearPress(e.Pointer);
-        bubble.PointerExited += (_, e) => ClearPress(e.Pointer);
-        bubble.DetachedFromVisualTree += (_, _) => ClearPress();
+        surface.PointerCaptureLost += (_, e) => ClearPress(e.Pointer);
+        surface.PointerExited += (_, e) => ClearPress(e.Pointer);
+        surface.DetachedFromVisualTree += (_, _) => ClearPress();
 
-        bubble.SetValue(InputElement.IsHoldingEnabledProperty, true);
-        bubble.Holding += (_, e) =>
+        surface.SetValue(InputElement.IsHoldingEnabledProperty, true);
+        surface.Holding += (_, e) =>
         {
             if (e.PointerType == PointerType.Touch) ClearPress();
             if (e.Handled || e.PointerType != PointerType.Touch || e.HoldingState != HoldingState.Started ||
                 workspaceBusy || selectedMessages.Count != 0 || !IsCurrentMessage(message) ||
-                e.Source is Visual source && IsNestedMessageControl(source, bubble))
+                e.Source is Visual source && IsNestedMessageControl(source, surface))
                 return;
             e.Handled = true;
             ShowTouchMessageActions(bubble, message, actions);
@@ -117,12 +140,12 @@ internal sealed partial class ChatPane
     }
 
     // A media tile is one large tap target; holding anywhere on it still opens the message sheet.
-    private static bool IsNestedMessageControl(Visual source, Border bubble)
+    private static bool IsNestedMessageControl(Visual source, Control boundary)
     {
         if (source is Button own && !own.Classes.Contains("attachment-body")) return true;
         foreach (var ancestor in source.GetVisualAncestors())
         {
-            if (ReferenceEquals(ancestor, bubble)) return false;
+            if (ReferenceEquals(ancestor, boundary)) return false;
             if (ancestor is Button button && !button.Classes.Contains("attachment-body")) return true;
         }
         return false;

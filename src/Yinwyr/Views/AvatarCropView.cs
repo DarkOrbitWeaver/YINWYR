@@ -368,6 +368,7 @@ internal sealed class AvatarCropView : UserControl
 
         if (TopLevel.GetTopLevel(owner) is Window ownerWin && !ReferenceEquals(ownerWin, dialog))
         {
+            dialog.Opened += (_, _) => (ownerWin as MainWindow)?.NotifyChildWindowOpened(dialog);
             await dialog.ShowDialog(ownerWin);
         }
         else

@@ -5,6 +5,7 @@ import { ApiError, type Env, type SessionContext } from "./types.js";
 const CALL_RING_SECONDS = 120;
 const CALL_LIFETIME_SECONDS = 4 * 3600;
 const MAX_INVITEES = 32;
+const MAX_OPEN_CALLS = 3;
 const MAX_SDP_BYTES = 65_536;
 const SFU_BASE_URL = "https://rtc.live.cloudflare.com/v1";
 const TRACK_NAME_PATTERN = /^w:[0-9a-f]{64}:[0-9a-f]{32}:[123]$/;
@@ -121,43 +122,47 @@ async function openCall(env: Env, session: SessionContext, body: Uint8Array, now
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   }
 
-  // Cap concurrent open calls per initiator to prevent ringing spam.
-  const activeCount = await env.YINWYR_ACCOUNTS.prepare(
-    `SELECT COUNT(*) AS count FROM call_sessions
-     WHERE initiator_account_id = ? AND expires_at > ?
-       AND (state = 'active' OR (state = 'ringing' AND created_at > ?))`
-  ).bind(session.accountId, nowSec, nowSec - CALL_RING_SECONDS).first<{ count: number }>();
-  if ((activeCount?.count ?? 0) >= 3)
-    throw new ApiError(429, "call_limit", "Too many active calls. End an existing call first.", 15);
-
+  // Cap concurrent open calls per initiator to prevent ringing spam. The count
+  // lives inside the INSERT so parallel opens cannot all pass a prior read.
   const expiresAt = nowSec + CALL_LIFETIME_SECONDS;
+  const contextHex = toHex(contextHash);
+  const ownsNewSession = "EXISTS (SELECT 1 FROM call_sessions WHERE call_id = ? AND initiator_account_id = ? AND context_hash = ?)";
   const statements: D1PreparedStatement[] = [
     env.YINWYR_ACCOUNTS.prepare(
-      "INSERT INTO call_sessions(call_id, context_hash, initiator_account_id, initiator_device_id, state, created_at, expires_at) VALUES(?, ?, ?, ?, 'ringing', ?, ?)"
-    ).bind(callIdHex, toHex(contextHash), session.accountId, session.deviceId, nowSec, expiresAt),
+      `INSERT INTO call_sessions(call_id, context_hash, initiator_account_id, initiator_device_id, state, created_at, expires_at)
+       SELECT ?, ?, ?, ?, 'ringing', ?, ?
+        WHERE (SELECT COUNT(*) FROM call_sessions
+                WHERE initiator_account_id = ? AND expires_at > ?
+                  AND (state = 'active' OR (state = 'ringing' AND created_at > ?))) < ${MAX_OPEN_CALLS}`
+    ).bind(callIdHex, contextHex, session.accountId, session.deviceId, nowSec, expiresAt,
+      session.accountId, nowSec, nowSec - CALL_RING_SECONDS),
     env.YINWYR_ACCOUNTS.prepare(
-      "INSERT INTO call_members(call_id, account_id, role, state, device_id, joined_at, updated_at) VALUES(?, ?, 'initiator', 'joined', ?, ?, ?)"
-    ).bind(callIdHex, session.accountId, session.deviceId, nowSec, nowSec),
+      `INSERT INTO call_members(call_id, account_id, role, state, device_id, joined_at, updated_at)
+       SELECT ?, ?, 'initiator', 'joined', ?, ?, ? WHERE ${ownsNewSession}`
+    ).bind(callIdHex, session.accountId, session.deviceId, nowSec, nowSec, callIdHex, session.accountId, contextHex),
   ];
   for (const invitee of inviteeHex) {
     statements.push(env.YINWYR_ACCOUNTS.prepare(
-      "INSERT INTO call_members(call_id, account_id, role, state, updated_at) VALUES(?, ?, 'invitee', 'invited', ?)"
-    ).bind(callIdHex, invitee, nowSec));
+      `INSERT INTO call_members(call_id, account_id, role, state, updated_at)
+       SELECT ?, ?, 'invitee', 'invited', ? WHERE ${ownsNewSession}`
+    ).bind(callIdHex, invitee, nowSec, callIdHex, session.accountId, contextHex));
   }
 
   try {
     await env.YINWYR_ACCOUNTS.batch(statements);
   } catch {
     const raced = await loadCall(env, callIdHex);
-    if (raced && raced.initiator_account_id === session.accountId && raced.context_hash === toHex(contextHash) &&
+    if (raced && raced.initiator_account_id === session.accountId && raced.context_hash === contextHex &&
         raced.expires_at > nowSec)
       return await encodeState(env, raced);
     throw new ApiError(409, "call_exists", "Call ID is already in use.");
   }
 
-  await wakeAccounts(env, inviteeHex);
   const stored = await loadCall(env, callIdHex);
-  if (!stored) throw new ApiError(500, "call_not_stored", "Call session could not be stored.");
+  if (!stored) throw new ApiError(429, "call_limit", "Too many active calls. End an existing call first.", 15);
+  if (stored.initiator_account_id !== session.accountId || stored.context_hash !== contextHex)
+    throw new ApiError(409, "call_exists", "Call ID is already in use.");
+  await wakeAccounts(env, inviteeHex);
   return await encodeState(env, stored);
 }
 

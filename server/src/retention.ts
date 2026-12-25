@@ -13,6 +13,7 @@ const SWEEP_BATCH_LIMIT = 512;
 const PASSWORD_LIMIT_WINDOW_SECONDS = 900;
 // Matches the fixed auth-start window in quota.ts.
 const NETWORK_START_WINDOW_SECONDS = 60;
+export const MAX_PURGE_ATTEMPTS = 20;
 
 export async function purgeStaleRowsIfDue(env: Env, nowSec: number): Promise<boolean> {
   // Read first so ordinary auth starts do not pay for a write. Only when a
@@ -113,16 +114,17 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
   try {
     const res = await env.YINWYR_ACCOUNTS.prepare(
       `SELECT id, kind, target_id, account_id, attempts FROM pending_purges
-       WHERE next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 16`
+       WHERE dead_lettered = 0 AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 16`
     ).bind(nowSec).all<{ id: number; kind: string; target_id: string; account_id: string; attempts: number }>();
     rows = res.results ?? [];
   } catch (err) {
-    if (err instanceof Error && /no such table/i.test(err.message)) return 0;
+    if (err instanceof Error && /no such table|no such column/i.test(err.message)) return 0;
     throw err;
   }
   let cleared = 0;
   for (const row of rows) {
     let ok = false;
+    let errorReason = "unknown";
     try {
       let resp: Response | null = null;
       if (row.kind === "intro") {
@@ -147,17 +149,30 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
           .fetch(new Request("https://yinwyr-inbox/purge", { method: "POST" }));
       }
       if (resp && resp.ok) ok = true;
-    } catch { ok = false; }
+      else if (resp) errorReason = "http_" + resp.status;
+    } catch (err) {
+      ok = false;
+      errorReason = err instanceof Error ? err.name : "fetch_error";
+    }
 
     if (ok) {
       await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pending_purges WHERE id = ?").bind(row.id).run();
       cleared++;
     } else {
       const nextAttempts = row.attempts + 1;
+      const deadLettered = nextAttempts >= MAX_PURGE_ATTEMPTS ? 1 : 0;
       const delay = Math.min(86400, 60 * (2 ** Math.min(nextAttempts, 10)));
       await env.YINWYR_ACCOUNTS.prepare(
-        "UPDATE pending_purges SET attempts = ?, next_attempt_at = ? WHERE id = ?"
-      ).bind(nextAttempts, nowSec + delay, row.id).run();
+        "UPDATE pending_purges SET attempts = ?, next_attempt_at = ?, dead_lettered = ?, last_error = ? WHERE id = ?"
+      ).bind(nextAttempts, nowSec + delay, deadLettered, errorReason.slice(0, 64), row.id).run();
+      if (deadLettered === 1) {
+        console.error("pending_purge_dead_letter", {
+          kind: row.kind,
+          targetPrefix: row.target_id.slice(0, 8),
+          attempts: nextAttempts,
+          errorReason,
+        });
+      }
     }
   }
   return cleared;

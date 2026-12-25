@@ -1441,7 +1441,7 @@ public sealed partial class AppShellView : UserControl
         bool android = OperatingSystem.IsAndroid();
         double distance = android ? Math.Clamp(Bounds.Width * 0.06, 16, 32) : 0;
         double offset = (int)next > (int)previous ? distance : -distance;
-        var duration = android ? MotionPrefs.TabSwap(false) : MotionPrefs.RootSwap(false);
+        var duration = android ? MotionPrefs.TabSwap(MotionReduced) : MotionPrefs.RootSwap(MotionReduced);
         AnimateWorkspace(listContainer.IsVisible, detailContainer.IsVisible, offset, duration, android ? 1 : 0.92);
     }
 

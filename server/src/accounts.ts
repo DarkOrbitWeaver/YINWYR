@@ -118,6 +118,17 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM daily_quotas WHERE day_utc IN (?, ?)").bind(accountQuotaKey, groupAdvanceKey),
       db.prepare("DELETE FROM devices WHERE account_id=?").bind(accountHex)
     );
+    // Outbox: queue Durable Object purges in the same transaction as deletion so
+    // an interrupted Worker cannot orphan stored data.
+    const targets: Array<[string, string]> = [["intro", accountHex], ["history", accountHex]];
+    if (env.YINWYR_MEDIA) targets.push(["media", accountHex]);
+    for (const device of devices) targets.push(["inbox", device.device_id], ["inbox_owner", device.device_id]);
+    for (const [kind, targetId] of targets) {
+      statements.push(db.prepare(
+        `INSERT INTO pending_purges(kind, target_id, account_id, attempts, next_attempt_at, created_at)
+         VALUES(?, ?, ?, 0, ?, ?) ON CONFLICT(kind, target_id) DO UPDATE SET next_attempt_at = excluded.next_attempt_at`
+      ).bind(kind, targetId, accountHex, nowSec + 60, nowSec));
+    }
   }
   try { await db.batch(statements); }
   catch (error) {
@@ -178,16 +189,14 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       const job = jobs[i];
       if (!result || !job) continue;
       const ok = result.status === "fulfilled" && !(result.value instanceof Response && !result.value.ok);
-      if (ok) continue;
-      incomplete++;
+      if (!ok) incomplete++;
       try {
-        await db.prepare(
-          `INSERT INTO pending_purges(kind, target_id, account_id, attempts, next_attempt_at, created_at)
-           VALUES(?, ?, ?, 1, ?, ?)
-           ON CONFLICT(kind, target_id) DO UPDATE SET attempts = attempts + 1, next_attempt_at = excluded.next_attempt_at`
-        ).bind(job.kind, job.targetId, accountHex, nowSec + 60, nowSec).run();
-      } catch (err) {
-        if (!(err instanceof Error && /no such table/i.test(err.message))) throw err;
+        await db.prepare(ok
+          ? "DELETE FROM pending_purges WHERE kind = ? AND target_id = ?"
+          : "UPDATE pending_purges SET attempts = attempts + 1 WHERE kind = ? AND target_id = ?"
+        ).bind(job.kind, job.targetId).run();
+      } catch {
+        console.error("account_purge_bookkeeping_failed", { kind: job.kind });
       }
     }
     if (incomplete > 0)

@@ -19,6 +19,7 @@ import { completeEnrollment } from "./enrollment.js";
 import { handleDeviceSession, handlePasswordReset, handlePasswordSignIn, handleAuthStart, handleAuthLogout, handleRevokeSelf, requireSession, trySession } from "./auth.js";
 import { decodeCborIntMap } from "./cbor.js";
 import { sha256, toHex } from "./crypto.js";
+import { purgeStaleRowsIfDue } from "./retention.js";
 import { updateMailboxCapability } from "./capabilities.js";
 import { handleGroupOrder } from "./group-order.js";
 import { handleAuthorizedHistory } from "./archive-authority.js";
@@ -33,6 +34,11 @@ export { HistoryArchive } from "./history.js";
 export { AttachmentStore } from "./attachments.js";
 
 export default {
+  // Retention and purge retries must not depend on someone signing in.
+  async scheduled(controller: { scheduledTime: number }, env: Env): Promise<void> {
+    await purgeStaleRowsIfDue(env, Math.floor(controller.scheduledTime / 1000));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const nowSec = Math.floor(Date.now() / 1000);
@@ -64,10 +70,10 @@ export default {
             isHybridPostQuantum: cfTls.tlsClientKeyExchangeGroup === "X25519MLKEM768",
           };
         }
-        return new Response(JSON.stringify(healthPayload), {
+        return withSecurityHeaders(new Response(JSON.stringify(healthPayload), {
           status: 200,
           headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-        });
+        }));
       }
 
       if (url.pathname === "/v1/socket" && request.method === "GET") {
@@ -102,6 +108,8 @@ export default {
           (url.pathname.startsWith("/v1/attachments/") && (env.YINWYR_ENABLE_ATTACHMENTS !== "true" || !env.YINWYR_MEDIA)) ||
           (["/v1/control","/v1/history/retire"].includes(url.pathname) && env.YINWYR_ENABLE_CONTROL !== "true") ||
           (url.pathname === "/v1/accounts" && env.YINWYR_ENABLE_ENROLLMENT !== "true") ||
+          (url.pathname === "/v1/link/enroll" && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
+          (url.pathname === "/v1/recovery/reset" && (env.YINWYR_ENABLE_RECOVERY !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           (url.pathname.startsWith("/v1/link/drop/") && (env.YINWYR_ENABLE_LINK !== "true" || env.YINWYR_ENABLE_CONTROL !== "true")) ||
           ((url.pathname.startsWith("/v1/owner/") || url.pathname==="/v1/inbox/sibling-put") && env.YINWYR_ENABLE_OWNER_RELAY!=="true")) {
         throw new ApiError(503, "authority_unavailable", "This feature is not enabled.");
@@ -310,16 +318,16 @@ export default {
             headers: { "Content-Type": "application/cbor", "X-Account": session.accountId, "X-Device": session.deviceId },
           }));
           if (stored.ok) await wakeAccounts(env, [recipientHex]);
-          return stored;
+          return withSecurityHeaders(stored);
         }
         case "/v1/introductions/list":
         case "/v1/introductions/ack": {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           const introStub = env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(session.accountId));
-          return introStub.fetch(new Request("https://yinwyr-introductions/" + url.pathname.split("/").at(-1), {
+          return withSecurityHeaders(await introStub.fetch(new Request("https://yinwyr-introductions/" + url.pathname.split("/").at(-1), {
             method: "POST", body,
-          }));
+          })));
         }
         case "/v1/packages/upload": {
           const session = await requireSession(request, env, nowSec, true, body);
@@ -384,7 +392,7 @@ export default {
           await enforceMailboxPutRateLimit(env, destHex, nowSec);
           await charge();
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(destHex));
-          return stub.fetch(
+          return withSecurityHeaders(await stub.fetch(
             new Request("https://yinwyr-inbox/put", {
               method: "POST",
               headers: {
@@ -394,19 +402,19 @@ export default {
               },
               body,
             })
-          );
+          ));
         }
         case "/v1/inbox/pull": {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
-          return stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body }));
+          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/pull", { method: "POST", body })));
         }
         case "/v1/inbox/ack": {
           const session = await requireSession(request, env, nowSec, true, body);
           await chargeSession(session.accountId);
           const stub = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(session.deviceId));
-          return stub.fetch(new Request("https://yinwyr-inbox/ack", { method: "POST", body }));
+          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/ack", { method: "POST", body })));
         }
         case "/v1/owner/put": {
           const session=await requireSession(request,env,nowSec,true,body);
@@ -424,16 +432,16 @@ export default {
           if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
           await chargeSession(session.accountId);
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
-          return stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
+          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
             method:"POST", headers:{"X-Yinwyr-Priority":"control"}, body
-          }));
+          })));
         }
         case "/v1/owner/pull":
         case "/v1/owner/ack": {
           const session=await requireSession(request,env,nowSec,true,body);
           await chargeSession(session.accountId);
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+session.deviceId));
-          return stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body}));
+          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/"+(url.pathname.endsWith("/pull")?"pull":"ack"),{method:"POST",body})));
         }
         case "/v1/attachments/reserve":
         case "/v1/attachments/put":
@@ -445,10 +453,10 @@ export default {
           await chargeSession(session.accountId);
           const media = env.YINWYR_MEDIA!;
           const stub = media.get(media.idFromName("bounded-pilot-v1"));
-          return stub.fetch(new Request("https://yinwyr-media/" + url.pathname.split("/").at(-1), {
+          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-media/" + url.pathname.split("/").at(-1), {
             method: "POST", body,
             headers: { "X-Account": session.accountId, "X-Device": session.deviceId },
-          }));
+          })));
         }
         case "/v1/history/stage":
         case "/v1/history/publish":
@@ -462,7 +470,7 @@ export default {
             ? await requireCriticalSession(request, env, nowSec, body)
             : await requireSession(request, env, nowSec, true, body);
           if (url.pathname !== "/v1/history/retire") await chargeSession(session.accountId);
-          return await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec);
+          return withSecurityHeaders(await handleAuthorizedHistory(env,session,url.pathname.replace("/v1/history",""),body,nowSec));
         }
         default:
           if (url.pathname.startsWith("/v1/calls/")) {
@@ -564,4 +572,17 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint
     offset += c.length;
   }
   return out;
+}
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }

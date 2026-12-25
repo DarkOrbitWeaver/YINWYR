@@ -21,21 +21,23 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
     private bool ringing;
     private bool playing;
     private bool contentHidden;
+    private bool screenProtected;
+    private bool reduceMotion;
 
     public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
     {
         if (contentHidden)
         {
-            ShowToast(new NotificationToastWindow(null, 0), playSound, open, null);
+            ShowToast(new NotificationToastWindow(null, 0, reduceMotion: reduceMotion), playSound, open, null);
             return;
         }
-        ShowToast(new NotificationToastWindow(sender, count, preview: preview, showReply: reply is not null), playSound, open, reply);
+        ShowToast(new NotificationToastWindow(sender, count, preview: preview, showReply: reply is not null, reduceMotion: reduceMotion), playSound, open, reply);
     }
 
     public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null)
     {
         ClearCall();
-        var toast = new NotificationToastWindow(contentHidden ? null : caller, 0, incomingCall: true);
+        var toast = new NotificationToastWindow(contentHidden ? null : caller, 0, incomingCall: true, reduceMotion: reduceMotion);
         ShowToast(toast, playSound, open, null, contentHidden ? null : answer, contentHidden ? null : decline);
     }
 
@@ -48,6 +50,29 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         }
         contentHidden = hidden;
         if (hidden) ClearAll();
+    }
+
+    public void SetScreenProtected(bool protectedScreen)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetScreenProtected(protectedScreen));
+            return;
+        }
+        screenProtected = protectedScreen;
+        bool exclude = contentHidden || screenProtected;
+        foreach (var toast in active)
+            WindowsWindowSecurity.SetCaptureExclusion(toast, exclude);
+    }
+
+    public void SetReducedMotion(bool reduced)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetReducedMotion(reduced));
+            return;
+        }
+        reduceMotion = reduced;
     }
 
     private void ShowToast(NotificationToastWindow toast, bool playSound, Action open, Action<string>? reply,
@@ -76,12 +101,12 @@ internal sealed class WindowsNotificationPresenter : INotificationPresenter, IDi
         toast.Closed += (_, _) =>
         {
             active.Remove(toast);
-            Reposition(animate: true);
+            Reposition(animate: !reduceMotion);
         };
         active.Add(toast);
         toast.Show();
-        WindowsWindowSecurity.SetCaptureExclusion(toast, contentHidden);
-        Reposition(animate: true);
+        WindowsWindowSecurity.SetCaptureExclusion(toast, contentHidden || screenProtected);
+        Reposition(animate: !reduceMotion);
         if (playSound) PlayChime();
     }
 

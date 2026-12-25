@@ -33,6 +33,8 @@ public interface INotificationPresenter
     // Local lock/background state for surfaces that outlive individual alerts,
     // such as Android call and media notifications.
     void SetContentHidden(bool hidden);
+    void SetScreenProtected(bool protectedScreen) { }
+    void SetReducedMotion(bool reduced) { }
     void PlaySoundCue(SoundCue cue) { }
     void StartRinging(SoundCue cue) { }
     void StopRinging() { }
@@ -301,6 +303,7 @@ public sealed class NotificationToastWindow : Window
 {
     private readonly DispatcherTimer dismiss = new();
     private readonly NotificationToastView view;
+    private readonly bool reduceMotion;
     private bool placed;
     private bool closing;
     private PixelPoint lastPosition;
@@ -310,8 +313,9 @@ public sealed class NotificationToastWindow : Window
     public event Action? DeclineRequested;
     public bool IsCall { get; }
 
-    public NotificationToastWindow(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false)
+    public NotificationToastWindow(string? sender, int count, bool incomingCall = false, string? preview = null, bool showReply = false, bool reduceMotion = false)
     {
+        this.reduceMotion = reduceMotion;
         IsCall = incomingCall;
         WindowDecorations = WindowDecorations.None;
         ShowInTaskbar = false;
@@ -417,6 +421,11 @@ public sealed class NotificationToastWindow : Window
         if (closing) return;
         closing = true;
         dismiss.Stop();
+        if (reduceMotion)
+        {
+            if (IsVisible) Close();
+            return;
+        }
         var exit = new TranslateTransform();
         view.RenderTransform = exit;
         view.Transitions = MotionTransitions();

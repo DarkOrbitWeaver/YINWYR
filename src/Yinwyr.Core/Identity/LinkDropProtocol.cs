@@ -97,9 +97,13 @@ public static class LinkDropProtocol
         if (uri.Port is < 1 or > 65535) return false;
         string host = uri.IdnHost;
         if (string.IsNullOrWhiteSpace(host) || host.Length > 253) return false;
+#if DEBUG
         // Allow canonical HTTPS DNS host, or strict loopback ONLY for debug local tests.
         bool isLoopback = host is "127.0.0.1" or "localhost" || host is "[::1]";
         if (!isLoopback && Uri.CheckHostName(host) != UriHostNameType.Dns) return false;
+#else
+        if (Uri.CheckHostName(host) != UriHostNameType.Dns) return false;
+#endif
         canonicalOrigin = left;
         return true;
     }

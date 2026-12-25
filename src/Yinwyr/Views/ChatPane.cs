@@ -1466,7 +1466,13 @@ internal sealed partial class ChatPane : UserControl
             groupRow.Children.Add(message);
             message = groupRow;
         }
-        var messageRow = new Grid { Margin = new Thickness(0, row.TopGap, 0, 0), Children = { message } };
+        var messageRow = new Grid
+        {
+            Background = Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, row.TopGap, 0, 0),
+            Children = { message }
+        };
         bool hasReactions = !msg.IsWithdrawn && msg.Reactions is { Count: > 0 };
         if (hasReactions || row.ShowInfo)
         {
@@ -1488,7 +1494,11 @@ internal sealed partial class ChatPane : UserControl
             }
             messageRow.RowDefinitions = rowDefs;
         }
-        if (!msg.IsWithdrawn && !msg.IsPendingSend) AttachReplySwipe(messageRow, bubble, msg);
+        if (!msg.IsWithdrawn && !msg.IsPendingSend)
+        {
+            AttachReplySwipe(messageRow, bubble, msg);
+            if (OperatingSystem.IsAndroid()) AttachRowTouchHold(messageRow, bubble, msg);
+        }
         panel.Children.Add(messageRow);
         if (row.AnimateInsert && !reducedMotion && this.IsAttachedToVisualTree())
         {
@@ -1496,7 +1506,7 @@ internal sealed partial class ChatPane : UserControl
             {
                 if (!row.AnimateInsert) return;
                 row.AnimateInsert = false;
-                await ViewMotion.EnterAsync(panel, MotionPrefs.TabSwap(false), y: 8, initialOpacity: 0.55);
+                await ViewMotion.EnterAsync(panel, MotionPrefs.TabSwap(reducedMotion), y: 8, initialOpacity: 0.55);
             };
         }
         if (textScale != 1 && this.IsAttachedToVisualTree()) UiTextScale.Apply(panel, textScale);
@@ -2598,29 +2608,85 @@ internal sealed partial class ChatPane : UserControl
 
     private void AttachReplySwipe(Grid row, Border bubble, MessageEntry message)
     {
+        const double LockSlop = 10;
+        const double TriggerDistance = 48;
+        const double MaxVisualShift = 68;
+
         IPointer? pointer = null;
         Point start = default;
         bool horizontal = false;
+        bool scrollGuardAttached = false;
+        double lockedScrollY = 0;
         double distance = 0;
+
         var shift = new TranslateTransform();
         bubble.RenderTransform = shift;
 
+        var replyScale = new ScaleTransform(0.65, 0.65);
+        var replyGlyph = new Border
+        {
+            Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
+            Background = Palette.Raised, BorderBrush = Palette.Divider, BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+            Opacity = 0,
+            IsHitTestVisible = false,
+            RenderTransform = replyScale,
+            RenderTransformOrigin = RelativePoint.Center,
+            Child = Icons.Stroke(Icons.Reply, 16, PrimaryBrush, 1.8)
+        };
+        row.Children.Insert(0, replyGlyph);
+
+        void BlockScrollGesture(object? sender, ScrollGestureEventArgs e)
+        {
+            if (horizontal) e.Handled = true;
+        }
+
+        void AttachScrollGuard()
+        {
+            if (scrollGuardAttached) return;
+            scrollGuardAttached = true;
+            lockedScrollY = historyScroll.Offset.Y;
+            historyScroll.AddHandler(InputElement.ScrollGestureEvent, BlockScrollGesture,
+                Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        }
+
+        void DetachScrollGuard()
+        {
+            if (!scrollGuardAttached) return;
+            scrollGuardAttached = false;
+            historyScroll.RemoveHandler(InputElement.ScrollGestureEvent, BlockScrollGesture);
+        }
+
+        void UpdateReplyIndicator(double x)
+        {
+            double progress = Math.Clamp(x / TriggerDistance, 0, 1);
+            replyGlyph.Opacity = progress;
+            double scale = progress >= 1 ? 1.0 : 0.65 + (0.35 * progress);
+            replyScale.ScaleX = scale;
+            replyScale.ScaleY = scale;
+        }
+
         void Snap()
         {
+            DetachScrollGuard();
             pointer = null;
             horizontal = false;
             distance = 0;
             shift.Transitions = null;
             shift.X = 0;
+            UpdateReplyIndicator(0);
         }
 
         // A released swipe that did not ask for a reply glides back instead of jumping.
         void Settle()
         {
+            DetachScrollGuard();
             bool moved = shift.X > 0.5;
             pointer = null;
             horizontal = false;
             distance = 0;
+            UpdateReplyIndicator(0);
             if (!moved || reducedMotion)
             {
                 shift.Transitions = null;
@@ -2632,7 +2698,7 @@ internal sealed partial class ChatPane : UserControl
                 new DoubleTransition
                 {
                     Property = TranslateTransform.XProperty,
-                    Duration = MotionPrefs.Panel(false),
+                    Duration = MotionPrefs.Panel(reducedMotion),
                     Easing = new Avalonia.Animation.Easings.CubicEaseOut()
                 }
             };
@@ -2645,31 +2711,42 @@ internal sealed partial class ChatPane : UserControl
             if (message.Id == voicePlaybackEventId && voiceCards.TryGetValue(message.Id, out var voice) &&
                 new Rect(voice.Owner.Bounds.Size).Contains(e.GetPosition(voice.Owner))) return;
             pointer = e.Pointer;
-            start = e.GetPosition(row);
+            // Anchor in ChatPane viewport coordinates so tiny scroll nudges do not warp delta.
+            start = e.GetPosition(this);
+            lockedScrollY = historyScroll.Offset.Y;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
         row.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
-            var delta = e.GetPosition(row) - start;
+            var delta = e.GetPosition(this) - start;
             if (!horizontal)
             {
-                if (Math.Abs(delta.Y) > 12 && Math.Abs(delta.Y) >= Math.Abs(delta.X)) { Snap(); return; }
-                if (delta.X < -12) { Snap(); return; }
-                if (delta.X < 12 || delta.X < Math.Abs(delta.Y) * 1.4) return;
+                if (delta.X < -LockSlop) { Snap(); return; }
+                if (Math.Abs(delta.Y) >= LockSlop && Math.Abs(delta.Y) > Math.Abs(delta.X) * 1.15) { Snap(); return; }
+                if (delta.X < LockSlop || delta.X < Math.Abs(delta.Y) * 1.05) return;
                 horizontal = true;
                 e.Pointer.Capture(row);
+                AttachScrollGuard();
+                if (Math.Abs(historyScroll.Offset.Y - lockedScrollY) > 0.5)
+                    historyScroll.Offset = new Vector(historyScroll.Offset.X, lockedScrollY);
+                if (bubble is MessageBubble mb && mb.PressOverlay is { } overlay)
+                    overlay.IsVisible = false;
             }
             distance = Math.Max(0, delta.X);
+            double visualShift = distance <= TriggerDistance
+                ? distance
+                : Math.Min(MaxVisualShift, TriggerDistance + (distance - TriggerDistance) * 0.25);
             shift.Transitions = null;
-            shift.X = Math.Min(68, distance * 0.75);
+            shift.X = visualShift;
+            UpdateReplyIndicator(visualShift);
             e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
         row.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
         {
             if (pointer != e.Pointer) return;
-            var releasedDelta = e.GetPosition(row) - start;
+            var releasedDelta = e.GetPosition(this) - start;
             double released = Math.Max(0, releasedDelta.X);
-            bool activate = horizontal && released >= 56 && released >= Math.Abs(releasedDelta.Y);
+            bool activate = horizontal && released >= TriggerDistance;
             bool captured = horizontal;
             if (captured)
             {

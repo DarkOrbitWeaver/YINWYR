@@ -138,27 +138,28 @@ export async function handleLinkDropCreateOffer(
   const authHash = exactBytes(fields.get(2), 32);
   await assertApprovingDevice(env, session, nowSec);
 
-  const activeCount = await env.YINWYR_ACCOUNTS.prepare(
-    "SELECT COUNT(*) AS n FROM link_drops WHERE account_id = ? AND expires_at > ?"
-  ).bind(session.accountId, nowSec).first<{ n: number }>();
-  if ((activeCount?.n ?? 0) >= MAX_ACTIVE_DROPS_PER_ACCOUNT) {
-    throw new ApiError(429, "too_many_link_drops", "Too many active link codes; cancel an existing one first.", 30);
-  }
-
   const boxIdHex = toHex(boxId);
   const authHashHex = toHex(authHash);
   const expiresAt = nowSec + LINK_DROP_TTL_SECONDS;
+  let inserted = 0;
   try {
-    await env.YINWYR_ACCOUNTS.prepare(
+    // The cap is part of the INSERT so parallel offers cannot all pass a prior read.
+    const result = await env.YINWYR_ACCOUNTS.prepare(
       `INSERT INTO link_drops(box_id, mode, auth_hash, account_id, approving_device_id,
         init_envelope, request_envelope, reply_envelope, created_at, expires_at, failed_attempts)
-       VALUES(?, 'offer', ?, ?, ?, NULL, NULL, NULL, ?, ?, 0)`
-    ).bind(boxIdHex, authHashHex, session.accountId, session.deviceId, nowSec, expiresAt).run();
+       SELECT ?, 'offer', ?, ?, ?, NULL, NULL, NULL, ?, ?, 0
+        WHERE (SELECT COUNT(*) FROM link_drops WHERE account_id = ? AND expires_at > ?) < ${MAX_ACTIVE_DROPS_PER_ACCOUNT}`
+    ).bind(boxIdHex, authHashHex, session.accountId, session.deviceId, nowSec, expiresAt,
+      session.accountId, nowSec).run();
+    inserted = Number(result.meta?.changes ?? 0);
   } catch (err) {
     if (err instanceof Error && /constraint|unique/i.test(err.message)) {
       throw new ApiError(409, "drop_conflict", "Link code already exists.");
     }
     throw err;
+  }
+  if (inserted !== 1) {
+    throw new ApiError(429, "too_many_link_drops", "Too many active link codes; cancel an existing one first.", 30);
   }
   return encodeCbor(new Map<number, CborValue>([[1, expiresAt]]));
 }
@@ -226,8 +227,9 @@ export async function handleLinkDropClaim(
     }
     const bound = await env.YINWYR_ACCOUNTS.prepare(
       `UPDATE link_drops SET account_id = ?, approving_device_id = ?
-       WHERE box_id = ? AND mode = 'join' AND (account_id IS NULL OR account_id = ?) AND expires_at > ?`
-    ).bind(session.accountId, session.deviceId, boxIdHex, session.accountId, nowSec).run();
+       WHERE box_id = ? AND mode = 'join' AND (account_id IS NULL OR account_id = ?) AND expires_at > ?
+         AND (SELECT COUNT(*) FROM link_drops WHERE account_id = ? AND expires_at > ?) < ${MAX_ACTIVE_DROPS_PER_ACCOUNT}`
+    ).bind(session.accountId, session.deviceId, boxIdHex, session.accountId, nowSec, session.accountId, nowSec).run();
     if ((bound.meta?.changes ?? 0) !== 1) {
       throw new ApiError(409, "drop_already_claimed", "This link code was already claimed.");
     }

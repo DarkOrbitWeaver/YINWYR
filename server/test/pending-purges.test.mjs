@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { retryPendingPurges } from "../src/retention.js";
+import { retryPendingPurges, MAX_PURGE_ATTEMPTS } from "../src/retention.js";
+import worker from "../src/index.js";
 
 function createTestDb() {
   const db = new DatabaseSync(":memory:");
-  const sql = readFileSync(new URL("../migrations/0018_pending_purges.sql", import.meta.url), "utf8");
-  db.exec(sql);
+  db.exec(readFileSync(new URL("../migrations/0018_pending_purges.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0019_pending_purges_dead_letter.sql", import.meta.url), "utf8"));
   return {
     prepare(query) {
       const stmt = db.prepare(query);
@@ -61,5 +62,42 @@ describe("retryPendingPurges", () => {
     expect(secondCleared).toBe(1);
     const remaining = db.raw.prepare("SELECT COUNT(*) AS c FROM pending_purges").get();
     expect(remaining.c).toBe(0);
+  });
+
+  it("dead-letters permanently failing purges at MAX_PURGE_ATTEMPTS and stops retrying", async () => {
+    const db = createTestDb();
+    await db.prepare(
+      "INSERT INTO pending_purges(kind, target_id, account_id, attempts, next_attempt_at, created_at) VALUES(?, ?, ?, ?, 1000, 900)"
+    ).bind("inbox", "dev-dead", "acct-dead", MAX_PURGE_ATTEMPTS - 1).run();
+    const makeNs = () => ({ idFromName: (n) => n, get: () => ({ fetch: async () => new Response("err", { status: 500 }) }) });
+    const env = { YINWYR_ACCOUNTS: db, YINWYR_INTRODUCTIONS: makeNs(), YINWYR_HISTORY: makeNs(), YINWYR_INBOX: makeNs() };
+
+    await retryPendingPurges(env, 1000);
+    const row = db.raw.prepare("SELECT attempts, dead_lettered, last_error FROM pending_purges WHERE target_id = 'dev-dead'").get();
+    expect(row.attempts).toBe(MAX_PURGE_ATTEMPTS);
+    expect(row.dead_lettered).toBe(1);
+    expect(row.last_error).toBe("http_500");
+
+    // Must not retry once dead-lettered.
+    await retryPendingPurges(env, 99999999);
+    const still = db.raw.prepare("SELECT attempts FROM pending_purges WHERE target_id = 'dev-dead'").get();
+    expect(still.attempts).toBe(MAX_PURGE_ATTEMPTS);
+  });
+});
+
+describe("scheduled handler", () => {
+  it("runs the retention sweep without waiting for anyone to sign in", async () => {
+    const sweeps = [];
+    const env = {
+      YINWYR_ACCOUNTS: {
+        prepare: sql => ({ bind: () => ({
+          first: async () => null,
+          all: async () => ({ results: [] }),
+          run: async () => { sweeps.push(sql); return { meta: { changes: 1 } }; },
+        }) }),
+      },
+    };
+    await worker.scheduled({ scheduledTime: 1_800_000_000_000, cron: "*/15 * * * *" }, env);
+    expect(sweeps.some(sql => sql.includes("retention_state"))).toBe(true);
   });
 });

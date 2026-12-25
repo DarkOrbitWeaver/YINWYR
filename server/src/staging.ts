@@ -9,6 +9,8 @@ interface StagingEnv extends Env {
 
 // An outer test-environment gate, not a substitute for device authentication.
 export default {
+  scheduled: api.scheduled,
+
   async fetch(request: Request, env: StagingEnv): Promise<Response> {
     const secret = env.YINWYR_STAGING_ACCESS_KEY;
     const supplied = request.headers.get("X-Yinwyr-Staging");

@@ -1129,6 +1129,8 @@ internal sealed class SettingsPane : UserControl
     {
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
+        string? appVersion = (System.Reflection.Assembly.GetEntryAssembly() ?? typeof(SettingsPane).Assembly).GetName().Version?.ToString(3);
+        body.Children.Add(Note($"Version {appVersion ?? "0.1.0"}"));
         body.Children.Add(Note("Encrypted messaging. Relay sees IP and timing."));
 
         body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 6, 0, 4) });

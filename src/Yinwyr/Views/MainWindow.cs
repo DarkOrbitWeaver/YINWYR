@@ -72,6 +72,10 @@ public sealed class MainWindow : Window
         this.GetObservable(OffScreenMarginProperty).Subscribe(new ActionObserver<Thickness>(_ => UpdateChromeMargins()));
     }
 
+    public event Action<Window>? ChildWindowOpened;
+
+    public void NotifyChildWindowOpened(Window child) => ChildWindowOpened?.Invoke(child);
+
     public void SetView(Control view) => bodyHost.Content = view;
 
     private void UpdateChromeMargins()

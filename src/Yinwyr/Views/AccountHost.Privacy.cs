@@ -176,6 +176,7 @@ public sealed partial class AccountHost
     private bool ApplyScreenProtectionPreference(bool enabled)
     {
         bool requested = enabled || Volatile.Read(ref sensitiveSurfaceDepth) > 0;
+        notifications?.SetScreenProtected(requested);
         if (applyScreenProtection is null) return true;
         return applyScreenProtection(requested);
     }

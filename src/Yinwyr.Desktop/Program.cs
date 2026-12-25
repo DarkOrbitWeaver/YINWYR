@@ -69,7 +69,20 @@ internal static class Program
                     () => { if (host is not null) host.HandleSystemUnlock(); });
                 var deviceKeyProtector = new WindowsDeviceKeyProtector();
                 var sensitiveClipboard = new WindowsSensitiveClipboard(() => window.TryGetPlatformHandle()?.Handle ?? nint.Zero);
-                bool ApplyScreenProtection(bool enabled) => WindowsWindowSecurity.SetCaptureExclusion(window, enabled);
+                bool screenProtected = false;
+                window.ChildWindowOpened += child =>
+                {
+                    if (screenProtected) WindowsWindowSecurity.SetCaptureExclusion(child, true);
+                };
+                bool ApplyScreenProtection(bool enabled)
+                {
+                    screenProtected = enabled;
+                    notifications.SetScreenProtected(enabled);
+                    bool ok = WindowsWindowSecurity.SetCaptureExclusion(window, enabled);
+                    foreach (Window owned in window.OwnedWindows)
+                        WindowsWindowSecurity.SetCaptureExclusion(owned, enabled);
+                    return ok;
+                }
 #if DEBUG
                 if (dev.Enabled)
                 {
