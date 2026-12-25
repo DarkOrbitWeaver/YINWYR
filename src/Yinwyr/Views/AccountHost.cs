@@ -2021,7 +2021,7 @@ public sealed partial class AccountHost : UserControl
             IsUndoEnabled = false,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            FontFamily = new FontFamily("monospace"),
+            FontFamily = MonoFont,
             FontSize = 14,
             MinHeight = 68,
             MaxHeight = 180
@@ -2176,6 +2176,8 @@ public sealed partial class AccountHost : UserControl
             }
         }
     }
+    internal static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Menlo, Droid Sans Mono, monospace");
+
     internal static Control Page(string title, string detail, params Control[] controls)
     {
         var heading = Note(title);
@@ -2185,16 +2187,21 @@ public sealed partial class AccountHost : UserControl
         heading.Foreground = Palette.Primary;
         var stack = new StackPanel
         {
-            MaxWidth = 400, Spacing = 14, Margin = new Thickness(24, 32),
+            MaxWidth = 400, Spacing = 16, Margin = new Thickness(24, 28, 24, 32),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new WolfMark { Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6) },
+                new WolfMark { Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 4) },
                 heading
             }
         };
-        if (!string.IsNullOrWhiteSpace(detail)) stack.Children.Add(Note(detail));
+        if (!string.IsNullOrWhiteSpace(detail))
+        {
+            var subtitle = Note(detail);
+            subtitle.Margin = new Thickness(0, -8, 0, 4);
+            stack.Children.Add(subtitle);
+        }
         foreach (var control in controls) stack.Children.Add(control);
         return new ScrollViewer
         {

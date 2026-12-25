@@ -28,10 +28,10 @@ public sealed class QrCodeView : Control
 
     public QrCodeView()
     {
-        Width = 192;
-        Height = 192;
-        MinWidth = 140;
-        MinHeight = 140;
+        Width = 228;
+        Height = 228;
+        MinWidth = 160;
+        MinHeight = 160;
         HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
         VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
     }
@@ -85,8 +85,8 @@ public sealed class QrCodeView : Control
     {
         double side = double.IsFinite(availableSize.Width) && double.IsFinite(availableSize.Height)
             ? Math.Min(availableSize.Width, availableSize.Height)
-            : 192;
-        side = Math.Clamp(side, 140, 260);
+            : 228;
+        side = Math.Clamp(side, 160, 268);
         return new Size(side, side);
     }
 
@@ -97,7 +97,7 @@ public sealed class QrCodeView : Control
 
         double side = Math.Min(bounds.Width, bounds.Height);
         var box = new Rect((bounds.Width - side) / 2, (bounds.Height - side) / 2, side, side);
-        context.DrawRectangle(PaperBrush, FramePen, box, 12, 12);
+        context.DrawRectangle(PaperBrush, FramePen, box, 20, 20);
 
         var grid = modules;
         if (grid is null) return;
@@ -105,7 +105,7 @@ public sealed class QrCodeView : Control
         int n = grid.GetLength(0);
         if (n <= 0) return;
 
-        double pad = 6;
+        double pad = 12;
         double inner = Math.Max(1, side - pad * 2);
         double moduleSize = inner / n;
         double originX = box.X + pad;

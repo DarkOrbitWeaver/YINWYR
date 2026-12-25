@@ -163,10 +163,12 @@ public sealed partial class AccountHost
         ClearLinkPage();
         var input = new TextBox
         {
-            PlaceholderText = "10-character code or QR text",
+            PlaceholderText = "XXXXX-XXXXX",
             MaxLength = 720,
             IsUndoEnabled = false,
-            MinHeight = OperatingSystem.IsAndroid() ? 48 : 42
+            FontFamily = MonoFont,
+            FontSize = 16,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 44
         };
         TextInputOptions.SetShowSuggestions(input, false);
         TextInputOptions.SetAutoCapitalization(input, false);
@@ -182,28 +184,53 @@ public sealed partial class AccountHost
         var stack = new StackPanel { Spacing = 14 };
         if (CanScanQrCamera)
         {
-            var scanLabel = Note("Scan the QR code");
-            scanLabel.FontSize = 12.5;
-            scanLabel.FontWeight = FontWeight.SemiBold;
-            scanLabel.Foreground = Palette.Primary;
-
             var scanBtn = Primary("Scan QR code");
             scanBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             scanBtn.Click += (_, _) => StartNewDeviceCameraScan();
 
-            stack.Children.Add(new StackPanel { Spacing = 8, Children = { scanLabel, scanBtn } });
-            stack.Children.Add(new Border { Height = 1, Background = Palette.Divider, Margin = new Thickness(0, 2) });
+            stack.Children.Add(scanBtn);
+
+            var orRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), ColumnSpacing = 12, Margin = new Thickness(0, 2) };
+            orRow.Children.Add(new Border { Height = 1, Background = Palette.Divider, VerticalAlignment = VerticalAlignment.Center });
+            var orText = new TextBlock { Text = "OR", FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 1.2, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(orText, 1);
+            orRow.Children.Add(orText);
+            var rightLine = new Border { Height = 1, Background = Palette.Divider, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(rightLine, 2);
+            orRow.Children.Add(rightLine);
+            stack.Children.Add(orRow);
 
             continueBtn.Classes.Clear();
             continueBtn.Classes.Add("secondary");
         }
 
-        var codeLabel = Note(CanScanQrCamera ? "Or enter the code" : "Enter the code");
-        codeLabel.FontSize = 12.5;
-        codeLabel.FontWeight = FontWeight.SemiBold;
-        codeLabel.Foreground = Palette.Primary;
-
-        stack.Children.Add(new StackPanel { Spacing = 8, Children = { codeLabel, input, error, continueBtn } });
+        var codeCard = new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(16, 14),
+            Child = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "ENTER 10-CHARACTER CODE",
+                        FontSize = 11,
+                        FontWeight = FontWeight.SemiBold,
+                        LetterSpacing = 1.2,
+                        Foreground = Palette.Muted
+                    },
+                    input,
+                    error,
+                    continueBtn
+                }
+            }
+        };
+        stack.Children.Add(codeCard);
 
         var moreOptions = Link("More options");
         moreOptions.FontSize = 12.5;
@@ -430,10 +457,20 @@ public sealed partial class AccountHost
         activeLinkFlowCts = pollCts;
 
         var safetyCard = SafetyCodeCard(safetyCode, requestCommitment);
-        var status = Note("Waiting for approval on your other device...");
+        var status = Note("Waiting for approval...");
+        status.FontSize = 13;
         status.HorizontalAlignment = HorizontalAlignment.Center;
+        var statusPill = new Border
+        {
+            Background = Palette.Inset,
+            BorderBrush = Palette.Divider,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(14, 7),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = status
+        };
         var cancel = Link("Cancel");
-        var lockNow = Link("Lock");
 
         cancel.Click += (_, _) =>
         {
@@ -441,18 +478,10 @@ public sealed partial class AccountHost
             _ = CancelDropBestEffortAsync(creds);
             ShowNewDeviceLink();
         };
-        lockNow.Click += (_, _) => _ = LockAsync();
-
-        var actions = new StackPanel
-        {
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { cancel, lockNow }
-        };
 
         Content = Page("Confirm on your other device",
-            "Make sure this code matches the one shown on your signed-in device.",
-            safetyCard, status, actions);
+            "Check that this safety code matches your signed-in device.",
+            safetyCard, statusPill, cancel);
         Touch();
 
         _ = PollNewDeviceForApprovalAsync(creds, accountId, requestCommitment, status, pollCts);
@@ -615,13 +644,11 @@ public sealed partial class AccountHost
                 }
                 var qrView = new QrCodeView { Payload = session.QrText };
                 AutomationProperties.SetName(qrView, "Link QR code");
-                string formattedCode = creds.ShortCode is { Length: 10 } raw ? LinkDropProtocol.FormatShortCode(raw) : "";
+                string formattedCode = GetDisplayShortCode(creds.ShortCode);
 
-                var status = Note("Waiting for your signed-in device to scan...");
-                status.HorizontalAlignment = HorizontalAlignment.Center;
+                var status = Note("Waiting to connect");
                 var error = ErrorNote();
                 var cancel = Link("Cancel");
-                var lockNow = Link("Lock");
 
                 cancel.Click += (_, _) =>
                 {
@@ -629,18 +656,11 @@ public sealed partial class AccountHost
                     _ = CancelDropBestEffortAsync(creds);
                     ShowNewDeviceLink();
                 };
-                lockNow.Click += (_, _) => _ = LockAsync();
 
                 var body = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
-                var actions = new StackPanel
-                {
-                    Spacing = 8,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children = { cancel, lockNow }
-                };
-                Content = Page("Scan to link this device",
-                    "Open Devices on your signed-in device and scan this QR code.",
-                    body, error, actions);
+                Content = Page("Scan to connect",
+                    "On your signed-in device, open Settings → Devices → Link a device.",
+                    body, error, cancel);
                 Touch();
 
                 _ = PollNewDeviceJoinQrAsync(creds, deviceLabel, status, scope);
@@ -802,10 +822,9 @@ public sealed partial class AccountHost
 
                 var qrView = new QrCodeView { Payload = qrText };
                 AutomationProperties.SetName(qrView, "Device link QR code");
-                string formattedCode = creds.ShortCode is { Length: 10 } raw ? LinkDropProtocol.FormatShortCode(raw) : "";
+                string formattedCode = GetDisplayShortCode(creds.ShortCode);
 
-                var status = Note("Waiting for the new device...");
-                status.HorizontalAlignment = HorizontalAlignment.Center;
+                var status = Note("Waiting for new device");
                 var error = ErrorNote();
 
                 var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
@@ -1222,17 +1241,29 @@ public sealed partial class AccountHost
             ShowShellContent();
         };
 
-        var footer = new StackPanel
+        var deviceBadge = new Border
         {
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { deny }
+            Background = Palette.Inset,
+            BorderBrush = Palette.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(12, 5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Icons.Stroke(Icons.Devices, 14, Palette.Secondary),
+                    new TextBlock { Text = deviceLabel, FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = Palette.Primary }
+                }
+            }
         };
 
         Content = Page("Confirm device",
-            $"New device: {deviceLabel}",
-            Note("Check that this code matches the one on your new device."),
-            safetyCard, matchCheck, error, approve, footer);
+            "Make sure both devices show this safety code.",
+            deviceBadge, safetyCard, matchCheck, error, approve, deny);
         Touch();
     }
 
@@ -1252,78 +1283,142 @@ public sealed partial class AccountHost
     }
 
 
+    private static string GetDisplayShortCode(string? shortCode)
+    {
+        if (string.IsNullOrWhiteSpace(shortCode)) return "";
+        return LinkDropProtocol.TryNormalizeShortCode(shortCode, out string normalized10)
+            ? LinkDropProtocol.FormatShortCode(normalized10)
+            : shortCode.Trim();
+    }
+
     private Control BuildQrAndCodePanel(QrCodeView qrView, string formattedShortCode, long expiresAtUnixSeconds, TextBlock status)
     {
-        var codeText = new TextBlock
+        var panel = new StackPanel
         {
-            Text = formattedShortCode,
-            FontFamily = new FontFamily("monospace"),
-            FontSize = 22,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Palette.Primary,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        AutomationProperties.SetName(codeText, "10-character link code");
-
-        var copyBtn = new Button
-        {
-            Content = "Copy code",
-            MinHeight = OperatingSystem.IsAndroid() ? 40 : 34,
-            Padding = new Thickness(14, 6),
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        copyBtn.Classes.Add("secondary");
-        AutomationProperties.SetName(copyBtn, "Copy code");
-        string clipValue = formattedShortCode.Replace("-", "");
-        copyBtn.Click += async (_, _) =>
-        {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
-            await clipboard.SetTextAsync(clipValue);
-            copyBtn.Content = "Copied";
-            var resetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            resetTimer.Tick += (_, _) => { resetTimer.Stop(); copyBtn.Content = "Copy code"; };
-            resetTimer.Start();
+            Spacing = 14,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
-        var codeBox = new Border
+        // Elevated crisp white QR card
+        var qrHost = new Border
         {
-            Background = Palette.Inset,
-            BorderBrush = Palette.Stroke,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(20, 12),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new StackPanel
+            Margin = new Thickness(0, 4, 0, 2),
+            Child = qrView
+        };
+        panel.Children.Add(qrHost);
+
+        // Unified horizontal code + copy card (never rendered empty)
+        if (!string.IsNullOrWhiteSpace(formattedShortCode))
+        {
+            var codeCaption = new TextBlock
             {
-                Spacing = 6,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
+                Text = "OR ENTER CODE",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                LetterSpacing = 1.2,
+                Foreground = Palette.Muted
+            };
+            var codeText = new TextBlock
+            {
+                Text = formattedShortCode,
+                FontFamily = MonoFont,
+                FontSize = 21,
+                FontWeight = FontWeight.Bold,
+                LetterSpacing = 1.5,
+                Foreground = Palette.Primary
+            };
+            AutomationProperties.SetName(codeText, $"Link code {formattedShortCode}");
+
+            var copyIcon = new ContentControl
+            {
+                Content = Icons.Stroke(Icons.Copy, 18, Palette.Primary),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var copyBtn = new Button
+            {
+                Content = copyIcon,
+                Width = 42,
+                Height = 42,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(10),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            copyBtn.Classes.Add("secondary");
+            ToolTip.SetTip(copyBtn, "Copy code");
+            AutomationProperties.SetName(copyBtn, "Copy code");
+
+            string clipValue = formattedShortCode.Replace("-", "");
+            copyBtn.Click += async (_, _) =>
+            {
+                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
+                await clipboard.SetTextAsync(clipValue);
+                copyIcon.Content = Icons.Stroke(Icons.Check, 18, Palette.Primary);
+                ToolTip.SetTip(copyBtn, "Copied");
+                var resetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                resetTimer.Tick += (_, _) =>
                 {
-                    new TextBlock
-                    {
-                        Text = "Or enter this code",
-                        FontSize = 12,
-                        Foreground = Palette.Muted,
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    },
-                    codeText,
-                    copyBtn
-                }
-            }
+                    resetTimer.Stop();
+                    copyIcon.Content = Icons.Stroke(Icons.Copy, 18, Palette.Primary);
+                    ToolTip.SetTip(copyBtn, "Copy code");
+                };
+                resetTimer.Start();
+            };
+
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 12
+            };
+            row.Children.Add(new StackPanel
+            {
+                Spacing = 3,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { codeCaption, codeText }
+            });
+            Grid.SetColumn(copyBtn, 1);
+            row.Children.Add(copyBtn);
+
+            panel.Children.Add(new Border
+            {
+                Background = Palette.Inset,
+                BorderBrush = Palette.Stroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(18, 13),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Child = row
+            });
+        }
+
+        // Single calm status + countdown pill
+        status.FontSize = 12.5;
+        status.Foreground = Palette.Secondary;
+        status.VerticalAlignment = VerticalAlignment.Center;
+
+        var sep = new TextBlock
+        {
+            Text = "·",
+            FontSize = 12.5,
+            Foreground = Palette.Muted,
+            VerticalAlignment = VerticalAlignment.Center
         };
 
         var countdownText = new TextBlock
         {
             FontSize = 12.5,
+            FontFamily = MonoFont,
             Foreground = Palette.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center
         };
         void UpdateCountdown()
         {
             long remaining = Math.Max(0, expiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             countdownText.Text = remaining > 0
-                ? $"Expires in {remaining / 60}:{remaining % 60:00}"
+                ? $"{remaining / 60}:{remaining % 60:00}"
                 : "Expired";
         }
         UpdateCountdown();
@@ -1336,22 +1431,49 @@ public sealed partial class AccountHost
         qrView.AttachedToVisualTree += (_, _) => { UpdateCountdown(); timer.Start(); };
         qrView.DetachedFromVisualTree += (_, _) => timer.Stop();
 
-        return new StackPanel
+        panel.Children.Add(new Border
         {
-            Spacing = 12,
+            Background = Palette.Inset,
+            BorderBrush = Palette.Divider,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(14, 7),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { qrView, codeBox, status, countdownText }
-        };
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    Icons.Stroke(Icons.Clock, 14, Palette.Muted),
+                    status,
+                    sep,
+                    countdownText
+                }
+            }
+        });
+
+        return panel;
     }
 
     private Control SafetyCodeCard(string safetyCode, byte[] requestCommitment)
     {
+        var caption = new TextBlock
+        {
+            Text = "SAFETY CODE",
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            LetterSpacing = 1.2,
+            Foreground = Palette.Muted,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         var readable = new TextBlock
         {
             Text = safetyCode,
-            FontFamily = new FontFamily("monospace"),
-            FontSize = 28,
+            FontFamily = MonoFont,
+            FontSize = 26,
             FontWeight = FontWeight.Bold,
+            LetterSpacing = 2.2,
             Foreground = Palette.Primary,
             HorizontalAlignment = HorizontalAlignment.Center
         };
@@ -1362,7 +1484,7 @@ public sealed partial class AccountHost
         {
             Text = fullHex,
             IsReadOnly = true,
-            FontFamily = new FontFamily("monospace"),
+            FontFamily = MonoFont,
             FontSize = 12,
             MaxHeight = 64,
             TextWrapping = TextWrapping.Wrap,
@@ -1371,11 +1493,13 @@ public sealed partial class AccountHost
         hexText.Classes.Add("login");
         TextInputOptions.SetIsSensitive(hexText, true);
 
-        var toggle = Link("Show full code");
+        var toggle = Link("Verify full code");
+        toggle.FontSize = 12.5;
+        toggle.Opacity = 0.8;
         toggle.Click += (_, _) =>
         {
             hexText.IsVisible = !hexText.IsVisible;
-            toggle.Content = hexText.IsVisible ? "Hide full code" : "Show full code";
+            toggle.Content = hexText.IsVisible ? "Hide full code" : "Verify full code";
         };
 
         return new Border
@@ -1383,14 +1507,14 @@ public sealed partial class AccountHost
             Background = Palette.Inset,
             BorderBrush = Palette.Stroke,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(22, 16),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(20, 18),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Child = new StackPanel
             {
                 Spacing = 8,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Children = { readable, toggle, hexText }
+                Children = { caption, readable, toggle, hexText }
             }
         };
     }
@@ -1693,7 +1817,7 @@ public sealed partial class AccountHost
             MaxHeight = 150,
             MinHeight = 64,
             IsUndoEnabled = false,
-            FontFamily = new FontFamily("monospace")
+            FontFamily = MonoFont
         };
         field.Classes.Add("login");
         TextInputOptions.SetIsSensitive(field, true);
