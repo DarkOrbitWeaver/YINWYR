@@ -1123,11 +1123,143 @@ internal sealed class SettingsPane : UserControl
     internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MB"
         : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes} B";
 
+    internal const string ReleasesUrl = "https://github.com/DarkOrbitWeaver/YINWYR/releases";
+
     private void BuildAbout()
     {
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
         body.Children.Add(Note("Encrypted messaging. Relay sees IP and timing."));
+
+        body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 6, 0, 4) });
+        body.Children.Add(new TextBlock { Text = "Updates", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
+        body.Children.Add(Note("Manual only, from GitHub. No background checks or update notifications."));
+
+        var updateStatus = Note("");
+        updateStatus.IsVisible = false;
+
+        var acknowledge = new CheckBox
+        {
+            Content = new TextBlock
+            {
+                Text = "I understand this can compromise my safety",
+                FontSize = 13.5,
+                Foreground = PrimaryBrush,
+                TextWrapping = TextWrapping.Wrap
+            },
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 32
+        };
+        AutomationProperties.SetName(acknowledge, "I understand this can compromise my safety");
+
+        var continueButton = new Button
+        {
+            Content = "Continue",
+            IsEnabled = false,
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40,
+            MinWidth = OperatingSystem.IsAndroid() ? 0 : 120,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        continueButton.Classes.Add("primary");
+        AutomationProperties.SetName(continueButton, "Continue to GitHub releases");
+
+        var cancelButton = new Button
+        {
+            Content = "Cancel",
+            MinHeight = OperatingSystem.IsAndroid() ? 48 : 40,
+            MinWidth = OperatingSystem.IsAndroid() ? 0 : 100,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        cancelButton.Classes.Add("secondary");
+        AutomationProperties.SetName(cancelButton, "Cancel update check");
+
+        acknowledge.IsCheckedChanged += (_, _) =>
+        {
+            continueButton.IsEnabled = acknowledge.IsChecked == true;
+        };
+
+        var gateActions = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnSpacing = 10,
+            Children = { cancelButton }
+        };
+        Grid.SetColumn(continueButton, 1);
+        gateActions.Children.Add(continueButton);
+
+        var warningGate = new Border
+        {
+            IsVisible = false,
+            Background = RaisedBrush,
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14),
+            Child = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Updates are dangerous if the endpoint is compromised.",
+                        FontSize = 14,
+                        FontWeight = FontWeight.SemiBold,
+                        Foreground = PrimaryBrush,
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    Note("Proceed at your own choice. Verify the release and checksum before installing."),
+                    acknowledge,
+                    gateActions
+                }
+            }
+        };
+
+        var checkButton = ActionButton("Check for updates", () =>
+        {
+            updateStatus.IsVisible = false;
+            acknowledge.IsChecked = false;
+            continueButton.IsEnabled = false;
+            warningGate.IsVisible = true;
+        });
+
+        cancelButton.Click += (_, _) =>
+        {
+            acknowledge.IsChecked = false;
+            continueButton.IsEnabled = false;
+            warningGate.IsVisible = false;
+            updateStatus.IsVisible = false;
+        };
+
+        continueButton.Click += async (_, _) =>
+        {
+            if (acknowledge.IsChecked != true) return;
+            acknowledge.IsChecked = false;
+            continueButton.IsEnabled = false;
+            warningGate.IsVisible = false;
+
+            bool opened = false;
+            try
+            {
+                var launcher = TopLevel.GetTopLevel(this)?.Launcher;
+                if (launcher is not null)
+                    opened = await launcher.LaunchUriAsync(new Uri(ReleasesUrl));
+            }
+            catch (Exception)
+            {
+                opened = false;
+            }
+
+            if (!opened)
+            {
+                updateStatus.Text = "Couldn't open your browser. Visit github.com/DarkOrbitWeaver/YINWYR/releases.";
+                updateStatus.IsVisible = true;
+            }
+        };
+
+        body.Children.Add(checkButton);
+        body.Children.Add(warningGate);
+        body.Children.Add(updateStatus);
+
         if (!OperatingSystem.IsAndroid())
         {
             var shortcuts = new StackPanel

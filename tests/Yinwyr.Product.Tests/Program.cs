@@ -8015,6 +8015,33 @@ internal static partial class Program
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "pinlock-snow.png");
 
+        // 7. About manual GitHub update warning gate (Obsidian)
+        UiTheme.Apply(UiTheme.Obsidian);
+        settings.ShowSection(SettingsSection.About, snap, compact: false, currentTextScale: 1.0, currentEnterSends: true, currentReduceMotion: false, currentTheme: UiTheme.Obsidian);
+        window.Width = 520; window.Height = 680;
+        window.Content = settings;
+        await SettleAsync(window);
+        var checkUpdatesBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check for updates"));
+        Click(checkUpdatesBtn);
+        await SettleAsync(window);
+        var ackCheck = settings.GetVisualDescendants().OfType<CheckBox>().Single(c => AutomationProperties.GetName(c) == "I understand this can compromise my safety");
+        var continueUpdateBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Continue"));
+        var cancelUpdateBtn = settings.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel"));
+        if (ackCheck.IsChecked == true || continueUpdateBtn.IsEnabled)
+            throw new InvalidOperationException("Update continue button must start disabled and unchecked.");
+        if (captureDirectory is not null)
+            Capture(window, captureDirectory, "about-updates-gate-obsidian.png");
+        ackCheck.IsChecked = true;
+        await SettleAsync(window);
+        if (!continueUpdateBtn.IsEnabled)
+            throw new InvalidOperationException("Update continue button must enable when checkbox is checked.");
+        Click(cancelUpdateBtn);
+        await SettleAsync(window);
+        Click(checkUpdatesBtn);
+        await SettleAsync(window);
+        if (ackCheck.IsChecked == true || continueUpdateBtn.IsEnabled)
+            throw new InvalidOperationException("Update consent must reset after cancelling.");
+
         UiTheme.Apply(UiTheme.Obsidian);
     }
 }
