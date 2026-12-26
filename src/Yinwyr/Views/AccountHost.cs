@@ -400,7 +400,8 @@ public sealed partial class AccountHost : UserControl
         if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
         string savedHandle = "";
         string savedPassword = "";
-        string savedDisplayName = SpyCodenameGenerator.Generate();
+        string savedDisplayName = "";
+        bool displayNameEdited = false;
         string? pendingError = initialError;
 
         void ClearSecrets()
@@ -466,6 +467,8 @@ public sealed partial class AccountHost : UserControl
                     handle.Focus();
                     return;
                 }
+                if (!displayNameEdited && (savedDisplayName.Length == 0 || normalized != savedHandle))
+                    savedDisplayName = DisplayNameSuggestions.Generate(normalized);
                 savedHandle = normalized;
                 handle.Text = "";
                 ShowPasswordStep();
@@ -567,8 +570,8 @@ public sealed partial class AccountHost : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             };
             shuffle.Classes.Add("icon-btn");
-            ToolTip.SetTip(shuffle, "Generate another codename");
-            AutomationProperties.SetName(shuffle, "Generate another codename");
+            ToolTip.SetTip(shuffle, "Suggest another name");
+            AutomationProperties.SetName(shuffle, "Suggest another name");
 
             var nameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
             nameRow.Children.Add(name);
@@ -583,10 +586,10 @@ public sealed partial class AccountHost : UserControl
 
             shuffle.Click += (_, _) =>
             {
-                string nextCodename = SpyCodenameGenerator.Generate(avoid: name.Text?.Trim());
-                savedDisplayName = nextCodename;
-                name.Text = nextCodename;
-                name.CaretIndex = nextCodename.Length;
+                savedDisplayName = DisplayNameSuggestions.Generate(savedHandle, avoid: name.Text?.Trim());
+                displayNameEdited = false;
+                name.Text = savedDisplayName;
+                name.CaretIndex = savedDisplayName.Length;
                 error.Text = "";
             };
 
@@ -612,13 +615,17 @@ public sealed partial class AccountHost : UserControl
             create.Click += (_, _) => Submit();
             back.Click += (_, _) =>
             {
-                savedDisplayName = name.Text?.Trim() is { Length: > 0 } current ? current : savedDisplayName;
+                if (name.Text?.Trim() is { Length: > 0 } current && current != savedDisplayName)
+                {
+                    savedDisplayName = current;
+                    displayNameEdited = true;
+                }
                 ClearLinkPage();
                 ShowPasswordStep();
             };
             name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
 
-            Content = Page("Pick your display name", "Step 3 of 3 · We picked a random codename — change it anytime.",
+            Content = Page("Pick your display name", "Step 3 of 3",
                 nameRow, hint, error, create, back);
             Touch();
             name.Focus();

@@ -1252,6 +1252,9 @@ internal static partial class Program
                 case "profile-recovery":
                     await ExerciseLocalProfileAndRecoveryAsync(window);
                     return;
+                case "enrollment-names":
+                    await ExerciseEnrollmentNamesAsync(window, captures);
+                    return;
                 case "account-lifecycle":
                     await ExerciseMilestone1AccountLifecycleAsync(window, captures);
                     return;
@@ -1272,6 +1275,7 @@ internal static partial class Program
         await ExerciseContactsAsync(window, captures);
         await ExerciseEntryAsync(window, captures);
         await ExerciseSignInAsync(window, captures);
+        await ExerciseEnrollmentNamesAsync(window, captures);
         await ExerciseReportFixesAsync(window, captures);
         await ExerciseCallSurfaceAsync(window, captures);
         await ExerciseCompactCallBannerAsync(window, captures);
@@ -2046,6 +2050,65 @@ internal static partial class Program
 
     }
 
+
+    private static async Task ExerciseEnrollmentNamesAsync(MainWindow window, string? captures)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-enrollment-");
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        AccountAvailability.SetDebugOverride(true);
+        var host = new AccountHost(new LoginView(), directory.FullName, new Uri("https://yinwyr.test"), _ => null, true,
+            deviceKeyProtector: () => deviceProtector,
+            debugHooks: new AccountHost.DebugHooks { OverrideProtector = _ => protector, CreateWitness = () => null });
+        try
+        {
+            window.Width = 410;
+            window.Height = 780;
+            window.SetView(host);
+            await SettleAsync(window);
+            TextBox Field(string name) => host.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => box.IsEffectivelyVisible && AutomationProperties.GetName(box) == name);
+            async Task ClickAsync(string name)
+            {
+                host.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible &&
+                    (Equals(button.Content, name) || AutomationProperties.GetName(button) == name))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await SettleAsync(window);
+            }
+            async Task EnterPasswordAsync()
+            {
+                const string password = "A disposable password for UI testing";
+                Field("Password").Text = password;
+                Field("Confirm password").Text = password;
+                await ClickAsync("Continue");
+            }
+
+            await ClickAsync("Create account");
+            Field("Username").Text = "mrjohnsmith";
+            await ClickAsync("Continue");
+            await EnterPasswordAsync();
+            Require(Field("Display name").Text == "John Smith", "Enrollment suggests a name from the accepted username.");
+            await ClickAsync("Suggest another name");
+            Require(Field("Display name").Text == "Mr. Smith", "Shuffle can use the title in the username.");
+            Capture(window, captures, "enrollment-name-suggestion.png");
+
+            Field("Display name").Text = "Nadia";
+            await ClickAsync("Back");
+            await ClickAsync("Back");
+            Field("Username").Text = "alexsmith";
+            await ClickAsync("Continue");
+            await EnterPasswordAsync();
+            Require(Field("Display name").Text == "Nadia", "Changing a username preserves a manually edited display name.");
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            await host.StopAsync();
+            directory.Delete(recursive: true);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
 
     private static async Task ExerciseSignInAsync(MainWindow window, string? captures)
     {
