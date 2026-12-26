@@ -217,21 +217,6 @@ public sealed partial class AccountHost
         });
     }
 
-    private void RequestSendGroupText(string chatId, string body, string? replyId)
-    {
-        if (!CanUseWorkspace() || vault is not { } activeVault) return;
-        BeginWorkspace(async ct =>
-        {
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            await Task.Run(() => activeVault.QueueLocalGroupTextMessage(chatId, body, replyId, now), ct);
-            await Task.Run(() => activeVault.SaveDraft(chatId, "", now), ct);
-            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = FlushGroupSendsAndRefreshAsync(lc);
-            if (!ct.IsCancellationRequested && shell is not null)
-                await shell.RefreshLocalWorkspaceAsync();
-        });
-    }
-
     private void RequestLeaveGroup(string chatId)
     {
         if (!CanUseWorkspace() || vault is not { } activeVault) return;
@@ -247,6 +232,8 @@ public sealed partial class AccountHost
 
     private async Task FlushGroupSendsAndRefreshAsync(AccountLifecycle activeLifecycle)
     {
+        if (!AccountAvailability.CanSendMessages || pinLocked || platformContentHidden || signInNeeded || deviceRemoved ||
+            !ReferenceEquals(lifecycle, activeLifecycle) || !HasServiceSession()) return;
         try
         {
             await Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync());

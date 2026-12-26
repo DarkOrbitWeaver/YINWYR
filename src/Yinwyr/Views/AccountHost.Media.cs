@@ -70,7 +70,7 @@ public sealed partial class AccountHost
 
     private void RequestAudioQueue(string chatId, IReadOnlyList<AudioPlaybackItem> items, int index)
     {
-        if (mediaPlaybackHost is null || !CanUseWorkspace() || items.Count == 0) return;
+        if (mediaPlaybackHost is null || !CanUseWorkspace() || pinLocked || platformContentHidden || items.Count == 0) return;
         _ = StartAudioQueueAsync(chatId, items.ToArray(), Math.Clamp(index, 0, items.Count - 1));
     }
 
@@ -92,6 +92,7 @@ public sealed partial class AccountHost
         int session;
         try
         {
+            if (pinLocked || platformContentHidden) return;
             mediaSessionVersion++;
             session = mediaSessionVersion;
             mediaQueue = items;
@@ -118,7 +119,8 @@ public sealed partial class AccountHost
         {
             void ShowSelection()
             {
-                if (load.IsCancellationRequested || session != mediaSessionVersion || index != mediaRequestedIndex ||
+                if (pinLocked || platformContentHidden || load.IsCancellationRequested ||
+                    session != mediaSessionVersion || index != mediaRequestedIndex ||
                     mediaChatId is not { } chatId) return;
                 ShowMediaSelection(chatId, mediaQueue, index);
             }
@@ -128,7 +130,8 @@ public sealed partial class AccountHost
             await mediaGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (load.IsCancellationRequested || session != mediaSessionVersion || index != mediaRequestedIndex ||
+                if (pinLocked || platformContentHidden || load.IsCancellationRequested ||
+                    session != mediaSessionVersion || index != mediaRequestedIndex ||
                     mediaChatId is not { } chatId || index < 0 || index >= mediaQueue.Count || mediaPlaybackHost is null)
                     return;
                 await StopCurrentPlaybackCoreAsync().ConfigureAwait(false);

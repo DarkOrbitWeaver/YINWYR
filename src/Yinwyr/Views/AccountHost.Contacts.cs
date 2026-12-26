@@ -452,18 +452,16 @@ public sealed partial class AccountHost
 
     private void RequestSendText(string peerId,string chatId,string body,string? replyId,long draftRevision)
     {
-        if(stopped||stopping||locking is not null||shell is null||vault is null||lifecycle is null)return;
+        if (stopped || stopping || locking is not null || pinLocked || platformContentHidden ||
+            shell is null || vault is null || lifecycle is null) return;
         body=MessageText.Normalize(body);
         if(body.Length==0)return;
         byte[] peer=[];
-        if (vault.LoadGroupMeta(chatId) is not null)
-        {
-            RequestSendGroupText(chatId, body, replyId);
-            return;
-        }
+        bool group = vault.LoadGroupMeta(chatId) is not null;
         bool saved=vault.IsSavedConversation(chatId);
-        if(!saved&&(signInNeeded||!AccountAvailability.CanSendMessages||!TryHex(peerId,32,out peer)))return;
-        _=SendTextAsync(shell,lifecycle,vault,saved?null:peer,chatId,body,replyId,draftRevision);
+        if (!saved && (signInNeeded || deviceRemoved || !AccountAvailability.CanSendMessages ||
+            !group && !TryHex(peerId, 32, out peer))) return;
+        _ = SendTextAsync(shell, lifecycle, vault, saved || group ? null : peer, chatId, body, replyId, draftRevision, group);
     }
 
     private void ForgetSentDraft(string chatId,long draftRevision)
@@ -472,9 +470,8 @@ public sealed partial class AccountHost
     }
 
     // Runs beside the operation slot, so an upload, an open photo or an earlier send can't swallow a text.
-    // No peer means Saved messages.
     private async Task<bool> SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
-        string chatId,string body,string? replyId,long draftRevision)
+        string chatId,string body,string? replyId,long draftRevision, bool group = false)
     {
         body=MessageText.Normalize(body);
         if(body.Length==0)return false;
@@ -493,6 +490,17 @@ public sealed partial class AccountHost
         try
         {
             if(!await workspace.FlushDraftsAsync()) throw new IOException("Drafts could not be saved.");
+            if (group)
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                await Task.Run(() => store.QueueLocalGroupTextMessage(chatId, body, replyId, now, draftRevision));
+                if (Current())
+                {
+                    ShowStored();
+                    _ = FlushGroupSendsAndRefreshAsync(owner);
+                }
+                return true;
+            }
             if(peer is null)
             {
                 long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();

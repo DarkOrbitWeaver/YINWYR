@@ -68,6 +68,7 @@ public sealed partial class AppShellView : UserControl
             mediaViewer.IsVisible = false;
             mediaViewer.Child = null;
             rootOverlayGrid.IsVisible = true;
+            QueueVisibleRead();
             if (opener is not null && (!OperatingSystem.IsAndroid() || opener is not TextBox))
                 Dispatcher.UIThread.Post(() => opener.Focus());
         }
@@ -204,6 +205,7 @@ public sealed partial class AppShellView : UserControl
     private Action? voiceNavigation;
     internal bool HasPendingVoiceNavigation => voiceNavigation is not null;
     internal bool MotionReduced => reduceMotion || platformReducedMotion;
+    internal double TextScale => textScale;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
     internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader
@@ -515,7 +517,9 @@ public sealed partial class AppShellView : UserControl
 
     public bool Compact { get; private set; }
     public AppRoute CurrentRoute => route;
-    public bool ChatVisible => !mediaViewer.IsVisible && detailContainer.IsVisible && detailContainer.Child == chatPane;
+    public bool ChatVisible => this.IsAttachedToVisualTree() && IsEffectivelyVisible &&
+        !mediaViewer.IsVisible && !fullScreenOverlayScrim.IsVisible &&
+        !mediaPlayerOverlay.IsVisible && !callSurface.IsVisible && detailContainer.IsVisible && detailContainer.Child == chatPane;
     public bool ListVisible => listContainer.IsVisible;
     public bool InspectorVisible => inspectorOpen && profileScrim.IsVisible;
     public bool SheetVisible => sheetScrim.IsVisible;
@@ -981,6 +985,7 @@ public sealed partial class AppShellView : UserControl
             IsVisible = false, Background = Palette.Scrim, Child = sharedCard
         };
         sharedScrim.PointerPressed += (_, _) => CloseSharedItems();
+        KeyboardNavigation.SetTabNavigation(sharedCard, KeyboardNavigationMode.Cycle);
 
         bool isAndroidShell = OperatingSystem.IsAndroid();
         fullScreenOverlayCard = new Border
@@ -997,6 +1002,7 @@ public sealed partial class AppShellView : UserControl
             Margin = isAndroidShell ? new Thickness(0) : new Thickness(24, 36)
         };
         fullScreenOverlayCard.PointerPressed += (_, e) => e.Handled = true;
+        KeyboardNavigation.SetTabNavigation(fullScreenOverlayCard, KeyboardNavigationMode.Cycle);
         fullScreenOverlayScrim = new Border
         {
             IsVisible = false,
@@ -1318,6 +1324,7 @@ public sealed partial class AppShellView : UserControl
     internal async Task<T> ShowProfileOverlayAsync<T>(Func<Action<T>, Action, Control> buildControl)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         Control? previousChild = fullScreenOverlayScrim.IsVisible ? fullScreenOverlayCard.Child : null;
         Action? previousDismiss = fullScreenOverlayDismiss;
         bool completed = false;
@@ -1328,6 +1335,9 @@ public sealed partial class AppShellView : UserControl
             fullScreenOverlayDismiss = previousDismiss;
             fullScreenOverlayCard.Child = previousChild;
             fullScreenOverlayScrim.IsVisible = previousChild is not null;
+            ProjectLayout();
+            if (opener is not null && (!OperatingSystem.IsAndroid() || opener is not TextBox))
+                Dispatcher.UIThread.Post(() => opener.Focus(), DispatcherPriority.Loaded);
             tcs.TrySetResult(value);
         }
         T CancelValue() => typeof(T) == typeof(byte[]) ? (T)(object?)null!
@@ -1337,6 +1347,16 @@ public sealed partial class AppShellView : UserControl
         fullScreenOverlayCard.Child = view;
         fullScreenOverlayScrim.IsVisible = true;
         fullScreenOverlayDismiss = () => Finish(CancelValue());
+        UiTextScale.Apply(view, textScale);
+        ProjectLayout();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(fullScreenOverlayCard.Child, view)) return;
+            view.GetVisualDescendants().OfType<Control>().FirstOrDefault(control =>
+                control is Button or TextBox or CheckBox && control.Focusable &&
+                control.IsEffectivelyVisible && control.IsEffectivelyEnabled &&
+                (!OperatingSystem.IsAndroid() || control is not TextBox))?.Focus();
+        }, DispatcherPriority.Loaded);
         return await tcs.Task;
     }
 
@@ -1648,13 +1668,23 @@ public sealed partial class AppShellView : UserControl
         var conv = conversations.FirstOrDefault(c => c.Id == selectedConversationId);
         if (conv is null) return;
 
+        ShowConversationDetails(conv);
+        OpenProfile();
+    }
+
+    private void ShowConversationDetails(ConversationEntry conv)
+    {
+        if (conv.IsGroup)
+        {
+            selectedFriendId = null;
+            inspectorPane.ShowGroup(conv, friends, CurrentSnapshot.AccountId);
+            return;
+        }
         var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
             ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true, IsNewPerson: conv.IsNewPerson);
 
         selectedFriendId = friend.Id;
-        if (conv.IsGroup) { inspectorPane.ShowGroup(conv, friends, CurrentSnapshot.AccountId); OpenProfile(); return; }
         inspectorPane.ShowContact(friend, conv, friends.Any(f => f.Id == friend.Id), fromChat: true);
-        OpenProfile();
     }
 
     private void OpenProfile()
@@ -1685,8 +1715,8 @@ public sealed partial class AppShellView : UserControl
 
     public bool TryBack()
     {
-        if (fullScreenOverlayScrim.IsVisible) { fullScreenOverlayDismiss?.Invoke(); return true; }
         if (callSurface.IsVisible) { MinimizeCall(); return true; }
+        if (fullScreenOverlayScrim.IsVisible) { fullScreenOverlayDismiss?.Invoke(); return true; }
         if (sheetScrim.IsVisible) { CloseSheet(); return true; }
         if (mediaPlayerOverlay.IsVisible)
         {
@@ -1696,8 +1726,8 @@ public sealed partial class AppShellView : UserControl
         }
         if (sharedScrim.IsVisible) { CloseSharedItems(); return true; }
         if (inspectorOpen) { CloseProfile(); return true; }
-        if (route == AppRoute.Messages && chatPane.IsEditingMessage) { chatPane.CancelMessageEdit(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
+        if (route == AppRoute.Messages && chatPane.IsEditingMessage) { chatPane.CancelMessageEdit(); return true; }
 
         if (Compact && compactDetailOpen)
         {
@@ -1744,10 +1774,7 @@ public sealed partial class AppShellView : UserControl
         sheetActions.Margin = new Thickness(0, 6, 0, 0);
         RemoveSheetHeader();
         sheetLayout.RowDefinitions = new RowDefinitions("Auto,Auto,Auto");
-        workspaceGrid.IsEnabled = !inspectorOpen;
-        compactNavigation.IsEnabled = !inspectorOpen;
-        profileScrim.IsEnabled = !sharedScrim.IsVisible;
-        sharedScrim.IsEnabled = true;
+        UpdateOverlayInteractivity();
         sheetTitle.Text = "";
         sheetBody.Children.Clear();
         sheetActions.Children.Clear();
@@ -1841,12 +1868,7 @@ public sealed partial class AppShellView : UserControl
         if (inspectorOpen)
         {
             if (conv.IsSelfConversation) CloseProfile();
-            else
-            {
-                var friend = friends.FirstOrDefault(f => f.Id == conv.ContactId)
-                    ?? new FriendEntry(conv.ContactId, conv.DisplayName, conv.Handle, conv.Initial, conv.Trust, "", null, true, IsNewPerson: conv.IsNewPerson);
-                inspectorPane.ShowContact(friend, conv, known: friends.Any(f => f.Id == friend.Id));
-            }
+            else ShowConversationDetails(conv);
         }
 
         if (refreshList) RefreshList();
@@ -3667,10 +3689,7 @@ public sealed partial class AppShellView : UserControl
             sheetActions.Children.Add(btn);
         }
         sheetScrim.IsVisible = true;
-        workspaceGrid.IsEnabled = false;
-        compactNavigation.IsEnabled = false;
-        profileScrim.IsEnabled = false;
-        sharedScrim.IsEnabled = false;
+        UpdateOverlayInteractivity();
         if (buttons.Length > 0) buttons[0].Focus();
         else if (bottom)
         {
@@ -3783,7 +3802,7 @@ public sealed partial class AppShellView : UserControl
             e.Handled = true;
             return;
         }
-        if (callSurface.IsVisible) return;
+        if (callSurface.IsVisible || fullScreenOverlayScrim.IsVisible || mediaPlayerOverlay.IsVisible) return;
         if (sheetScrim.IsVisible || inspectorOpen || e.KeyModifiers != KeyModifiers.Control) return;
 
         switch (e.Key)
@@ -3805,6 +3824,24 @@ public sealed partial class AppShellView : UserControl
         }
     }
 
+    private void UpdateOverlayInteractivity()
+    {
+        bool callOpen = callSurface.IsVisible;
+        bool fullScreenOpen = fullScreenOverlayScrim.IsVisible;
+        bool sheetOpen = sheetScrim.IsVisible;
+        bool mediaOpen = mediaPlayerOverlay.IsVisible;
+        bool blockedByMedia = callOpen || fullScreenOpen || sheetOpen || mediaOpen;
+
+        fullScreenOverlayScrim.IsEnabled = !callOpen;
+        sheetScrim.IsEnabled = !callOpen && !fullScreenOpen;
+        mediaPlayerOverlay.IsEnabled = !callOpen && !fullScreenOpen && !sheetOpen;
+        sharedScrim.IsEnabled = !blockedByMedia;
+        profileScrim.IsEnabled = !blockedByMedia && !sharedScrim.IsVisible;
+        shellGrid.IsEnabled = !callOpen && !fullScreenOpen && !mediaOpen;
+        workspaceGrid.IsEnabled = !inspectorOpen && !sheetOpen;
+        compactNavigation.IsEnabled = !inspectorOpen && !sheetOpen;
+    }
+
     private void ProjectLayout()
     {
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
@@ -3822,15 +3859,12 @@ public sealed partial class AppShellView : UserControl
         bool showDetailPane = (!Compact && hasDetail) || (Compact && compactDetailOpen && hasDetail);
         bool desktopRail = !OperatingSystem.IsAndroid() && !Compact;
         railContainer.IsVisible = desktopRail;
-        compactNavigation.IsVisible = (Compact || OperatingSystem.IsAndroid()) && !showDetailPane;
+        compactNavigation.IsVisible = (Compact || OperatingSystem.IsAndroid()) && (!Compact || !showDetailPane);
         listContainer.IsVisible = !Compact || !showDetailPane;
         detailContainer.IsVisible = !Compact || showDetailPane;
         profileScrim.IsVisible = inspectorOpen;
         if (!inspectorOpen && sharedScrim.IsVisible) ClearSharedItems();
-        profileScrim.IsEnabled = !sharedScrim.IsVisible && !sheetScrim.IsVisible;
-        sharedScrim.IsEnabled = !sheetScrim.IsVisible;
-        workspaceGrid.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
-        compactNavigation.IsEnabled = !inspectorOpen && !sheetScrim.IsVisible;
+        UpdateOverlayInteractivity();
 
         page.AddFriend.IsVisible = route == AppRoute.Friends && CanShowAddFriend;
         page.NewGroup.IsVisible = route == AppRoute.Messages && !viewingArchived;

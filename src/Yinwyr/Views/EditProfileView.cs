@@ -19,7 +19,6 @@ internal sealed class EditProfileView : UserControl
     private readonly string accountId;
     private readonly string initialDisplayName;
     private readonly ProfileVisibility initialVisibility;
-    private readonly bool isOnline;
 
     private readonly Func<Task<(string FileName, byte[] Bytes)?>> pickPhotoAsync;
     private readonly Func<byte[], Task<byte[]?>> cropPhotoAsync;
@@ -42,7 +41,6 @@ internal sealed class EditProfileView : UserControl
     private readonly Button saveButton;
     private readonly Button changePhotoBtn;
     private readonly Button removePhotoBtn;
-    private readonly TextBlock photoHint;
     private readonly TextBlock visibilityHint;
     private readonly TextBlock errorNote;
     private readonly Button visEveryoneBtn;
@@ -83,7 +81,6 @@ internal sealed class EditProfileView : UserControl
         this.initialDisplayName = initialDisplayName;
         this.initialVisibility = initialProfile.Visibility;
         this.selectedVisibility = initialProfile.Visibility;
-        this.isOnline = isOnline;
         this.pickPhotoAsync = pickPhotoAsync;
         this.cropPhotoAsync = cropPhotoAsync;
         this.saveAsync = saveAsync;
@@ -278,15 +275,6 @@ internal sealed class EditProfileView : UserControl
         AutomationProperties.SetName(removePhotoBtn, "Remove photo");
         removePhotoBtn.Click += (_, _) => RemovePhoto();
 
-        photoHint = new TextBlock
-        {
-            Text = isOnline ? "Syncs to friends and your devices." : "Saved here. Syncs when online.",
-            FontSize = 12.5,
-            Foreground = Palette.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            IsVisible = true
-        };
-
         handleText = new TextBlock
         {
             Text = "@" + accountHandle,
@@ -409,8 +397,7 @@ internal sealed class EditProfileView : UserControl
                 avatarButton,
                 handleHeader,
                 renamePanel,
-                photoActionsRow,
-                photoHint
+                photoActionsRow
             }
         };
 
@@ -591,14 +578,11 @@ internal sealed class EditProfileView : UserControl
         ApplySegmentStyle(visNobodyBtn, visibility == ProfileVisibility.Nobody);
         visibilityHint.Text = visibility switch
         {
-            ProfileVisibility.Everyone => "Shared with friends and verified peers.",
-            ProfileVisibility.ContactsOnly => "Shared with your friends.",
+            ProfileVisibility.Everyone => "Currently shared with verified friends.",
+            ProfileVisibility.ContactsOnly => "Shared with verified friends.",
             ProfileVisibility.Nobody => "Only on this device.",
-            _ => "Shared with your friends."
+            _ => ""
         };
-        photoHint.Text = visibility == ProfileVisibility.Nobody
-            ? "Only on this device."
-            : "Syncs to friends and your devices.";
     }
 
     private static void ApplySegmentStyle(Button btn, bool active)

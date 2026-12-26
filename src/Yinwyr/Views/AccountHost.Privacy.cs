@@ -263,6 +263,7 @@ public sealed partial class AccountHost
     {
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
+        StopPlaybackForLock();
         shell?.ClearHistoryCache();
         ShowPinGate(message, cancelOperation);
     }
@@ -277,7 +278,7 @@ public sealed partial class AccountHost
         }
         if (vault.ReadPinFailures() >= LocalCodePolicy.MaxFailuresBeforeCancel)
         {
-            RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
+            _ = SignOutFromPinGateAsync(erase: true);
             return;
         }
         if (cancelOperation) operationCancellation?.Cancel();
@@ -285,7 +286,7 @@ public sealed partial class AccountHost
         string? lockMessage = message;
         if (showAccountName && !string.IsNullOrWhiteSpace(vault.ReadAccountHandle()))
             lockMessage = string.IsNullOrWhiteSpace(lockMessage) ? $"@{vault.ReadAccountHandle()}" : $"@{vault.ReadAccountHandle()} · {lockMessage}";
-        var view = new PinLockView(lockMessage);
+        var view = new PinLockView(lockMessage, shell.TextScale);
         view.UnlockRequested += code => _ = TryUnlockPinAsync(view, code);
         view.UsePasswordRequested += UsePasswordFromPinGate;
         view.EraseDeviceRequested += RequestLockedEraseAndRevoke;
@@ -293,7 +294,7 @@ public sealed partial class AccountHost
         Content = view;
         ApplyPrivacySurfaces(clearExisting: true);
         UpdateBackgroundDeliveryState();
-        view.FocusPrimary();
+        FocusEntryPage(view.FocusPrimary);
     }
 
     // Android blanks the window in OnStop and builds the PIN gate again after the window is visible.
@@ -318,7 +319,7 @@ public sealed partial class AccountHost
         if (failures > LocalCodePolicy.MaxFailuresBeforeCancel)
         {
             // Cap was already exhausted (e.g. process killed before erase completed); finish erase now.
-            RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
+            await SignOutFromPinGateAsync(erase: true);
             return;
         }
         bool valid;
@@ -339,7 +340,7 @@ public sealed partial class AccountHost
                 if (attemptsLeft > 0)
                     view.ShowError($"Couldn't check your PIN. {attemptsLeft} {(attemptsLeft == 1 ? "attempt" : "attempts")} left.");
                 else
-                    RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
+                    await SignOutFromPinGateAsync(erase: true);
             }
             return;
         }
@@ -351,8 +352,11 @@ public sealed partial class AccountHost
             pinLocked = false;
             pinLockView = null;
             ShowShellContent();
+            if (!platformContentHidden && shell?.ActiveViewer is AttachmentImageView viewer)
+                viewer.ResumeForForeground();
             Touch();
             UpdateBackgroundDeliveryState();
+            if (lifecycle is { } owner) _ = FlushGroupSendsAndRefreshAsync(owner);
             ConsumePendingChat();
             if (pendingDocumentSelection is not null || documentPickerNotice is not null)
                 Dispatcher.UIThread.Post(ResumePendingDocument);
@@ -366,13 +370,25 @@ public sealed partial class AccountHost
             return;
         }
 
-        RequestSignOutCore("Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.", destroyLocalVault: true);
+        await SignOutFromPinGateAsync(erase: true);
     }
 
-    private void UsePasswordFromPinGate()
+    private const string PinLockoutMessage =
+        "Too many PIN attempts. You were signed out and your messages on this device were deleted. Recover your account or link this device again.";
+
+    private void UsePasswordFromPinGate() => _ = SignOutFromPinGateAsync(erase: false);
+
+    private async Task SignOutFromPinGateAsync(bool erase)
     {
-        if (!pinLocked || locking is not null) return;
-        RequestSignOutCore(null);
+        if (!pinLocked || locking is not null || vault is not { } activeVault) return;
+        pinLockView?.SetBusy(true);
+        if (operation is { } pending)
+        {
+            operationCancellation?.Cancel();
+            await pending;
+        }
+        if (!pinLocked || !ReferenceEquals(vault, activeVault)) return;
+        RequestSignOutCore(erase ? PinLockoutMessage : null, destroyLocalVault: erase);
     }
 
     private void RequestLock()
@@ -398,7 +414,8 @@ public sealed partial class AccountHost
         if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
         _ = ClearOwnedSensitiveClipboardAsync();
         platformContentHidden = true;
-        if (lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
+        if (!pinLocked && lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
+        else StopPlaybackForLock();
         ApplyPrivacySurfaces(clearExisting: true);
         RefreshIncomingCallNotificationForBackground();
     }
@@ -428,6 +445,7 @@ public sealed partial class AccountHost
         if (lockMode == AppLockMode.Pin && shell is not null)
         {
             pinLocked = true;
+            _ = StopMediaPlaybackAsync();
             shell?.ClearHistoryCache();
             operationCancellation?.Cancel();
             pinLockView = null;
@@ -443,6 +461,12 @@ public sealed partial class AccountHost
         RefreshIncomingCallNotificationForBackground();
     }
 
+    private void StopPlaybackForLock()
+    {
+        if (shell?.ActiveViewer is AttachmentImageView viewer) viewer.PauseForBackground();
+        _ = StopMediaPlaybackAsync();
+    }
+
     private async Task<string> ShowPinSetupAsync(string title, string actionLabel, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -455,7 +479,9 @@ public sealed partial class AccountHost
         var error = ErrorNote();
         var submit = Primary(actionLabel);
         var cancel = Link("Cancel");
-        var panel = Page(title, "", input, error, submit, cancel);
+        var reenter = Note("Re-enter your PIN to confirm.");
+        reenter.IsVisible = false;
+        var panel = Page(title, "", reenter, input, error, submit, cancel);
 
         bool confirming = false;
         string? first = null;
@@ -466,6 +492,8 @@ public sealed partial class AccountHost
             first = null;
             input.Clear();
             input.Placeholder = "PIN";
+            input.SetFieldName("App PIN");
+            reenter.IsVisible = false;
             input.SetEnabled(true);
             error.Text = "";
             submit.IsEnabled = true;
@@ -497,9 +525,11 @@ public sealed partial class AccountHost
                 confirming = true;
                 input.Clear();
                 input.Placeholder = "Re-enter PIN";
+                input.SetFieldName("Re-enter PIN");
+                reenter.IsVisible = true;
                 input.FocusInput();
                 error.Text = "";
-                submit.Content = actionLabel;
+                submit.Content = "Confirm PIN";
                 return;
             }
 
@@ -526,7 +556,7 @@ public sealed partial class AccountHost
         EnterSensitiveSurface();
         Content = panel;
         Touch();
-        input.FocusInput();
+        FocusEntryPage(input.FocusInput);
         try { return await result.Task; }
         finally
         {

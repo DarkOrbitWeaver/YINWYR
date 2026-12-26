@@ -54,7 +54,7 @@ public sealed class NewGroupView : Border
         {
             memberList.Children.Add(new TextBlock
             {
-                Text = "Verify a friend first to start a group.",
+                Text = "In Friends, open a profile and choose Compare safety codes to verify them.",
                 FontSize = 13,
                 Foreground = Palette.Secondary,
                 TextWrapping = TextWrapping.Wrap,

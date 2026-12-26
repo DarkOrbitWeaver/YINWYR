@@ -527,7 +527,8 @@ public sealed partial class EncryptedVault
         return eventId;
     }
 
-    public void QueueLocalGroupTextMessage(string chatId, string bodyText, string? replyToId, long nowUnixSeconds)
+    public void QueueLocalGroupTextMessage(string chatId, string bodyText, string? replyToId, long nowUnixSeconds,
+        long draftRevision = 0)
     {
         string text = MessageText.Normalize(bodyText);
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
@@ -558,6 +559,7 @@ public sealed partial class EncryptedVault
             foreach (byte[] recipient in recipients)
                 InsertPendingGroupSendInTx(conn, tx, chatId, recipient, (int)ApplicationEventKind.GroupMessage,
                     payload, nowUnixSeconds, nowUnixSeconds);
+            ClearMatchingDraftInTx(conn, tx, chatId, text, draftRevision);
         });
     }
 

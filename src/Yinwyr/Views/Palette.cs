@@ -105,7 +105,7 @@ internal static class Palette
         ErrorText.Color = snow ? Color.Parse("#B63B45") : Color.Parse("#F08B90");
         Primary.Color = snow ? Color.Parse("#1A1A19") : Color.Parse("#F5F5F5");
         PrimaryInk.Color = snow ? Color.Parse("#FFFFFF") : Color.Parse("#080808");
-        Recording.Color = snow ? Color.Parse("#C84747") : Color.Parse("#FF8383");
+        Recording.Color = snow ? Color.Parse("#B83C3C") : Color.Parse("#FF8383");
         Limit.Color = snow ? Color.Parse("#B3333D") : Color.Parse("#FF9A9A");
         Overlay.Color = snow ? Color.FromArgb(235, 255, 255, 255) : Color.FromArgb(238, 21, 21, 21);
         Scrim.Color = snow ? Color.FromArgb(96, 0, 0, 0) : Color.FromArgb(168, 0, 0, 0);

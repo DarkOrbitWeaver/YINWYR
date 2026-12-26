@@ -74,7 +74,7 @@ public sealed partial class AccountHost
         clearPrompt = ClosePrompt;
         Content = Page(
             "Sign out",
-            "",
+            "Keep data leaves messages and files on this device. Erase removes them.",
             keepData,
             eraseDevice,
             cancel);

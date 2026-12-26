@@ -981,9 +981,13 @@ internal sealed partial class ChatPane : UserControl
             savedHeaderLayout = savedConversation;
             headerIdentityButton.IsHitTestVisible = !savedConversation;
             headerIdentityButton.Focusable = !savedConversation;
-            AutomationProperties.SetName(headerIdentityButton, savedConversation ? "Saved messages" : "Contact details");
-            ToolTip.SetTip(headerIdentityButton, savedConversation ? null : "Contact details");
             moreButton.IsVisible = !savedConversation;
+        }
+        string detailsLabel = savedConversation ? "Saved messages" : entry.IsGroup ? "Group details" : "Contact details";
+        if (AutomationProperties.GetName(headerIdentityButton) != detailsLabel)
+        {
+            AutomationProperties.SetName(headerIdentityButton, detailsLabel);
+            ToolTip.SetTip(headerIdentityButton, savedConversation ? null : detailsLabel);
         }
         if (!string.Equals(titleText.Text, entry.DisplayName, StringComparison.Ordinal)) titleText.Text = entry.DisplayName;
 
@@ -996,7 +1000,7 @@ internal sealed partial class ChatPane : UserControl
         };
         if (savedConversation)
         {
-            SetSubtitle("Private conversation", true);
+            SetSubtitle("On this device", true);
         }
         else
         {

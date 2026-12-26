@@ -223,18 +223,29 @@ internal sealed class WindowsMediaPlayback : IMediaPlayback
         player.MediaEnded -= OnMediaEnded;
         void Cleanup()
         {
-            if (controls is not null)
+            var transport = controls;
+            controls = null;
+            try
             {
-                controls.ButtonPressed -= OnTransportButtonPressed;
-                controls.IsEnabled = false;
-                controls = null;
+                if (transport is not null)
+                {
+                    transport.ButtonPressed -= OnTransportButtonPressed;
+                    try
+                    {
+                        transport.DisplayUpdater.ClearAll();
+                        transport.DisplayUpdater.Update();
+                    }
+                    finally { transport.IsEnabled = false; }
+                }
             }
-            player.Pause();
-            player.Dispose();
-            source?.Dispose();
-            source = null;
-            stream?.Dispose();
-            stream = null;
+            finally
+            {
+                player.Dispose();
+                source?.Dispose();
+                source = null;
+                stream?.Dispose();
+                stream = null;
+            }
         }
         if (Dispatcher.UIThread.CheckAccess()) Cleanup();
         else await Dispatcher.UIThread.InvokeAsync(Cleanup);

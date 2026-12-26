@@ -14,7 +14,6 @@ namespace Yinwyr.Android;
 [Activity(Label = AndroidApp.AppLabel, Icon = "@mipmap/app_icon", MainLauncher = true, Exported = true,
     LaunchMode = LaunchMode.SingleTask,
     Theme = "@style/YinwyrTheme",
-    ScreenOrientation = global::Android.Content.PM.ScreenOrientation.Portrait,
     // Keep resize, font/display-size and locale changes in place. Recreating the activity
     // would lock the vault and lose focus, caret and scroll position.
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize |

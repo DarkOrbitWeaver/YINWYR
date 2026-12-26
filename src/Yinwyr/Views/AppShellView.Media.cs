@@ -647,6 +647,7 @@ public sealed partial class AppShellView
         mediaPlayerCard.HorizontalAlignment = HorizontalAlignment.Stretch;
         mediaPlayerCard.VerticalAlignment = android ? VerticalAlignment.Stretch : VerticalAlignment.Center;
         mediaPlayerCard.Child = layout;
+        KeyboardNavigation.SetTabNavigation(mediaPlayerCard, KeyboardNavigationMode.Cycle);
         mediaPlayerCard.SizeChanged += (_, _) => UpdateFullMediaCoverSize();
         mediaPlayerOverlay.SizeChanged += (_, _) => UpdateFullMediaCoverSize();
         mediaPlayerCard.PointerPressed += (_, e) => e.Handled = true;
@@ -1268,6 +1269,7 @@ public sealed partial class AppShellView
         mediaDismissal?.Reset();
         UpdateFullMediaSeek();
         mediaPlayerOverlay.IsVisible = true;
+        UpdateOverlayInteractivity();
         if (OperatingSystem.IsAndroid() && !MotionReduced)
             _ = ViewMotion.EnterAsync(mediaPlayerCard, MotionPrefs.Panel(false), y: 28, initialOpacity: 0.94);
         Dispatcher.UIThread.Post(() => fullMediaCloseButton.Focus());
@@ -1279,7 +1281,9 @@ public sealed partial class AppShellView
         mediaDismissal?.Reset();
         CloseMediaQueue();
         mediaPlayerOverlay.IsVisible = false;
+        UpdateOverlayInteractivity();
         Dispatcher.UIThread.Post(() => mediaIdentityButton.Focus());
+        QueueVisibleRead();
     }
 
     internal void HideMediaBar()
@@ -1299,6 +1303,8 @@ public sealed partial class AppShellView
         mediaBar.IsVisible = false;
         mediaDismissal?.Reset();
         mediaPlayerOverlay.IsVisible = false;
+        UpdateOverlayInteractivity();
+        QueueVisibleRead();
         SetMediaText(mediaTitle, "");
         SetMediaText(fullMediaTitle, "");
         SetMediaText(fullMediaDetail, "");

@@ -395,14 +395,33 @@ public sealed partial class AccountHost : UserControl
 #endif
     }
 
-    private void ShowEnrollment(bool resume = false, string? initialError = null)
+    private Action? enrollmentBack;
+
+    private void BackFromEntryForm()
     {
-        if (stopped || stopping || (!resume && operation is not null) || locking is not null || !CanEnroll()) return;
-        string savedHandle = "";
+        ClearLinkPage();
+        if (vault is not null && !vault.HasAccount() && !vault.HasPendingDeviceLink()) ShowGuestEntry();
+        else ShowEntry(null, allowAutoOpen: false);
+    }
+
+    private void FocusEntryPage(Action focus)
+    {
+        object? page = Content;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!stopped && !stopping && ReferenceEquals(Content, page)) focus();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void ShowEnrollment(string initialHandle = "", string initialDisplayName = "", bool initialNameEdited = false,
+        bool retryTakenHandle = false)
+    {
+        if (stopped || stopping || (!retryTakenHandle && operation is not null) || locking is not null || !CanEnroll()) return;
+        string savedHandle = initialHandle;
         string savedPassword = "";
-        string savedDisplayName = "";
-        bool displayNameEdited = false;
-        string? pendingError = initialError;
+        string savedDisplayName = initialDisplayName;
+        bool displayNameEdited = initialNameEdited;
+        string? pendingError = retryTakenHandle ? "That username is taken. Choose another." : null;
 
         void ClearSecrets()
         {
@@ -476,29 +495,26 @@ public sealed partial class AccountHost : UserControl
 
             clearLinkPage = () => { handle.Text = ""; };
             next.Click += (_, _) => Next();
-            back.Click += (_, _) =>
+            enrollmentBack = () =>
             {
                 ClearSecrets();
                 savedHandle = "";
-                ClearLinkPage();
-                if (vault is not null && !vault.HasAccount() && !vault.HasPendingDeviceLink())
-                    ShowGuestEntry();
-                else
-                    ShowEntry(null, allowAutoOpen: false);
+                BackFromEntryForm();
             };
+            back.Click += (_, _) => enrollmentBack?.Invoke();
             handle.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Next(); e.Handled = true; } };
 
             Content = Page("Choose a username", "Step 1 of 3 · Unique and always lowercase.",
                 handle, hint, error, next, back);
             Touch();
-            handle.Focus();
+            FocusEntryPage(() => handle.Focus());
         }
 
         void ShowPasswordStep()
         {
             ClearLinkPage();
-            var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password");
-            var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+            var password = new PasswordInput("Password", AccountPassword.MaxLength, "Password", "password", showLabel: true);
+            var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
             var error = ErrorNote();
             var next = Primary("Continue");
             var back = Link("Back");
@@ -533,19 +549,19 @@ public sealed partial class AccountHost : UserControl
                 confirm.Clear();
             };
             next.Click += (_, _) => Next();
-            back.Click += (_, _) =>
+            enrollmentBack = () =>
             {
                 ClearSecrets();
-                ClearLinkPage();
                 ShowUsernameStep();
             };
+            back.Click += (_, _) => enrollmentBack?.Invoke();
             password.OnKeyDown(Key.Enter, confirm.FocusInput);
             confirm.OnKeyDown(Key.Enter, Next);
 
             Content = Page("Set a password", "Step 2 of 3 · Protects your account on this device.",
                 password, confirm, error, next, back);
             Touch();
-            password.FocusInput();
+            FocusEntryPage(password.FocusInput);
         }
 
         void ShowDisplayNameStep()
@@ -603,33 +619,33 @@ public sealed partial class AccountHost : UserControl
                 }
                 string handleValue = savedHandle;
                 string secret = savedPassword;
+                bool nameEdited = displayNameEdited || !string.Equals(displayName, savedDisplayName, StringComparison.Ordinal);
                 ClearSecrets();
                 savedHandle = "";
                 savedDisplayName = "";
                 name.Text = "";
                 ClearLinkPage();
-                Begin(ct => EnrollAsync(handleValue, displayName, secret, ct));
+                Begin(ct => EnrollAsync(handleValue, displayName, secret, nameEdited, ct));
             }
 
-            clearLinkPage = () => { name.Text = ""; };
+            clearLinkPage = () => { name.Text = ""; ClearSecrets(); };
             create.Click += (_, _) => Submit();
-            back.Click += (_, _) =>
+            enrollmentBack = () =>
             {
                 if (name.Text?.Trim() is { Length: > 0 } current && current != savedDisplayName)
                 {
                     savedDisplayName = current;
                     displayNameEdited = true;
                 }
-                ClearLinkPage();
                 ShowPasswordStep();
             };
+            back.Click += (_, _) => enrollmentBack?.Invoke();
             name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Submit(); e.Handled = true; } };
 
             Content = Page("Pick your display name", "Step 3 of 3",
                 nameRow, hint, error, create, back);
             Touch();
-            name.Focus();
-            name.SelectAll();
+            FocusEntryPage(() => { name.Focus(); name.SelectAll(); });
         }
 
         ShowUsernameStep();
@@ -691,16 +707,6 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR is busy right now. Try again later.");
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
-        {
-            if (fence.IsStillValid(generation))
-            {
-                if (vault is not null && !vault.HasAccount() && CanEnroll())
-                    ShowEnrollment(resume: false, initialError: "That username is taken. Choose another.");
-                else
-                    await ReturnToEntryAsync("That username is taken. Choose another.");
-            }
-        }
         catch (HttpRequestException ex) when (ex.StatusCode is not null)
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync("YINWYR couldn't finish that. Try again later.");
@@ -719,7 +725,7 @@ public sealed partial class AccountHost : UserControl
             if (fence.IsStillValid(generation))
             {
                 if (Store().Presence != VaultPresence.Absent)
-                    ShowLocalVaultRecovery("Couldn't unlock the existing local vault on this device. Your saved data has not been erased or replaced.");
+                    await ReturnToEntryAsync("Couldn't open the local vault.", showStorageOptions: true);
                 else
                     await ReturnToEntryAsync("Couldn't access your account. Your existing data has not been replaced.");
             }
@@ -852,7 +858,7 @@ public sealed partial class AccountHost : UserControl
             UnauthorizedAccessException or HttpRequestException or ArgumentException or InvalidDataException or
             Microsoft.Data.Sqlite.SqliteException;
 
-    private async Task EnrollAsync(string handle, string name, string password, CancellationToken ct)
+    private async Task EnrollAsync(string handle, string name, string password, bool nameEdited, CancellationToken ct)
     {
         if (!CanEnroll() || origin is null) throw new CryptographicException("Enrollment is unavailable.");
         if (vault is null)
@@ -862,9 +868,18 @@ public sealed partial class AccountHost : UserControl
         }
         ct.ThrowIfCancellationRequested();
         if (vault.HasAccount()) throw new InvalidOperationException("Account already exists.");
-        lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+        lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
         string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-        await lifecycle.RegisterAsync(handle, name, label, password, AdminProtector(), ConfirmRecoveryAsync, ct);
+        try { await lifecycle.RegisterAsync(handle, name, label, password, AdminProtector(), ConfirmRecoveryAsync, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (CanEnroll() && !vault.HasAccount() && !vault.HasPendingDeviceLink())
+                ShowEnrollment(handle, name, nameEdited, retryTakenHandle: true);
+            else
+                await ReturnToEntryAsync("Couldn't finish creating the account.");
+            return;
+        }
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
@@ -979,7 +994,7 @@ public sealed partial class AccountHost : UserControl
         confirmErase.Click += (_, _) => Begin(EraseLocalVaultAsync);
         Content = Page("Erase local vault on this device?", "", warning, cancel, confirmErase);
         Touch();
-        cancel.Focus();
+        FocusEntryPage(() => cancel.Focus());
     }
 
     private async Task EraseLocalVaultAsync(CancellationToken ct)
@@ -1011,9 +1026,9 @@ public sealed partial class AccountHost : UserControl
         if (stopped || stopping || operation is not null || locking is not null || !CanSignInLocal() || !ReferenceEquals(Content, login))
             return;
         ClearLinkPage();
-        var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");
-        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "password");
-        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+        var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
+        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
         var error = ErrorNote();
         var submit = Primary("Reset password");
         var back = Link("Back");
@@ -1052,7 +1067,7 @@ public sealed partial class AccountHost : UserControl
         }
 
         submit.Click += (_, _) => Submit();
-        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        back.Click += (_, _) => BackFromEntryForm();
         recovery.OnKeyDown(Key.Enter, () => password.FocusInput());
         password.OnKeyDown(Key.Enter, () => confirm.FocusInput());
         confirm.OnKeyDown(Key.Enter, () => submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
@@ -1066,7 +1081,7 @@ public sealed partial class AccountHost : UserControl
         EnterSensitiveSurface();
         Content = Page("Reset password", "Use the recovery key from when you created your account.",
             recovery, password, confirm, error, submit, back);
-        recovery.FocusInput();
+        FocusEntryPage(recovery.FocusInput);
         Touch();
     }
 
@@ -1148,6 +1163,14 @@ public sealed partial class AccountHost : UserControl
         ApplyScreenProtectionPreference(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
         if (authenticated) vault.ResetPinFailures();
+        if (showPinGate && privacy.LockMode == AppLockMode.Pin && privacy.HasPin &&
+            vault.ReadPinFailures() >= LocalCodePolicy.MaxFailuresBeforeCancel)
+        {
+            suppressAutoOpen = true;
+            Content = Page("Erasing this device", "", Progress());
+            await SignOutCoreAsync(PinLockoutMessage, destroyLocalVault: true, ct);
+            return;
+        }
         lifecycle ??= CreateLifecycle(vault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
@@ -1279,13 +1302,14 @@ public sealed partial class AccountHost : UserControl
 
     public void OnNetworkAvailable()
     {
-        if (stopped || stopping || locking is not null || lifecycle is null || shell is null) return;
+        if (stopped || stopping || locking is not null || lifecycle is not { } owner || shell is null) return;
         var previous = inboxSyncCancellation;
         inboxSyncCancellation = null;
         inboxSyncTask = null;
         previous?.Cancel();
         StartInboxSync();
         KickPendingRetry(restart: true);
+        _ = FlushGroupSendsAndRefreshAsync(owner);
     }
 
     private void KickPendingRetry(bool restart = false)
@@ -1602,7 +1626,12 @@ public sealed partial class AccountHost : UserControl
     public bool TryNavigateBack()
     {
         if (stopped || stopping || locking is not null) return true;
-        if (Content is PinLockView) return false;
+        if (Content is PinLockView pin)
+        {
+            if (!pin.IsConfirmingErase) return false;
+            pin.HideEraseConfirmation();
+            return true;
+        }
         if (clearPrompt is not null) { clearPrompt(); return true; }
         if (operation is not null)
         {
@@ -1622,10 +1651,15 @@ public sealed partial class AccountHost : UserControl
             if (!ReferenceEquals(Content, shell)) { ReturnToWorkspace(); return true; }
             return shell.TryBack();
         }
-        if (Content is LoginView or PinLockView) return false;
-        if (shell is null && vault is null)
+        if (Content is LoginView) return false;
+        if (enrollmentBack is { } back)
         {
-            ShowEntry(null, allowAutoOpen: false);
+            back();
+            return true;
+        }
+        if (vault is null || !vault.HasAccount() && !vault.HasPendingDeviceLink())
+        {
+            BackFromEntryForm();
             return true;
         }
         _ = LockAsync();
@@ -1693,6 +1727,7 @@ public sealed partial class AccountHost : UserControl
         if (!renewed) return;
         StartInboxSync();
         UpdateBackgroundDeliveryState();
+        _ = FlushGroupSendsAndRefreshAsync(owner);
     }
 
     private void RequestSignIn()
@@ -1739,49 +1774,51 @@ public sealed partial class AccountHost : UserControl
     {
         if (stopped || operation is not null || locking is not null || vault is null) return;
         suppressAutoOpen = true;
-        Begin(async ct =>
+        Begin(ct => SignOutCoreAsync(message, destroyLocalVault, ct));
+    }
+
+    private async Task SignOutCoreAsync(string? message, bool destroyLocalVault, CancellationToken ct)
+    {
+        bool remoteConfirmed = false, saved = true, cleared = true;
+        try
         {
-            bool remoteConfirmed = false, saved = true, cleared = true;
-            try
+            if (lifecycle is not null)
             {
-                if (lifecycle is not null)
+                try { remoteConfirmed = await lifecycle.SignOutAsync(ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested &&
+                    ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or
+                        Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException)
                 {
-                    try { remoteConfirmed = await lifecycle.SignOutAsync(ct); }
-                    catch (Exception ex) when (!ct.IsCancellationRequested &&
-                        ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or
-                            Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException)
-                    {
-                        remoteConfirmed = false;
-                    }
+                    remoteConfirmed = false;
                 }
-                else vault.SetStaySignedIn(false);
-                ct.ThrowIfCancellationRequested();
-                saved = await DisposeWorkspaceAsync();
-                ct.ThrowIfCancellationRequested();
             }
-            catch (Exception ex) when (destroyLocalVault)
+            else vault?.SetStaySignedIn(false);
+            ct.ThrowIfCancellationRequested();
+            saved = await DisposeWorkspaceAsync();
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (Exception ex) when (destroyLocalVault)
+        {
+            // A PIN lockout must clear the local vault even when the normal sign-out was interrupted.
+            saved = false;
+            Trace.TraceWarning($"Sign-out before PIN lockout cleanup failed ({ex.GetType().Name}).");
+        }
+        finally
+        {
+            bool vaultAbsentAfterDestroy = false;
+            if (destroyLocalVault)
             {
-                // A PIN lockout must clear the local vault even when the normal sign-out was interrupted.
-                saved = false;
-                Trace.TraceWarning($"Sign-out before PIN lockout cleanup failed ({ex.GetType().Name}).");
+                // Destroy the local vault and its hardware key, so a copy of the app
+                // data taken earlier cannot be reopened to guess the PIN again.
+                await CloseWorkspaceForEraseAsync();
+                var store = Store();
+                cleared = await DestroyLocalAppArtifactsAsync(store);
+                vaultAbsentAfterDestroy = store.Presence == VaultPresence.Absent;
             }
-            finally
-            {
-                bool vaultAbsentAfterDestroy = false;
-                if (destroyLocalVault)
-                {
-                    // Destroy the local vault and its hardware key, so a copy of the app
-                    // data taken earlier cannot be reopened to guess the PIN again.
-                    await CloseWorkspaceForEraseAsync();
-                    var store = Store();
-                    cleared = await DestroyLocalAppArtifactsAsync(store);
-                    vaultAbsentAfterDestroy = store.Presence == VaultPresence.Absent;
-                }
-                if (!vaultAbsentAfterDestroy) Store().SetSignedOut(true);
-                ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)
-                    : "Signed out. Local data could not be fully cleared; clear this app's storage before signing in again.", allowAutoOpen: false);
-            }
-        });
+            if (!vaultAbsentAfterDestroy) Store().SetSignedOut(true);
+            ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)
+                : "Signed out. Local data could not be fully cleared; clear this app's storage before signing in again.", allowAutoOpen: false);
+        }
     }
 
     internal static string SignOutResultMessage(bool saved, bool remoteConfirmed)
@@ -1792,14 +1829,16 @@ public sealed partial class AccountHost : UserControl
             : "Signed out on this device. The service didn't confirm revocation; this session can remain active until it expires.";
     }
 
-    private async Task ReturnToEntryAsync(string message)
+    private async Task ReturnToEntryAsync(string message, bool showStorageOptions = false)
     {
         ClearLinkPage();
         Content = Page("Locking", "", Progress());
         try
         {
             bool saved = await DisposeWorkspaceAsync();
-            ShowEntry(saved ? message : "Locked. A pending local change could not be saved.");
+            string result = saved ? message : "Locked. A pending local change could not be saved.";
+            if (showStorageOptions) ShowLocalVaultRecovery(result);
+            else ShowEntry(result);
         }
         catch (Exception) { Environment.Exit(1); }
     }
@@ -2243,6 +2282,7 @@ public sealed partial class AccountHost : UserControl
             stack.Children.Add(subtitle);
         }
         foreach (var control in controls) stack.Children.Add(control);
+        UiTextScale.Apply(stack, UiTextScale.Current);
         return new ScrollViewer
         {
             Content = stack,

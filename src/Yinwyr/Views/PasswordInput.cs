@@ -19,13 +19,13 @@ internal sealed class PasswordInput : Grid
     private string placeholderText;
 
     public PasswordInput(string placeholder, int maxLength, string fieldName, string revealNoun,
-        double fontSize = 15, double minHeight = 46, bool centered = false)
+        double fontSize = 15, double minHeight = 46, bool centered = false, bool showLabel = false)
     {
         this.revealNoun = revealNoun;
-        placeholderText = placeholder;
+        placeholderText = showLabel ? "" : placeholder;
         box = new TextBox
         {
-            PlaceholderText = placeholder,
+            PlaceholderText = placeholderText,
             PasswordChar = '●',
             MaxLength = maxLength,
             IsUndoEnabled = false,
@@ -68,6 +68,13 @@ internal sealed class PasswordInput : Grid
             if (box.IsFocused || box.Focus()) box.RevealPassword = !box.RevealPassword;
         };
 
+        if (showLabel)
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto");
+            Children.Add(new TextBlock { Text = fieldName, Foreground = Palette.Secondary, Margin = new Thickness(0, 0, 0, 6) });
+            SetRow(box, 1);
+            SetRow(reveal, 1);
+        }
         Children.Add(box);
         Children.Add(reveal);
     }
@@ -89,6 +96,8 @@ internal sealed class PasswordInput : Grid
     }
 
     public void FocusInput() => box.Focus();
+
+    public void SetFieldName(string name) => AutomationProperties.SetName(box, name);
 
     public void OnKeyDown(Key key, Action action) => box.KeyDown += (_, e) =>
     {

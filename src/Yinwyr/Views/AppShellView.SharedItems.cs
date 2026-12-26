@@ -50,7 +50,7 @@ public sealed partial class AppShellView
         sharedCard.Child = layout;
         UiTextScale.Apply(sharedCard, textScale);
         sharedScrim.IsVisible = true;
-        profileScrim.IsEnabled = false;
+        UpdateOverlayInteractivity();
         Dispatcher.UIThread.Post(() => back.Focus());
     }
 
@@ -58,7 +58,7 @@ public sealed partial class AppShellView
     {
         if (!sharedScrim.IsVisible) return;
         ClearSharedItems();
-        profileScrim.IsEnabled = !sheetScrim.IsVisible;
+        UpdateOverlayInteractivity();
         var opener = sharedOpener;
         sharedOpener = null;
         if (opener is not null) Dispatcher.UIThread.Post(() => opener.Focus());

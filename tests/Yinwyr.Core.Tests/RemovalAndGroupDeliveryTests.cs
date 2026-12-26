@@ -119,6 +119,25 @@ public sealed class RemovalAndGroupDeliveryTests
     }
 
     [Fact]
+    public async Task GroupQueueClearsOnlyTheSubmittedDraftRevision()
+    {
+        using var service = new ContactServiceFixture();
+        await using var me = await service.CreateAccountAsync("mira");
+        string chat = me.Vault.CreateLocalGroup("Trip", [Bytes()], Now);
+        long first = me.Vault.SaveDraftRevision(chat, "First", Now);
+        long next = me.Vault.SaveDraftRevision(chat, "Second", Now);
+        ConversationEntry ReadChat() => Assert.Single(me.Vault
+            .BuildWorkspaceSnapshot(isOnline: false, hasMissingProof: false).Conversations, c => c.Id == chat);
+
+        me.Vault.QueueLocalGroupTextMessage(chat, "First", null, Now, first);
+        Assert.Equal("Second", ReadChat().Draft);
+
+        me.Vault.QueueLocalGroupTextMessage(chat, "Second", null, Now, next);
+        Assert.Empty(ReadChat().Draft);
+        Assert.Equal(2, me.Vault.LoadDuePendingGroupSends(Now).Count);
+    }
+
+    [Fact]
     public async Task GroupMessagesRequireRelayAcceptanceForEveryRecipient()
     {
         using var service = new ContactServiceFixture();

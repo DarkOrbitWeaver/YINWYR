@@ -141,7 +141,8 @@ public sealed partial class AppShellView
         callSurface.IsVisible = false;
         callStrip.IsVisible = false;
         callChatId = null;
-        shellGrid.IsEnabled = true;
+        UpdateOverlayInteractivity();
+        QueueVisibleRead();
     }
 
     private void ResetCallClock()
@@ -166,7 +167,6 @@ public sealed partial class AppShellView
         callBannerHidden = false;
         callSurface.IsVisible = false;
         callStrip.IsVisible = true;
-        shellGrid.IsEnabled = true;
         ProjectLayout();
     }
 
@@ -190,7 +190,6 @@ public sealed partial class AppShellView
         {
             if (callSurface.IsVisible) return;
             callStrip.IsVisible = !callBannerHidden;
-            shellGrid.IsEnabled = true;
             return;
         }
         ShowCallSurface();
@@ -200,7 +199,7 @@ public sealed partial class AppShellView
     {
         callStrip.IsVisible = false;
         callSurface.IsVisible = true;
-        shellGrid.IsEnabled = false;
+        UpdateOverlayInteractivity();
     }
 
     private void CloseTransientCallOverlays()

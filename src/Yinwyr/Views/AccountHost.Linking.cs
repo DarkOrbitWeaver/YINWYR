@@ -84,9 +84,9 @@ public sealed partial class AccountHost
             return;
         }
         ClearLinkPage();
-        var record = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key");
-        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "password");
-        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password");
+        var record = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
+        var password = new PasswordInput("New password", AccountPassword.MaxLength, "New password", "new password", showLabel: true);
+        var confirm = new PasswordInput("Confirm password", AccountPassword.MaxLength, "Confirm password", "password confirmation", showLabel: true);
         var check = ConfirmCheck("Old devices are signed out. Messages are not restored.");
         var error = ErrorNote();
         var recover = Primary("Recover account");
@@ -147,19 +147,20 @@ public sealed partial class AccountHost
                 await OpenWorkspaceAsync(ct, authenticated: true);
             });
         };
-        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        back.Click += (_, _) => BackFromEntryForm();
         record.OnKeyDown(Avalonia.Input.Key.Enter, () => password.FocusInput());
         password.OnKeyDown(Avalonia.Input.Key.Enter, () => confirm.FocusInput());
         confirm.OnKeyDown(Avalonia.Input.Key.Enter, () => recover.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
         EnterSensitiveSurface();
         Content = Page("Recover account", "Old devices are signed out and previous messages are not restored.",
             record, password, confirm, check, error, recover, back);
-        record.FocusInput();
+        FocusEntryPage(record.FocusInput);
         Touch();
     }
 
     private void ClearLinkPage()
     {
+        enrollmentBack = null;
         CancelActiveLinkFlow(cancelRemoteOffer: false);
         var clear = clearLinkPage;
         clearLinkPage = null;
@@ -246,11 +247,10 @@ public sealed partial class AccountHost
 
         var moreOptions = Link("More options");
         moreOptions.FontSize = 12.5;
-        moreOptions.Opacity = 0.8;
         moreOptions.Click += (_, _) => ShowNewDeviceLinkOptions();
 
         var back = Link("Back");
-        back.Click += (_, _) => { ClearLinkPage(); ShowEntry(); };
+        back.Click += (_, _) => BackFromEntryForm();
 
         clearLinkPage = () => input.Text = "";
 
@@ -282,7 +282,6 @@ public sealed partial class AccountHost
         {
             var recoverLink = Link("Recover with recovery key");
             recoverLink.FontSize = 12.5;
-            recoverLink.Opacity = 0.72;
             recoverLink.Click += (_, _) => { ClearLinkPage(); ShowRecovery(); };
             links.Children.Add(recoverLink);
         }
@@ -292,7 +291,7 @@ public sealed partial class AccountHost
         Content = Page("Connect this device",
             "On your signed-in device, open Settings → Devices → Link a device.",
             stack);
-        if (!CanScanQrCamera) input.Focus();
+        if (!CanScanQrCamera) FocusEntryPage(() => input.Focus());
         Touch();
     }
 
@@ -866,7 +865,6 @@ public sealed partial class AccountHost
 
                 var moreToggle = Link("More options");
                 moreToggle.FontSize = 12.5;
-                moreToggle.Opacity = 0.8;
                 moreToggle.Click += (_, _) =>
                 {
                     morePanel.IsVisible = !morePanel.IsVisible;
@@ -1042,7 +1040,7 @@ public sealed partial class AccountHost
         Content = Page("Link a device",
             "Enter the QR code or 10-character code shown on your new device.",
             input, error, connect, back);
-        input.Focus();
+        FocusEntryPage(() => input.Focus());
         Touch();
     }
 
@@ -1535,7 +1533,6 @@ public sealed partial class AccountHost
 
         var toggle = Link("Verify full code");
         toggle.FontSize = 12.5;
-        toggle.Opacity = 0.8;
         toggle.Click += (_, _) =>
         {
             hexText.IsVisible = !hexText.IsVisible;
@@ -1637,7 +1634,7 @@ public sealed partial class AccountHost
         };
         Content = Page("Link this device (manual)",
             "Approve this device from YINWYR on a device you already use.", handle, error, next, back);
-        handle.Focus();
+        FocusEntryPage(() => handle.Focus());
         Touch();
     }
 

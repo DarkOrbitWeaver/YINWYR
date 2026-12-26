@@ -29,7 +29,7 @@ public sealed class PinLockView : UserControl
     internal bool HasError => error.IsVisible;
     internal bool IsConfirmingErase => confirmErasePanel.IsVisible;
 
-    public PinLockView(string? message = null)
+    public PinLockView(string? message = null, double? textScale = null)
     {
         Background = Palette.Canvas;
         AutomationProperties.SetName(this, "Enter PIN");
@@ -205,6 +205,7 @@ public sealed class PinLockView : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         };
+        UiTextScale.Apply(card, textScale ?? UiTextScale.Current);
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape && confirmErasePanel.IsVisible)

@@ -81,7 +81,7 @@ public sealed partial class AccountLifecycle
             ? raw
             : null;
         byte[]? hash = avatar is not null ? SHA256.HashData(avatar) : null;
-        string? name = hidden ? null : profile.DisplayNameOverride;
+        string? name = hidden ? null : profile.DisplayNameOverride ?? vault.ReadAccountDisplayName();
         var payload = new ProfileUpdatePayload(rev, name, profile.Visibility, avatar, hash).Encode();
 
         var snap = vault.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, summariesOnly: true);

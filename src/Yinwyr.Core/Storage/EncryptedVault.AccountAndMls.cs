@@ -125,6 +125,13 @@ public sealed partial class EncryptedVault
         return cmd.ExecuteScalar() as string;
     });
 
+    internal string? ReadAccountDisplayName() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT display_name FROM account_meta WHERE id=1;";
+        return cmd.ExecuteScalar() as string;
+    });
+
     public bool HasAccount() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

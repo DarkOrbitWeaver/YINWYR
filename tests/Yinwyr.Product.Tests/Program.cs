@@ -2071,7 +2071,13 @@ internal static partial class Program
         AccountAvailability.SetDebugOverride(true);
         var host = new AccountHost(new LoginView(), directory.FullName, new Uri("https://yinwyr.test"), _ => null, true,
             deviceKeyProtector: () => deviceProtector,
-            debugHooks: new AccountHost.DebugHooks { OverrideProtector = _ => protector, CreateWitness = () => null });
+            debugHooks: new AccountHost.DebugHooks
+            {
+                OverrideProtector = _ => protector,
+                CreateWitness = () => null,
+                CreateWireHandler = () => new SignupConflictHandler(),
+                AutoConfirmRecovery = true
+            });
         try
         {
             window.Width = 410;
@@ -2111,6 +2117,21 @@ internal static partial class Program
             await ClickAsync("Continue");
             await EnterPasswordAsync();
             Require(Field("Display name").Text == "Nadia", "Changing a username preserves a manually edited display name.");
+            await ClickAsync("Create account");
+            var wait = Stopwatch.StartNew();
+            while (wait.Elapsed < TimeSpan.FromSeconds(10) && !ShowsConflict())
+                await SettleAsync(window);
+            Require(ShowsConflict() && Field("Username").Text == "alexsmith",
+                "A signup conflict returns to the username step with the attempted handle and an inline error.");
+            Capture(window, captures, "enrollment-username-conflict.png");
+            Field("Username").Text = "alex";
+            await ClickAsync("Continue");
+            Require(string.IsNullOrEmpty(Field("Password").Text), "Retrying enrollment starts with an empty password field.");
+            await EnterPasswordAsync();
+            Require(Field("Display name").Text == "Nadia", "Retrying enrollment preserves a manually chosen display name.");
+
+            bool ShowsConflict() => host.GetVisualDescendants().OfType<TextBlock>().Any(text =>
+                text.IsEffectivelyVisible && text.Text == "That username is taken. Choose another.");
         }
         finally
         {
@@ -4081,8 +4102,8 @@ internal static partial class Program
             await SettleAsync(window);
             Capture(window, captures, "saved-messages-conversation.png");
             var savedPane = savedShell.GetVisualDescendants().OfType<ChatPane>().Single();
-            Require(savedPane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Private conversation"),
-                "Saved Messages opens as a private conversation instead of a bookmark list.");
+            Require(savedPane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "On this device"),
+                "Saved messages identifies the scope of the current conversation.");
             Require(!savedPane.GetVisualDescendants().OfType<Button>()
                     .Single(b => AutomationProperties.GetName(b) == "More actions").IsEffectivelyVisible,
                 "Saved Messages has no chat settings menu.");
@@ -6986,8 +7007,8 @@ internal static partial class Program
             var changePhotoBtn = shell.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Change photo");
             Require(changePhotoBtn.IsEnabled &&
-                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Saved here. Syncs when online." || t.Text == "Syncs to friends and your devices."),
-                "Local profile photo stays editable offline and states its device-local scope honestly.");
+                    shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Currently shared with verified friends."),
+                "Local profile photo stays editable offline and the editor describes its current sharing audience.");
             nameBox.Text = "My Local Alias";
             shell.GetVisualDescendants().OfType<EditProfileView>().Single().GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Friends")
@@ -7543,6 +7564,7 @@ internal static partial class Program
                 });
                 seededLinked.SetPinLock(pinCode);
                 seededLinked.SetStaySignedIn(true);
+                seededLinked.SaveAppearance(new AppearancePreferences(130, true, false));
                 linkedSnapshot = seededLinked.BuildWorkspaceSnapshot(false, true);
             }
             // Verify PinLockView hides @username and shows inline 2-tap panic erase confirmation.
@@ -7590,8 +7612,6 @@ internal static partial class Program
                 "Online sync is ON and locked while multiple devices are linked.");
             Capture(window, captures, "m1-settings-online-sync-multi.png");
 
-            // Verify linked device AccountHost: signed-out password lock on linkedDir -> panic-clean EraseDeviceButton wipes linkedDir + welcome + platform artifact!
-            linkedStore.SetSignedOut(true);
             var linkedLogin = new LoginView();
             host = new AccountHost(linkedLogin, linkedDir, new Uri("https://yinwyr.test"), _ => null, true,
                 deviceKeyProtector: () => deviceProtector,
@@ -7609,7 +7629,19 @@ internal static partial class Program
                     CreateWitness = () => null
                 });
             window.SetView(host);
-            await SettleAsync(window);
+            for (int i = 0; i < 40 && host.Content is not PinLockView; i++)
+                await SettleAsync(window);
+            Require(host.Content is PinLockView, "The linked device relaunches to its PIN gate.");
+            var linkedPin = (PinLockView)host.Content!;
+            Require(linkedPin.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Enter PIN").FontSize == 26,
+                "The PIN gate uses the saved text size before mounting the workspace.");
+            linkedPin.ShowEraseConfirmation();
+            Require(host.TryNavigateBack() && !linkedPin.IsConfirmingErase && ReferenceEquals(host.Content, linkedPin) &&
+                    Directory.Exists(linkedDir), "Native Back dismisses only the erase confirmation.");
+            Click(linkedPin.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Use password instead")));
+            for (int i = 0; i < 40 && !ReferenceEquals(host.Content, linkedLogin); i++)
+                await SettleAsync(window);
+            Require(ReferenceEquals(host.Content, linkedLogin), "Use password returns from the PIN gate to sign-in.");
             Require(!linkedLogin.GetVisualDescendants().OfType<TextBlock>().Any(t => (t.Text ?? "").Contains("linked_user", StringComparison.OrdinalIgnoreCase)),
                 "Linked device lock screen hides @username by default.");
             linkedLogin.FindControl<Button>("EraseDeviceButton")!
@@ -7661,6 +7693,9 @@ internal static partial class Program
         await SettleAsync(window);
         Require(ButtonIn(shell, "Go to Friends") is { IsEnabled: true } && ButtonIn(shell, "Create group") is null,
             "The empty group picker offers a route to verification without offering group creation.");
+        Require(TopLevel.GetTopLevel(shell)?.FocusManager?.GetFocusedElement() is Control focused &&
+                focused.GetVisualAncestors().Any(ancestor => ancestor is NewGroupView),
+            "The group picker moves keyboard focus into the modal.");
         Capture(window, captures, "group-no-verified-friends.png");
         Click(ButtonIn(shell, "Go to Friends")!);
         await SettleAsync(window);
@@ -7736,6 +7771,22 @@ internal static partial class Program
         UiTheme.Apply(UiTheme.Obsidian);
         window.Width = 1120;
         window.Height = 740;
+        var previewShell = PreviewWorkspace.Create();
+        window.SetView(previewShell);
+        previewShell.SelectConversation("mira");
+        await SettleAsync(window);
+        var pane = previewShell.DebugChatPane;
+        var chat = previewShell.CurrentSnapshot.Conversations.First(c => c.Id == "mira");
+        var own = chat.Messages.First(m => m.IsOwn && !m.IsWithdrawn && !m.IsPendingSend);
+        Require(pane.BeginMessageEdit(chat, own, "Edited but not saved", new MessageRevision(1, "fixture")),
+            "The preview chat has an editable message.");
+        pane.ToggleSearch();
+        await SettleAsync(window);
+        bool SearchVisible() => pane.GetVisualDescendants().OfType<TextBox>().Any(box =>
+            box.IsEffectivelyVisible && AutomationProperties.GetName(box) == "Search in conversation");
+        Require(SearchVisible() && previewShell.TryBack() && !SearchVisible() && pane.IsEditingMessage,
+            "The first Back closes search and preserves the edit.");
+        Require(previewShell.TryBack() && !pane.IsEditingMessage, "The next Back cancels the edit.");
     }
 
     // Windows can't delete the vault file while it is open.
@@ -7949,6 +8000,16 @@ internal static partial class Program
         public void ClearCall() { }
         public void ClearAll() { }
         public void SetContentHidden(bool hidden) { }
+    }
+
+    private sealed class SignupConflictHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Conflict)
+            {
+                Content = new System.Net.Http.StringContent("{\"error\":\"handle_on_hold\"}")
+            });
     }
 
     private sealed class OfflineHttpHandler : System.Net.Http.HttpMessageHandler

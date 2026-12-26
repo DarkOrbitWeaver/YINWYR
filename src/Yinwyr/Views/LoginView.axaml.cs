@@ -200,9 +200,9 @@ public sealed partial class LoginView : UserControl
     {
         string username = usernameRequired ? (UsernameBox.Text?.Trim() ?? "") : "";
         string password = PasswordBox.Text ?? "";
-        if (password.Length == 0 || (usernameRequired && username.Length == 0))
+        if (usernameRequired && username.Length == 0)
         {
-            ShowError(usernameRequired ? "Enter your username and password." : "Enter your password.");
+            ShowError("Enter your username.", UsernameBox);
             return;
         }
         if (usernameRequired)
@@ -210,10 +210,15 @@ public sealed partial class LoginView : UserControl
             try { HandleRules.NormalizeAndValidate(username); }
             catch (ArgumentException)
             {
-                ShowError("That username or password is incorrect.");
+                ShowError("That username or password is incorrect.", UsernameBox);
                 ClearPassword();
                 return;
             }
+        }
+        if (password.Length == 0)
+        {
+            ShowError("Enter your password.");
+            return;
         }
         AccountPasswordCheck check = AccountPassword.Validate(password);
         if (!check.IsValid)
@@ -228,11 +233,11 @@ public sealed partial class LoginView : UserControl
         ClearPassword();
     }
 
-    private void ShowError(string message)
+    private void ShowError(string message, Control? focus = null)
     {
         SignInError.Text = message;
         SignInError.IsVisible = true;
-        PasswordBox.Focus();
+        (focus ?? PasswordBox).Focus();
     }
 
     private void Skip()
