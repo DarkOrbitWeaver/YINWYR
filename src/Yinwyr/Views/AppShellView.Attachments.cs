@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using System.Security.Cryptography;
@@ -279,7 +280,8 @@ public sealed partial class AppShellView
         }
     }
 
-    internal async Task ReviewAttachmentTextAsync(string name, byte[] verifiedBytes, CancellationToken ct)
+    internal async Task<bool> ReviewAttachmentTextAsync(string name, byte[] verifiedBytes, CancellationToken ct,
+        bool canSaveCopy = false)
     {
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var text = new TextBlock { Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap };
@@ -289,16 +291,25 @@ public sealed partial class AppShellView
         };
         var offsets = new Stack<int>();
         int offset = 0, nextOffset = 0;
-        var previous = new Button { Content = "Previous" };
-        var more = new Button { Content = "More" };
-        var close = new Button { Content = "Close" };
+        var previous = new Button { Content = "Previous", Classes = { "secondary" }, MinHeight = 44 };
+        var next = new Button
+        {
+            Content = "Next", Classes = { "secondary" }, MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var close = new Button { Content = "Close", Classes = { "secondary" } };
+        var save = new Button { Content = "Save a copy", Classes = { "primary" } };
+        Grid.SetColumn(next, 1);
+        var navigation = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Children = { previous, next } };
+        var preview = new StackPanel { Spacing = 8, Children = { content, navigation } };
+        bool saveRequested = false;
         void LoadPage(int start)
         {
             text.Text = AttachmentTextPreview.DecodePage(verifiedBytes, start, out nextOffset);
             offset = start;
             content.Offset = default;
-            previous.IsEnabled = offsets.Count > 0;
-            more.IsVisible = nextOffset < verifiedBytes.Length;
+            previous.IsVisible = offsets.Count > 0;
+            next.IsVisible = nextOffset < verifiedBytes.Length;
+            navigation.IsVisible = previous.IsVisible || next.IsVisible;
         }
         void ShowPage(int start)
         {
@@ -306,29 +317,42 @@ public sealed partial class AppShellView
             catch (InvalidDataException)
             {
                 text.Text = "This part of the file could not be read as UTF-8.";
-                previous.IsEnabled = offsets.Count > 0;
-                more.IsVisible = false;
+                previous.IsVisible = offsets.Count > 0;
+                next.IsVisible = false;
+                navigation.IsVisible = previous.IsVisible;
             }
         }
-        previous.Click += (_, _) => { if (!ct.IsCancellationRequested && offsets.TryPop(out int start)) ShowPage(start); };
-        more.Click += (_, _) =>
+        previous.Click += (_, _) =>
+        {
+            if (ct.IsCancellationRequested || !offsets.TryPop(out int start)) return;
+            ShowPage(start);
+            if (!previous.IsVisible && next.IsVisible) next.Focus();
+        };
+        next.Click += (_, _) =>
         {
             if (ct.IsCancellationRequested || nextOffset >= verifiedBytes.Length) return;
             offsets.Push(offset);
             ShowPage(nextOffset);
+            if (!next.IsVisible) previous.Focus();
         };
         close.Click += (_, _) => CloseSheet();
-        content.DetachedFromVisualTree += (_, _) => finished.TrySetResult();
+        save.Click += (_, _) =>
+        {
+            saveRequested = !ct.IsCancellationRequested;
+            CloseSheet();
+        };
+        preview.DetachedFromVisualTree += (_, _) => finished.TrySetResult();
         try
         {
             ShowPage(0);
-            ShowSheet(name, content, close, previous, more);
+            ShowSheet(name, preview, canSaveCopy ? [close, save] : [close]);
             await finished.Task.WaitAsync(ct);
+            return saveRequested;
         }
         finally
         {
             text.Text = "";
-            if (sheetBody.Children.Contains(content)) CloseSheet();
+            if (sheetBody.Children.Contains(preview)) CloseSheet();
         }
     }
 }

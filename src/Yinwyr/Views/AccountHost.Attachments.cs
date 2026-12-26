@@ -743,6 +743,7 @@ public sealed partial class AccountHost
                 return;
             }
             byte[] bytes = await lifecycle!.OpenDirectAttachmentAsync(chatId, eventId, ct);
+            bool saveCopy;
             try
             {
                 ct.ThrowIfCancellationRequested();
@@ -758,9 +759,16 @@ public sealed partial class AccountHost
                     return;
                 }
                 attachmentPreviewActive = true;
-                await shell!.ReviewAttachmentTextAsync(info.Name, bytes, ct);
+                bool canSaveCopy = (!OperatingSystem.IsAndroid() || androidGallerySave is not null) &&
+                    vault!.IsAttachmentExportable(chatId, eventId);
+                saveCopy = await shell!.ReviewAttachmentTextAsync(info.Name, bytes, ct, canSaveCopy);
             }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            finally
+            {
+                attachmentPreviewActive = false;
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+            if (saveCopy) await DownloadAttachmentsAsync(chatId, [eventId], ct);
         });
     }
 

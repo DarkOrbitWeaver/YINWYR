@@ -524,9 +524,11 @@ internal sealed class SettingsPane : UserControl
 
         var dangerList = new StackPanel { Spacing = 10 };
         dangerList.Children.Add(IconActionButton(AccountHost.EraseDeviceButtonText, Icons.Trash, () => EraseDeviceRequested?.Invoke(), danger: true));
+        dangerList.Children.Add(Note("Removes chats and files from this device. Your account stays."));
         if (isApproving && !deviceRemoved)
         {
             dangerList.Children.Add(IconActionButton(AccountHost.DeleteAccountActionText, Icons.Trash, () => DeleteAccountRequested?.Invoke(), danger: true));
+            dangerList.Children.Add(Note("Closes your account and removes data on this device."));
         }
         body.Children.Add(dangerList);
     }
@@ -645,7 +647,8 @@ internal sealed class SettingsPane : UserControl
             bool on = cleanMetadataToggle.IsChecked == true;
             if (on != privacy.CleanMediaMetadata) CleanMediaMetadataRequested?.Invoke(on);
         };
-        body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle));
+        body.Children.Add(SettingRow("Clean media metadata", cleanMetadataToggle,
+            "Removes details like location from JPEG, PNG and WebP photos you send."));
 
         var showNameOnLockToggle = new ToggleSwitch
         {
@@ -768,7 +771,8 @@ internal sealed class SettingsPane : UserControl
             downloadToggle.IsChecked = privacy.VerifyDownloads;
             DownloadVerificationRequested?.Invoke(enabled);
         };
-        body.Children.Add(SettingRow(downloadLabel, downloadToggle));
+        body.Children.Add(SettingRow(downloadLabel, downloadToggle,
+            "Ask for device verification before saving an unencrypted copy outside YINWYR."));
     }
 
     private void BuildDevices()
@@ -809,6 +813,8 @@ internal sealed class SettingsPane : UserControl
                 d.IsCurrentDevice ? (d.IsApprovingDevice ? "This device · Approving device" : "This device") :
                 d.IsApprovingDevice ? "Approving device" : "Linked";
             details.Children.Add(Note(status));
+            if (d.IsApprovingDevice && !d.PendingRemoval)
+                details.Children.Add(Note("Can approve new devices, remove linked devices and delete the account."));
             Grid.SetColumn(details, 1);
             row.Children.Add(details);
             var arrow = new ContentControl
@@ -1107,17 +1113,15 @@ internal sealed class SettingsPane : UserControl
     {
         if (storageUsage is not { } usage)
         {
-            body.Children.Add(KeyValueRow("Downloads", "Unavailable"));
+            body.Children.Add(Note("Storage usage is unavailable."));
             return;
         }
-        if (usage.DownloadCount == 0)
-        {
-            body.Children.Add(KeyValueRow("Downloads", "None"));
-            return;
-        }
+        body.Children.Add(KeyValueRow("Vault file", FormatBytes(usage.VaultBytes)));
         string files = usage.DownloadCount == 1 ? "1 file" : $"{usage.DownloadCount:N0} files";
-        body.Children.Add(KeyValueRow("Downloads", $"{files} · {FormatBytes(usage.DownloadBytes)}"));
-        body.Children.Add(ActionButton("Clear downloads", () => ClearDownloadsRequested?.Invoke()));
+        body.Children.Add(KeyValueRow("Cached downloads", usage.DownloadCount == 0 ? files : $"{files} · {FormatBytes(usage.DownloadBytes)}"));
+        body.Children.Add(Note("Clearing cached files leaves your messages and copies saved outside YINWYR."));
+        if (usage.DownloadCount > 0)
+            body.Children.Add(ActionButton("Clear cached downloads", () => ClearDownloadsRequested?.Invoke()));
     }
 
     internal static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.0} MB"
@@ -1292,10 +1296,18 @@ internal sealed class SettingsPane : UserControl
         VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
     };
 
-    private static Grid SettingRow(string title, Control control)
+    private static Grid SettingRow(string title, Control control, string? description = null)
     {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinHeight = 44 };
-        row.Children.Add(SettingLabel(title));
+        var label = SettingLabel(title);
+        if (description is null) row.Children.Add(label);
+        else
+        {
+            row.ColumnSpacing = 8;
+            row.Children.Add(new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
+                Children = { label, Note(description) } });
+            AutomationProperties.SetHelpText(control, description);
+        }
         control.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(control, 1);
         row.Children.Add(control);

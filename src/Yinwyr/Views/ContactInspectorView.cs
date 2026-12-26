@@ -430,7 +430,7 @@ internal sealed class ContactInspectorView : UserControl
         }
         if (friend.Trust is FriendTrustState.IdentityChanged or FriendTrustState.Blocked)
             body.Children.Add(BuildTrustCard(friend));
-        if (friend.Trust == FriendTrustState.IdentityChanged && serviceAuthenticated)
+        if (serviceAuthenticated && friend.Trust is FriendTrustState.IdentityChanged or FriendTrustState.PendingVerification)
             body.Children.Add(ActionRow("Compare safety codes", Icons.ShieldCheck, () => CompareCodesRequested?.Invoke(friend.Id)));
 
         // Pin, mute and archive belong to the chat menu and long-press sheet; the profile

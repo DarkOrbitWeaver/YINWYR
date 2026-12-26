@@ -18,7 +18,8 @@ public sealed class NewGroupView : Border
     public NewGroupView(
         IReadOnlyList<FriendEntry> friends,
         Action<string, IReadOnlyList<string>> onCreate,
-        Action onClose)
+        Action onClose,
+        Action openFriends)
     {
         this.onCreate = onCreate;
         this.onClose = onClose;
@@ -48,13 +49,15 @@ public sealed class NewGroupView : Border
 
         var memberList = new StackPanel { Spacing = 4 };
         var available = friends.Where(f => f.Trust == FriendTrustState.Verified).ToList();
-        if (available.Count == 0)
+        bool canPickMembers = available.Count > 0;
+        if (!canPickMembers)
         {
             memberList.Children.Add(new TextBlock
             {
                 Text = "Verify a friend first to start a group.",
                 FontSize = 13,
                 Foreground = Palette.Secondary,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 6)
             });
         }
@@ -138,18 +141,28 @@ public sealed class NewGroupView : Border
         {
             Content = "Create group",
             Classes = { "primary" },
-            IsEnabled = false
+            IsEnabled = false,
+            IsVisible = canPickMembers
         };
         createButton.Click += (_, _) => Submit();
+
+        var friendsButton = new Button
+        {
+            Content = "Go to Friends",
+            Classes = { "primary" },
+            IsVisible = !canPickMembers
+        };
+        friendsButton.Click += (_, _) => openFriends();
 
         var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { cancelButton, createButton }
+            Children = { cancelButton, createButton, friendsButton }
         };
 
+        nameBox.IsVisible = canPickMembers;
         Child = new StackPanel
         {
             Spacing = 12,
@@ -157,11 +170,19 @@ public sealed class NewGroupView : Border
             {
                 title,
                 nameBox,
-                new TextBlock { Text = "Members", FontSize = 12.5, FontWeight = FontWeight.Medium, Foreground = Palette.Secondary },
+                new TextBlock
+                {
+                    Text = "Members", FontSize = 12.5, FontWeight = FontWeight.Medium,
+                    Foreground = Palette.Secondary, IsVisible = canPickMembers
+                },
                 scroller,
                 errorText,
                 footer
             }
+        };
+        Loaded += (_, _) =>
+        {
+            if (!canPickMembers) friendsButton.Focus();
         };
     }
 

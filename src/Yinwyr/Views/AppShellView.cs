@@ -271,7 +271,15 @@ public sealed partial class AppShellView : UserControl
     internal void SetPeerAvatarSource(PeerAvatarCache cache, Func<string, (byte[] Bytes, long Revision)?> loader) => chatPane.SetPeerAvatarSource(cache, loader);
     internal void ShowNewGroupSheet()
     {
-        _ = ShowProfileOverlayAsync<bool>((onDone, _) => new NewGroupView(friends, (title, ids) => { onDone(true); NewGroupRequested?.Invoke(title, ids); }, () => onDone(false)));
+        _ = ShowProfileOverlayAsync<bool>((onDone, _) => new NewGroupView(friends, (title, ids) =>
+        {
+            onDone(true);
+            NewGroupRequested?.Invoke(title, ids);
+        }, () => onDone(false), () =>
+        {
+            onDone(false);
+            Navigate(AppRoute.Friends);
+        }));
     }
 
     internal void SetConnectionState(bool connected, bool immediate = false)
@@ -2956,14 +2964,14 @@ public sealed partial class AppShellView : UserControl
         if (usage.DownloadCount == 0) { RefreshStorageUsage(); return; }
         var body = new TextBlock
         {
-            Text = $"Clear {usage.DownloadCount} downloaded files ({SettingsPane.FormatBytes(usage.DownloadBytes)}) from this device? " +
-                "Messages and outgoing files stay. Some downloads may be unavailable again after they expire on the service.",
+            Text = $"Remove cached files ({SettingsPane.FormatBytes(usage.DownloadBytes)}) from this device? " +
+                "Messages and saved copies stay. Expired downloads may be unavailable later.",
             Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
         };
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
-        var clear = new Button { Content = "Clear downloads" };
+        var clear = new Button { Content = "Clear cached downloads" };
         clear.Classes.Add("danger");
         clear.Click += (_, _) =>
         {
@@ -2981,7 +2989,7 @@ public sealed partial class AppShellView : UserControl
                 if (!closed) ShowLocalError("Couldn't clear downloads. Review the current list and try again.");
             }
         };
-        ShowSheet("Clear downloads?", body, cancel, clear);
+        ShowSheet("Clear cached downloads?", body, cancel, clear);
     }
 
     private void SaveMessageToSaved(ConversationEntry chat, MessageEntry message)

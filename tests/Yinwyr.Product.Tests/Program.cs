@@ -1264,6 +1264,9 @@ internal static partial class Program
                 case "contact-picture-bounds":
                     ExerciseContactPictureBounds();
                     return;
+                case "observed-ui-polish":
+                    await ExerciseObservedUiPolishAsync(window, captures);
+                    return;
                 case "qr-profile-ux":
                     await ExerciseQrProfileAndAuditAsync(window, captures);
                     return;
@@ -1310,6 +1313,7 @@ internal static partial class Program
         await ExercisePendingSendsAsync(window, captures);
         await ExerciseNotificationsAsync(window, captures);
         await ExercisePrivacyAsync(window, captures);
+        await ExerciseObservedUiPolishAsync(window, captures);
         await ExerciseVoiceNoteAsync(window, captures);
         await ExerciseImagePreviewAsync(window, captures);
         await ExerciseHostLockExportAsync(window, captures);
@@ -6118,6 +6122,8 @@ internal static partial class Program
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-h9-host-" + Guid.NewGuid().ToString("N"));
         string fileName = $"yinwyr-h9-{Guid.NewGuid():N}.png";
+        string textFileName = Path.ChangeExtension(fileName, ".txt");
+        byte[] textFileBytes = "Example notes for the UI test."u8.ToArray();
         byte[] peer = FixtureId("peer");
         byte[] group = RandomNumberGenerator.GetBytes(32);
         string chatId = Convert.ToHexString(group).ToLowerInvariant();
@@ -6128,6 +6134,7 @@ internal static partial class Program
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
         string savedPath = Path.Combine(downloadFolder, fileName);
+        string savedTextPath = Path.Combine(downloadFolder, textFileName);
         string siblingPath = Path.Combine(downloadFolder, Path.GetFileNameWithoutExtension(fileName) + " (1).png");
         string stalePartialPath = Path.Combine(downloadFolder, ".yinwyr-h9stale.partial");
         byte[] pngBytes = [];
@@ -6175,24 +6182,32 @@ internal static partial class Program
                 });
                 seeded.EnsureConversation(new StoredConversation(chatId, peer, group, false, false, false, 1));
                 seeded.UpsertContact(new StoredContact(peer, new byte[32], "mira", "Mira", FriendTrustState.Verified, null, null, "fp", null, 1));
-                Guid stagedId = await seeded.StageFileAttachmentAsync(group, fileName, new MemoryStream(pngBytes), default, chatId);
-                using var staged = seeded.ReadStagedAttachmentForTransfer(group, stagedId);
-                seeded.RunWriteTransaction((conn, tx) =>
+                async Task SeedCachedFileAsync(string eventId, string name, byte[] bytes, int sequence)
                 {
-                    using var cmd = conn.CreateCommand();
-                    cmd.Transaction = tx;
-                    cmd.CommandText = """
-                        INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
-                            body_text,delivery_state,created_at,is_unread)
-                        VALUES('h9-export-event',$chat,$peer,$device,1,'attachment',$name,5,1,0);
-                        """;
-                    cmd.Parameters.AddWithValue("$chat", chatId);
-                    cmd.Parameters.AddWithValue("$peer", peer);
-                    cmd.Parameters.AddWithValue("$device", new byte[16]);
-                    cmd.Parameters.AddWithValue("$name", fileName);
-                    cmd.ExecuteNonQuery();
-                    seeded.PromoteStagedAttachmentInTx(conn, tx, "h9-export-event", chatId, group, stagedId, staged.Manifest, null);
-                });
+                    using var contents = new MemoryStream(bytes, writable: false);
+                    Guid stagedId = await seeded.StageFileAttachmentAsync(group, name, contents, default, chatId);
+                    using var staged = seeded.ReadStagedAttachmentForTransfer(group, stagedId);
+                    seeded.RunWriteTransaction((conn, tx) =>
+                    {
+                        using var cmd = conn.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = """
+                            INSERT INTO events(event_id,chat_id,author_account_id,author_device_id,logical_seq,event_type,
+                                body_text,delivery_state,created_at,is_unread)
+                            VALUES($event,$chat,$peer,$device,$sequence,'attachment',$name,5,$sequence,0);
+                            """;
+                        cmd.Parameters.AddWithValue("$event", eventId);
+                        cmd.Parameters.AddWithValue("$chat", chatId);
+                        cmd.Parameters.AddWithValue("$peer", peer);
+                        cmd.Parameters.AddWithValue("$device", new byte[16]);
+                        cmd.Parameters.AddWithValue("$name", name);
+                        cmd.Parameters.AddWithValue("$sequence", sequence);
+                        cmd.ExecuteNonQuery();
+                        seeded.PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, group, stagedId, staged.Manifest, null);
+                    });
+                }
+                await SeedCachedFileAsync("h9-export-event", fileName, pngBytes, 1);
+                await SeedCachedFileAsync("h9-export-text", textFileName, textFileBytes, 3);
             }
 
             var alerts = new AlertRecorder();
@@ -6326,6 +6341,22 @@ internal static partial class Program
                 await SettleAsync(window);
             }
             Require(Listed(), "Closing the photo shows the message that arrived behind it.");
+            var textTile = host.DebugShell!.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == $"Open {textFileName}");
+            Click(textTile);
+            Button? saveText = null;
+            for (int i = 0; i < 40 && saveText is null; i++)
+            {
+                await SettleAsync(window);
+                saveText = host.DebugShell.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.IsEffectivelyVisible && Equals(button.Content, "Save a copy"));
+            }
+            Require(saveText is not null && !File.Exists(savedTextPath), "A text attachment previews without exporting automatically.");
+            Click(saveText!);
+            for (int i = 0; i < 40 && !File.Exists(savedTextPath); i++) await SettleAsync(window);
+            Require(File.Exists(savedTextPath) && File.ReadAllBytes(savedTextPath).AsSpan().SequenceEqual(textFileBytes),
+                "Save a copy publishes the verified contents from the text preview.");
+            await SettleAsync(window);
             var composer = host.DebugShell!.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Message");
             var send = host.DebugShell.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Send message");
             void TapSend() => send.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -6393,6 +6424,7 @@ internal static partial class Program
             AccountAvailability.SetDebugOverride(false);
             if (host is not null) await host.StopAsync();
             if (File.Exists(savedPath)) File.Delete(savedPath);
+            if (File.Exists(savedTextPath)) File.Delete(savedTextPath);
             if (File.Exists(siblingPath)) File.Delete(siblingPath);
             if (File.Exists(stalePartialPath)) File.Delete(stalePartialPath);
             CryptographicOperations.ZeroMemory(peer);
@@ -7608,8 +7640,105 @@ internal static partial class Program
     }
 
 
-    // Erasing while the workspace is open has to close the vault first: Windows can't delete an open file, and
-    // the keys would stay in memory. The person also has to learn that the service didn't confirm the removal.
+    private static async Task ExerciseObservedUiPolishAsync(MainWindow window, string? captures)
+    {
+        UiTheme.Apply(UiTheme.Obsidian);
+        window.Width = 440;
+        window.Height = 720;
+        var shell = new AppShellView();
+        shell.LoadSnapshot(WorkspaceSnapshot.Empty with
+        {
+            Friends = [new FriendEntry("friend", "Nadia", "nadia", "N", FriendTrustState.PendingVerification,
+                "1234", null, HasExistingChat: false)]
+        });
+        shell.SetServiceAccess(available: true, authenticated: true);
+        window.SetView(shell);
+        await SettleAsync(window);
+        Button? ButtonIn(Control root, string label) => root.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button => button.IsEffectivelyVisible && Equals(button.Content, label));
+
+        shell.ShowNewGroupSheet();
+        await SettleAsync(window);
+        Require(ButtonIn(shell, "Go to Friends") is { IsEnabled: true } && ButtonIn(shell, "Create group") is null,
+            "The empty group picker offers a route to verification without offering group creation.");
+        Capture(window, captures, "group-no-verified-friends.png");
+        Click(ButtonIn(shell, "Go to Friends")!);
+        await SettleAsync(window);
+        Require(shell.CurrentRoute == AppRoute.Friends && ButtonIn(shell, "Go to Friends") is null,
+            "The group picker closes and opens Friends.");
+        shell.SelectFriend("friend");
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<Button>().Any(button => button.IsEffectivelyVisible &&
+                    AutomationProperties.GetName(button) == "Compare safety codes"),
+            "An unverified friend offers the existing safety code comparison.");
+        shell.Navigate(AppRoute.Messages);
+
+        Task<bool> preview = shell.ReviewAttachmentTextAsync("Notes.txt", "A one-page file."u8.ToArray(),
+            CancellationToken.None, canSaveCopy: true);
+        await SettleAsync(window);
+        var close = ButtonIn(shell, "Close");
+        var save = ButtonIn(shell, "Save a copy");
+        Require(close is not null && save is not null && close.Bounds.Top == save.Bounds.Top &&
+                ButtonIn(shell, "Previous") is null && ButtonIn(shell, "Next") is null,
+            "A single-page received file shows the aligned Close and Save a copy actions without navigation.");
+        Capture(window, captures, "file-preview-one-page.png");
+        Click(save!);
+        Require(await preview.WaitAsync(TimeSpan.FromSeconds(2)), "Save a copy returns the export intent after closing the preview.");
+
+        byte[] longText = System.Text.Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("A longer draft.\n", 350)));
+        preview = shell.ReviewAttachmentTextAsync("Text preview", longText, CancellationToken.None);
+        await SettleAsync(window);
+        Require(ButtonIn(shell, "Next") is { IsEnabled: true } && ButtonIn(shell, "Previous") is null &&
+                ButtonIn(shell, "Save a copy") is null, "A draft can be paged without offering export.");
+        Click(ButtonIn(shell, "Next")!);
+        await SettleAsync(window);
+        Require(ButtonIn(shell, "Previous") is { IsEnabled: true } && ButtonIn(shell, "Next") is null,
+            "The last page offers only backward navigation.");
+        Click(ButtonIn(shell, "Close")!);
+        Require(!await preview.WaitAsync(TimeSpan.FromSeconds(2)), "Close dismisses the preview without offering an export intent.");
+        UiTheme.Apply(UiTheme.Snow);
+        preview = shell.ReviewAttachmentTextAsync("Notes.txt", "A one-page file."u8.ToArray(),
+            CancellationToken.None, canSaveCopy: true);
+        await SettleAsync(window);
+        Capture(window, captures, "file-preview-one-page-snow.png");
+        Click(ButtonIn(shell, "Close")!);
+        await preview.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var settings = new SettingsPane();
+        var snapshot = new WorkspaceSnapshot("nadia", "Nadia", true, false, [], [],
+            [new DeviceEntry("owner", "Laptop", true, true, "Today", "Today")]);
+        window.SetView(settings);
+        foreach (string theme in new[] { UiTheme.Obsidian, UiTheme.Snow })
+        {
+            UiTheme.Apply(theme);
+            string label = theme == UiTheme.Obsidian ? "obsidian" : "snow";
+            settings.ShowSection(SettingsSection.Account, snapshot, true, 1, true, true, theme);
+            await SettleAsync(window);
+            Require(settings.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Closes your account and removes data on this device.") &&
+                    settings.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Removes chats and files from this device. Your account stays."),
+                "Account settings distinguish device erase and account deletion before either button is pressed.");
+            Capture(window, captures, $"account-action-scope-{label}.png");
+
+            settings.ShowSection(SettingsSection.Storage, snapshot, true, 1, true, true, theme);
+            settings.SetStorageUsage(new LocalStorageUsage(65536, 0, 0, 1));
+            await SettleAsync(window);
+            Require(ButtonIn(settings, "Clear cached downloads") is null &&
+                    settings.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "0 files"),
+                "An empty attachment cache shows zero files and no clear action.");
+            Capture(window, captures, $"storage-empty-{label}.png");
+            settings.SetStorageUsage(new LocalStorageUsage(65536, 2, 16384, 2));
+            await SettleAsync(window);
+            Require(ButtonIn(settings, "Clear cached downloads") is { IsEnabled: true } &&
+                    settings.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "2 files · 16.0 KB"),
+                "A populated attachment cache shows its size and the clear action.");
+            Capture(window, captures, $"storage-populated-{label}.png");
+        }
+        UiTheme.Apply(UiTheme.Obsidian);
+        window.Width = 1120;
+        window.Height = 740;
+    }
+
+    // Windows can't delete the vault file while it is open.
     private static async Task ExerciseOpenWorkspaceEraseAsync(MainWindow window)
     {
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-open-erase-" + Guid.NewGuid().ToString("N"));
@@ -8211,7 +8340,7 @@ internal static partial class Program
 
         // 1. NewGroupView (Obsidian)
         UiTheme.Apply(UiTheme.Obsidian);
-        var newGroup = new NewGroupView(friends, (_, _) => { }, () => { });
+        var newGroup = new NewGroupView(friends, (_, _) => { }, () => { }, () => { });
         window.Width = 520; window.Height = 560;
         window.Content = new Border { Background = Palette.Canvas, Padding = new Thickness(24), Child = newGroup };
         await SettleAsync(window);

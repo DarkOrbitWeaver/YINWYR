@@ -578,7 +578,7 @@ public sealed partial class AccountHost : UserControl
             Grid.SetColumn(shuffle, 1);
             nameRow.Children.Add(shuffle);
 
-            var hint = Note("Shown in chats. Letters, numbers, spaces, or up to 3 emojis.");
+            var hint = Note("Friends see this name once your profile is shared. Letters, numbers, spaces, or up to 3 emojis.");
             hint.FontSize = 12.5;
             var error = ErrorNote();
             var create = Primary("Create account");
@@ -936,25 +936,18 @@ public sealed partial class AccountHost : UserControl
         }
         else
         {
-            if (presence == VaultPresence.Present && CanSignInLocal())
+            var back = new Button
             {
-                var signInAgain = new Button { Content = "Back to sign-in", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
-                signInAgain.Classes.Add("primary");
-                signInAgain.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
-                buttons.Add(signInAgain);
-            }
-            var keepIntact = new Button
-            {
-                Content = "Keep vault",
+                Content = "Back",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                MinHeight = 42
+                MinHeight = 44
             };
-            keepIntact.Classes.Add(buttons.Count == 0 ? "primary" : "secondary");
-            keepIntact.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
+            back.Classes.Add("primary");
+            back.Click += (_, _) => ShowEntry(null, allowAutoOpen: false);
             var erase = new Button { Content = "Erase local vault", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42 };
             erase.Classes.Add("danger");
             erase.Click += (_, _) => ShowConfirmEraseLocalVault(fromRecovery: true);
-            buttons.Add(keepIntact);
+            buttons.Add(back);
             buttons.Add(erase);
         }
         Control[] controls = [message, note, .. buttons];
