@@ -8,14 +8,18 @@ import { toHex } from "../src/crypto.js";
 const fields = (...values) => encodeCbor(new Map(values.map((value, index) => [index + 1, value])));
 const bytes = count => crypto.getRandomValues(new Uint8Array(count));
 
-function directory(db) {
+function directory(db, afterRead) {
   return {
     prepare(sql) {
       const statement = db.prepare(sql);
       return {
         bind(...args) {
           return {
-            first: async () => statement.get(...args) ?? null,
+            first: async () => {
+              const row = statement.get(...args) ?? null;
+              if (afterRead) await afterRead(row);
+              return row;
+            },
             all: async () => ({ results: statement.all(...args) }),
             run: () => ({ meta: statement.run(...args) }),
           };
@@ -218,7 +222,14 @@ it("brokers a device-bound call and keeps SFU credentials server-side", async ()
     const withoutVideo = decodeCborIntMap(await handleCallRoute(env, alice.session, "state", fields(callId), now));
     const aliceAudioOnly = withoutVideo.get(4).find(participant => participant.get(1).every((value, index) => value === alice.account[index]));
     expect(aliceAudioOnly.get(5)).toHaveLength(1);
+    const track = db.prepare("SELECT track_kind FROM call_tracks WHERE call_id = ? AND device_id = ?");
+    const trackSession = db.prepare("SELECT track_kind FROM call_track_sessions WHERE call_id = ? AND device_id = ?");
+    expect(track.get(callIdHex, deviceAHex)).toMatchObject({ track_kind: 1 });
+    expect(trackSession.get(callIdHex, deviceAHex)).toMatchObject({ track_kind: 2 });
     await handleCallRoute(env, alice.session, "leave", fields(callId), now);
+    expect(track.all(callIdHex, deviceAHex)).toEqual([]);
+    expect(trackSession.all(callIdHex, deviceAHex)).toEqual([]);
+    expect(trackSession.get(callIdHex, bob.session.deviceId)).toMatchObject({ track_kind: 2 });
     await expect(handleCallRoute(env, bob.session, "state", fields(callId), now))
       .rejects.toMatchObject({ status: 410, code: "call_ended" });
     expect(decodeCbor(await handleCallRoute(env, bob.session, "pending", encodeCbor(new Map()), now))).toEqual([]);
@@ -278,6 +289,82 @@ it("rejects expired calls and missing device ownership", async () => {
       .rejects.toMatchObject({ status: 409, code: "call_answered_elsewhere" });
   } finally {
     db.close();
+  }
+});
+
+it("keeps a sibling's join when a leave read the invitation first", async () => {
+  using db = new DatabaseSync(":memory:");
+  loadDirectory(db);
+  const now = 1_800_000_000;
+  const alice = seedPerson(db, "alice", now);
+  const bob = seedPerson(db, "bob", now);
+  const sibling = { ...bob.session, deviceId: toHex(bytes(16)) };
+  db.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, ?, 'cap', 0, ?)").run(
+    sibling.deviceId, sibling.accountId, bytes(32), bytes(32), bytes(32), now);
+  const callId = bytes(32);
+  const membership = fields(callId);
+  let joinBeforeLeave = false;
+  const env = {
+    YINWYR_ACCOUNTS: directory(db, async row => {
+      if (!joinBeforeLeave || row?.account_id !== bob.session.accountId || row?.state !== "invited") return;
+      joinBeforeLeave = false;
+      await handleCallRoute(env, sibling, "join", membership, now);
+    }),
+    YINWYR_INBOX: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) },
+    YINWYR_ENABLE_CALLS: "true",
+    YINWYR_SFU_APP_ID: "a".repeat(32),
+    YINWYR_SFU_SECRET: "f".repeat(64),
+  };
+
+  await handleCallRoute(env, alice.session, "open", fields(callId, bytes(32), [bob.account]), now);
+  joinBeforeLeave = true;
+  await expect(handleCallRoute(env, bob.session, "leave", membership, now))
+    .rejects.toMatchObject({ status: 409, code: "call_membership_changed" });
+  const state = decodeCborIntMap(await handleCallRoute(env, sibling, "join", membership, now));
+  expect(state.get(3)).toBe("active");
+});
+
+it("returns the stored audio sessions to concurrent requests", async () => {
+  using db = new DatabaseSync(":memory:");
+  loadDirectory(db);
+  const now = 1_800_000_000;
+  const alice = seedPerson(db, "alice", now);
+  const bob = seedPerson(db, "bob", now);
+  const env = {
+    YINWYR_ACCOUNTS: directory(db),
+    YINWYR_INBOX: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) },
+    YINWYR_ENABLE_CALLS: "true",
+    YINWYR_SFU_APP_ID: "a".repeat(32),
+    YINWYR_SFU_SECRET: "f".repeat(64),
+  };
+  const offers = Promise.withResolvers();
+  let nextSession = 0;
+  vi.stubGlobal("fetch", async () => {
+    const sessionId = `sfu-session-${++nextSession}`;
+    if (nextSession === 2) offers.resolve();
+    await offers.promise;
+    return Response.json({ sessionId });
+  });
+  stubActive = true;
+
+  const callId = bytes(32);
+  await handleCallRoute(env, alice.session, "open", fields(callId, bytes(32), [bob.account]), now);
+  await handleCallRoute(env, bob.session, "join", fields(callId), now);
+  const audio = fields(callId, 1);
+  const results = await Promise.all([
+    handleCallRoute(env, alice.session, "sfu/session", audio, now),
+    handleCallRoute(env, alice.session, "sfu/session", audio, now),
+  ]);
+
+  const stored = db.prepare(`SELECT sfu_session_id, sfu_receive_session_id FROM call_members
+    WHERE call_id = ? AND account_id = ?`).get(toHex(callId), alice.session.accountId);
+  expect(stored.sfu_session_id).toMatch(/^sfu-session-/);
+  expect(stored.sfu_receive_session_id).toMatch(/^sfu-session-/);
+  expect(stored.sfu_session_id).not.toBe(stored.sfu_receive_session_id);
+  for (const result of results) {
+    const response = decodeCborIntMap(result);
+    expect(response.get(1)).toBe(stored.sfu_session_id);
+    expect(response.get(2)).toBe(stored.sfu_receive_session_id);
   }
 });
 

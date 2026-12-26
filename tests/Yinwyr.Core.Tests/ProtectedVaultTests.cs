@@ -116,6 +116,27 @@ public sealed class ProtectedVaultTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegularFileInVaultPathMakesItUnavailable(bool blockedByParent)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-blocked-vault-");
+        string file = Path.Combine(directory.FullName, "blocked");
+        using var protector = new Protector();
+        try
+        {
+            File.WriteAllText(file, "keep this file");
+            string root = blockedByParent ? Path.Combine(file, "parent", "vault") : file;
+            var store = new ProtectedVault(root, protector);
+
+            Assert.Equal(VaultPresence.Unavailable, store.Presence);
+            await Assert.ThrowsAnyAsync<IOException>(() => store.CreateAsync());
+            Assert.Equal("keep this file", File.ReadAllText(file));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task DeviceOnlyVaultCreatesNoExternalEnvelopeAndSecureLockIsExplicit()
     {

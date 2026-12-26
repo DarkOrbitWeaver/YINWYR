@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SkiaSharp;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
@@ -6420,12 +6421,15 @@ internal static partial class Program
 
             var alerts = new AlertRecorder();
             var login = new LoginView();
+            var wire = new SignInFixtureHandler { AllowSignIn = false };
+            CallMediaFixture? media = null;
             host = new AccountHost(login, root, new Uri("https://yinwyr.test"), _ => null, true, notifications: alerts,
                 deviceKeyProtector: () => deviceProtector,
+                callMediaFactory: (_, call) => media = new CallMediaFixture(call),
                 debugHooks: new AccountHost.DebugHooks
                 {
                     OverrideProtector = _ => protector,
-                    CreateWireHandler = () => new OfflineHttpHandler()
+                    CreateWireHandler = () => wire
                 });
             window.SetView(host);
             await SettleAsync(window);
@@ -6515,7 +6519,7 @@ internal static partial class Program
                 $"Saved Messages must normalize whitespace and send once without duplicates (bodies={string.Join("|", savedBodies)}).");
 
             // 2b. Direct Chat offline & signInNeeded guards + draft preservation.
-            // Move to Direct Chat while offline (HasServiceSession is false due to OfflineHttpHandler).
+            // Move to Direct Chat while the test transport is offline.
             shell.SetPreviewMessagingAccess(false);
             shell.SetServiceAccess(true, false, signInNeeded: false);
             shell.SetConnectionState(false);
@@ -6571,7 +6575,18 @@ internal static partial class Program
                 if (File.Exists(pdfFile)) File.Delete(pdfFile);
             }
 
-            // signInNeeded = true while offline: direct text send preserves draft, shows sign-in error, queues nothing.
+            // Keep background refreshes from replacing the injected service state.
+            var idleTimer = GetIdleTimer(host);
+            idleTimer.Stop();
+            Task? inboxSync = GetInboxSyncTask(host);
+            if (inboxSync is not null && GetInboxSyncCancellation(host) is { } inboxCancellation)
+            {
+                await inboxCancellation.CancelAsync();
+                await inboxSync;
+                await SettleAsync(window);
+            }
+
+            // A refused session keeps the draft while offline.
             shell.SetServiceAccess(true, false, signInNeeded: true);
             shell.SetConnectionState(false, immediate: true);
             shell.Navigate(AppRoute.Settings);
@@ -6615,6 +6630,26 @@ internal static partial class Program
                         (t.Text ?? "").Contains("Couldn't reach YINWYR", StringComparison.OrdinalIgnoreCase)),
                 "Sign-in while offline surfaces an inline connection error without closing the workspace or vault.");
 
+            var lifecycle = host.DebugLifecycle!;
+            wire.AllowSignIn = true;
+            wire.AllowDeviceRenewal = true;
+            Require(await lifecycle.RenewSessionAsync(), "The fixture renews the session before starting call media.");
+            byte[] callId = RandomNumberGenerator.GetBytes(32);
+            byte[] context = CallContextHash.Derive(group);
+            var snapshot = new CallSnapshot(callId, context, CallPhase.Active, []);
+            var call = new DirectCallSession(directChatId, callId, context, group, 1, peer, snapshot, true);
+            BeginTestCallMedia(host, lifecycle, call, startVideo: false);
+            var activeMedia = media ?? throw new InvalidOperationException("The host did not start the call fixture.");
+            Require(shell.CallSurfaceVisible && host.ActiveCallToken is not null,
+                "Call media is active before the service session expires.");
+
+            Interlocked.Exchange(ref GetSessionExpiry(lifecycle), DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 1);
+            idleTimer.Start();
+            await activeMedia.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Require(activeMedia.Stops == 1 && activeMedia.HangUps == 0 && host.ActiveCallToken is null &&
+                    !shell.CallSurfaceVisible && !shell.CallStripVisible,
+                "Expired service access stops and disposes media locally, without a remote hang-up.");
+
             await host.StopAsync();
             host = null;
         }
@@ -6629,6 +6664,21 @@ internal static partial class Program
             window.Height = 740;
         }
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "idleTimer")]
+    private static extern ref DispatcherTimer GetIdleTimer(AccountHost host);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "inboxSyncTask")]
+    private static extern ref Task? GetInboxSyncTask(AccountHost host);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "inboxSyncCancellation")]
+    private static extern ref CancellationTokenSource? GetInboxSyncCancellation(AccountHost host);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sessionExpiry")]
+    private static extern ref long GetSessionExpiry(AccountLifecycle lifecycle);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BeginCallMedia")]
+    private static extern void BeginTestCallMedia(AccountHost host, AccountLifecycle owner, DirectCallSession call, bool startVideo);
 
     private static async Task ExerciseLocalProfileAndRecoveryAsync(MainWindow window)
     {
@@ -7472,6 +7522,7 @@ internal static partial class Program
     private sealed class SignInFixtureHandler : System.Net.Http.HttpMessageHandler
     {
         public bool AllowSignIn { get; set; } = true;
+        public bool AllowDeviceRenewal { get; set; }
         protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
             System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -7488,7 +7539,8 @@ internal static partial class Program
                 w.WriteInt(3); w.WriteInt(now + 60);
                 body = w.ToArray();
             }
-            else if (request.RequestUri.AbsolutePath == "/v1/auth/finish")
+            else if (request.RequestUri.AbsolutePath == "/v1/auth/finish" ||
+                     (AllowDeviceRenewal && request.RequestUri.AbsolutePath == "/v1/auth/device"))
             {
                 using var w = new Yinwyr.Core.Encoding.CborCanonicalWriter();
                 w.WriteMapHeader(3);
@@ -7507,6 +7559,52 @@ internal static partial class Program
             };
             resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/cbor");
             return Task.FromResult(resp);
+        }
+    }
+
+    private sealed class CallMediaFixture(DirectCallSession call) : ICallMedia
+    {
+        public DirectCallSession Call => call;
+        public CallConnectionState State => CallConnectionState.Connected;
+        public bool IsMuted => false;
+        public bool IsDeafened => false;
+        public bool CanUseVideo => false;
+        public bool CanUseScreenShare => false;
+        public CallVideoSourceKind? ActiveLocalVideoKind => null;
+        public CallTrackKind? ActiveRemoteVideoKind => null;
+        public event Action<CallConnectionState>? StateChanged { add { } remove { } }
+        public event Action<string>? Failed { add { } remove { } }
+        public event Action? VideoStateChanged { add { } remove { } }
+        public event Action<CallVideoFrame>? VideoFrame { add { } remove { } }
+        public event Action<string>? VideoFailed { add { } remove { } }
+        public int DebugTransmitFrames => 0;
+        public int DebugReceiveFrames => 0;
+        public int DebugDecryptFailures => 0;
+        public int Stops { get; private set; }
+        public int HangUps { get; private set; }
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public void SetMuted(bool muted) { }
+        public void SetDeafened(bool deafened) { }
+        public Task SetVideoSourceAsync(CallVideoSourceKind? source, CancellationToken ct) => Task.CompletedTask;
+
+        public Task StopAsync()
+        {
+            Stops++;
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> HangUpAsync()
+        {
+            HangUps++;
+            return Task.FromResult(true);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed.TrySetResult();
+            return ValueTask.CompletedTask;
         }
     }
 
