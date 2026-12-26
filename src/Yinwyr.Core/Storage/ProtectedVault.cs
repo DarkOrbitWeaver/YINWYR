@@ -40,6 +40,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
     {
         get
         {
+            if (IsBlockedByFile(root)) return VaultPresence.Unavailable;
             try
             {
                 bool hasDescriptor = false;
@@ -66,10 +67,26 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
                 if (hasDescriptor) return VaultPresence.Present;
                 return interrupted || hasDatabase ? VaultPresence.Interrupted : VaultPresence.Absent;
             }
-            catch (DirectoryNotFoundException) { return VaultPresence.Absent; }
+            catch (DirectoryNotFoundException)
+            {
+                return IsBlockedByFile(root) ? VaultPresence.Unavailable : VaultPresence.Absent;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { return VaultPresence.Unavailable; }
         }
+    }
+
+    private static bool IsBlockedByFile(string path)
+    {
+        string? current = path;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(current)) return true;
+            string? parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.Ordinal)) break;
+            current = parent;
+        }
+        return false;
     }
     public bool IsProtectionQualified => CanCreateDeviceUnlock || protector.ProbeQualification().CanProtectKeys;
     public bool CanOpenExisting =>

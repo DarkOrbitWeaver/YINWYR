@@ -118,9 +118,13 @@ public sealed partial class AccountHost
 
     private void UpdateCallAvailability()
     {
-        bool live = lifecycle is { } owner && owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        shell?.SetCallsAvailable(live && callMediaFactory is not null && AccountAvailability.CanUseCalls,
-            videoCallsSupported && callMediaFactory is not null);
+        bool live = lifecycle is { } owner &&
+            !signInNeeded && !deviceRemoved &&
+            owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        bool allowed = live && callMediaFactory is not null && AccountAvailability.CanUseCalls;
+        if (!allowed && (activeCall is not null || incomingCall is not null || callBusy))
+            BeginCallShutdownAsync(notifyServer: false);
+        shell?.SetCallsAvailable(allowed, videoCallsSupported && callMediaFactory is not null);
     }
 
     private void RequestPendingCallRefresh()

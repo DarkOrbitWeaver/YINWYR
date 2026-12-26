@@ -280,15 +280,26 @@ async function leaveCall(env: Env, session: SessionContext, body: Uint8Array, no
   if (member.state === "joined" && member.device_id !== session.deviceId)
     throw new ApiError(409, "call_device_mismatch", "This call belongs to another device.");
 
-  await env.YINWYR_ACCOUNTS.prepare(
-    `UPDATE call_members SET state = 'left', sfu_session_id = NULL, sfu_receive_session_id = NULL, updated_at = ?
-      WHERE call_id = ? AND account_id = ?`
-  ).bind(nowSec, callIdHex, session.accountId).run();
-  if (member.device_id) {
-    await env.YINWYR_ACCOUNTS.prepare(
+  const leaveUpdate = member.state === "joined"
+    ? await env.YINWYR_ACCOUNTS.prepare(
+        `UPDATE call_members SET state = 'left', sfu_session_id = NULL, sfu_receive_session_id = NULL, updated_at = ?
+          WHERE call_id = ? AND account_id = ? AND state = 'joined' AND device_id = ?`
+      ).bind(nowSec, callIdHex, session.accountId, session.deviceId).run()
+    : await env.YINWYR_ACCOUNTS.prepare(
+        `UPDATE call_members SET state = 'left', sfu_session_id = NULL, sfu_receive_session_id = NULL, updated_at = ?
+          WHERE call_id = ? AND account_id = ? AND state = 'invited'`
+      ).bind(nowSec, callIdHex, session.accountId).run();
+  if ((leaveUpdate.meta?.changes ?? 0) !== 1)
+    throw new ApiError(409, "call_membership_changed", "Call membership changed; refresh and try again.");
+  const cleanupDeviceId = member.device_id ?? session.deviceId;
+  await env.YINWYR_ACCOUNTS.batch([
+    env.YINWYR_ACCOUNTS.prepare(
       "DELETE FROM call_tracks WHERE call_id = ? AND device_id = ?"
-    ).bind(callIdHex, member.device_id).run();
-  }
+    ).bind(callIdHex, cleanupDeviceId),
+    env.YINWYR_ACCOUNTS.prepare(
+      "DELETE FROM call_track_sessions WHERE call_id = ? AND account_id = ? AND device_id = ?"
+    ).bind(callIdHex, session.accountId, cleanupDeviceId),
+  ]);
 
   const total = await env.YINWYR_ACCOUNTS.prepare(
     "SELECT COUNT(*) AS count FROM call_members WHERE call_id = ?"
@@ -313,18 +324,25 @@ async function sfuSession(env: Env, sfu: SfuConfig, session: SessionContext, bod
   let publishSessionId: string;
   let receiveSessionId: string;
   if (trackKind === 1) {
-    let currentPublish = member.sfu_session_id;
-    let currentReceive = member.sfu_receive_session_id;
-    if (!currentPublish) currentPublish = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
-    if (!currentReceive) currentReceive = readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
-    const updated = await env.YINWYR_ACCOUNTS.prepare(
-      `UPDATE call_members SET sfu_session_id = ?, sfu_receive_session_id = ?
-        WHERE call_id = ? AND account_id = ? AND device_id = ? AND state = 'joined'`
-    ).bind(currentPublish, currentReceive, callIdHex, session.accountId, session.deviceId).run();
-    if ((updated.meta?.changes ?? 0) !== 1)
-      throw new ApiError(409, "call_membership_changed", "Call membership changed; rejoin before continuing.");
-    publishSessionId = currentPublish;
-    receiveSessionId = currentReceive;
+    if (member.sfu_session_id && member.sfu_receive_session_id) {
+      publishSessionId = member.sfu_session_id;
+      receiveSessionId = member.sfu_receive_session_id;
+    } else {
+      const candidatePublish = member.sfu_session_id ?? readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+      const candidateReceive = member.sfu_receive_session_id ?? readSfuSessionId(await sfuFetch(sfu, "/sessions/new", "POST"));
+      await env.YINWYR_ACCOUNTS.prepare(
+        `UPDATE call_members
+            SET sfu_session_id = COALESCE(sfu_session_id, ?),
+                sfu_receive_session_id = COALESCE(sfu_receive_session_id, ?)
+          WHERE call_id = ? AND account_id = ? AND device_id = ? AND state = 'joined'`
+      ).bind(candidatePublish, candidateReceive, callIdHex, session.accountId, session.deviceId).run();
+      const fresh = await loadMember(env, callIdHex, session.accountId);
+      if (!fresh || fresh.state !== "joined" || fresh.device_id !== session.deviceId ||
+          !fresh.sfu_session_id || !fresh.sfu_receive_session_id)
+        throw new ApiError(409, "call_membership_changed", "Call membership changed; rejoin before continuing.");
+      publishSessionId = fresh.sfu_session_id;
+      receiveSessionId = fresh.sfu_receive_session_id;
+    }
   } else {
     let row = await loadTrackSession(env, callIdHex, session.accountId, session.deviceId, trackKind);
     if (!row) {
