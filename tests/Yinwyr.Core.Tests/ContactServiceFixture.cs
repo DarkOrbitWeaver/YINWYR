@@ -48,6 +48,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     // Requests to this path fail as if the connection dropped, after the service stored them when AfterStore is set.
     internal string? FailPath { get; set; }
     internal bool FailAfterStore { get; set; }
+    // The witness answers for these accounts with an error, as it does while it is down or behind.
+    internal byte[][] WitnessRefuses { get; set; } = [];
     internal List<string> Paths { get; } = [];
 
     internal int UploadCount => uploads.Count;
@@ -356,6 +358,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     {
         var fields = (Dictionary<long, object>)Decode(body);
         if (!logs.TryGetValue(Hex(fields[1]), out var log)) return Error(HttpStatusCode.NotFound, "not_found");
+        if (WitnessRefuses.Any(id => id.AsSpan().SequenceEqual((byte[])fields[1]))) return Error(HttpStatusCode.ServiceUnavailable, "witness_unavailable");
         var chain = ControlChainState.ReplayLog(log);
         var head = new WitnessHeadCommitment(chain.AccountId, chain.RecoveryGeneration, chain.Sequence, chain.HeadDigest, chain.DeletionFloor,
             null, (byte[])fields[3], DateTimeOffset.UtcNow.ToUnixTimeSeconds(), []);

@@ -123,30 +123,48 @@ public sealed partial class AccountLifecycle
                 var log = vault.LoadControlLog();
                 if (log.Any(r => r.AsSpan().SequenceEqual(pending)) ||
                     !current.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
+                {
+                    vault.DiscardPendingRevocation(target);
                     return current;
+                }
                 if (SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                     throw new InvalidOperationException("Sign in before retrying removal.");
-                // Only the original signed transition against the same predecessor may be retried.
                 var candidate = ControlChainState.ReplayLog(log);
-                var payload = candidate.ApplySuccessor(pending);
-                if (payload.Operation != ControlRecordType.RevokeDevice ||
-                    payload.RevokedDeviceId is null || !payload.RevokedDeviceId.AsSpan().SequenceEqual(target))
+                if (!candidate.HeadDigest.AsSpan().SequenceEqual(current.Chain.HeadDigest) ||
+                    !Encoding.CoseControl.TryExtractUnverifiedPayload(pending, out _, out _, out byte[] raw, out _) ||
+                    !ControlRecordCodec.TryDecodePayload(raw, out var removal) ||
+                    removal.Operation != ControlRecordType.RevokeDevice || removal.RevokedDeviceId is null ||
+                    !removal.RevokedDeviceId.AsSpan().SequenceEqual(target) ||
+                    !removal.AccountId.AsSpan().SequenceEqual(candidate.AccountId))
                     throw new CryptographicException("Pending removal does not match this device.");
-                token.ThrowIfCancellationRequested();
-                if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
-                    throw new CryptographicException("Control proof expired before submission.");
-                await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, pending, token).ConfigureAwait(false);
-                var confirmed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                if (confirmed.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
-                    throw new CryptographicException("Device removal was not confirmed.");
-                return confirmed;
+                if (removal.PreviousDigest.AsSpan().SequenceEqual(candidate.HeadDigest))
+                {
+                    candidate.ApplySuccessor(pending);
+                    token.ThrowIfCancellationRequested();
+                    if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                        throw new CryptographicException("Control proof expired before submission.");
+                    await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, pending, token).ConfigureAwait(false);
+                    var confirmed = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                    if (confirmed.Chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(target)))
+                        throw new CryptographicException("Device removal was not confirmed.");
+                    vault.DiscardPendingRevocation(target);
+                    return confirmed;
+                }
+                // Replace only a removal whose predecessor is in the witnessed history.
+                bool superseded = removal.RecoveryGeneration < candidate.RecoveryGeneration ||
+                    removal.RecoveryGeneration == candidate.RecoveryGeneration && removal.Sequence <= candidate.Sequence;
+                if (!superseded || !log.Any(record => SHA384.HashData(record).AsSpan().SequenceEqual(removal.PreviousDigest)))
+                    throw new CryptographicException("Pending removal has an unrecognized predecessor.");
+                vault.DiscardPendingRevocation(target);
             }
-            return await PublishAdminActionAsync(adminProtector, (chain, now) =>
+            var updated = await PublishAdminActionAsync(adminProtector, (chain, now) =>
                 new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.RevokeDevice,
                     chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence + 1), chain.HeadDigest,
                     chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
                     null, target, null, null, null, null, null, now), token,
                 (_, record, _) => vault.SavePendingRevocation(target, record)).ConfigureAwait(false);
+            vault.DiscardPendingRevocation(target);
+            return updated;
         }, ct);
     }
 

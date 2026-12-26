@@ -192,70 +192,101 @@ public sealed partial class AccountHost
 
         ProtectedVault store = Store();
         AccountLifecycle? activeLifecycle = lifecycle;
-        EncryptedVault? activeVault = vault;
-        lifecycle = null;
-        vault = null;
-        pinLocked = false;
-        if (activeVault is not null)
+        bool revoked = false;
+        if (activeLifecycle is not null)
         {
-            try { await DisposeWorkspaceAsync(); }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException)
+            try
             {
-                System.Diagnostics.Trace.TraceWarning($"Workspace cleanup before erase failed ({ex.GetType().Name}).");
+                revoked = await activeLifecycle.EraseLocalVaultAndSignOutAsync(
+                    revokeOnlineFirst: true, onlineTimeout: TimeSpan.FromSeconds(2.5), ct: CancellationToken.None);
             }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or
+                InvalidOperationException or OperationCanceledException or CryptographicException or Microsoft.Data.Sqlite.SqliteException) { }
+        }
+        await CloseWorkspaceForEraseAsync();
+
+        if (activeLifecycle is null && origin is not null && store.Presence == VaultPresence.Present)
+        {
+            try
+            {
+                var identity = await store.TryReadDeviceIdentityForSelfRevocationAsync(CancellationToken.None);
+                if (identity is var (accountId, deviceId, serviceKey))
+                {
+                    try
+                    {
+                        revoked = await AccountLifecycle.TryRevokeOwnDeviceAccessAsync(origin, accountId, deviceId, serviceKey,
+                            TimeSpan.FromSeconds(2.5), ct: CancellationToken.None);
+                    }
+                    finally { CryptographicOperations.ZeroMemory(serviceKey); }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or
+                InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or OperationCanceledException) { }
         }
 
+        bool cleared = await DestroyLocalAppArtifactsAsync(store);
+        lockMode = AppLockMode.Normal;
+        signInNeeded = false;
+        if (store.Presence != VaultPresence.Absent) store.SetSignedOut(true);
+        ShowEntry(EraseResultMessage(cleared, revoked), allowAutoOpen: false);
+    }
+
+    private async Task CloseWorkspaceForEraseAsync()
+    {
+        if (shell is null && lifecycle is null && vault is null) return;
+        var closingLifecycle = lifecycle;
+        var closingVault = vault;
+        try { await DisposeWorkspaceAsync(); }
+        catch (Exception ex) when (IsEraseCleanupFailure(ex))
+        {
+            System.Diagnostics.Trace.TraceWarning($"Workspace cleanup before erase failed ({ex.GetType().Name}).");
+            shell = null;
+            lifecycle = null;
+            vault = null;
+            try
+            {
+                if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
+                closingVault?.Dispose();
+            }
+            catch (Exception closeError) when (IsEraseCleanupFailure(closeError))
+            {
+                System.Diagnostics.Trace.TraceWarning($"Vault close before erase failed ({closeError.GetType().Name}).");
+            }
+        }
+    }
+
+    private static bool IsEraseCleanupFailure(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        CryptographicException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or OperationCanceledException;
+
+    private async Task<bool> DestroyLocalAppArtifactsAsync(ProtectedVault store)
+    {
         bool cleared = true;
         try
         {
-            if (activeLifecycle is not null)
-            {
-                try { await activeLifecycle.EraseLocalVaultAndSignOutAsync(revokeOnlineFirst: true, onlineTimeout: TimeSpan.FromSeconds(2.5), ct: CancellationToken.None); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or ObjectDisposedException) { }
-            }
-            else if (origin is not null && store.Presence == VaultPresence.Present)
-            {
-                try
-                {
-                    var identity = await store.TryReadDeviceIdentityForSelfRevocationAsync(CancellationToken.None);
-                    if (identity is var (accountId, deviceId, serviceKey))
-                    {
-                        try
-                        {
-                            await AccountLifecycle.TryRevokeOwnDeviceAccessAsync(origin, accountId, deviceId, serviceKey,
-                                TimeSpan.FromSeconds(2.5), ct: CancellationToken.None);
-                        }
-                        finally { CryptographicOperations.ZeroMemory(serviceKey); }
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or OperationCanceledException) { }
-            }
-
             await store.DestroyAsync(CancellationToken.None, eraseAllAppArtifacts: true);
-            if (erasePlatformArtifacts is not null)
-            {
-                try { await erasePlatformArtifacts(CancellationToken.None); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-                {
-                    System.Diagnostics.Trace.TraceWarning($"Platform artifact cleanup failed ({ex.GetType().Name}).");
-                }
-            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+        catch (Exception ex) when (IsEraseCleanupFailure(ex))
         {
             cleared = false;
             System.Diagnostics.Trace.TraceWarning($"Local erase failed ({ex.GetType().Name}).");
         }
-
-        lockMode = AppLockMode.Normal;
-        signInNeeded = false;
-        shell = null;
-        if (!cleared) Store().SetSignedOut(true);
-        ShowEntry(cleared
-            ? "Local data erased."
-            : "Couldn't clear all local data. Clear app storage before continuing.",
-            allowAutoOpen: false);
+        if (erasePlatformArtifacts is not null)
+        {
+            try { await erasePlatformArtifacts(CancellationToken.None); }
+            catch (Exception ex) when (IsEraseCleanupFailure(ex))
+            {
+                cleared = false;
+                System.Diagnostics.Trace.TraceWarning($"Platform artifact cleanup failed ({ex.GetType().Name}).");
+            }
+        }
+        return cleared && store.Presence == VaultPresence.Absent;
     }
+
+    internal static string EraseResultMessage(bool cleared, bool revoked) =>
+        !cleared && !revoked ? "Couldn't clear all local data. Clear app storage. Online removal was not confirmed."
+        : !cleared ? "Couldn't clear all local data. Clear app storage before continuing."
+        : revoked ? "Local data erased."
+        : "Local data erased. The service didn't confirm that this device was removed. Remove it from your approving device.";
 
     internal void ShowDeleteAccountConfirmation()
     {
@@ -334,25 +365,8 @@ public sealed partial class AccountHost
             clearPrompt = null;
             LeaveSensitiveSurface();
             suppressAutoOpen = true;
-            await DisposeWorkspaceAsync();
-            bool cleared = true;
-            try
-            {
-                await Store().DestroyAsync(CancellationToken.None, eraseAllAppArtifacts: true);
-                if (erasePlatformArtifacts is not null)
-                {
-                    try { await erasePlatformArtifacts(CancellationToken.None); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-                    {
-                        System.Diagnostics.Trace.TraceWarning($"Platform artifact cleanup failed ({ex.GetType().Name}).");
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
-            {
-                cleared = false;
-                System.Diagnostics.Trace.TraceWarning($"Local erase after account deletion failed ({ex.GetType().Name}).");
-            }
+            await CloseWorkspaceForEraseAsync();
+            bool cleared = await DestroyLocalAppArtifactsAsync(Store());
             lockMode = AppLockMode.Normal;
             signInNeeded = false;
             ShowEntry(cleared

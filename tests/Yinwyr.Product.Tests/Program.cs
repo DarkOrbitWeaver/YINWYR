@@ -1258,6 +1258,12 @@ internal static partial class Program
                 case "account-lifecycle":
                     await ExerciseMilestone1AccountLifecycleAsync(window, captures);
                     return;
+                case "open-workspace-erase":
+                    await ExerciseOpenWorkspaceEraseAsync(window);
+                    return;
+                case "contact-picture-bounds":
+                    ExerciseContactPictureBounds();
+                    return;
                 case "qr-profile-ux":
                     await ExerciseQrProfileAndAuditAsync(window, captures);
                     return;
@@ -1310,6 +1316,8 @@ internal static partial class Program
         await ExerciseSendDraftGuardsAsync(window);
         await ExerciseLocalProfileAndRecoveryAsync(window);
         await ExerciseMilestone1AccountLifecycleAsync(window, captures);
+        await ExerciseOpenWorkspaceEraseAsync(window);
+        ExerciseContactPictureBounds();
         await ExerciseThemeAsync(window, captures);
         var defaultPicker = new MediaPicker(_ => { }, 340);
         window.SetView(defaultPicker);
@@ -7599,6 +7607,112 @@ internal static partial class Program
         }
     }
 
+
+    // Erasing while the workspace is open has to close the vault first: Windows can't delete an open file, and
+    // the keys would stay in memory. The person also has to learn that the service didn't confirm the removal.
+    private static async Task ExerciseOpenWorkspaceEraseAsync(MainWindow window)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "yinwyr-open-erase-" + Guid.NewGuid().ToString("N"));
+        string accountDir = Path.Combine(root, "account");
+        Directory.CreateDirectory(accountDir);
+        using var protector = new TestVaultProtector();
+        using var deviceProtector = new TestDeviceProtector();
+        AccountAvailability.SetDebugOverride(true);
+        AccountHost? host = null;
+        try
+        {
+            var store = new ProtectedVault(accountDir, protector, deviceProtector);
+            using (var seeded = await store.CreateAsync(enableDeviceUnlock: true))
+            {
+                seeded.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    byte[] zero = new byte[32];
+                    using var serviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    cmd.CommandText = @"
+                        INSERT INTO account_meta(id,account_id,handle,display_name,own_device_id,is_approving_device,
+                            service_p256_priv,service_p256_pub,mls_sig_priv,mls_sig_pub,archive_writer_priv,archive_writer_pub,
+                            wrapped_admin_priv,head_digest,hw_recovery_gen,hw_sequence,hw_deletion_floor,hw_witness_ts,
+                            is_retired,is_frozen)
+                        VALUES(1,$account,'nadia_secure','Nadia',$device,0,$servicePriv,$servicePub,$zero,$zero,$zero,$zero,NULL,$zero,1,1,0,0,0,0);
+                        INSERT INTO account_enrollment(id,service_origin,credential_id,password_salt,password_iterations,
+                            inbox_write_capability,is_confirmed,stay_signed_in)
+                        VALUES(1,'https://yinwyr.test',X'',$salt,$iterations,$capability,1,1);";
+                    cmd.Parameters.AddWithValue("$account", RandomNumberGenerator.GetBytes(32));
+                    cmd.Parameters.AddWithValue("$device", RandomNumberGenerator.GetBytes(16));
+                    cmd.Parameters.AddWithValue("$zero", zero);
+                    cmd.Parameters.AddWithValue("$servicePriv", serviceKey.ExportPkcs8PrivateKey());
+                    cmd.Parameters.AddWithValue("$servicePub", serviceKey.ExportSubjectPublicKeyInfo());
+                    cmd.Parameters.AddWithValue("$salt", RandomNumberGenerator.GetBytes(AccountPassword.SaltLength));
+                    cmd.Parameters.AddWithValue("$iterations", AccountPassword.KdfIterations);
+                    cmd.Parameters.AddWithValue("$capability", RandomNumberGenerator.GetBytes(32));
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            store.SetSignedOut(true);
+
+            var login = new LoginView();
+            host = new AccountHost(login, accountDir, new Uri("https://yinwyr.test"), _ => null, true,
+                deviceKeyProtector: () => deviceProtector,
+                debugHooks: new AccountHost.DebugHooks
+                {
+                    OverrideProtector = _ => protector,
+                    OverrideDeviceProtector = () => deviceProtector,
+                    CreateWireHandler = () => new SignInFixtureHandler(),
+                    CreateWitness = () => null
+                });
+            window.SetView(host);
+            await SettleAsync(window);
+            login.FindControl<TextBox>("PasswordBox")!.Text = "correct horse battery staple 9!";
+            login.FindControl<Button>("SignInButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 120 && host.DebugShell is null; i++)
+            {
+                await Task.Delay(50);
+                await SettleAsync(window);
+            }
+            Require(host.DebugVault is not null, "The workspace opens before it is erased.");
+            EncryptedVault open = host.DebugVault!;
+
+            host.RequestSignOutAndEraseDeviceAsync();
+            for (int i = 0; i < 150 && (Directory.Exists(accountDir) || host.Content is not LoginView); i++)
+            {
+                await Task.Delay(40);
+                await SettleAsync(window);
+            }
+            Require(!Directory.Exists(accountDir) && host.Content is LoginView, "Erasing an open workspace removes the local vault.");
+            bool closed = false;
+            try { _ = open.HasAccount(); }
+            catch (ObjectDisposedException) { closed = true; }
+            Require(closed, "Erasing an open workspace closes the vault.");
+            Require((login.FindControl<TextBlock>("AccessNotice")!.Text ?? "").Contains("didn't confirm", StringComparison.Ordinal),
+                "An erase that the service didn't confirm says so.");
+        }
+        finally
+        {
+            AccountAvailability.SetDebugOverride(false);
+            if (host is not null) await host.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static void ExerciseContactPictureBounds()
+    {
+        static byte[] Picture(int edge)
+        {
+            using var bitmap = new SKBitmap(edge, edge);
+            bitmap.Erase(SKColors.DarkSlateGray);
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            return data.ToArray();
+        }
+        var cache = new PeerAvatarCache();
+        byte[] usual = Picture(512), oversized = Picture(1200);
+        Require(oversized.Length <= EncryptedVault.MaxSyncedAvatarBytes, "The oversized picture fits the synced byte limit.");
+        Require(cache.Put("usual", 1, usual) is not null, "A contact's picture shows at the size this app sends.");
+        Require(cache.Put("oversized", 1, oversized) is null, "A contact's picture larger than any this app sends is not decoded.");
+        cache.Clear();
+    }
 
     private sealed class SignInFixtureHandler : System.Net.Http.HttpMessageHandler
     {

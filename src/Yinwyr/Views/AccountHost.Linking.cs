@@ -369,6 +369,11 @@ public sealed partial class AccountHost
                 ShowNewDeviceLinkWithError("That QR code isn't valid or has expired. Show a fresh code and try again.");
                 return;
             }
+            if (payload.ServiceOrigin != origin.GetLeftPart(UriPartial.Authority))
+            {
+                ShowNewDeviceLinkWithError("That QR code belongs to a different service.");
+                return;
+            }
             if (mode != LinkDropMode.Offer)
             {
                 ShowNewDeviceLinkWithError("That code is meant to be scanned on your signed-in device.");
@@ -1073,6 +1078,11 @@ public sealed partial class AccountHost
             if (!LinkDropProtocol.TryDecodeQr(rawInput, now, out var payload, out var mode) || payload is null)
             {
                 ShowApproverScanError(activeLifecycle, "That QR code isn't valid or has expired.");
+                return;
+            }
+            if (payload.ServiceOrigin != origin.GetLeftPart(UriPartial.Authority))
+            {
+                ShowApproverScanError(activeLifecycle, "That QR code belongs to a different service.");
                 return;
             }
             if (mode != LinkDropMode.Join)

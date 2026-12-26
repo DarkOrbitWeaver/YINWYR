@@ -22,6 +22,8 @@
     <EmbedAllSources Condition="'$(Configuration)' == 'Release'">false</EmbedAllSources>
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Release restores include RID-specific compiler and runtime dependencies. -->
+    <NuGetLockFilePath Condition="'$(Configuration)' == 'Release' And ('$(RuntimeIdentifier)' == 'win-x64' Or '$(RuntimeIdentifier)' == 'android-arm64')">$(MSBuildProjectDirectory)/packages.$(RuntimeIdentifier).lock.json</NuGetLockFilePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrAllowDebugCapture)' == 'true'">
     <DefineConstants>$(DefineConstants);YINWYR_DEBUG_CAPTURE</DefineConstants>

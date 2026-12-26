@@ -109,10 +109,15 @@ export async function verifyControlSuccessor(
         invalid();
       return { ...parsed, mailboxCapabilityHash:cap };
     }
-    case 3:
-      if (!bytes(f.get(11),16) || !parsed.revokedDeviceId || activeDeviceCount < 2 ||
-          !devices.some(d => d.device_id === toHex(parsed.revokedDeviceId!))) invalid();
+    case 3: {
+      if (!bytes(f.get(11),16) || !parsed.revokedDeviceId) invalid();
+      // The device may have withdrawn its own access already (auth/revoke-self). It still has to come off
+      // the signed roster, so what counts is that another active device stays.
+      const target = toHex(parsed.revokedDeviceId);
+      if (!devices.some(d => d.device_id === target) ||
+          !devices.some(d => d.device_id !== target && (d.is_revoked ?? 0) === 0)) invalid();
       break;
+    }
     case 4: {
       const next = f.get(12), acceptance = f.get(13);
       if (!bytes(next,1312) || !bytes(acceptance,2420) || roleKeys.some(k => constantTimeEqual(k,next))) invalid();

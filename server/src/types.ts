@@ -64,7 +64,8 @@ export const LIMITS = {
   historyQuotaBytes: 32 * 1024 * 1024,
   maxIntroductionBytes: 256 * 1024,
   maxIntroductionsPerMailbox: 32,
-  maxIntroductionMailboxBytes: 4 * 1024 * 1024,
+  // The app reads at most 4 MiB for the whole list, so leave room for the fields around each record.
+  maxIntroductionMailboxBytes: 4 * 1024 * 1024 - 64 * 1024,
   introductionTtlSeconds: 7 * 24 * 3600,
   maxNewRecipientsPerDay: 20,
   maxLiveInvites: 20,

@@ -1,4 +1,5 @@
 using Avalonia.Media.Imaging;
+using Yinwyr.Core.Media;
 
 namespace Yinwyr.Views;
 
@@ -7,6 +8,9 @@ namespace Yinwyr.Views;
 public sealed class PeerAvatarCache
 {
     private const int MaxEntries = 64;
+    // Our own pictures are at most 512 pixels a side. The bytes come from a contact, and a small file can
+    // declare a picture large enough to use up memory.
+    private const int MaxEdge = 1024;
     private readonly object gate = new();
     private readonly Dictionary<string, (long Revision, Bitmap Bitmap)> entries = new(StringComparer.Ordinal);
     private readonly LinkedList<string> lru = new();
@@ -33,6 +37,8 @@ public sealed class PeerAvatarCache
         Bitmap? decoded;
         try
         {
+            var image = AttachmentMediaBudget.ValidateImage(encodedBytes);
+            if (image is not { Width: > 0 and <= MaxEdge, Height: > 0 and <= MaxEdge }) return null;
             using var ms = new MemoryStream(encodedBytes, writable: false);
             decoded = new Bitmap(ms);
         }

@@ -148,13 +148,20 @@ export class IntroductionMailbox extends DurableObject<Env> {
       delivery_id: string; sender_id: string; record: ArrayBuffer; digest: ArrayBuffer; expires_at: number;
     }>("SELECT delivery_id, sender_id, record, digest, expires_at FROM introductions WHERE expires_at > ? ORDER BY created_at ASC, delivery_id ASC LIMIT ?",
       nowSec, LIMITS.maxIntroductionsPerMailbox).toArray();
-    const list: CborValue[] = rows.map(row => new Map<number, CborValue>([
-      [1, new Uint8Array(row.record)],
-      [2, fromHex(row.delivery_id)],
-      [3, new Uint8Array(row.digest)],
-      [4, row.expires_at],
-      [5, fromHex(row.sender_id)],
-    ]));
+    const list: CborValue[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      bytes += row.record.byteLength;
+      // Older mailboxes can exceed the current budget. Keep the rest for the next poll.
+      if (bytes > LIMITS.maxIntroductionMailboxBytes) break;
+      list.push(new Map<number, CborValue>([
+        [1, new Uint8Array(row.record)],
+        [2, fromHex(row.delivery_id)],
+        [3, new Uint8Array(row.digest)],
+        [4, row.expires_at],
+        [5, fromHex(row.sender_id)],
+      ]));
+    }
     return encodeCbor(list);
   }
 

@@ -47,6 +47,15 @@ public sealed partial class EncryptedVault
         DeleteAllPreviousReceiveInternal(conn, tx, Math.Max(0, hwTs));
     });
 
+    internal void DiscardPendingRevocation(byte[] deviceId) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM pending_revocations WHERE device_id=$id;";
+        cmd.Parameters.AddWithValue("$id", deviceId);
+        cmd.ExecuteNonQuery();
+    });
+
     public IReadOnlyList<byte[]> LoadControlLog() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

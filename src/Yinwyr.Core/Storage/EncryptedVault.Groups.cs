@@ -180,10 +180,16 @@ public sealed partial class EncryptedVault
             {
                 using var purge = conn.CreateCommand();
                 purge.Transaction = tx;
-                purge.CommandText = "DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind;";
+                purge.CommandText = """
+                    UPDATE events SET delivery_state = $uncertain WHERE chat_id = $chat AND delivery_state = $queued
+                        AND EXISTS (SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind);
+                    DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind;
+                    """;
                 purge.Parameters.AddWithValue("$chat", chatId);
                 purge.Parameters.AddWithValue("$aid", memberAccountId);
                 purge.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
+                purge.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+                purge.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
                 purge.ExecuteNonQuery();
 
                 using var bump = conn.CreateCommand();
@@ -205,6 +211,31 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
         cmd.CommandText = "SELECT 1 FROM conversations WHERE chat_id = $chat AND conversation_kind = 2 AND is_hidden_local = 0;";
         if (cmd.ExecuteScalar() is null) return false;
+        using var roster = conn.CreateCommand();
+        roster.Transaction = tx;
+        roster.Parameters.AddWithValue("$chat", chatId);
+        roster.CommandText = """
+            SELECT g.title, g.revision, m.account_id, m.role
+            FROM group_meta g JOIN group_members m ON m.chat_id = g.chat_id
+            JOIN account_meta a ON a.id = 1 AND m.account_id <> a.account_id
+            WHERE g.chat_id = $chat ORDER BY m.account_id;
+            """;
+        var members = new List<byte[]>();
+        var admins = new List<byte[]>();
+        string? title = null;
+        long revision = 0;
+        using (var rows = roster.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                title ??= rows.GetString(0);
+                revision = rows.GetInt64(1);
+                byte[] member = rows.GetFieldValue<byte[]>(2);
+                members.Add(member);
+                if (rows.GetInt64(3) != 0) admins.Add(member);
+            }
+        }
+
         cmd.CommandText = """
             DELETE FROM pending_group_sends WHERE chat_id = $chat;
             DELETE FROM group_members WHERE chat_id = $chat;
@@ -213,6 +244,15 @@ public sealed partial class EncryptedVault
             UPDATE conversations SET is_hidden_local = 1, is_pinned = 0, last_activity = $now WHERE chat_id = $chat;
             """;
         cmd.ExecuteNonQuery();
+        if (title is not null && admins.Count > 0)
+        {
+            // Stage the leave with the local change so an offline exit still reaches the group.
+            byte[] payload = new GroupMetaPayload(title, checked(revision + 1), members, admins, nowUnixSeconds,
+                Convert.FromHexString(chatId)).Encode();
+            foreach (byte[] member in members)
+                InsertPendingGroupSendInTx(conn, tx, chatId, member, (int)ApplicationEventKind.GroupMeta,
+                    payload, nowUnixSeconds, nowUnixSeconds);
+        }
         return true;
     });
 
@@ -301,7 +341,7 @@ public sealed partial class EncryptedVault
                 if (val is not null && val is not DBNull)
                     currentRev = Convert.ToInt64(val);
             }
-            if (currentRev >= revision) return false;
+            if (currentRev > revision) return false;
             string senderKey = Convert.ToHexString(senderAccountId);
             bool senderListed = memberSet.Contains(senderKey);
             if (currentRev == 0)
@@ -320,22 +360,28 @@ public sealed partial class EncryptedVault
                 if (role is null or DBNull) return false;
                 if (Convert.ToInt32(role) == 0)
                 {
-                    // A non-admin member may only remove itself (leave).
+                    // A non-admin member may only remove itself (leave). The group keeps its revision, because an admin
+                    // change made at the same time carries the next one and still has to apply.
                     if (senderListed) return false;
                     using var leaveCmd = conn.CreateCommand();
                     leaveCmd.Transaction = tx;
                     leaveCmd.Parameters.AddWithValue("$chat", chatId);
                     leaveCmd.Parameters.AddWithValue("$aid", senderAccountId);
-                    leaveCmd.Parameters.AddWithValue("$rev", revision);
                     leaveCmd.Parameters.AddWithValue("$now", nowUnixSeconds);
                     leaveCmd.CommandText = """
+                        UPDATE events SET delivery_state = $uncertain WHERE chat_id = $chat AND delivery_state = $queued
+                            AND EXISTS (SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind);
                         DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid;
                         DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid;
-                        UPDATE group_meta SET revision = $rev, updated_at = $now WHERE chat_id = $chat;
+                        UPDATE group_meta SET updated_at = $now WHERE chat_id = $chat;
                         """;
+                    leaveCmd.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
+                    leaveCmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+                    leaveCmd.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
                     leaveCmd.ExecuteNonQuery();
                     return true;
                 }
+                if (currentRev == revision) return false;
             }
 
             using (var conv = conn.CreateCommand())
@@ -420,11 +466,16 @@ public sealed partial class EncryptedVault
             {
                 purge.Transaction = tx;
                 purge.CommandText = """
+                    UPDATE events SET delivery_state = $uncertain WHERE chat_id = $chat AND delivery_state = $queued
+                        AND EXISTS (SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind
+                            AND target_account_id NOT IN (SELECT account_id FROM group_members WHERE chat_id = $chat));
                     DELETE FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind
                         AND target_account_id NOT IN (SELECT account_id FROM group_members WHERE chat_id = $chat);
                     """;
                 purge.Parameters.AddWithValue("$chat", chatId);
                 purge.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
+                purge.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+                purge.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
                 purge.ExecuteNonQuery();
             }
             return true;
@@ -476,6 +527,40 @@ public sealed partial class EncryptedVault
         return eventId;
     }
 
+    public void QueueLocalGroupTextMessage(string chatId, string bodyText, string? replyToId, long nowUnixSeconds)
+    {
+        string text = MessageText.Normalize(bodyText);
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Message cannot be empty.", nameof(bodyText));
+        byte[] groupId = Convert.FromHexString(chatId);
+        if (groupId.Length != 32) throw new ArgumentException("Invalid group ID.", nameof(chatId));
+        string eventId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        byte[] payload = new GroupMessagePayload(groupId, eventId, text, replyToId, nowUnixSeconds).Encode();
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$chat", chatId);
+            cmd.CommandText = """
+                SELECT a.account_id FROM account_meta a JOIN group_members m ON m.account_id = a.account_id
+                JOIN conversations c ON c.chat_id = m.chat_id AND c.is_hidden_local = 0
+                WHERE a.id = 1 AND m.chat_id = $chat;
+                """;
+            if (cmd.ExecuteScalar() is not byte[] ownId) throw new InvalidOperationException("Group membership unavailable.");
+            cmd.CommandText = "SELECT account_id FROM group_members WHERE chat_id = $chat AND account_id <> $own LIMIT $limit;";
+            cmd.Parameters.AddWithValue("$own", ownId);
+            cmd.Parameters.AddWithValue("$limit", MaxGroupMembers);
+            var recipients = new List<byte[]>();
+            using (var rows = cmd.ExecuteReader())
+                while (rows.Read()) recipients.Add(rows.GetFieldValue<byte[]>(0));
+            if (recipients.Count == 0) throw new InvalidOperationException("There is no one to send this message to.");
+
+            AppendLocalGroupTextMessageInTx(conn, tx, chatId, ownId, text, replyToId, nowUnixSeconds, true, eventId);
+            foreach (byte[] recipient in recipients)
+                InsertPendingGroupSendInTx(conn, tx, chatId, recipient, (int)ApplicationEventKind.GroupMessage,
+                    payload, nowUnixSeconds, nowUnixSeconds);
+        });
+    }
+
     internal static string AppendLocalGroupTextMessageInTx(
         Microsoft.Data.Sqlite.SqliteConnection conn,
         Microsoft.Data.Sqlite.SqliteTransaction tx,
@@ -521,7 +606,7 @@ public sealed partial class EncryptedVault
                 ins.Parameters.AddWithValue("$now", nowUnixSeconds);
                 ins.Parameters.AddWithValue("$own", isOwn ? 1 : 0);
                 ins.Parameters.AddWithValue("$unread", isOwn ? 0 : 1);
-                ins.Parameters.AddWithValue("$state", (int)(isOwn ? MessageDeliveryState.Sent : MessageDeliveryState.Delivered));
+                ins.Parameters.AddWithValue("$state", (int)(isOwn ? MessageDeliveryState.Queued : MessageDeliveryState.Delivered));
                 ins.ExecuteNonQuery();
             }
 
@@ -571,24 +656,29 @@ public sealed partial class EncryptedVault
     {
         if (targetAccountId.Length != 32) throw new ArgumentException("Target account ID must be 32 bytes.", nameof(targetAccountId));
         if (payload.Length == 0 || payload.Length > 32_768) throw new ArgumentException("Payload size out of bounds.", nameof(payload));
+        return RunWriteTransaction((conn, tx) => InsertPendingGroupSendInTx(conn, tx, chatId, targetAccountId,
+            eventKind, payload, nowUnixSeconds, nowUnixSeconds + 15));
+    }
+
+    private static string InsertPendingGroupSendInTx(Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId, byte[] targetAccountId, int eventKind,
+        byte[] payload, long nowUnixSeconds, long nextRetryAt)
+    {
         string queueId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        RunWriteTransaction((conn, tx) =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO pending_group_sends(queue_id, chat_id, target_account_id, event_kind, payload, created_at, attempts, next_retry_at)
-                VALUES($id, $chat, $target, $kind, $payload, $now, 1, $next);
-                """;
-            cmd.Parameters.AddWithValue("$id", queueId);
-            cmd.Parameters.AddWithValue("$chat", chatId);
-            cmd.Parameters.AddWithValue("$target", targetAccountId);
-            cmd.Parameters.AddWithValue("$kind", eventKind);
-            cmd.Parameters.AddWithValue("$payload", payload);
-            cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
-            cmd.Parameters.AddWithValue("$next", nowUnixSeconds + 15);
-            cmd.ExecuteNonQuery();
-        });
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO pending_group_sends(queue_id, chat_id, target_account_id, event_kind, payload, created_at, attempts, next_retry_at)
+            VALUES($id, $chat, $target, $kind, $payload, $now, 1, $next);
+            """;
+        cmd.Parameters.AddWithValue("$id", queueId);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$target", targetAccountId);
+        cmd.Parameters.AddWithValue("$kind", eventKind);
+        cmd.Parameters.AddWithValue("$payload", payload);
+        cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        cmd.Parameters.AddWithValue("$next", nextRetryAt);
+        cmd.ExecuteNonQuery();
         return queueId;
     }
 
@@ -624,6 +714,41 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$id", queueId);
         cmd.ExecuteNonQuery();
     });
+
+    internal void CompletePendingGroupSend(PendingGroupSendRecord pending, bool accepted)
+    {
+        GroupMessagePayload? message = null;
+        if (pending.EventKind == (int)ApplicationEventKind.GroupMessage)
+        {
+            try { message = GroupMessagePayload.Decode(pending.Payload); }
+            catch (InvalidDataException) { }
+        }
+
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM pending_group_sends WHERE queue_id = $id;";
+            cmd.Parameters.AddWithValue("$id", pending.QueueId);
+            if (cmd.ExecuteNonQuery() == 0 || message?.Action != GroupMessageAction.Text) return;
+
+            cmd.CommandText = """
+                UPDATE events SET delivery_state = $state
+                WHERE chat_id = $chat AND event_id = $event AND delivery_state = $queued
+                    AND author_account_id = (SELECT account_id FROM account_meta WHERE id=1)
+                    AND ($accepted = 0 OR NOT EXISTS (
+                        SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind AND payload = $payload));
+                """;
+            cmd.Parameters.AddWithValue("$state", (int)(accepted ? MessageDeliveryState.Sent : MessageDeliveryState.Uncertain));
+            cmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+            cmd.Parameters.AddWithValue("$chat", pending.ChatId);
+            cmd.Parameters.AddWithValue("$event", message.EventId);
+            cmd.Parameters.AddWithValue("$accepted", accepted ? 1 : 0);
+            cmd.Parameters.AddWithValue("$kind", pending.EventKind);
+            cmd.Parameters.AddWithValue("$payload", pending.Payload);
+            cmd.ExecuteNonQuery();
+        });
+    }
 
     public void ReschedulePendingGroupSend(string queueId, int currentAttempts, long nowUnixSeconds) => RunWriteTransaction((conn, tx) =>
     {

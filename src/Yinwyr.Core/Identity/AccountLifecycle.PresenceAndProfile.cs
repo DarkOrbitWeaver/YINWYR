@@ -106,7 +106,7 @@ public sealed partial class AccountLifecycle
                     DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
                     sent++;
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+            catch (Exception ex) when (CanTryAgainLater(ex)) { }
         }
         return sent;
     }
@@ -148,6 +148,11 @@ public sealed partial class AccountLifecycle
 
     private readonly SemaphoreSlim pendingGroupFlushGate = new(1, 1);
 
+    // One person whose directory proof can't be checked right now must not keep a message, or the news that a
+    // member was removed, from everyone after them.
+    private static bool CanTryAgainLater(Exception ex) => ex is HttpRequestException or IOException or
+        InvalidOperationException or TimeoutException or InvalidDataException or CryptographicException;
+
     public async Task<int> FlushPendingGroupSendsAsync(CancellationToken ct = default)
     {
         if (!pendingGroupFlushGate.Wait(0)) return 0;
@@ -163,7 +168,7 @@ public sealed partial class AccountLifecycle
 
         WitnessedDirectory own;
         try { own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+        catch (Exception ex) when (CanTryAgainLater(ex))
         {
             return 0;
         }
@@ -176,7 +181,7 @@ public sealed partial class AccountLifecycle
             var contact = vault.FindContact(item.TargetAccountId);
             if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             {
-                vault.DeletePendingGroupSend(item.QueueId);
+                vault.CompletePendingGroupSend(item, accepted: false);
                 continue;
             }
             var kind = (ApplicationEventKind)item.EventKind;
@@ -187,30 +192,31 @@ public sealed partial class AccountLifecycle
             }
             if (kind == ApplicationEventKind.GroupMessage && !vault.IsGroupMember(item.ChatId, item.TargetAccountId))
             {
-                vault.DeletePendingGroupSend(item.QueueId);
+                vault.CompletePendingGroupSend(item, accepted: false);
                 continue;
             }
+            bool accepted = false;
             try
             {
                 var peer = await RefreshPeerDirectoryAsync(item.TargetAccountId, ct).ConfigureAwait(false);
+                if (kind == ApplicationEventKind.GroupMessage && !vault.IsGroupMember(item.ChatId, item.TargetAccountId))
+                {
+                    vault.CompletePendingGroupSend(item, accepted: false);
+                    continue;
+                }
                 byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
                     own.Chain.AccountId, item.TargetAccountId, own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-                if (await engine.SendEphemeralEventAsync(
+                accepted = await engine.SendEphemeralEventAsync(
                     gid, item.TargetAccountId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
-                    kind, item.Payload, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
-                {
-                    vault.DeletePendingGroupSend(item.QueueId);
-                    flushed++;
-                }
-                else
-                {
-                    vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
-                }
+                    kind, item.Payload, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+            catch (Exception ex) when (CanTryAgainLater(ex)) { }
+            if (accepted || item.Attempts >= EncryptedVault.MaxPendingGroupSendAttempts)
             {
-                vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
+                vault.CompletePendingGroupSend(item, accepted);
+                if (accepted) flushed++;
             }
+            else vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
         }
         return flushed;
     }
@@ -228,7 +234,7 @@ public sealed partial class AccountLifecycle
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         WitnessedDirectory? own = null;
         try { own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
+        catch (Exception ex) when (CanTryAgainLater(ex)) { }
 
         int sent = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -257,7 +263,7 @@ public sealed partial class AccountLifecycle
                 else
                     vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException)
+            catch (Exception ex) when (CanTryAgainLater(ex))
             {
                 vault.EnqueuePendingGroupSend(chatId, peerId, (int)kind, payload, now);
             }

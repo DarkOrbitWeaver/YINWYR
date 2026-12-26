@@ -1779,17 +1779,10 @@ public sealed partial class AccountHost : UserControl
                 {
                     // Destroy the local vault and its hardware key, so a copy of the app
                     // data taken earlier cannot be reopened to guess the PIN again.
-                    try
-                    {
-                        var store = Store();
-                        await store.DestroyAsync(CancellationToken.None);
-                        vaultAbsentAfterDestroy = store.Presence == VaultPresence.Absent;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
-                    {
-                        cleared = false;
-                        Trace.TraceWarning($"Local vault cleanup after sign-out failed ({ex.GetType().Name}).");
-                    }
+                    await CloseWorkspaceForEraseAsync();
+                    var store = Store();
+                    cleared = await DestroyLocalAppArtifactsAsync(store);
+                    vaultAbsentAfterDestroy = store.Presence == VaultPresence.Absent;
                 }
                 if (!vaultAbsentAfterDestroy) Store().SetSignedOut(true);
                 ShowEntry(cleared ? message ?? SignOutResultMessage(saved, remoteConfirmed)

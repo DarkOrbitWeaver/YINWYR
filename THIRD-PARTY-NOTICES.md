@@ -201,6 +201,11 @@ Copyright: © Microsoft Corporation. All rights reserved.
 License: MIT
 Copyright: © Microsoft Corporation. All rights reserved.
 
+## SkiaSharp.NativeAssets.macOS 3.119.4
+
+License: MIT
+Copyright: © Microsoft Corporation. All rights reserved.
+
 ## SkiaSharp.NativeAssets.WebAssembly 3.119.4
 
 License: MIT

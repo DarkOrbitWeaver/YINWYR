@@ -1,5 +1,6 @@
 using Avalonia.Threading;
 using Yinwyr.Core;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
 
@@ -100,7 +101,7 @@ public sealed partial class AccountHost
         var now = DateTimeOffset.UtcNow;
         var snap = shell.CurrentSnapshot;
         if (!snap.IsOnline) return;
-        _ = Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync(CancellationToken.None));
+        _ = FlushGroupSendsAndRefreshAsync(activeLifecycle);
         foreach (var friend in snap.Friends)
         {
             if (friend.Trust != FriendTrustState.Verified) continue;
@@ -221,13 +222,11 @@ public sealed partial class AccountHost
         if (!CanUseWorkspace() || vault is not { } activeVault) return;
         BeginWorkspace(async ct =>
         {
-            var acct = await Task.Run(activeVault.LoadAccountState, ct);
-            if (acct is null) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            string eventId = await Task.Run(() => activeVault.AppendLocalGroupTextMessage(chatId, acct.AccountId, body, replyId, now, isOwn: true), ct);
+            await Task.Run(() => activeVault.QueueLocalGroupTextMessage(chatId, body, replyId, now), ct);
             await Task.Run(() => activeVault.SaveDraft(chatId, "", now), ct);
             if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = Task.Run(() => lc.BroadcastGroupMessageAsync(chatId, eventId, body, replyId, now, CancellationToken.None));
+                _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null)
                 await shell.RefreshLocalWorkspaceAsync();
         });
@@ -239,16 +238,25 @@ public sealed partial class AccountHost
         BeginWorkspace(async ct =>
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var acct = await Task.Run(activeVault.LoadAccountState, ct);
-            if (acct is not null && lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-            {
-                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, acct.AccountId, now), ct);
-                try { await lc.BroadcastGroupMetaAsync(chatId, ct); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TimeoutException) { }
-            }
-            await Task.Run(() => activeVault.LeaveLocalGroup(chatId, now), ct);
+            bool left = await Task.Run(() => activeVault.LeaveLocalGroup(chatId, now), ct);
+            if (left && lifecycle is { } lc && !signInNeeded && !deviceRemoved)
+                _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
+    }
+
+    private async Task FlushGroupSendsAndRefreshAsync(AccountLifecycle activeLifecycle)
+    {
+        try
+        {
+            await Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync());
+            if (ReferenceEquals(activeLifecycle, lifecycle) && shell is { } workspace && !pinLocked)
+                await workspace.RefreshLocalWorkspaceAsync();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Group send retry stopped ({ex.GetType().Name}).");
+        }
     }
 
     private void RequestSendTyping(string chatId, bool isTyping)
