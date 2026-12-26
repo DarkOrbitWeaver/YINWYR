@@ -128,8 +128,11 @@ test("5-minute E2EE link drop supports offer (Steam-Guard) & join (WhatsApp-Web)
       const createRes = await post("link/drop/create-offer", createBody, await authHeaders(appService, sessionToken, "link/drop/create-offer", createBody));
       expect(createRes.status).toBe(200);
       const created = await decode(createRes);
-      expect(created.get(1)).toBeGreaterThan(now);
-      expect(created.get(1)).toBeLessThanOrEqual(now + 300);
+      const offer = await db.prepare("SELECT created_at, expires_at FROM link_drops WHERE box_id = ?")
+        .bind(hex(boxId)).first();
+      expect(offer).not.toBeNull();
+      expect(offer.expires_at - offer.created_at).toBe(300);
+      expect(created.get(1)).toBe(offer.expires_at);
 
       // New device polls before submitting request -> state 0 + accountId
       const poll0 = await post("link/drop/poll-new", fields(boxId, authToken, 0));

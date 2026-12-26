@@ -1213,7 +1213,7 @@ internal sealed class SettingsPane : UserControl
                         Foreground = PrimaryBrush,
                         TextWrapping = TextWrapping.Wrap
                     },
-                    Note("Proceed at your own choice. Verify the release and checksum before installing."),
+                    Note("Verify the publisher signature before installing."),
                     acknowledge,
                     gateActions
                 }

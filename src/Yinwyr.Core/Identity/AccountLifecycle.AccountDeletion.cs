@@ -50,8 +50,8 @@ public sealed partial class AccountLifecycle
     }
 
     // Signs and submits op=8 (RetireAccount) on the approving device. The Worker
-    // immediately retires the account, hides its handle, purges D1/DO state, and
-    // leaves the signed op=8 control record under account ID so contacts witness closure.
+    // retires the account, hides its handle, and queues remote storage cleanup.
+    // The signed record remains available so contacts can verify closure.
     public Task<bool> RetireAccountAsync(IVaultKeyProtector adminProtector, string? password = null,
         CancellationToken ct = default) => RunAsync(async token =>
     {
@@ -165,9 +165,19 @@ public sealed partial class AccountLifecycle
         if (!current.Freshness.IsCurrentFor(current.Chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
             throw new CryptographicException("Control proof expired before submission.");
 
-        await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, record, token)
-            .ConfigureAwait(false);
-        // The server has now retired the account and purged sessions/keys/DOs.
+        try
+        {
+            await wire.SubmitControlRecordAsync(current.Chain.AccountId, current.Chain.HeadDigest, record, token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            ex is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
+        {
+            // A lost reply may follow a committed retirement. Confirm the exact record before local erase.
+            if (!await ConfirmSubmittedRetirementAsync(record, token).ConfigureAwait(false)) throw;
+            ClearSession();
+            return true;
+        }
         ClearSession();
         // Best-effort local witnessed refresh so local checkpoint sees IsRetired=true.
         // If the witness is unreachable at this exact moment, retirement on the server
@@ -184,6 +194,22 @@ public sealed partial class AccountLifecycle
         }
         return true;
     }, ct);
+
+    private async Task<bool> ConfirmSubmittedRetirementAsync(byte[] record, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var verified = await RefreshDirectoryCoreAsync(budget.Token).ConfigureAwait(false);
+            return verified.Chain.IsRetired && verified.Chain.HeadDigest.AsSpan().SequenceEqual(SHA384.HashData(record));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or IOException or
+            InvalidDataException or InvalidOperationException or CryptographicException or OperationCanceledException)
+        {
+            return false;
+        }
+    }
 
     // Revokes ONLY this device's server access using its registered ECDSA P-256 key.
     // Works even when signed out or locked; never deletes the online account.

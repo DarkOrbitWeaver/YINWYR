@@ -89,10 +89,10 @@ jobs:
         shell: pwsh
         run: ./scripts/Prepare-TestFixtures.ps1
       - name: Core tests (Release)
-        run: dotnet test tests/Yinwyr.Core.Tests -c Release '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+        run: dotnet test tests/Yinwyr.Core.Tests -c Release -p:RestoreLockedMode=true '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
       - name: Product interaction suite (Debug)
         run: |
-          dotnet build tests/Yinwyr.Product.Tests -c Debug '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+          dotnet build tests/Yinwyr.Product.Tests -c Debug -p:RestoreLockedMode=true '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/Yinwyr.Product.Tests -c Debug --no-build
 
@@ -111,6 +111,11 @@ jobs:
         run: >
           dotnet publish src/Yinwyr.Desktop -c Release -p:RuntimeIdentifier=win-x64 -p:RestoreLockedMode=true -o publish
           "-p:Version=$env:VERSION" '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+      - name: Record signing inputs
+        shell: pwsh
+        run: >
+          ./scripts/Write-ReleaseInputEvidence.ps1 -ArtifactDirectory publish -Runtime win-x64
+          -Commit $env:GITHUB_SHA -Version $env:VERSION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-x64-unsigned-${{ needs.resolve.outputs.sha }}
@@ -155,9 +160,15 @@ jobs:
             echo 'Expected exactly one unsigned APK in publish.' >&2
             exit 1
           fi
-          cp -- "${unsigned[0]}" "YINWYR-$VERSION-android-arm64-unsigned.apk"
+          mkdir signing-inputs
+          cp -- "${unsigned[0]}" "signing-inputs/YINWYR-$VERSION-android-arm64-unsigned.apk"
+      - name: Record signing inputs
+        shell: pwsh
+        run: >
+          ./scripts/Write-ReleaseInputEvidence.ps1 -ArtifactDirectory signing-inputs -Runtime android-arm64
+          -Commit $env:GITHUB_SHA -Version $env:VERSION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-arm64-unsigned-${{ needs.resolve.outputs.sha }}
-          path: YINWYR-*-android-arm64-unsigned.apk
+          path: signing-inputs/
           if-no-files-found: error

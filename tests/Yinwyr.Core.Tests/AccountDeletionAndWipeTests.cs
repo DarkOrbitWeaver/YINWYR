@@ -205,8 +205,13 @@ public sealed class AccountDeletionAndWipeTests
             DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
     }
 
-    [Fact]
-    public async Task RetireAccountSignsOp8SubmitsControlAndHandlesOfflineWitnessGracefully()
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task RetirementRequiresAnAcknowledgementOrTheWitnessedRecord(bool loseReply, bool acceptedByService,
+        bool witnessAvailableAfterSubmit)
     {
         var dir = Directory.CreateTempSubdirectory("yinwyr-retire-core-");
         string dbPath = Path.Combine(dir.FullName, "vault.db");
@@ -244,7 +249,8 @@ public sealed class AccountDeletionAndWipeTests
             Assert.True(vault.ConfirmEnrollment(accountId, chain.HeadDigest));
 
             byte[]? submittedCose = null;
-            bool witnessOffline = false;
+            int submissions = 0;
+            byte[]? AcceptedRecord() => acceptedByService ? submittedCose : null;
             var handler = new DelegateHandler((req, body) =>
             {
                 string path = req.RequestUri!.AbsolutePath;
@@ -284,17 +290,33 @@ public sealed class AccountDeletionAndWipeTests
                 }
                 if (path == "/v1/control")
                 {
+                    submissions++;
                     var r = new CborCanonicalReader(body);
                     Assert.Equal(3, r.ReadMapHeader());
                     Assert.Equal(1, r.ReadInt32()); Assert.Equal(accountId, r.ReadBytes(32).ToArray());
                     Assert.Equal(2, r.ReadInt32()); Assert.Equal(chain.HeadDigest, r.ReadBytes(48).ToArray());
                     Assert.Equal(3, r.ReadInt32()); submittedCose = r.ReadBytes(YinwyrWireClient.MaxControlBytes).ToArray();
                     r.EnsureConsumed();
-                    witnessOffline = true;
+                    if (loseReply) throw new HttpRequestException("The control reply was lost.");
 
                     using var w = new CborCanonicalWriter();
                     w.WriteMapHeader(1);
                     w.WriteInt(1); w.WriteBytes(SHA384.HashData(submittedCose));
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(w.ToArray()) { Headers = { ContentType = new MediaTypeHeaderValue("application/cbor") } }
+                    });
+                }
+                if (path == "/v1/lookup")
+                {
+                    byte[]? accepted = AcceptedRecord();
+                    int count = accepted is null ? 1 : 2;
+                    using var w = new CborCanonicalWriter();
+                    w.WriteMapHeader(3);
+                    w.WriteInt(1); w.WriteArrayHeader(count); w.WriteBytes(genesis);
+                    if (accepted is not null) w.WriteBytes(accepted);
+                    w.WriteInt(2); w.WriteInt(count);
+                    w.WriteInt(3); w.WriteInt(0);
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new ByteArrayContent(w.ToArray()) { Headers = { ContentType = new MediaTypeHeaderValue("application/cbor") } }
@@ -311,26 +333,28 @@ public sealed class AccountDeletionAndWipeTests
             using var witness = new HttpFreshnessWitness(new Uri("https://witness.example"), dummyWitnessPub, null,
                 new DelegateHandler((_, body) =>
                 {
-                    if (witnessOffline) throw new HttpRequestException("Witness offline after server retired account");
+                    if (submittedCose is not null && !witnessAvailableAfterSubmit)
+                        throw new HttpRequestException("Witness unavailable after submission.");
                     var r = new CborCanonicalReader(body);
                     Assert.Equal(3, r.ReadMapHeader());
                     Assert.Equal(1, r.ReadInt32()); byte[] reqAid = r.ReadBytes(32).ToArray();
-                    Assert.Equal(2, r.ReadInt32()); byte[] reqHead = r.ReadBytes(48).ToArray();
+                    Assert.Equal(2, r.ReadInt32()); r.ReadBytes(48);
                     Assert.Equal(3, r.ReadInt32()); byte[] reqNonce = r.ReadBytes(16).ToArray();
                     r.EnsureConsumed();
 
                     long wNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    var commit = new WitnessHeadCommitment(reqAid, chain.RecoveryGeneration, chain.Sequence,
-                        reqHead, chain.DeletionFloor, null, reqNonce, wNow, []);
+                    var current = AcceptedRecord() is { } accepted ? ControlChainState.ReplayLog([genesis, accepted]) : chain;
+                    var commit = new WitnessHeadCommitment(reqAid, current.RecoveryGeneration, current.Sequence,
+                        current.HeadDigest, current.DeletionFloor, null, reqNonce, wNow, []);
                     byte[] sig = SignaturePrimitives.Sign(SignatureAlgorithmKind.MlDsa44, witnessPriv,
                         FreshnessEvaluator.EncodeWitnessCommitmentBody(commit));
                     using var w = new CborCanonicalWriter();
                     w.WriteCanonicalMap([
                         (CborCanonicalWriter.EncodeInt(1), CborCanonicalWriter.EncodeBytes(reqAid)),
-                        (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeUInt(chain.RecoveryGeneration)),
-                        (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeUInt(chain.Sequence)),
-                        (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(reqHead)),
-                        (CborCanonicalWriter.EncodeInt(5), CborCanonicalWriter.EncodeUInt(chain.DeletionFloor)),
+                        (CborCanonicalWriter.EncodeInt(2), CborCanonicalWriter.EncodeUInt(current.RecoveryGeneration)),
+                        (CborCanonicalWriter.EncodeInt(3), CborCanonicalWriter.EncodeUInt(current.Sequence)),
+                        (CborCanonicalWriter.EncodeInt(4), CborCanonicalWriter.EncodeBytes(current.HeadDigest)),
+                        (CborCanonicalWriter.EncodeInt(5), CborCanonicalWriter.EncodeUInt(current.DeletionFloor)),
                         (CborCanonicalWriter.EncodeInt(6), CborCanonicalWriter.EncodeBytes([])),
                         (CborCanonicalWriter.EncodeInt(7), CborCanonicalWriter.EncodeBytes(reqNonce)),
                         (CborCanonicalWriter.EncodeInt(8), CborCanonicalWriter.EncodeInt(wNow)),
@@ -351,8 +375,10 @@ public sealed class AccountDeletionAndWipeTests
             // Without password while signed out, fails closed with SessionExpiredException.
             await Assert.ThrowsAsync<SessionExpiredException>(() => lifecycle.RetireAccountAsync(protector));
 
-            // With password + fresh admin protector, signs op=8, submits /v1/control, and returns true even with offline witness.
-            Assert.True(await lifecycle.RetireAccountAsync(protector, password));
+            bool confirmed = !loseReply || acceptedByService && witnessAvailableAfterSubmit;
+            if (confirmed) Assert.True(await lifecycle.RetireAccountAsync(protector, password));
+            else await Assert.ThrowsAsync<HttpRequestException>(() => lifecycle.RetireAccountAsync(protector, password));
+            Assert.Equal(1, submissions);
             Assert.NotNull(submittedCose);
             Assert.True(ControlRecordCodec.TryVerifyWithSigner(submittedCose!, accountId, adminPub, out var decoded));
             Assert.Equal(ControlRecordType.RetireAccount, decoded.Operation);
@@ -363,7 +389,8 @@ public sealed class AccountDeletionAndWipeTests
             var replay = ControlChainState.ReplayLog([genesis, submittedCose!]);
             Assert.True(replay.IsRetired);
             Assert.Empty(replay.ActiveDevices);
-            Assert.Equal(0, lifecycle.SessionExpiresAtUnixSeconds);
+            if (confirmed) Assert.Equal(0, lifecycle.SessionExpiresAtUnixSeconds);
+            else Assert.False(vault.LoadAccountState()!.IsRetired);
         }
         finally
         {
