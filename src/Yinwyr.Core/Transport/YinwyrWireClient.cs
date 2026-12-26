@@ -9,6 +9,7 @@ using System.Threading.Channels;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
+using Yinwyr.Core.Storage;
 using Yinwyr.Core.Sync;
 
 namespace Yinwyr.Core.Transport;
@@ -226,6 +227,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
         // Paged so long control logs stay under response caps. Pages are
         // concatenated in order; chain replay verifies the prefix linkage.
         var list = new List<byte[]>();
+        int totalBytes = 0;
         long after = 0;
         const int pageLimit = 32;
         const int maxPages = 128;
@@ -261,11 +263,16 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             if (r.ReadMapHeader(8) != 3 || r.ReadInt64() != 1)
                 throw new InvalidDataException("Malformed directory page.");
             int count = r.ReadArrayHeader(pageLimit);
+            if (count > EncryptedVault.MaxControlRecords - list.Count)
+                throw new InvalidDataException("Directory log has too many records.");
             for (int j = 0; j < count; j++)
             {
-                byte[] record = r.ReadBytes(MaxControlBytes).ToArray();
+                var record = r.ReadBytes(EncryptedVault.MaxControlRecordBytes);
                 if (record.Length == 0) throw new InvalidDataException("Empty directory record.");
-                list.Add(record);
+                if (record.Length > EncryptedVault.MaxControlLogBytes - totalBytes)
+                    throw new InvalidDataException("Directory log exceeds its byte limit.");
+                totalBytes += record.Length;
+                list.Add(record.ToArray());
             }
             if (r.ReadInt64() != 2) throw new InvalidDataException("Malformed directory page.");
             long nextOffset = r.ReadInt64();

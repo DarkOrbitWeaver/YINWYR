@@ -260,10 +260,15 @@ async function declineCall(env: Env, session: SessionContext, body: Uint8Array, 
   if (member.state === "declined") return ok();
   if (member.state !== "invited") throw new ApiError(409, "call_unavailable", "This call is no longer ringing.");
 
-  await env.YINWYR_ACCOUNTS.prepare(
+  const declined = await env.YINWYR_ACCOUNTS.prepare(
     `UPDATE call_members SET state = 'declined', device_id = ?, updated_at = ?
       WHERE call_id = ? AND account_id = ? AND state = 'invited'`
   ).bind(session.deviceId, nowSec, callIdHex, session.accountId).run();
+  if ((declined.meta?.changes ?? 0) !== 1) {
+    const current = await loadMember(env, callIdHex, session.accountId);
+    if (current?.state === "declined") return ok();
+    throw new ApiError(409, "call_unavailable", "This call is no longer ringing.");
+  }
   await endIfNobodyCanAnswer(env, callIdHex, nowSec);
   await wakeCallMembers(env, callIdHex, session.accountId);
   return ok();

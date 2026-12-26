@@ -76,7 +76,6 @@ public sealed partial class LoginView : UserControl
         }
         Heading.IsVisible = !isBareUnlock;
         SignInPanel.IsVisible = hasLocalAccount;
-        GuestPanel.IsVisible = isGuest;
         LocalVaultNotice.Text = !hasLocalAccount && hasLocalVault && !showRelink
             ? "Saved account on this device"
             : "";
@@ -105,9 +104,11 @@ public sealed partial class LoginView : UserControl
         EraseDeviceButton.IsVisible = hasLocalVault;
         EraseDeviceButton.IsEnabled = hasLocalVault;
         AccountActionsPanel.IsVisible = LinkAgainButton.IsVisible || EraseDeviceButton.IsVisible;
+        CreateButton.IsVisible = isGuest && canCreate;
         CreateButton.IsEnabled = canCreate;
-        LinkButton.IsVisible = !hasLocalAccount;
+        LinkButton.IsVisible = isGuest && canLink;
         LinkButton.IsEnabled = canLink;
+        GuestPanel.IsVisible = CreateButton.IsVisible || LinkButton.IsVisible;
         RecoveryButton.IsVisible = false;
         RecoveryButton.IsEnabled = canRecover;
 

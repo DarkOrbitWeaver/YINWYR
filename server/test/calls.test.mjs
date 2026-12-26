@@ -292,7 +292,10 @@ it("rejects expired calls and missing device ownership", async () => {
   }
 });
 
-it("keeps a sibling's join when a leave read the invitation first", async () => {
+it.each([
+  ["leave", "call_membership_changed"],
+  ["decline", "call_unavailable"],
+])("keeps a sibling's join when %s read the invitation first", async (action, code) => {
   using db = new DatabaseSync(":memory:");
   loadDirectory(db);
   const now = 1_800_000_000;
@@ -303,11 +306,11 @@ it("keeps a sibling's join when a leave read the invitation first", async () => 
     sibling.deviceId, sibling.accountId, bytes(32), bytes(32), bytes(32), now);
   const callId = bytes(32);
   const membership = fields(callId);
-  let joinBeforeLeave = false;
+  let joinBeforeUpdate = false;
   const env = {
     YINWYR_ACCOUNTS: directory(db, async row => {
-      if (!joinBeforeLeave || row?.account_id !== bob.session.accountId || row?.state !== "invited") return;
-      joinBeforeLeave = false;
+      if (!joinBeforeUpdate || row?.account_id !== bob.session.accountId || row?.state !== "invited") return;
+      joinBeforeUpdate = false;
       await handleCallRoute(env, sibling, "join", membership, now);
     }),
     YINWYR_INBOX: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) },
@@ -317,9 +320,9 @@ it("keeps a sibling's join when a leave read the invitation first", async () => 
   };
 
   await handleCallRoute(env, alice.session, "open", fields(callId, bytes(32), [bob.account]), now);
-  joinBeforeLeave = true;
-  await expect(handleCallRoute(env, bob.session, "leave", membership, now))
-    .rejects.toMatchObject({ status: 409, code: "call_membership_changed" });
+  joinBeforeUpdate = true;
+  await expect(handleCallRoute(env, bob.session, action, membership, now))
+    .rejects.toMatchObject({ status: 409, code });
   const state = decodeCborIntMap(await handleCallRoute(env, sibling, "join", membership, now));
   expect(state.get(3)).toBe("active");
 });

@@ -185,15 +185,16 @@ public static class AttachmentMediaBudget
         long riffSize = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(4, 4));
         if (riffSize < 4 || riffSize + 8 > data.Length)
             throw new InvalidDataException("The WebP container is truncated.");
+        int end = (int)(riffSize + 8);
         int offset = 12;
         for (int chunkCount = 0; chunkCount < 64; chunkCount++)
         {
             ct.ThrowIfCancellationRequested();
-            if (offset + 8 > data.Length) break;
+            if (end - offset < 8) break;
             var fourcc = data.Slice(offset, 4);
             int chunkSize = BoundedInt(BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset + 4, 4)), "The WebP chunk is malformed.");
             int payload = offset + 8;
-            if (chunkSize < 0 || payload + chunkSize > data.Length)
+            if (chunkSize > end - payload)
                 throw new InvalidDataException("The WebP chunk is malformed.");
             if (fourcc.SequenceEqual("VP8X"u8))
             {

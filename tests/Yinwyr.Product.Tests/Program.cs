@@ -2068,6 +2068,21 @@ internal static partial class Program
         Require(!login.FindControl<Button>("RecoveryButton")!.IsVisible,
             "Recovery link stays off the minimal guest screen and lives inside Connect this device.");
 
+        var create = login.FindControl<Button>("CreateButton")!;
+        var link = login.FindControl<Button>("LinkButton")!;
+        login.SetAvailability(false, false, true, "");
+        Require(create.IsEffectivelyVisible && !link.IsEffectivelyVisible,
+            "A guest can see only the enrollment action when linking is held.");
+        login.SetAvailability(false, false, false, "", canLink: true);
+        Require(!create.IsEffectivelyVisible && link.IsEffectivelyVisible,
+            "A guest can see only the linking action when enrollment is held.");
+        login.SetAvailability(false, false, false, "Account access is unavailable.");
+        await SettleAsync(window);
+        var accessNotice = login.FindControl<TextBlock>("AccessNotice")!;
+        Require(!create.IsEffectivelyVisible && !link.IsEffectivelyVisible && accessNotice.IsEffectivelyVisible,
+            "The guest entry shows the unavailable notice with both actions held.");
+        Capture(window, captures, "guest-held-obsidian.png");
+
         login.SetAvailability(true, true, false, "", showAccountName: true, accountHandle: "alice_w");
         await SettleAsync(window);
         var username = login.FindControl<TextBox>("UsernameBox")!;
@@ -6790,8 +6805,11 @@ internal static partial class Program
             host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check again"))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
-            Require(blockedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible,
-                "Retrying after storage recovers returns cleanly to the Get started screen.");
+            Require(ReferenceEquals(host.Content, blockedLogin) &&
+                    !blockedLogin.FindControl<Button>("RetryStorageButton")!.IsEffectivelyVisible &&
+                    !blockedLogin.FindControl<Button>("CreateButton")!.IsEffectivelyVisible &&
+                    blockedLogin.FindControl<TextBlock>("AccessNotice")!.Text == "Account access is unavailable.",
+                "Retrying after storage recovers returns to guest entry with enrollment still held.");
             await host.StopAsync();
             host = null;
 
@@ -7137,10 +7155,10 @@ internal static partial class Program
             await SettleAsync(window);
             Require(string.Concat(login.FindControl<TextBlock>("Heading")!.Inlines!.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) == "Do you believe in security?",
                 "First-launch entry uses the restored security tagline.");
-            var guestButtons = login.GetVisualDescendants().OfType<Button>().ToArray();
-            Require(guestButtons.Any(b => Equals(b.Content, "Create account") && b.IsVisible) &&
-                    guestButtons.Any(b => Equals(b.Content, "Link existing account") && b.IsVisible),
-                "First-launch entry offers Create account and Link existing account cleanly.");
+            Require(!login.FindControl<Button>("CreateButton")!.IsEffectivelyVisible &&
+                    !login.FindControl<Button>("LinkButton")!.IsEffectivelyVisible &&
+                    login.FindControl<TextBlock>("AccessNotice")!.Text == "Account access is unavailable.",
+                "First-launch entry keeps enrollment and linking held without a configured witness.");
 
             // Seed an approving account + password.
             const string password = "correct horse battery staple 9!";

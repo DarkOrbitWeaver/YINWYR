@@ -132,6 +132,9 @@ function refuseRemovedDevice(device: { is_revoked: number }): void {
 // The recovery seed authorizes a new service password, while the registered
 // device key proves this is an active installation of the same account.
 export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: number, admit?: () => Promise<void>): Promise<Uint8Array> {
+  if (env.YINWYR_ENABLE_RECOVERY !== "true")
+    throw new ApiError(503, "enrollment_unavailable", "Recovery is not enabled.");
+
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
   const accountId = fields.get(2);

@@ -137,6 +137,8 @@ public sealed class AttachmentMediaBudgetTests
         byte[] hugeWebp = WebP(10, 10);
         BinaryPrimitives.WriteUInt32LittleEndian(hugeWebp.AsSpan(16, 4), 0xFFFFFFFF);
         Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateImage(hugeWebp, "big.webp"));
+        BinaryPrimitives.WriteUInt32LittleEndian(hugeWebp.AsSpan(16, 4), int.MaxValue);
+        Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateImage(hugeWebp, "big.webp"));
         byte[] hugeWav = Wav(8000, 1, 8, 8);
         BinaryPrimitives.WriteUInt32LittleEndian(hugeWav.AsSpan(24, 4), 0x80000000);
         Assert.Throws<InvalidDataException>(() => AttachmentMediaBudget.ValidateAudio(hugeWav, "big.wav"));

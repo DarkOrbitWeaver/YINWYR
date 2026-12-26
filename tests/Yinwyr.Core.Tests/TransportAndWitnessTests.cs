@@ -219,6 +219,45 @@ public sealed class TransportAndWitnessTests
         Assert.False(ecdsa.VerifyData("tampered"u8, sig, HashAlgorithmName.SHA256));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DirectoryLookupAppliesWholeLogLimitsAcrossPages(bool byBytes, bool exceedsLimit)
+    {
+        int recordSize = byBytes ? EncryptedVault.MaxControlRecordBytes : 1;
+        int limit = byBytes ? EncryptedVault.MaxControlLogBytes / recordSize : EncryptedVault.MaxControlRecords;
+        int records = exceedsLimit ? limit + 1 : limit;
+        int pageSize = byBytes ? 3 : 32;
+        int offset = 0;
+        var record = new byte[recordSize];
+        using var handler = new CaptureHandler((request, _) =>
+        {
+            Assert.Equal("/v1/lookup", request.RequestUri!.AbsolutePath);
+            int count = Math.Min(pageSize, records - offset);
+            using var writer = new CborCanonicalWriter();
+            writer.WriteMapHeader(3);
+            writer.WriteInt(1);
+            writer.WriteArrayHeader(count);
+            for (int i = 0; i < count; i++) writer.WriteBytes(record);
+            offset += count;
+            writer.WriteInt(2);
+            writer.WriteInt(offset);
+            writer.WriteInt(3);
+            writer.WriteInt(offset < records ? 1 : 0);
+            return writer.ToArray();
+        });
+        using var client = new YinwyrWireClient(new Uri("https://yinwyr.test"), handler);
+        if (exceedsLimit)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => client.LookupControlLogAsync(new byte[32], null));
+            return;
+        }
+        var returned = await client.LookupControlLogAsync(new byte[32], null);
+        Assert.Equal(limit, returned.Count);
+    }
+
     private sealed class CaptureHandler(Func<HttpRequestMessage, byte[], byte[]> respond) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

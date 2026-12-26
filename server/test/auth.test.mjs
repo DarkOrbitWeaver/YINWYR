@@ -215,6 +215,8 @@ it("recovery key resets the password only with the active device key", async () 
       .rejects.toMatchObject({ status: 401 });
 
     const body = await resetBody();
+    await expect(handlePasswordReset({ ...env, YINWYR_ENABLE_RECOVERY: "false" }, body, now))
+      .rejects.toMatchObject({ status: 503, code: "enrollment_unavailable" });
     const reset = decodeCborIntMap(await handlePasswordReset(env, body, now));
     expect(reset.get(2)).toBe("linked");
     await expect(handlePasswordReset(env, body, now)).rejects.toMatchObject({ status: 401 });
