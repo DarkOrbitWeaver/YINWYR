@@ -1,8 +1,5 @@
-# YINWYR release workflow. Manual dispatch only: no push, pull_request, or tag triggers.
-# GitHub Releases is the sole distribution channel; the workflow produces a DRAFT release
-# that is published manually after verifying checksums and the APK signing certificate.
-# No auto-update or update notifications exist in the app.
-name: release
+# Build inputs for offline release signing.
+name: release preparation
 
 on:
   workflow_dispatch:
@@ -11,10 +8,9 @@ on:
         description: "Release version, e.g. 0.1.0"
         required: true
         type: string
-      ref:
-        description: "Git ref to build"
-        required: false
-        default: "main"
+      commit:
+        description: "Full reviewed commit SHA at main HEAD"
+        required: true
         type: string
 
 permissions:
@@ -26,19 +22,38 @@ concurrency:
 
 env:
   VERSION: ${{ inputs.version }}
+  NuGetAudit: 'true'
+  NuGetAuditMode: all
 
 jobs:
   resolve:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.pin.outputs.sha }}
+      android-version-code: ${{ steps.pin.outputs.android-version-code }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
       - id: pin
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          REVIEWED_COMMIT: ${{ inputs.commit }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$REVIEWED_COMMIT" =~ ^[0-9a-f]{40}$ || "$REVIEWED_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo 'Run from main and enter the full reviewed SHA for this run.' >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo 'Version must be major.minor.patch without leading zeros.' >&2
+            exit 1
+          fi
+          major=${BASH_REMATCH[1]}
+          minor=${BASH_REMATCH[2]}
+          patch=${BASH_REMATCH[3]}
+          if (( major > 2099 )); then
+            echo 'Major version must be at most 2099.' >&2
+            exit 1
+          fi
+          version_code=$((major * 1000000 + minor * 1000 + patch + 1))
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "android-version-code=$version_code" >> "$GITHUB_OUTPUT"
 
   server-gate:
     needs: resolve
@@ -57,7 +72,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm audit --omit=dev
+      - run: npm audit
 
   dotnet-gate:
     needs: resolve
@@ -74,17 +89,12 @@ jobs:
         shell: pwsh
         run: ./scripts/Prepare-TestFixtures.ps1
       - name: Core tests (Release)
-        run: dotnet test tests/Yinwyr.Core.Tests -c Release
+        run: dotnet test tests/Yinwyr.Core.Tests -c Release '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
       - name: Product interaction suite (Debug)
-        run: dotnet run --project tests/Yinwyr.Product.Tests -c Debug
-      - name: Dependency CVE gate
-        shell: pwsh
         run: |
-          $out = dotnet list Yinwyr.slnx package --vulnerable --include-transitive 2>&1 | Out-String
-          Write-Host $out
-          if ($out -match 'has the following vulnerable packages') {
-            throw "Vulnerable NuGet package(s) detected."
-          }
+          dotnet build tests/Yinwyr.Product.Tests -c Debug '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/Yinwyr.Product.Tests -c Debug --no-build
 
   windows-artifact:
     needs: [resolve, server-gate, dotnet-gate]
@@ -98,20 +108,18 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish (Release, PublishAot from project)
-        run: dotnet publish src/Yinwyr.Desktop -c Release -r win-x64 -o publish
-      - name: Package portable zip
-        shell: pwsh
-        run: Compress-Archive -Path publish/* -DestinationPath "YINWYR-$env:VERSION-win-x64.zip"
+        run: >
+          dotnet publish src/Yinwyr.Desktop -c Release -r win-x64 -o publish
+          "-p:Version=$env:VERSION" '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: win-x64
-          path: YINWYR-*-win-x64.zip
+          name: win-x64-unsigned-${{ needs.resolve.outputs.sha }}
+          path: publish/
           if-no-files-found: error
 
   android-artifact:
     needs: [resolve, server-gate, dotnet-gate]
     runs-on: ubuntu-latest
-    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,56 +135,28 @@ jobs:
       - name: Android workload
         run: dotnet workload install android
       - name: Publish (Release, arm64, AOT)
+        env:
+          ANDROID_VERSION_CODE: ${{ needs.resolve.outputs.android-version-code }}
         run: >
           dotnet publish src/Yinwyr.Android -c Release -f net10.0-android36.0 -r android-arm64
-          /p:RunAOTCompilation=true /p:AndroidPackageFormat=apk -o publish
-      - name: Sign with dedicated release keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          -p:RunAOTCompilation=true -p:AndroidPackageFormats=apk -o publish
+          "-p:Version=$VERSION" "-p:ApplicationDisplayVersion=$VERSION" "-p:ApplicationVersion=$ANDROID_VERSION_CODE"
+          -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905
+      - name: Collect APK for signing
         run: |
           set -euo pipefail
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          UNSIGNED=$(find publish -name "*.apk" ! -name "*Signed*" | head -1)
-          "$BT/zipalign" -f 4 "$UNSIGNED" "YINWYR-$VERSION-android-arm64.apk"
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-key-alias yinwyr \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            "YINWYR-$VERSION-android-arm64.apk"
-          "$BT/apksigner" verify --print-certs "YINWYR-$VERSION-android-arm64.apk"
-          shred -u "$RUNNER_TEMP/release.p12"
+          shopt -s nullglob
+          unsigned=()
+          for package in publish/*.apk; do
+            [[ "$package" == *-Signed.apk ]] || unsigned+=("$package")
+          done
+          if (( ${#unsigned[@]} != 1 )); then
+            echo 'Expected exactly one unsigned APK in publish.' >&2
+            exit 1
+          fi
+          cp -- "${unsigned[0]}" "YINWYR-$VERSION-android-arm64-unsigned.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-arm64
-          path: YINWYR-*-android-arm64.apk
+          name: android-arm64-unsigned-${{ needs.resolve.outputs.sha }}
+          path: YINWYR-*-android-arm64-unsigned.apk
           if-no-files-found: error
-
-  draft-release:
-    needs: [resolve, windows-artifact, android-artifact]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: SHA256SUMS
-        run: |
-          cd artifacts
-          sha256sum YINWYR-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-        with:
-          tag_name: v${{ inputs.version }}
-          target_commitish: ${{ needs.resolve.outputs.sha }}
-          draft: true
-          files: artifacts/*
-          body: |
-            YINWYR ${{ inputs.version }} (manual GitHub release).
-            No auto-updates or update notifications. Verify before installing:
-            1. `sha256sum -c SHA256SUMS.txt` (Linux) or `Get-FileHash` (Windows).
-            2. Android: verify with `apksigner verify --print-certs` against the release certificate SHA-256 listed here.
-            APK certificate SHA-256: <fill in before publishing>.
-            Changes: <fill in>. Known issues: <fill in>.
