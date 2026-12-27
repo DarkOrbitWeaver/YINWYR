@@ -221,7 +221,7 @@ public sealed partial class AccountLifecycle
         {
             await TryStepAsync("owner sync", async () =>
             {
-                await SynchronizeSiblingGrantsCoreAsync(own, token).ConfigureAwait(false);
+                await sync.SynchronizeAsync(own, token).ConfigureAwait(false);
                 changed = true;
             }).ConfigureAwait(false);
         }

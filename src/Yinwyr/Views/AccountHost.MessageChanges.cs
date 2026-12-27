@@ -48,7 +48,7 @@ public sealed partial class AccountHost
                 if (saved)
                 {
                     shell.CompleteMessageEdit(chatId, eventId);
-                    KickSavedDeviceSync();
+                    KickOwnerSync();
                 }
                 else shell.ShowOperationError("The saved message changed before this edit was saved.");
             });
@@ -88,7 +88,7 @@ public sealed partial class AccountHost
         });
     }
 
-    private void KickSavedDeviceSync()
+    private void KickOwnerSync()
     {
         if (!HasServiceSession() || shell is null || shell.CurrentSnapshot.Devices.Count <= 1) return;
         KickPendingRetry(restart: true);
@@ -106,7 +106,7 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (!saved) shell.ShowOperationError("The saved message is no longer available.");
-                else KickSavedDeviceSync();
+                else KickOwnerSync();
             });
             return;
         }

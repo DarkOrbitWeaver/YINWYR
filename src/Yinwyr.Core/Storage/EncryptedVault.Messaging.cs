@@ -186,11 +186,12 @@ public sealed partial class EncryptedVault
     {
         return RunWriteTransaction((conn, tx) =>
         {
+            byte[]? owner = ReadConversationSyncOwner(conn, tx, chatId);
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = "UPDATE events SET is_unread = 0 WHERE chat_id = $cid AND is_unread != 0;";
             cmd.Parameters.AddWithValue("$cid", chatId);
-            return cmd.ExecuteNonQuery();
+            return MarkReadAndQueue(conn, tx, cmd, chatId, owner);
         });
     }
 
@@ -199,6 +200,7 @@ public sealed partial class EncryptedVault
         if (eventIds.Count is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(eventIds));
         return RunWriteTransaction((conn, tx) =>
         {
+            byte[]? owner = ReadConversationSyncOwner(conn, tx, chatId);
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("$chat", chatId);
@@ -210,7 +212,7 @@ public sealed partial class EncryptedVault
             }
             cmd.CommandText = "UPDATE events SET is_unread=0 WHERE chat_id=$chat AND is_unread=1 " +
                 $"AND is_deleted_local=0 AND event_type NOT IN ('receipt','control') AND event_id IN ({string.Join(',', parameters)});";
-            cmd.ExecuteNonQuery();
+            MarkReadAndQueue(conn, tx, cmd, chatId, owner);
             return CountUnreadMessages(conn, chatId, tx);
         });
     }
@@ -997,8 +999,10 @@ public sealed partial class EncryptedVault
 
     public bool TryUpdateConversation(ConversationEntry expected, ConversationEntry next)
     {
-        if (expected.Id != next.Id || expected.ContactId != next.ContactId || expected.PeerAccountId is null)
+        if (expected.Id != next.Id || expected.ContactId != next.ContactId || expected.PeerAccountId is null ||
+            expected.Kind != next.Kind)
             throw new ArgumentException("Conversation identity changed.", nameof(next));
+        if (next.IsSelfConversation) return false;
 
         return RunWriteTransaction((conn, tx) =>
         {
@@ -1007,17 +1011,21 @@ public sealed partial class EncryptedVault
             cmd.CommandText = """
                 UPDATE conversations SET is_pinned = $pin, is_muted = $mute, is_archived = $archive
                 WHERE chat_id = $id AND peer_account_id = $peer AND is_pinned = $oldPin
-                    AND is_muted = $oldMute AND is_archived = $oldArchive AND conversation_kind = 0;
+                    AND is_muted = $oldMute AND is_archived = $oldArchive AND conversation_kind = $kind
+                    AND is_hidden_local=0;
                 """;
             cmd.Parameters.AddWithValue("$id", expected.Id);
             cmd.Parameters.AddWithValue("$peer", Convert.FromHexString(expected.PeerAccountId));
             cmd.Parameters.AddWithValue("$oldPin", expected.IsPinned);
             cmd.Parameters.AddWithValue("$oldMute", expected.IsMuted);
             cmd.Parameters.AddWithValue("$oldArchive", expected.IsArchived);
-            cmd.Parameters.AddWithValue("$pin", next.IsPinned);
+            cmd.Parameters.AddWithValue("$pin", next.IsPinned && !next.IsArchived);
             cmd.Parameters.AddWithValue("$mute", next.IsMuted);
             cmd.Parameters.AddWithValue("$archive", next.IsArchived);
-            return cmd.ExecuteNonQuery() == 1;
+            cmd.Parameters.AddWithValue("$kind", (int)expected.Kind);
+            if (cmd.ExecuteNonQuery() != 1) return false;
+            QueueConversationPreferences(conn, tx, expected, next);
+            return true;
         });
     }
 

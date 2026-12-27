@@ -196,6 +196,7 @@ public sealed partial class AppShellView
             return;
         }
         if (closed || !ReferenceEquals(localVault, vault)) return;
+        OwnerSyncQueued?.Invoke();
         index = conversations.FindIndex(chat => chat.Id == chatId);
         if (index < 0) return;
         if (visible is not null) readInCurrentWindow.UnionWith(visible);

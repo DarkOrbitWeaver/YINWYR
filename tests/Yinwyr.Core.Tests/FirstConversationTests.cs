@@ -968,6 +968,74 @@ public sealed class FirstConversationTests
         finally { CryptographicOperations.ZeroMemory(downloaded); }
     }
 
+    [Fact]
+    public async Task OwnerSyncMergesConversationPreferencesAndReadsOnlyTheSelectedMessages()
+    {
+        using var service = new ContactServiceFixture();
+        var (first, second) = await service.CreatePairAsync();
+        await using var pc = first;
+        await using var contact = second;
+        await IntroduceAsync(contact, pc, "hello");
+        await SyncAsync(pc, contact);
+        await using var phone = await LinkAsync(service, pc);
+
+        var pcChat = pc.ChatWith(contact)!;
+        Assert.True(pc.Vault.TryUpdateConversation(pcChat, pcChat with { IsPinned = true }));
+        await pc.Lifecycle.SyncPendingDirectInboxesAsync();
+        await phone.Lifecycle.SynchronizeSiblingGrantsAsync();
+        Assert.Null(phone.ChatWith(contact));
+
+        await phone.Lifecycle.OpenChatWithAsync(contact.Id, Fingerprint(contact));
+        await JoinChatAsync(phone, pc, contact);
+        var phoneChat = phone.ChatWith(contact)!;
+        Assert.Equal(pcChat.Id, phoneChat.Id);
+        Assert.True(phoneChat.IsPinned);
+
+        pcChat = pc.ChatWith(contact)!;
+        Assert.True(pc.Vault.TryUpdateConversation(pcChat, pcChat with { IsPinned = false, IsArchived = true }));
+        Assert.True(phone.Vault.TryUpdateConversation(phoneChat, phoneChat with { IsMuted = true }));
+        await pc.Lifecycle.SyncPendingDirectInboxesAsync();
+        await phone.Lifecycle.SyncPendingDirectInboxesAsync();
+        await pc.Lifecycle.SyncDirectInboxesAsync();
+        foreach (var device in new[] { pc, phone })
+        {
+            var chat = device.ChatWith(contact)!;
+            Assert.True(chat.IsArchived);
+            Assert.True(chat.IsMuted);
+            Assert.False(chat.IsPinned);
+        }
+
+        await contact.Lifecycle.SendDirectTextAsync(pc.Id, "Leave unread");
+        await contact.Lifecycle.SendDirectTextAsync(pc.Id, "Read on desktop");
+        await pc.Lifecycle.SyncDirectInboxesAsync();
+        var selected = pc.ChatWith(contact)!.Messages.Single(m => m.Body == "Read on desktop");
+        Assert.True(selected.IsUnread);
+        pc.Vault.MarkVisibleMessagesRead(pcChat.Id, [selected.Id]);
+        await pc.Lifecycle.SyncPendingDirectInboxesAsync();
+        await phone.Lifecycle.SynchronizeSiblingGrantsAsync();
+        Assert.DoesNotContain(phone.ChatWith(contact)!.Messages, m => m.Id == selected.Id);
+        await phone.Lifecycle.SyncDirectInboxesAsync();
+
+        var received = phone.ChatWith(contact)!.Messages;
+        Assert.False(received.Single(m => m.Id == selected.Id).IsUnread);
+        Assert.True(received.Single(m => m.Body == "Leave unread").IsUnread);
+        Assert.False(contact.ChatWith(pc)!.IsMuted);
+
+        Assert.True(phone.Vault.DeleteLocalConversation(phoneChat.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        pcChat = pc.ChatWith(contact)!;
+        Assert.True(pc.Vault.TryUpdateConversation(pcChat, pcChat with { IsArchived = false, IsPinned = true }));
+        await pc.Lifecycle.SyncPendingDirectInboxesAsync();
+        await phone.Lifecycle.SynchronizeSiblingGrantsAsync();
+        Assert.Null(phone.ChatWith(contact));
+        Assert.True(phone.Vault.RunRead(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT is_archived=1 AND is_pinned=0 FROM conversations WHERE chat_id=$chat;";
+            cmd.Parameters.AddWithValue("$chat", phoneChat.Id);
+            return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+        }));
+    }
+
     private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other, bool otherIsAway = false)
     {
         byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);

@@ -52,19 +52,19 @@ public sealed class SavedMessageTests
             }
 
             using var upgraded = EncryptedVault.OpenExisting(path, key);
-            var pending = Assert.Single(upgraded.LoadPendingSavedSyncRows());
+            var pending = Assert.Single(upgraded.LoadPendingOwnerSyncRows());
             Assert.Equal(eventId, pending.EventId);
             Assert.Equal(sibling, pending.TargetDeviceId);
             Assert.Equal(delivery, pending.DeliveryId);
             Assert.Equal(sealedBytes, pending.SealedBytes);
             Assert.Equal(digest, pending.PayloadDigest);
             Assert.Throws<InvalidOperationException>(() =>
-                upgraded.ConfirmSavedSyncEnvelope(eventId, sibling, new byte[16], digest, [sibling]));
+                upgraded.ConfirmOwnerSyncEnvelope(eventId, sibling, new byte[16], digest, [sibling]));
             var conversation = Assert.Single(upgraded.BuildWorkspaceSnapshot(false, false).Conversations, c => c.Id == chatId);
             Assert.Equal("Before upgrade", Assert.Single(conversation.Messages).Body);
             Assert.Equal(MessageDeliveryState.Queued, Assert.Single(conversation.Messages).Delivery);
-            upgraded.ConfirmSavedSyncEnvelope(eventId, sibling, delivery, digest, [sibling]);
-            Assert.Empty(upgraded.LoadPendingSavedSyncRows());
+            upgraded.ConfirmOwnerSyncEnvelope(eventId, sibling, delivery, digest, [sibling]);
+            Assert.Empty(upgraded.LoadPendingOwnerSyncRows());
             var refreshed = Assert.Single(upgraded.BuildWorkspaceSnapshot(false, false).Conversations, c => c.Id == chatId);
             Assert.Equal(MessageDeliveryState.Synced, Assert.Single(refreshed.Messages).Delivery);
             Assert.False(upgraded.RunRead(conn =>
@@ -295,6 +295,7 @@ public sealed class SavedMessageTests
                     cmd.Transaction = tx;
                     cmd.CommandText = """
                         INSERT INTO saved_messages(event_id,saved_at) VALUES('legacy-file',21);
+                        DROP TRIGGER apply_owner_conversation_preferences;
                         ALTER TABLE conversations DROP COLUMN conversation_kind;
                         PRAGMA user_version = 1;
                         """;

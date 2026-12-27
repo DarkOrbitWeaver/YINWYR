@@ -109,7 +109,10 @@ public sealed class CloudSyncAndPlatformTests(Xunit.Abstractions.ITestOutputHelp
             Assert.True(syncState.Enabled);
             Assert.Equal(1UL, syncState.CurrentGeneration);
 
-            var fresh = IdentityAndFreshnessTests.SignedProof(chain, 1_700_000_020);
+            var controlOnly = IdentityAndFreshnessTests.SignedProof(chain, 1_700_000_020);
+            Assert.False((await sync.UploadBatchAsync(chain, controlOnly, "batch-1"u8.ToArray(), 1_700_000_020)).Success);
+            Assert.Null(transport.Head);
+            var fresh = IdentityAndFreshnessTests.SignedProof(chain, 1_700_000_020, FreshnessEvaluator.EmptyArchiveDigest.ToArray());
             var (ok, err) = await sync.UploadBatchAsync(chain, fresh, "batch-1"u8.ToArray(), 1_700_000_020);
             Assert.True(ok, err);
 

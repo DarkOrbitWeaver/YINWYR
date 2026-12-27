@@ -508,7 +508,7 @@ public sealed partial class AccountHost
                 await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
                 if(draftRevision>0) sentDrafts[chatId]=draftRevision;
                 ShowStored();
-                if (Current()) KickSavedDeviceSync();
+                if (Current()) KickOwnerSync();
                 return true;
             }
             var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,

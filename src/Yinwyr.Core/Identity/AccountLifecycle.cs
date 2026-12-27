@@ -27,6 +27,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     private readonly HttpFreshnessWitness? witness;
     private readonly string serviceOrigin;
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly SyncCoordinator sync;
     private readonly CancellationTokenSource closing = new();
     private readonly CancellationToken lifetime;
     private int closed;
@@ -45,6 +46,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         this.wire = wire;
         this.witness = witness;
         this.serviceOrigin = serviceOrigin;
+        sync = new SyncCoordinator(this, vault, wire);
         lifetime = closing.Token;
     }
 

@@ -19,7 +19,9 @@ public enum ApplicationEventKind : int
     ProfileUpdate = 12,
     GroupMeta = 13,
     GroupMessage = 14,
-    GroupTypingIndicator = 15
+    GroupTypingIndicator = 15,
+    ConversationPreference = 16,
+    ConversationRead = 17
 }
 
 public readonly record struct MessageRevision(long Order, string MutationId);

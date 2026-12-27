@@ -71,9 +71,14 @@ public sealed class FreshnessDecision
             elapsed <= FreshnessEvaluator.ChallengeWindowSeconds - (evaluatedAt - timestamp);
     }
 
-    public bool ConfirmsArchive(ControlChainState chain, ReadOnlySpan<byte> digest, long now) =>
-        IsCurrentFor(chain, now) && deletionFloor == chain.DeletionFloor &&
-        digest.Length is 0 or 48 && digest.SequenceEqual(archiveHead);
+    public bool ConfirmsArchive(ControlChainState chain, ReadOnlySpan<byte> digest, long now)
+    {
+        if (!IsCurrentFor(chain, now) || deletionFloor != chain.DeletionFloor || archiveHead.Length != 48)
+            return false;
+        return digest.IsEmpty
+            ? archiveHead.AsSpan().SequenceEqual(FreshnessEvaluator.EmptyArchiveDigest)
+            : digest.SequenceEqual(archiveHead);
+    }
 
     internal static bool InWindow(long now, long issued) =>
         now >= 0 && issued >= 0 && Math.Abs(now - issued) <= FreshnessEvaluator.ChallengeWindowSeconds;
@@ -91,6 +96,11 @@ public interface IFreshnessWitness
 public static class FreshnessEvaluator
 {
     public const int ChallengeWindowSeconds = 30;
+    private static readonly byte[] EmptyArchive =
+        System.Security.Cryptography.SHA384.HashData("YINWYR-ARCHIVE-EMPTY-V1"u8);
+
+    // An explicit empty checkpoint needs its own signed digest.
+    internal static ReadOnlySpan<byte> EmptyArchiveDigest => EmptyArchive;
 
     public static FreshnessDecision Evaluate(
         ControlChainState chain,

@@ -541,7 +541,7 @@ public sealed partial class AccountHost
                         draft.IsTextDraft ? textDraftBody : null, now, ct, draftRevision), ct);
                     ct.ThrowIfCancellationRequested();
                     accepted.Add(draft.Id);
-                    KickSavedDeviceSync();
+                    KickOwnerSync();
                     if (draft.IsTextDraft && draftRevision > 0) sentDrafts[chatId] = draftRevision;
                     await shell!.RefreshLocalWorkspaceAsync();
                     continue;

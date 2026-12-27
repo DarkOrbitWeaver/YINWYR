@@ -123,10 +123,10 @@ public sealed partial class EncryptedVault
         finally{CryptographicOperations.ZeroMemory(snapshot);}
     }
 
-    internal sealed record SavedSyncOutboxRow(
+    internal sealed record OwnerSyncOutboxRow(
         string EventId, byte[] TargetDeviceId, ApplicationEventKind Kind, string BodyText,
         string? TargetEventId, long LogicalSequence, long CreatedAt,
-        byte[]? DeliveryId, byte[]? SealedBytes, byte[]? PayloadDigest, long? ExpiresAt);
+        byte[]? DeliveryId, byte[]? SealedBytes, byte[]? PayloadDigest, long? ExpiresAt, byte[]? BinaryPayload);
 
     internal bool HasPendingOwnerSync() => RunRead(conn =>
     {
@@ -138,13 +138,13 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
     });
 
-    internal List<SavedSyncOutboxRow> LoadPendingSavedSyncRows() => RunRead(conn =>
+    internal List<OwnerSyncOutboxRow> LoadPendingOwnerSyncRows() => RunRead(conn =>
     {
-        var list = new List<SavedSyncOutboxRow>();
+        var list = new List<OwnerSyncOutboxRow>();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT o.event_id,o.target_device_id,o.kind,o.body_text,o.target_event_id,o.logical_sequence,o.created_at,
-                   o.delivery_id,o.sealed_bytes,o.payload_digest,o.expires_at
+                   o.delivery_id,o.sealed_bytes,o.payload_digest,o.expires_at,o.binary_payload
             FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
             WHERE o.accepted=0 AND d.pending_removal=0
             ORDER BY o.created_at, o.logical_sequence, o.event_id, o.target_device_id
@@ -153,17 +153,18 @@ public sealed partial class EncryptedVault
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            list.Add(new SavedSyncOutboxRow(
+            list.Add(new OwnerSyncOutboxRow(
                 r.GetString(0), (byte[])r[1], (ApplicationEventKind)r.GetInt32(2), r.GetString(3),
                 r.IsDBNull(4) ? null : r.GetString(4), r.GetInt64(5), r.GetInt64(6),
                 r.IsDBNull(7) ? null : (byte[])r[7], r.IsDBNull(8) ? null : (byte[])r[8],
-                r.IsDBNull(9) ? null : (byte[])r[9], r.IsDBNull(10) ? null : r.GetInt64(10)));
+                r.IsDBNull(9) ? null : (byte[])r[9], r.IsDBNull(10) ? null : r.GetInt64(10),
+                r.IsDBNull(11) ? null : (byte[])r[11]));
         }
         return list;
     });
 
-    internal void StageSavedSyncEnvelope(ControlChainState chain, FreshnessDecision proof, byte[] local,
-        SavedSyncOutboxRow row, byte[] deliveryId, byte[] sealedBytes, byte[] digest, long expiresAt,
+    internal void StageOwnerSyncEnvelope(ControlChainState chain, FreshnessDecision proof, byte[] local,
+        OwnerSyncOutboxRow row, byte[] deliveryId, byte[] sealedBytes, byte[] digest, long expiresAt,
         MlsGroupSession updated, long now)
     {
         if (!proof.IsCurrentFor(chain, now) || deliveryId.Length != 16 || digest.Length != 48 ||
@@ -195,13 +196,13 @@ public sealed partial class EncryptedVault
         finally { CryptographicOperations.ZeroMemory(snapshot); }
     }
 
-    internal void ConfirmSavedSyncEnvelope(string eventId, byte[] targetDeviceId, byte[] deliveryId, byte[] digest,
+    internal void ConfirmOwnerSyncEnvelope(string eventId, byte[] targetDeviceId, byte[] deliveryId, byte[] digest,
         IReadOnlyCollection<byte[]> activeOtherDevices) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            UPDATE owner_sync_outbox SET accepted=1, sealed_bytes=NULL, body_text=''
+            UPDATE owner_sync_outbox SET accepted=1, sealed_bytes=NULL, body_text='', binary_payload=NULL
             WHERE event_id=$eid AND target_device_id=$target AND delivery_id=$delivery AND payload_digest=$digest;
             """;
         cmd.Parameters.AddWithValue("$eid", eventId);
@@ -209,6 +210,13 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$delivery", deliveryId);
         cmd.Parameters.AddWithValue("$digest", digest);
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Owner sync envelope changed.");
+        cmd.CommandText = """
+            DELETE FROM owner_sync_outbox WHERE event_id=$eid AND target_device_id=$target AND accepted=1
+                AND kind IN ($preference,$read);
+            """;
+        cmd.Parameters.AddWithValue("$preference", (int)ApplicationEventKind.ConversationPreference);
+        cmd.Parameters.AddWithValue("$read", (int)ApplicationEventKind.ConversationRead);
+        if (cmd.ExecuteNonQuery() != 0) return;
 
         if (activeOtherDevices.Count == 0) return;
         using var remaining = conn.CreateCommand();
@@ -243,7 +251,7 @@ public sealed partial class EncryptedVault
         promote.ExecuteNonQuery();
     });
 
-    internal void CommitOwnerSavedEvent(ControlChainState chain, FreshnessDecision proof, byte[] local,
+    internal void CommitOwnerSyncEvent(ControlChainState chain, FreshnessDecision proof, byte[] local,
         byte[] senderDevice, RelayEnvelope envelope, AuthenticatedAppEvent savedEvent,
         MlsGroupSession updated, long now, MlsReceiveMetadata? metadata = null, MlsSessionToken? token = null)
     {
@@ -258,10 +266,20 @@ public sealed partial class EncryptedVault
             {
                 CheckOwnerGrantEpoch(conn, tx, chain, local, senderDevice, updated);
                 if (CheckDedupInTx(conn, tx, delivery, gid, envelope.Digest) != DeliveryDedupStatus.New) return;
-                var savedChat = EnsureSavedConversationInTx(conn, tx)
-                    ?? throw new InvalidOperationException("Saved messages unavailable.");
-                if (savedEvent.Kind is ApplicationEventKind.TextMessage or ApplicationEventKind.FileAttachment)
+                if (savedEvent.Kind is ApplicationEventKind.ConversationPreference or ApplicationEventKind.ConversationRead)
                 {
+                    ValidateConversationSync(savedEvent);
+                    string target = savedEvent.TargetEventId!;
+                    byte[] contents = savedEvent.BinaryPayload!;
+                    if (savedEvent.Kind == ApplicationEventKind.ConversationPreference)
+                        ApplyConversationPreference(conn, tx, savedEvent, target, contents[0], contents[1]);
+                    else
+                        ApplyConversationRead(conn, tx, target, contents, now);
+                }
+                else if (savedEvent.Kind is ApplicationEventKind.TextMessage or ApplicationEventKind.FileAttachment)
+                {
+                    var savedChat = EnsureSavedConversationInTx(conn, tx)
+                        ?? throw new InvalidOperationException("Saved messages unavailable.");
                     var manifest = savedEvent.BinaryPayload;
                     string type = manifest is null ? "text" : "attachment";
                     string body = savedEvent.BodyText;
@@ -291,6 +309,8 @@ public sealed partial class EncryptedVault
                 else if (savedEvent.Kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage &&
                     savedEvent.TargetEventId is { Length: > 0 } targetId)
                 {
+                    var savedChat = EnsureSavedConversationInTx(conn, tx)
+                        ?? throw new InvalidOperationException("Saved messages unavailable.");
                     if (ApplyMessageControlInTx(conn, tx, savedChat.ChatId, targetId, chain.AccountId,
                         savedEvent.Kind, savedEvent.BodyText, savedEvent.LogicalSequence,
                         savedEvent.EventId, savedEvent.CreatedAtUnixSeconds, deferMissing: true))

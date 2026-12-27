@@ -103,7 +103,7 @@ public sealed partial class EncryptedVault
                 throw new InvalidOperationException("The reply target is no longer available.");
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, chatId, nowUnixSeconds);
-            bool hasSiblings = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId, ApplicationEventKind.TextMessage,
+            bool hasSiblings = QueueOwnerSyncInTx(conn, tx, owner.DeviceId, eventId, ApplicationEventKind.TextMessage,
                 body, reply, sequence, nowUnixSeconds);
             var delivery = hasSiblings ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, chatId, owner.AccountId, owner.DeviceId, sequence,
@@ -143,7 +143,7 @@ public sealed partial class EncryptedVault
             }
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, chatId, nowUnixSeconds);
-            var delivery = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+            var delivery = QueueOwnerSyncInTx(conn, tx, owner.DeviceId, eventId,
                 ApplicationEventKind.FileAttachment, "", null, sequence, nowUnixSeconds)
                 ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, chatId, owner.AccountId, owner.DeviceId, sequence,
@@ -176,7 +176,7 @@ public sealed partial class EncryptedVault
             var owner = RequireSavedConversationInTx(conn, tx, saved.ChatId);
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, saved.ChatId, nowUnixSeconds);
-            bool hasSiblings = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+            bool hasSiblings = QueueOwnerSyncInTx(conn, tx, owner.DeviceId, eventId,
                 ApplicationEventKind.TextMessage, body, null, sequence, nowUnixSeconds);
             var delivery = hasSiblings ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, saved.ChatId, owner.AccountId, owner.DeviceId, sequence,
@@ -224,7 +224,7 @@ public sealed partial class EncryptedVault
                 var owner = RequireSavedConversationInTx(conn, tx, saved.ChatId);
                 string eventId = NewLocalEventId();
                 long sequence = NextLocalSequenceInTx(conn, tx, saved.ChatId, nowUnixSeconds);
-                var delivery = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+                var delivery = QueueOwnerSyncInTx(conn, tx, owner.DeviceId, eventId,
                     ApplicationEventKind.FileAttachment, "", null, sequence, nowUnixSeconds)
                     ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
                 var copy = new StoredChatEvent(eventId, saved.ChatId, owner.AccountId, owner.DeviceId, sequence,
@@ -260,7 +260,7 @@ public sealed partial class EncryptedVault
             if (!ApplyMessageControlInTx(conn, tx, chatId, eventId, owner.AccountId,
                     ApplicationEventKind.EditMessage, body, order, mutationId, nowUnixSeconds, deferMissing: false))
                 return false;
-            QueueSavedSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.EditMessage,
+            QueueOwnerSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.EditMessage,
                 body, eventId, order, nowUnixSeconds);
             ClearMatchingEditDraftInTx(conn, tx, chatId, eventId, body, expectedRevision);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
@@ -277,7 +277,7 @@ public sealed partial class EncryptedVault
             if (!ApplyMessageControlInTx(conn, tx, chatId, eventId, owner.AccountId,
                     ApplicationEventKind.WithdrawMessage, "", nowUnixSeconds, mutationId, nowUnixSeconds, false))
                 return false;
-            QueueSavedSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.WithdrawMessage,
+            QueueOwnerSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.WithdrawMessage,
                 "", eventId, nowUnixSeconds, nowUnixSeconds);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
             return true;
@@ -406,9 +406,9 @@ public sealed partial class EncryptedVault
         }
     }
 
-    private static bool QueueSavedSyncInTx(SqliteConnection conn, SqliteTransaction tx, byte[] ownDeviceId,
+    private static bool QueueOwnerSyncInTx(SqliteConnection conn, SqliteTransaction tx, byte[] ownDeviceId,
         string eventId, ApplicationEventKind kind, string bodyText, string? targetEventId,
-        long logicalSequence, long createdAt)
+        long logicalSequence, long createdAt, byte[]? payload = null)
     {
         var targets = new List<byte[]>();
         using (var q = conn.CreateCommand())
@@ -428,8 +428,8 @@ public sealed partial class EncryptedVault
             using var ins = conn.CreateCommand();
             ins.Transaction = tx;
             ins.CommandText = """
-                INSERT INTO owner_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,accepted)
-                VALUES($eid,$target,$kind,$body,$ref,$seq,$ts,0)
+                INSERT INTO owner_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,binary_payload)
+                VALUES($eid,$target,$kind,$body,$ref,$seq,$ts,$payload)
                 ON CONFLICT(event_id,target_device_id) DO NOTHING;
                 """;
             ins.Parameters.AddWithValue("$eid", eventId);
@@ -439,6 +439,7 @@ public sealed partial class EncryptedVault
             ins.Parameters.AddWithValue("$ref", (object?)targetEventId ?? DBNull.Value);
             ins.Parameters.AddWithValue("$seq", logicalSequence);
             ins.Parameters.AddWithValue("$ts", createdAt);
+            ins.Parameters.AddWithValue("$payload", (object?)payload ?? DBNull.Value);
             ins.ExecuteNonQuery();
         }
         return true;

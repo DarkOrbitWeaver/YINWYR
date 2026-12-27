@@ -586,6 +586,7 @@ public sealed partial class AppShellView : UserControl
     internal Func<Task<bool>>? RequestNotificationPermission { get; set; }
     internal Action? OpenNotificationSettings { get; set; }
     internal event Action? NotificationSettingsChanged;
+    internal event Action? OwnerSyncQueued;
 
     public static async Task<AppShellView> OpenLocalWorkspaceAsync(EncryptedVault vault, CancellationToken ct = default)
     {
@@ -2813,12 +2814,12 @@ public sealed partial class AppShellView : UserControl
         return stack;
     }
 
-    private async void TogglePin(string id) => await ChangeSettingsAsync(id, c => c with { IsPinned = !c.IsPinned });
+    private async void TogglePin(string id) => await ChangeSettingsAsync(id, c => c with { IsPinned = !c.IsPinned, IsArchived = false });
     private async void ToggleMute(string id) => await ChangeSettingsAsync(id, c => c with { IsMuted = !c.IsMuted });
     private async void ToggleArchive(string id) => await ChangeSettingsAsync(id, c => c with { IsArchived = !c.IsArchived, IsPinned = false });
 
     public Task<bool> SetChatSettingsAsync(string id, bool pinned, bool muted, bool archived) =>
-        ChangeSettingsAsync(id, c => c with { IsPinned = pinned, IsMuted = muted, IsArchived = archived });
+        ChangeSettingsAsync(id, c => c with { IsPinned = pinned && !archived, IsMuted = muted, IsArchived = archived });
 
     private async Task<bool> ChangeSettingsAsync(string id, Func<ConversationEntry, ConversationEntry> update)
     {
@@ -2827,6 +2828,7 @@ public sealed partial class AppShellView : UserControl
         if (idx < 0) return false;
         var previous = conversations[idx];
         var next = update(previous);
+        if (next.IsArchived && next.IsPinned) next = next with { IsPinned = false };
         var vault = localVault;
         if (vault is not null)
         {
@@ -2849,6 +2851,7 @@ public sealed partial class AppShellView : UserControl
                 ShowLocalError("Couldn't save chat settings. Reopen YINWYR to check the current settings.");
                 return false;
             }
+            OwnerSyncQueued?.Invoke();
             idx = conversations.FindIndex(c => c.Id == id);
             if (idx < 0) return false;
         }

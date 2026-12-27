@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 12;
+    internal const int CurrentSchemaVersion = 13;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -486,6 +486,7 @@ public sealed partial class EncryptedVault : IDisposable
                 target_event_id TEXT,
                 logical_sequence INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
+                binary_payload BLOB,
                 delivery_id BLOB,
                 sealed_bytes BLOB,
                 payload_digest BLOB,
@@ -493,6 +494,24 @@ public sealed partial class EncryptedVault : IDisposable
                 accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN(0,1)),
                 PRIMARY KEY(event_id, target_device_id)
             );
+
+            CREATE TABLE IF NOT EXISTS owner_conversation_preferences (
+                chat_id TEXT NOT NULL,
+                field INTEGER NOT NULL CHECK(field IN (0,1)),
+                value INTEGER NOT NULL,
+                revision INTEGER NOT NULL,
+                event_id TEXT NOT NULL,
+                PRIMARY KEY(chat_id,field)
+            );
+
+            CREATE TABLE IF NOT EXISTS owner_read_markers (
+                chat_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY(chat_id,event_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS owner_read_expiry ON owner_read_markers(expires_at);
 
             CREATE TABLE IF NOT EXISTS received_sibling_capabilities (
                 target_device_id BLOB PRIMARY KEY NOT NULL,
@@ -1024,6 +1043,37 @@ public sealed partial class EncryptedVault : IDisposable
             }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            EnsureColumn(conn, tx, "owner_sync_outbox", "binary_payload", "BLOB NULL");
+            using (var syncTriggers = conn.CreateCommand())
+            {
+                syncTriggers.Transaction = tx;
+                syncTriggers.CommandText = """
+                    CREATE TRIGGER IF NOT EXISTS apply_owner_conversation_preferences
+                    AFTER INSERT ON conversations WHEN NEW.conversation_kind IN (0,2) AND NEW.is_hidden_local=0
+                    BEGIN
+                        UPDATE conversations SET
+                            is_pinned=COALESCE((SELECT value=1 FROM owner_conversation_preferences
+                                                WHERE chat_id=NEW.chat_id AND field=0),is_pinned),
+                            is_archived=COALESCE((SELECT value=2 FROM owner_conversation_preferences
+                                                   WHERE chat_id=NEW.chat_id AND field=0),is_archived),
+                            is_muted=COALESCE((SELECT value FROM owner_conversation_preferences
+                                                 WHERE chat_id=NEW.chat_id AND field=1),is_muted)
+                        WHERE chat_id=NEW.chat_id;
+                    END;
+
+                    CREATE TRIGGER IF NOT EXISTS apply_owner_read_marker
+                    AFTER INSERT ON events
+                    WHEN EXISTS(SELECT 1 FROM owner_read_markers WHERE chat_id=NEW.chat_id AND event_id=NEW.event_id)
+                    BEGIN
+                        UPDATE events SET is_unread=0
+                        WHERE event_id=NEW.event_id AND expires_at IS NULL AND event_type IN ('text','attachment')
+                            AND EXISTS(SELECT 1 FROM owner_read_markers WHERE chat_id=NEW.chat_id AND event_id=NEW.event_id
+                                       AND expires_at>unixepoch());
+                        DELETE FROM owner_read_markers WHERE chat_id=NEW.chat_id AND event_id=NEW.event_id;
+                    END;
+                    """;
+                syncTriggers.ExecuteNonQuery();
+            }
             using (var oldOutbox = conn.CreateCommand())
             {
                 oldOutbox.Transaction = tx;

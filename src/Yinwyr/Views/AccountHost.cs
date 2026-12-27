@@ -1105,6 +1105,7 @@ public sealed partial class AccountHost : UserControl
         shell.ForwardTextRequested += RequestForwardText;
         shell.ForwardAttachmentRequested += RequestForwardAttachment;
         shell.SaveMessageToSavedRequested += RequestSaveMessageToSaved;
+        shell.OwnerSyncQueued += KickOwnerSync;
         shell.AttachmentFilesSelected += RequestAttachmentFiles;
         shell.AttachmentClipboardImageSelected += RequestClipboardImage;
         shell.AttachmentPickerRequested += RequestAndroidAttachmentPicker;
@@ -1838,6 +1839,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.ForwardTextRequested -= RequestForwardText;
                 closingShell.ForwardAttachmentRequested -= RequestForwardAttachment;
                 closingShell.SaveMessageToSavedRequested -= RequestSaveMessageToSaved;
+                closingShell.OwnerSyncQueued -= KickOwnerSync;
                 closingShell.AttachmentFilesSelected -= RequestAttachmentFiles;
                 closingShell.AttachmentClipboardImageSelected -= RequestClipboardImage;
                 closingShell.AttachmentPickerRequested -= RequestAndroidAttachmentPicker;
