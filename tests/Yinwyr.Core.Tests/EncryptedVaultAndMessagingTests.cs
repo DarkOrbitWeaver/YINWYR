@@ -59,12 +59,12 @@ public sealed class EncryptedVaultAndMessagingTests
             };
             byte[] scope = GroupTypingSignal.Encode(appGroup, 1);
 
-            Task<bool> SendAsync()
+            Task<bool> SendAsync(ApplicationEventKind kind = ApplicationEventKind.GroupTypingIndicator, byte[]? payload = null)
             {
                 now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 return sender.SendEphemeralEventAsync(directId, bob.AccountId, aliceChain, bobChain,
                     IdentityAndFreshnessTests.SignedProof(aliceChain, now), IdentityAndFreshnessTests.SignedProof(bobChain, now),
-                    ApplicationEventKind.GroupTypingIndicator, scope, now);
+                    kind, payload ?? scope, now);
             }
 
             Task<int> ReceiveAsync() => receiver.ReceivePendingAsync("chat-alice", directId, bobChain, aliceChain,
@@ -84,6 +84,19 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.Equal(1, await ReceiveAsync());
             Assert.Equal((chat, Convert.ToHexString(alice.AccountId), now + 6), Assert.Single(indicator));
             Assert.Equal(0, await ReceiveAsync());
+            Assert.Empty(bv.TakeNewMessages());
+            Assert.Empty(bv.BuildWorkspaceSnapshot(true, false, activeChatId: chat).Conversations.Single(c => c.Id == chat).Messages);
+
+            byte[] notice = new GroupMessagePayload(appGroup, "group-notice", "Meet at six", null, now).Encode();
+            Assert.True(await SendAsync(ApplicationEventKind.GroupMessage, notice));
+            Assert.Equal(1, await ReceiveAsync());
+            var alert = Assert.Single(bv.TakeNewMessages());
+            Assert.Equal(chat, alert.ChatId);
+            Assert.Equal(1, alert.Count);
+            Assert.Equal("Meet at six", alert.Preview);
+            Assert.True(await SendAsync(ApplicationEventKind.GroupMessage, notice));
+            Assert.Equal(1, await ReceiveAsync());
+            Assert.Empty(bv.TakeNewMessages());
 
             Assert.True(bv.RemoveLocalGroupMember(chat, alice.AccountId, now));
             Assert.True(await SendAsync());
@@ -92,7 +105,7 @@ public sealed class EncryptedVaultAndMessagingTests
             Assert.True(av.SetContactTrust(bob.AccountId, FriendTrustState.Blocked, now));
             Assert.False(await SendAsync());
             Assert.Empty(av.GetPendingOutboxAttempts());
-            Assert.Empty(bv.BuildWorkspaceSnapshot(true, false, activeChatId: chat).Conversations.Single(c => c.Id == chat).Messages);
+            Assert.Single(bv.BuildWorkspaceSnapshot(true, false, activeChatId: chat).Conversations.Single(c => c.Id == chat).Messages);
         }
         finally
         {

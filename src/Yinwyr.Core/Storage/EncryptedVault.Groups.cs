@@ -686,7 +686,7 @@ public sealed partial class EncryptedVault
         });
     }
 
-    internal static string AppendLocalGroupTextMessageInTx(
+    internal static bool AppendLocalGroupTextMessageInTx(
         Microsoft.Data.Sqlite.SqliteConnection conn,
         Microsoft.Data.Sqlite.SqliteTransaction tx,
         string chatId, byte[] authorAccountId, string bodyText,
@@ -732,7 +732,7 @@ public sealed partial class EncryptedVault
                 ins.Parameters.AddWithValue("$own", isOwn ? 1 : 0);
                 ins.Parameters.AddWithValue("$unread", isOwn ? 0 : 1);
                 ins.Parameters.AddWithValue("$state", (int)(isOwn ? MessageDeliveryState.Queued : MessageDeliveryState.Delivered));
-                ins.ExecuteNonQuery();
+                if (ins.ExecuteNonQuery() != 1) return false;
             }
 
             using var touch = conn.CreateCommand();
@@ -742,7 +742,7 @@ public sealed partial class EncryptedVault
             touch.Parameters.AddWithValue("$chat", chatId);
             touch.ExecuteNonQuery();
         }
-        return eventId;
+        return true;
     }
 
     private static int InsertGroupMemberInTx(

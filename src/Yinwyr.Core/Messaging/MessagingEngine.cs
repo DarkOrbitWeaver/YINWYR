@@ -1280,6 +1280,7 @@ public sealed class MessagingEngine
                             {
                                 string groupChatId = Convert.ToHexString(msg.GroupId);
                                 bool updated = false;
+                                bool notify = false;
                                 // Bound peer-supplied timestamps so one member cannot pin messages far in the past or future.
                                 long sentAt = Math.Clamp(msg.SentAtUnixSeconds, nowUnixSeconds - 3600, nowUnixSeconds + 300);
                                 if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_msg",
@@ -1293,15 +1294,15 @@ public sealed class MessagingEngine
                                             {
                                                 if (msg.Action == GroupMessageAction.Text)
                                                 {
-                                                    EncryptedVault.AppendLocalGroupTextMessageInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
+                                                    updated = EncryptedVault.AppendLocalGroupTextMessageInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
                                                         msg.BodyText, msg.ReplyToId, sentAt, isOwn: false, msg.EventId);
+                                                    notify = updated && !sibling;
                                                 }
                                                 else if (msg.TargetEventId is { Length: > 0 } targetId)
                                                 {
-                                                    vault.ApplyRemoteGroupMessageControlInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
+                                                    updated = vault.ApplyRemoteGroupMessageControlInTx(conn, tx, groupChatId, appEvent.AuthorAccountId,
                                                         targetId, msg.Action, msg.BodyText, msg.EditRevision, msg.EventId, sentAt);
                                                 }
-                                                updated = true;
                                             }
                                             catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
                                             {
@@ -1309,6 +1310,7 @@ public sealed class MessagingEngine
                                             }
                                         }))
                                 {
+                                    if (notify) vault.NoteNewMessage(groupChatId);
                                     if (updated) OnGroupMetaUpdated?.Invoke(groupChatId);
                                     processed++;
                                 }

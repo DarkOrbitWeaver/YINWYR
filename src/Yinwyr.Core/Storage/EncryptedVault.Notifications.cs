@@ -9,7 +9,7 @@ public sealed partial class EncryptedVault
     // already, so they are counted here and not by the pass.
     private readonly Dictionary<string, int> newMessages = [];
 
-    private void NoteNewMessage(string chatId)
+    internal void NoteNewMessage(string chatId)
     {
         lock (newMessages) newMessages[chatId] = newMessages.GetValueOrDefault(chatId) + 1;
     }
