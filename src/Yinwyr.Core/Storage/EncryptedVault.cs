@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 9;
+    internal const int CurrentSchemaVersion = 10;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -228,6 +228,13 @@ public sealed partial class EncryptedVault : IDisposable
                 enter_to_send INTEGER NOT NULL CHECK (enter_to_send IN (0, 1)),
                 reduce_motion INTEGER NOT NULL CHECK (reduce_motion IN (0, 1)),
                 theme TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'snow'))
+            );
+            CREATE TABLE IF NOT EXISTS local_chat_wallpaper (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 5),
+                image BLOB NULL,
+                CHECK ((kind = 5 AND image IS NOT NULL AND length(image) BETWEEN 4 AND 2097152)
+                    OR (kind <> 5 AND image IS NULL))
             );
 
             CREATE TABLE IF NOT EXISTS call_media_key_contexts (

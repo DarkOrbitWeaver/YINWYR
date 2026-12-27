@@ -263,6 +263,7 @@ public sealed partial class AccountHost
     {
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
+        shell.CancelWallpaperPicker();
         StopPlaybackForLock();
         shell?.ClearHistoryCache();
         ShowPinGate(message, cancelOperation);
@@ -414,6 +415,7 @@ public sealed partial class AccountHost
         if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
         _ = ClearOwnedSensitiveClipboardAsync();
         platformContentHidden = true;
+        shell?.CancelWallpaperPicker();
         if (!pinLocked && lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
         else StopPlaybackForLock();
         ApplyPrivacySurfaces(clearExisting: true);
@@ -445,6 +447,7 @@ public sealed partial class AccountHost
         if (lockMode == AppLockMode.Pin && shell is not null)
         {
             pinLocked = true;
+            shell.CancelWallpaperPicker();
             _ = StopMediaPlaybackAsync();
             shell?.ClearHistoryCache();
             operationCancellation?.Cancel();

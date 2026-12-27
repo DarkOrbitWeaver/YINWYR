@@ -1251,6 +1251,7 @@ public sealed partial class AccountHost : UserControl
         shell.CleanMediaMetadataRequested += RequestCleanMediaMetadata;
         WireGroupAndPresenceShell(shell);
         shell.EditProfileRequested += RequestEditProfile;
+        shell.PickWallpaperPhotoAsync = ct => PickLocalPhotoAsync("Choose a chat wallpaper", ct);
         shell.LocalProfileDisplayNameRequested += RequestLocalProfileDisplayName;
         shell.LocalProfileAvatarRequested += RequestLocalProfileAvatar;
         shell.LocalProfileAvatarRemoveRequested += RequestLocalProfileAvatarRemoval;
@@ -1991,6 +1992,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.CleanMediaMetadataRequested -= RequestCleanMediaMetadata;
                 UnwireGroupAndPresenceShell(closingShell);
                 closingShell.EditProfileRequested -= RequestEditProfile;
+                closingShell.PickWallpaperPhotoAsync = null;
                 closingShell.LocalProfileDisplayNameRequested -= RequestLocalProfileDisplayName;
                 closingShell.LocalProfileAvatarRequested -= RequestLocalProfileAvatar;
                 closingShell.LocalProfileAvatarRemoveRequested -= RequestLocalProfileAvatarRemoval;

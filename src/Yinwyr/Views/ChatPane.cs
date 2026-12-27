@@ -14,6 +14,7 @@ using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yinwyr.Controls;
@@ -65,6 +66,16 @@ internal sealed partial class ChatPane : UserControl
     private readonly Button addFriendButton;
     private CancellationTokenSource? bannerMotion;
     private readonly ScrollViewer historyScroll;
+    private readonly Image chatWallpaper = new()
+    {
+        Name = "ChatWallpaper", Stretch = Stretch.UniformToFill, IsHitTestVisible = false
+    };
+
+    internal void SetChatWallpaper(Bitmap? image, double opacity)
+    {
+        chatWallpaper.Source = image;
+        chatWallpaper.Opacity = opacity;
+    }
     private readonly ItemsControl timelineHost;
     private ObservableCollection<TimelineRow> timelineRows = [];
     private readonly Dictionary<string, int> messageIndices = new(StringComparer.Ordinal);
@@ -576,7 +587,7 @@ internal sealed partial class ChatPane : UserControl
         newerHistoryIndicator.Margin = new Thickness(0, 2, 0, 26);
         emptyHistoryState = new Border
         {
-            IsVisible = false, IsHitTestVisible = false, Background = CanvasBrush,
+            IsVisible = false, IsHitTestVisible = false,
             Child = new StackPanel
             {
                 Spacing = 10, MaxWidth = 320,
@@ -595,11 +606,12 @@ internal sealed partial class ChatPane : UserControl
         };
         // Loading indicators float over the viewport. Giving them layout rows used to
         // resize the scroll viewport as soon as paging started, shifting the anchor.
-        var historyArea = new Grid();
+        var historyArea = new Grid { ClipToBounds = true };
         olderHistoryIndicator.VerticalAlignment = VerticalAlignment.Top;
         olderHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
         newerHistoryIndicator.VerticalAlignment = VerticalAlignment.Bottom;
         newerHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
+        historyArea.Children.Add(chatWallpaper);
         historyArea.Children.Add(historyScroll);
         historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(newerHistoryIndicator);

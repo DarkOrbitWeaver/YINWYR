@@ -52,10 +52,17 @@ internal sealed class SettingsPane : UserControl
     private WriteableBitmap? localAvatarBitmap;
     private string? pendingLocalDisplayName;
     private bool deviceRemoved;
+    private bool wallpaperAvailable;
     internal string? PendingLocalDisplayName => pendingLocalDisplayName;
     internal WriteableBitmap? LocalAvatarBitmap => localAvatarBitmap;
     internal LocalProfile CurrentLocalProfile => localProfile;
     internal void SetLocalWorkspace() { }
+    internal void SetWallpaperAvailable(bool value)
+    {
+        if (wallpaperAvailable == value) return;
+        wallpaperAvailable = value;
+        if (currentSection == SettingsSection.Appearance) Rebuild();
+    }
     internal bool NotificationsEnabled => notificationEnabled;
     internal bool NotificationSoundEnabled => notificationSound;
     internal bool NotificationShowPreview => notificationShowPreview;
@@ -158,6 +165,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
     internal event Action<bool>? TypingIndicatorsRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
+    internal event Action? ChatWallpaperRequested;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action<bool, bool>? SoundSettingsChanged;
     internal void SetSoundSettings(bool callRingtone, bool callCues)
@@ -972,6 +980,13 @@ internal sealed class SettingsPane : UserControl
             "#F7F7F5", "#FFFFFF", "#FFFFFF", "#1A1A19", "#D4D4D0"));
         body.Children.Add(SettingLabel("Theme"));
         body.Children.Add(themeRow);
+        if (wallpaperAvailable)
+        {
+            var wallpaper = new Button { Content = "Choose", Classes = { "secondary" }, MinHeight = 44 };
+            AutomationProperties.SetName(wallpaper, "Chat wallpaper");
+            wallpaper.Click += (_, _) => ChatWallpaperRequested?.Invoke();
+            body.Children.Add(SettingRow("Chat wallpaper", wallpaper));
+        }
 
         var enterToggle = new ToggleSwitch
         {

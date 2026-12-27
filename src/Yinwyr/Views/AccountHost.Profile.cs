@@ -80,11 +80,26 @@ public sealed partial class AccountHost
 
     private async Task<(string FileName, byte[] Bytes)?> PickProfilePhotoForCropAsync()
     {
+        if (await PickLocalPhotoAsync("Choose a profile photo", CancellationToken.None) is not { } photo) return null;
+        try
+        {
+            byte[] cleaned = await Task.Run(() => AttachmentMetadataCleaner.Clean(photo.FileName, photo.Bytes));
+            return ("avatar.png", cleaned);
+        }
+        catch (InvalidDataException)
+        {
+            throw new LocalProfileException("That profile photo could not be read. Choose a valid JPEG, PNG or WebP photo.");
+        }
+        finally { CryptographicOperations.ZeroMemory(photo.Bytes); }
+    }
+
+    private async Task<(string FileName, byte[] Bytes)?> PickLocalPhotoAsync(string title, CancellationToken ct)
+    {
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
             throw new InvalidOperationException("A local file picker is unavailable.");
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Choose a profile photo",
+            Title = title,
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -96,27 +111,14 @@ public sealed partial class AccountHost
         });
         try
         {
+            ct.ThrowIfCancellationRequested();
             if (files.Count == 0) return null;
             var file = files[0];
             RequireScopedSource(file);
-            await using var source = await file.OpenReadAsync();
-            byte[] encoded = await ReadProfilePhotoAsync(source, CancellationToken.None);
             if (!AttachmentMetadataCleaner.Supports(file.Name))
-            {
-                CryptographicOperations.ZeroMemory(encoded);
                 throw new LocalProfileException("Choose a JPEG, PNG or WebP photo.");
-            }
-            try
-            {
-                byte[] cleaned = await Task.Run(() => AttachmentMetadataCleaner.Clean(file.Name, encoded));
-                CryptographicOperations.ZeroMemory(encoded);
-                return ("avatar.png", cleaned);
-            }
-            catch (InvalidDataException)
-            {
-                CryptographicOperations.ZeroMemory(encoded);
-                throw new LocalProfileException("That profile photo could not be read. Choose a valid JPEG, PNG or WebP photo.");
-            }
+            await using var source = await file.OpenReadAsync();
+            return (file.Name, await ReadProfilePhotoAsync(source, ct));
         }
         finally
         {

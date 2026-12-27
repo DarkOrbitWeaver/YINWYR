@@ -7,6 +7,46 @@ namespace Yinwyr.Core.Tests;
 public sealed class AppearancePreferencesTests
 {
     [Fact]
+    public void WallpaperUpgradesFromSchemaNineAndKeepsOnlyTheSelectedImage()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-wallpaper-");
+        string path = Path.Combine(directory.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var theme = new AppearancePreferences(115, false, true, "snow");
+        byte[] jpegHeader = [0xff, 0xd8, 0xff, 0xe0];
+        try
+        {
+            using (var old = EncryptedVault.OpenOrCreate(path, key))
+            {
+                old.SaveAppearance(theme);
+                old.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "DROP TABLE local_chat_wallpaper; PRAGMA user_version = 9;";
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            using (var migrated = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Equal(ChatWallpaperKind.Theme, migrated.ReadChatWallpaper().Kind);
+                Assert.Throws<ArgumentException>(() => migrated.SaveChatWallpaper(new(ChatWallpaperKind.Custom, [1, 2, 3, 4])));
+                migrated.SaveChatWallpaper(new(ChatWallpaperKind.Custom, jpegHeader));
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal(jpegHeader, reopened.ReadChatWallpaper().Image);
+            reopened.SaveChatWallpaper(new(ChatWallpaperKind.Plain));
+            Assert.Equal(new ChatWallpaperPreference(ChatWallpaperKind.Plain), reopened.ReadChatWallpaper());
+            Assert.Equal(theme, reopened.ReadAppearance());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ExistingVaultKeepsAppearanceAfterReopening()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-appearance-");

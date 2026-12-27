@@ -599,6 +599,7 @@ public sealed partial class AppShellView : UserControl
             shell.chatPane.CachedAudioReader = (chatId, eventId, token) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, token);
             shell.chatPane.CachedVoiceReader = (chatId, eventId, token) => ReadCachedVoiceAttachmentAsync(vault, chatId, eventId, token);
             shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
+            await shell.LoadChatWallpaperAsync(vault, ct);
             shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
             var sounds = await Task.Run(vault.ReadSoundPreferences, ct);
             shell.SetSoundSettings(sounds.CallRingtone, sounds.CallCues);
@@ -610,6 +611,7 @@ public sealed partial class AppShellView : UserControl
         {
             if (localProfile.AvatarImage is { } leakedImage) CryptographicOperations.ZeroMemory(leakedImage);
             shell?.settingsPane.ClearPrivateText();
+            shell?.ClearWallpaperPhoto();
             await session.DisposeAsync();
             throw;
         }
@@ -622,6 +624,7 @@ public sealed partial class AppShellView : UserControl
         IsEnabled = false;
         IsVisible = false;
         closed = true;
+        CancelWallpaperPicker();
         inactiveTabs.Clear();
         StopNavigationMotion();
         CancelHistorySearch();
@@ -631,13 +634,15 @@ public sealed partial class AppShellView : UserControl
         var pending = preferenceWrite;
         preferenceWrite = null;
         var appearance = appearanceWrite?.Task;
+        var wallpaper = wallpaperWrite;
         try
         {
             await session.DisposeAsync();
             bool preferencesSaved = pending is null || await pending;
             bool appearanceSaved = appearance is null || await appearance;
+            bool wallpaperSaved = wallpaper is null || await wallpaper;
             bool draftsSaved = await session.FlushAsync();
-            return preferencesSaved && appearanceSaved && draftsSaved;
+            return preferencesSaved && appearanceSaved && wallpaperSaved && draftsSaved;
         }
         finally
         {
@@ -653,6 +658,7 @@ public sealed partial class AppShellView : UserControl
             sheetTitle.Text = "";
             LoadSnapshot(WorkspaceSnapshot.Empty);
             chatPane.MessageDetailsReader = null;
+            ClearWallpaperPhoto();
             chatPane.ClearPrivateText();
             inspectorPane.ClearPrivateText();
             settingsPane.ClearPrivateText();
@@ -1180,6 +1186,8 @@ public sealed partial class AppShellView : UserControl
         settingsPane.RevokeDeviceRequested += id => RevokeDeviceRequested?.Invoke(id);
         settingsPane.UnblockContactRequested += ConfirmUnblockContact;
         settingsPane.PreferencesChanged += ApplyAppearance;
+        settingsPane.ChatWallpaperRequested += ShowChatWallpaperPicker;
+        chatPane.AttachedToVisualTree += (_, _) => PresentChatWallpaper();
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
         settingsPane.SoundSettingsChanged += ApplySoundSettings;
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
@@ -1248,6 +1256,7 @@ public sealed partial class AppShellView : UserControl
         UpdateMotionPreference();
         RefreshList();
         if (this.IsAttachedToVisualTree()) UiTextScale.Apply(this, scale);
+        PresentChatWallpaper();
     }
 
     private async void ApplyAppearance(double scale, bool enterToSend, bool motion, string nextTheme)
@@ -3844,6 +3853,7 @@ public sealed partial class AppShellView : UserControl
 
     private void ProjectLayout()
     {
+        FitWallpaperOverlay();
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
         bool wasCompact = Compact;
         Compact = width < 760;

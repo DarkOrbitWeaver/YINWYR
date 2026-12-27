@@ -1270,12 +1270,16 @@ internal static partial class Program
                 case "qr-profile-ux":
                     await ExerciseQrProfileAndAuditAsync(window, captures);
                     return;
+                case "chat-wallpaper":
+                    await ExerciseChatWallpaperAsync(window, captures);
+                    return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
         }
         await ExerciseTabSwipeAsync(window, captures);
         await ExerciseQrProfileAndAuditAsync(window, captures);
+        await ExerciseChatWallpaperAsync(window, captures);
         await ExercisePagerCatchAsync(window);
         await ExerciseMomentumCatchAsync(window);
         await ExerciseSwipeDismissalAsync(window);
@@ -7671,6 +7675,105 @@ internal static partial class Program
         }
     }
 
+
+    private static async Task ExerciseChatWallpaperAsync(MainWindow window, string? captures)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-wallpaper-ui-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+        using var bitmap = new SKBitmap(180, 320);
+        bitmap.Erase(new SKColor(63, 112, 104));
+        using var image = SKImage.FromBitmap(bitmap);
+        using var png = image.Encode(SKEncodedImageFormat.Png, 100);
+        byte[] picked = png.ToArray();
+        AppShellView? shell = null;
+        try
+        {
+            vault.EnsureConversation(new StoredConversation("chat", RandomNumberGenerator.GetBytes(32),
+                RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+            window.Width = 1120;
+            window.Height = 740;
+            shell = await AppShellView.OpenLocalWorkspaceAsync(vault);
+            shell.PickWallpaperPhotoAsync = _ => Task.FromResult<(string FileName, byte[] Bytes)?>(("wallpaper.png", picked.ToArray()));
+            window.SetView(shell);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            Require(ReferenceEquals(BackgroundImage().Source, ChatWallpaperArtwork.GetImage(ChatWallpaperKind.Theme, UiTheme.Obsidian)),
+                "A new workspace uses the Obsidian default wallpaper on the chat timeline.");
+            Capture(window, captures, "wallpaper-chat-obsidian.png");
+
+            await OpenChoicesAsync();
+            Capture(window, captures, "wallpaper-picker-obsidian.png");
+            Click(FindButton("Night pines"));
+            Click(FindButton("Cancel"));
+            Require(vault.ReadChatWallpaper().Kind == ChatWallpaperKind.Theme, "Cancel leaves the default in place.");
+
+            await OpenChoicesAsync();
+            Click(FindButton("Add wallpaper photo"));
+            for (int attempt = 0; attempt < 40 && !FindButton("Apply").IsEnabled; attempt++) await SettleAsync(window);
+            Require(FindButton("Apply").IsEnabled, "Import prepares a local photo before enabling Apply.");
+            Click(FindButton("Apply"));
+            for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Custom; attempt++)
+                await SettleAsync(window);
+            Require(await shell.CloseLocalWorkspaceAsync(), "Closing the workspace finishes the wallpaper write.");
+
+            vault.SaveAppearance(new AppearancePreferences(100, true, true, UiTheme.Snow));
+            window.Width = 390;
+            window.Height = 740;
+            shell = await AppShellView.OpenLocalWorkspaceAsync(vault);
+            shell.PickWallpaperPhotoAsync = _ => Task.FromResult<(string FileName, byte[] Bytes)?>(null);
+            window.SetView(shell);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            Require(BackgroundImage() is { Source: Bitmap custom, Stretch: Stretch.UniformToFill } &&
+                    custom.PixelSize.Height > custom.PixelSize.Width, "The saved custom portrait fills the chat after reopening.");
+            Capture(window, captures, "wallpaper-custom-chat-snow.png");
+            await OpenChoicesAsync();
+            Capture(window, captures, "wallpaper-picker-snow.png");
+            Click(FindButton("Plain"));
+            Click(FindButton("Apply"));
+            for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Plain; attempt++)
+                await SettleAsync(window);
+            shell.Navigate(AppRoute.Messages);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            Require(BackgroundImage().Source is null && vault.ReadChatWallpaper().Image is null,
+                "Plain removes the active image from both the view and the vault.");
+            await OpenChoicesAsync();
+            Click(FindButton("Theme default"));
+            Click(FindButton("Apply"));
+            for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Theme; attempt++)
+                await SettleAsync(window);
+            shell.Navigate(AppRoute.Messages);
+            shell.SelectConversation("chat");
+            await SettleAsync(window);
+            Require(ReferenceEquals(BackgroundImage().Source, ChatWallpaperArtwork.GetImage(ChatWallpaperKind.Snowfield, UiTheme.Snow)),
+                "The theme default uses Snowfield in the Snow theme.");
+            Capture(window, captures, "wallpaper-chat-snow.png");
+
+            Button FindButton(string name) => shell.GetVisualDescendants().OfType<Button>().Single(button =>
+                button.IsEffectivelyVisible && (AutomationProperties.GetName(button) == name || Equals(button.Content, name)));
+            Image BackgroundImage() => shell.GetVisualDescendants().OfType<Image>().Single(view => view.Name == "ChatWallpaper");
+            async Task OpenChoicesAsync()
+            {
+                shell.Navigate(AppRoute.Settings);
+                shell.SelectSettings(SettingsSection.Appearance);
+                await SettleAsync(window);
+                Click(FindButton("Chat wallpaper"));
+                await SettleAsync(window);
+            }
+        }
+        finally
+        {
+            if (shell is not null) await shell.CloseLocalWorkspaceAsync();
+            vault.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+            UiTheme.Apply(UiTheme.Obsidian);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
 
     private static async Task ExerciseObservedUiPolishAsync(MainWindow window, string? captures)
     {
