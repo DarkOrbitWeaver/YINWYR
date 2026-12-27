@@ -1,10 +1,24 @@
 import { decodeCbor, decodeCborIntMap, encodeCbor, type CborValue } from "./cbor.js";
 import { constantTimeEqual, parseCoseControlStructure, toHex, verifyMlDsa44, type ParsedControlEnvelope } from "./crypto.js";
-import { ApiError } from "./types.js";
+import { ApiError, LIMITS } from "./types.js";
 
 const header = encodeCbor(new Map<number, CborValue>([
   [1,-48], [2,[-65537,-65538]], [-65537,1001], [-65538,1]
 ]));
+
+export async function requireControlLogRoom(db: D1Database, accountId: string, recordLength: number,
+  operation: number): Promise<void> {
+  const usage = await db.prepare(
+    "SELECT COUNT(*) AS records, COALESCE(SUM(length(cose_bytes)),0) AS bytes FROM control_log WHERE account_id = ?"
+  ).bind(accountId).first<{ records: number; bytes: number }>();
+  if (!usage) throw new ApiError(503, "control_unavailable", "Could not check control history.");
+  // Keep room for recovery, device removals and closure. Removal and recovery can spend
+  // that reserve, but they still leave space for a final retirement record.
+  const reserve = operation === 8 ? 0 : operation === 3 || operation === 9 ? 1 : 5;
+  if (usage.records + 1 + reserve > LIMITS.maxControlLogRecords ||
+      usage.bytes + recordLength + reserve * LIMITS.maxControlBytes > LIMITS.maxControlLogBytes)
+    throw new ApiError(409, "control_history_full", "Account control history is full.");
+}
 
 export interface CurrentAuthority {
   recovery_pub: ArrayBuffer;

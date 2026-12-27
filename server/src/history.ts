@@ -56,12 +56,8 @@ export class HistoryArchive extends DurableObject<Env> {
       const body = new Uint8Array(await request.arrayBuffer());
 
       if (url.pathname === "/purge") {
-        this.ctx.storage.transactionSync(() => {
-          const sql = this.ctx.storage.sql;
-          sql.exec("DELETE FROM archive_objects");
-          sql.exec("DELETE FROM archive_manifests");
-          sql.exec("UPDATE archive_meta SET active_generation = 0, writer_sequence = 0, head_digest = '', bytes_used = 0 WHERE id = 1");
-        });
+        // Account closure also fences archive writes that were authorized before the purge.
+        this.applyDeletionFloor(Number.MAX_SAFE_INTEGER);
         return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
       }
 

@@ -47,6 +47,8 @@ export class ApiError extends Error {
 export const LIMITS = {
   maxBodyBytes: 524_288,
   maxControlBytes: 131_072,
+  maxControlLogRecords: 2048,
+  maxControlLogBytes: 4 * 1024 * 1024,
   maxEnvelopeBytes: 32_768,
   maxPullItems: 32,
   maxPullBytes: 524_288,

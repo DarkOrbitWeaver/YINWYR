@@ -3,6 +3,7 @@ import { constantTimeEqual, fromHex, sha256, sha384, toHex, verifyMlDsa44, verif
 import { clientBucket, enforceNetworkStartRateLimit } from "./quota.js";
 import { purgeStaleRowsIfDue } from "./retention.js";
 import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier } from "./password.js";
+import { leaveCallsOnRevocation } from "./calls.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 
 const AUTH_CEREMONIES = new Set(["register", "login", "device", "link", "recover", "reset", "revoke-self"]);
@@ -215,8 +216,8 @@ export async function handlePasswordReset(env: Env, body: Uint8Array, nowSec: nu
   return issueSession(env, accountHex, deviceHex, nowSec);
 }
 
-// A device that already signed in keeps its session by proving possession of
-// its registered P-256 key. Removing the session or revoking the device stops it.
+// A registered device renews access by proving possession of its device key.
+// Removing a session ends that token. Device revocation also blocks renewal.
 export async function handleDeviceSession(env: Env, body: Uint8Array, nowSec: number, admit?: (accountId: string) => Promise<void>): Promise<Uint8Array> {
   const fields = decodeCborIntMap(body);
   const challengeId = fields.get(1);
@@ -531,6 +532,7 @@ export async function handleRevokeSelf(env: Env, body: Uint8Array, nowSec: numbe
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM sessions WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM linked_devices WHERE device_id = ? AND account_id = ?").bind(deviceHex, accountHex),
     env.YINWYR_ACCOUNTS.prepare("DELETE FROM route_rate_limits WHERE bucket_hash = ?").bind(inboxRateLimitKey),
+    ...leaveCallsOnRevocation(env, accountHex, deviceHex, nowSec),
   ]);
   try { await env.YINWYR_ACCOUNTS.prepare("DELETE FROM link_drops WHERE approving_device_id = ? AND account_id = ?").bind(deviceHex, accountHex).run(); } catch (err) { if (!(err instanceof Error && /no such table/i.test(err.message))) throw err; }
   await closeWakeSockets(env, accountHex, deviceHex);

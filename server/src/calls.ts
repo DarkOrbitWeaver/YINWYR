@@ -681,6 +681,32 @@ async function wakeCallMembers(env: Env, callIdHex: string, excludeAccountId: st
   await wakeAccounts(env, (members.results ?? []).map(row => row.account_id));
 }
 
+export function leaveCallsOnRevocation(env: Env, accountId: string, deviceId: string | null, nowSec: number): D1PreparedStatement[] {
+  const db = env.YINWYR_ACCOUNTS;
+  return [
+    db.prepare(
+      `UPDATE call_sessions SET state = 'ended', ended_at = ?
+        WHERE state != 'ended' AND (
+          (initiator_account_id = ? AND (? IS NULL OR initiator_device_id = ?)) OR call_id IN (
+          SELECT m.call_id FROM call_members m
+          WHERE m.account_id = ? AND (? IS NULL OR m.device_id = ?) AND m.state IN ('joined','invited')
+            AND (SELECT COUNT(*) FROM call_members peers WHERE peers.call_id = m.call_id) <= 2
+          )
+        )`
+    ).bind(nowSec, accountId, deviceId, deviceId, accountId, deviceId, deviceId),
+    db.prepare(
+      `DELETE FROM call_tracks WHERE device_id IN
+          (SELECT device_id FROM devices WHERE account_id = ? AND (? IS NULL OR device_id = ?))`
+    ).bind(accountId, deviceId, deviceId),
+    db.prepare("DELETE FROM call_track_sessions WHERE account_id = ? AND (? IS NULL OR device_id = ?)")
+      .bind(accountId, deviceId, deviceId),
+    db.prepare(
+      `UPDATE call_members SET state = 'left', sfu_session_id = NULL, sfu_receive_session_id = NULL, updated_at = ?
+        WHERE account_id = ? AND (? IS NULL OR device_id = ?) AND state IN ('joined','invited')`
+    ).bind(nowSec, accountId, deviceId, deviceId),
+  ];
+}
+
 export async function wakeAccounts(env: Env, accountIds: string[]): Promise<void> {
   if (accountIds.length === 0) return;
   const placeholders = accountIds.map(() => "?").join(",");

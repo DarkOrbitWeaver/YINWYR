@@ -5,6 +5,8 @@ import { isPasswordIterations, isPasswordKey, isPasswordSalt, passwordVerifier }
 import { createSession } from "./auth.js";
 import { ApiError, Env, LIMITS } from "./types.js";
 import { closeWakeSockets } from "./auth.js";
+import { leaveCallsOnRevocation } from "./calls.js";
+import { requireControlLogRoom } from "./control.js";
 
 function invalid(): never {
   throw new ApiError(400, "invalid_enrollment", "Invalid account enrollment proof.");
@@ -217,6 +219,7 @@ async function completeRecovery(
       toHex(parsed.previousDigest) !== current.head_digest ||
       parsed.deletionFloor! <= Math.max(current.deletion_floor, current.sync_generation))
     throw new ApiError(409, "recovery_conflict", "Recovery authority or predecessor changed.");
+  await requireControlLogRoom(db, account, genesis.length, parsed.operation);
 
   const history = await db.prepare("SELECT device_id,service_p256_pub,mls_pub,archive_pub FROM devices WHERE account_id=?")
     .bind(account).all<{ device_id: string; service_p256_pub: ArrayBuffer; mls_pub: ArrayBuffer; archive_pub: ArrayBuffer }>();
@@ -249,6 +252,14 @@ async function completeRecovery(
       db.prepare("DELETE FROM linked_devices WHERE account_id=?").bind(account),
       db.prepare("DELETE FROM password_limits WHERE account_id=?").bind(account),
       db.prepare("DELETE FROM password_credentials WHERE account_id=?").bind(account),
+      ...leaveCallsOnRevocation(env, account, null, nowSec),
+      db.prepare(
+        `INSERT INTO pending_purges(kind, target_id, account_id, next_attempt_at, created_at, history_floor)
+         VALUES('history', ?, ?, ?, ?, ?)
+         ON CONFLICT(kind, target_id) DO UPDATE SET history_floor=excluded.history_floor,
+           next_attempt_at=excluded.next_attempt_at, attempts=0, dead_lettered=0, last_error=NULL
+         WHERE pending_purges.history_floor < excluded.history_floor`
+      ).bind(account, account, nowSec, nowSec, parsed.deletionFloor),
       db.prepare("UPDATE challenges SET used=1 WHERE account_id=? OR challenge_id=?").bind(account, challengeId),
       db.prepare("INSERT INTO devices(device_id,account_id,service_p256_pub,mls_pub,archive_pub,write_cap_hash,is_revoked,added_at) VALUES(?,?,?,?,?,?,0,?)")
         .bind(deviceHex, account, device.servicePub, device.mlsPub, device.archivePub, toHex(capHash), nowSec),

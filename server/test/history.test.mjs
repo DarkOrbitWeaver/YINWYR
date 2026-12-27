@@ -21,7 +21,8 @@ test("archive storage publishes only the referenced object and retires the whole
     compatibilityDate: "2026-12-01",
     durableObjects: { HISTORY: { className: "HistoryArchive", useSQLite: true, unsafeUniqueKey: 'yw-test' } } }]
   }));
-  const post = (route, body) => worker.dispatchFetch("https://yinwyr.invalid/" + route, { method: "POST", body,headers:{"X-Archive-Generation":"1","X-Archive-Floor":"0"} });
+  const post = (route, body, generation = 1, floor = 0) => worker.dispatchFetch("https://yinwyr.invalid/" + route,
+    { method: "POST", body, headers: { "X-Archive-Generation": String(generation), "X-Archive-Floor": String(floor) } });
   const account = randomBytes(32), writer = randomBytes(16);
   const id = randomBytes(16), other = randomBytes(16), bytes = randomBytes(256);
   const stage = object => post("stage", fields(account, object, 1, bytes, digest(bytes)));
@@ -45,6 +46,12 @@ test("archive storage publishes only the referenced object and retires the whole
     expect((await read(id)).status).toBe(404);
     expect((await stage(other)).status).toBe(409);
     expect((await post("head", fields(account))).status).toBe(404);
+    const stageNext = () => post("stage", fields(account, other, 3, bytes, digest(bytes)), 3, 2);
+    expect((await stageNext()).status).toBe(200);
+    expect((await post("retire", fields(account, 2))).status).toBe(200);
+    expect((await stageNext()).status).toBe(200);
+    expect((await post("purge")).status).toBe(204);
+    expect((await stageNext()).status).toBe(409);
   } finally {
     await worker.dispose();
   }

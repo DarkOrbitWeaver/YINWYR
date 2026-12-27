@@ -527,7 +527,7 @@ async function requireCriticalSession(request: Request, env: Env, nowSec: number
   try {
     session = await requireSession(request, env, nowSec, true, body);
   } catch (error) {
-    await checkAndIncrementDailyBudget(env, "failed_critical", nowSec);
+    await checkAndIncrementDailyBudget(env, "failed_critical", nowSec).catch(() => undefined);
     throw error;
   }
   await checkAccountDailyBudget(env, session.accountId, nowSec);

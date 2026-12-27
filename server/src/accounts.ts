@@ -1,8 +1,9 @@
 import { decodeCborIntMap, encodeCbor, CborValue } from "./cbor.js";
 import { constantTimeEqual, sha256, sha384, toHex } from "./crypto.js";
-import { verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
+import { requireControlLogRoom, verifyControlSuccessor, type CurrentAuthority, type DirectoryDevice } from "./control.js";
 import { ApiError, Env, LIMITS, SessionContext } from "./types.js";
 import { closeWakeSockets } from "./auth.js";
+import { leaveCallsOnRevocation } from "./calls.js";
 
 // POST /v1/control - signed, conditional successor.
 export async function handleControlAdvance(env: Env, session: SessionContext, body: Uint8Array, nowSec: number): Promise<Uint8Array> {
@@ -21,13 +22,14 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
   if (!current || current.is_retired !== 0) throw new ApiError(410, "account_unavailable", "Account unavailable.");
   if (current.head_digest !== expectedHex) throw new ApiError(409, "head_conflict", "Fetch latest control head.");
   const roster = await db.prepare(
-    "SELECT device_id, service_p256_pub, mls_pub, archive_pub, is_revoked FROM devices WHERE account_id=? LIMIT 16"
+    "SELECT device_id, service_p256_pub, mls_pub, archive_pub, is_revoked FROM devices WHERE account_id=?"
   ).bind(accountHex).all<DirectoryDevice>();
   const devices = roster.results ?? [];
   const activeDevices = devices.filter(d => (d.is_revoked ?? 0) === 0);
   if (activeDevices.length < 1 || activeDevices.length > 3 || !activeDevices.some(d => d.device_id === session.deviceId))
     throw new ApiError(403, "device_revoked", "Active device required.");
   const p = await verifyControlSuccessor(cose, account, head, current, devices, activeDevices.length);
+  await requireControlLogRoom(db, accountHex, cose.length, p.operation);
   if (capability !== undefined && (!p.mailboxCapabilityHash || !(capability instanceof Uint8Array) ||
       !constantTimeEqual(capability, p.mailboxCapabilityHash)))
     throw new ApiError(400, "capability_mismatch", "Capability must match the signed record.");
@@ -89,7 +91,8 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM key_packages WHERE device_id=?").bind(id),
       db.prepare("UPDATE mailbox_capabilities SET is_active=0 WHERE device_id=? OR source_device_id=?").bind(id,id),
       db.prepare("DELETE FROM sessions WHERE device_id=? AND account_id=?").bind(id,accountHex),
-      db.prepare("DELETE FROM linked_devices WHERE device_id=? AND account_id=?").bind(id,accountHex)
+      db.prepare("DELETE FROM linked_devices WHERE device_id=? AND account_id=?").bind(id,accountHex),
+      ...leaveCallsOnRevocation(env, accountHex, id, nowSec)
     );
   } else if (p.operation === 8) {
     const introSenderHash = toHex(await sha256(new TextEncoder().encode(`yinwyr-intro-sender-v1:${accountHex}`)));
@@ -113,10 +116,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       db.prepare("DELETE FROM password_limits WHERE account_id=?").bind(accountHex),
       db.prepare("DELETE FROM challenges WHERE account_id=?").bind(accountHex),
       db.prepare("DELETE FROM invite_codes WHERE account_id=?").bind(accountHex),
-      db.prepare("DELETE FROM call_tracks WHERE device_id IN (SELECT device_id FROM devices WHERE account_id=?)").bind(accountHex),
-      db.prepare("DELETE FROM call_track_sessions WHERE account_id=?").bind(accountHex),
-      db.prepare("UPDATE call_members SET state='left', sfu_session_id=NULL, sfu_receive_session_id=NULL, updated_at=? WHERE account_id=?").bind(nowSec, accountHex),
-      db.prepare("UPDATE call_sessions SET state='ended', ended_at=? WHERE initiator_account_id=? AND state != 'ended'").bind(nowSec, accountHex),
+      ...leaveCallsOnRevocation(env, accountHex, null, nowSec),
       ...perDeviceRateKeys.map(key => db.prepare("DELETE FROM route_rate_limits WHERE bucket_hash=?").bind(key)),
       db.prepare("DELETE FROM intro_recipients WHERE sender_hash=? OR recipient_hash=?").bind(introSenderHash, introRecipientHash),
       db.prepare("DELETE FROM daily_quotas WHERE day_utc IN (?, ?)").bind(accountQuotaKey, groupAdvanceKey),
@@ -130,7 +130,8 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
     for (const [kind, targetId] of targets) {
       statements.push(db.prepare(
         `INSERT INTO pending_purges(kind, target_id, account_id, attempts, next_attempt_at, created_at)
-         VALUES(?, ?, ?, 0, ?, ?) ON CONFLICT(kind, target_id) DO UPDATE SET next_attempt_at = excluded.next_attempt_at`
+         VALUES(?, ?, ?, 0, ?, ?) ON CONFLICT(kind, target_id) DO UPDATE SET next_attempt_at=excluded.next_attempt_at,
+           history_floor=NULL, attempts=0, dead_lettered=0, last_error=NULL`
       ).bind(kind, targetId, accountHex, nowSec + 60, nowSec));
     }
   }

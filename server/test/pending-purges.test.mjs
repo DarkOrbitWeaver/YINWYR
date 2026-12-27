@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { retryPendingPurges, MAX_PURGE_ATTEMPTS } from "../src/retention.js";
+import { decodeCborIntMap } from "../src/cbor.js";
 import worker from "../src/index.js";
 
 function createTestDb() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../migrations/0018_pending_purges.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../migrations/0019_pending_purges_dead_letter.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0020_history_purge_floor.sql", import.meta.url), "utf8"));
   return {
     prepare(query) {
       const stmt = db.prepare(query);
@@ -33,6 +35,30 @@ function createTestDb() {
 }
 
 describe("retryPendingPurges", () => {
+  it("a completed recovery purge cannot remove a newer account closure job", async () => {
+    const db = createTestDb();
+    db.raw.prepare(`INSERT INTO pending_purges(kind, target_id, account_id, next_attempt_at, created_at, history_floor)
+      VALUES('history', 'acct', 'acct', 1000, 1000, 7)`).run();
+    let path;
+    const env = {
+      YINWYR_ACCOUNTS: db,
+      YINWYR_HISTORY: { idFromName: name => name, get: () => ({
+        async fetch(request) {
+          path = new URL(request.url).pathname;
+          if (path === "/retire") {
+            expect(decodeCborIntMap(new Uint8Array(await request.arrayBuffer())).get(2)).toBe(7);
+            db.raw.prepare("UPDATE pending_purges SET history_floor = NULL WHERE target_id = 'acct'").run();
+          }
+          return new Response(null, { status: 204 });
+        }
+      }) },
+    };
+    expect(await retryPendingPurges(env, 1000)).toBe(0);
+    expect(path).toBe("/retire");
+    expect(await retryPendingPurges(env, 1000)).toBe(1);
+    expect(path).toBe("/purge");
+  });
+
   it("retries failed DO purges with backoff and deletes rows once purge succeeds", async () => {
     const db = createTestDb();
     await db.prepare(

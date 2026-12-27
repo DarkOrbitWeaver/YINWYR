@@ -1,4 +1,5 @@
 import { Env, LIMITS } from "./types.js";
+import { encodeCbor } from "./cbor.js";
 
 // Expired rows are removed in small batches so cleanup cannot turn into an
 // unbounded delete on a request path. Only rows past their expiry (and, for
@@ -79,6 +80,11 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
     `DELETE FROM invite_codes WHERE invite_hash IN
        (SELECT invite_hash FROM invite_codes WHERE expires_at <= ? LIMIT ${SWEEP_BATCH_LIMIT})`
   ).bind(nowSec).run();
+  await db.prepare(
+    `UPDATE group_order_slots SET payload = zeroblob(0) WHERE slot_id IN
+       (SELECT slot_id FROM group_order_slots WHERE expires_at <= ? AND length(payload) > 0
+        ORDER BY expires_at LIMIT ${SWEEP_BATCH_LIMIT})`
+  ).bind(nowSec).run();
   // Kept as long as an introduction can wait, so a late answer is still known as one.
   const contactDayCutoff = new Date((nowSec - LIMITS.introductionTtlSeconds) * 1000).toISOString().slice(0, 10);
   await db.prepare(
@@ -110,12 +116,12 @@ export async function purgeStaleRows(env: Env, nowSec: number): Promise<void> {
 }
 
 export async function retryPendingPurges(env: Env, nowSec: number): Promise<number> {
-  let rows: Array<{ id: number; kind: string; target_id: string; account_id: string; attempts: number }>;
+  let rows: Array<{ id: number; kind: string; target_id: string; account_id: string; attempts: number; history_floor: number | null }>;
   try {
     const res = await env.YINWYR_ACCOUNTS.prepare(
-      `SELECT id, kind, target_id, account_id, attempts FROM pending_purges
+      `SELECT id, kind, target_id, account_id, attempts, history_floor FROM pending_purges
        WHERE dead_lettered = 0 AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 16`
-    ).bind(nowSec).all<{ id: number; kind: string; target_id: string; account_id: string; attempts: number }>();
+    ).bind(nowSec).all<typeof rows[number]>();
     rows = res.results ?? [];
   } catch (err) {
     if (err instanceof Error && /no such table|no such column/i.test(err.message)) return 0;
@@ -131,8 +137,13 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
         resp = await env.YINWYR_INTRODUCTIONS.get(env.YINWYR_INTRODUCTIONS.idFromName(row.target_id))
           .fetch(new Request("https://yinwyr-introductions/purge", { method: "POST" }));
       } else if (row.kind === "history") {
+        const request = row.history_floor === null
+          ? new Request("https://yinwyr-history/purge", { method: "POST" })
+          : new Request("https://yinwyr-history/retire", {
+              method: "POST", body: encodeCbor(new Map([[2, row.history_floor]])),
+            });
         resp = await env.YINWYR_HISTORY.get(env.YINWYR_HISTORY.idFromName(row.target_id))
-          .fetch(new Request("https://yinwyr-history/purge", { method: "POST" }));
+          .fetch(request);
       } else if (row.kind === "media") {
         if (!env.YINWYR_MEDIA) { ok = true; }
         else {
@@ -156,15 +167,17 @@ export async function retryPendingPurges(env: Env, nowSec: number): Promise<numb
     }
 
     if (ok) {
-      await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pending_purges WHERE id = ?").bind(row.id).run();
-      cleared++;
+      const removed = await env.YINWYR_ACCOUNTS.prepare("DELETE FROM pending_purges WHERE id = ? AND history_floor IS ?")
+        .bind(row.id, row.history_floor).run();
+      cleared += removed.meta?.changes ?? 0;
     } else {
       const nextAttempts = row.attempts + 1;
       const deadLettered = nextAttempts >= MAX_PURGE_ATTEMPTS ? 1 : 0;
       const delay = Math.min(86400, 60 * (2 ** Math.min(nextAttempts, 10)));
       await env.YINWYR_ACCOUNTS.prepare(
-        "UPDATE pending_purges SET attempts = ?, next_attempt_at = ?, dead_lettered = ?, last_error = ? WHERE id = ?"
-      ).bind(nextAttempts, nowSec + delay, deadLettered, errorReason.slice(0, 64), row.id).run();
+        `UPDATE pending_purges SET attempts = ?, next_attempt_at = ?, dead_lettered = ?, last_error = ?
+         WHERE id = ? AND history_floor IS ? AND attempts = ?`
+      ).bind(nextAttempts, nowSec + delay, deadLettered, errorReason.slice(0, 64), row.id, row.history_floor, row.attempts).run();
       if (deadLettered === 1) {
         console.error("pending_purge_dead_letter", {
           kind: row.kind,
