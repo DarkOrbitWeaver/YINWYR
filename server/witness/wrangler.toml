@@ -1,0 +1,18 @@
+name = "yinwyr-witness"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["webcrypto_modern_algorithms"]
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+YINWYR_MAIN_ORIGIN = "https://yinwyr-api.weaksou.workers.dev"
+
+[[d1_databases]]
+binding = "YINWYR_WITNESS_DB"
+database_name = "yinwyr-witness-db"
+database_id = "99baca68-eece-40ec-956e-eecd96fff857"
+migrations_dir = "migrations"

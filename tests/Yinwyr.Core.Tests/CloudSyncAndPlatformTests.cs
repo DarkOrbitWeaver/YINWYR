@@ -151,12 +151,20 @@ public sealed class CloudSyncAndPlatformTests(Xunit.Abstractions.ITestOutputHelp
     [Fact]
     public void PlatformQualification_And_CompileTimeAccountGates_StayFailClosed()
     {
-        // Must remain false until all independent security/interoperability/hardware gates pass.
+        // In Release, the owner explicitly enabled the beta capability flags.
+#if DEBUG
         Assert.False(AccountAvailability.CanSignIn);
         Assert.False(AccountAvailability.CanCreateAccount);
         Assert.False(AccountAvailability.CanSendMessages);
         Assert.False(AccountAvailability.CanInviteContacts);
         Assert.False(AccountAvailability.CanSyncHistory);
+#else
+        Assert.True(AccountAvailability.CanSignIn);
+        Assert.True(AccountAvailability.CanCreateAccount);
+        Assert.True(AccountAvailability.CanSendMessages);
+        Assert.True(AccountAvailability.CanInviteContacts);
+        Assert.True(AccountAvailability.CanSyncHistory);
+#endif
 
         var protector = new ExternalSecretVaultKeyProtector(_ => throw new InvalidOperationException());
         var report = protector.ProbeQualification();

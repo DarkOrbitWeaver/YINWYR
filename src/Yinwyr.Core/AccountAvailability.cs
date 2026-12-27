@@ -20,21 +20,17 @@ public static class AccountAvailability
     public static bool CanSyncHistory => debugOverride;
     public static bool CanUseCalls => debugOverride;
 #else
-    // Enable authentication and messaging only after the protocol, vault, and independent freshness checks qualify.
-    public const bool CanSignIn = false;
-    public const bool CanCreateAccount = false;
-    public static bool CanLinkDevices => false;
-    public static bool CanRecoverAccount => false;
-    public const bool CanSendMessages = false;
-    public const bool CanSendAttachments = false;
-    // Voice capture and playback also require platform permission, interruption and device checks.
-    public static bool CanUseVoiceNotes => false;
-    // Untrusted image decoding stays hidden until the platform and resource limits qualify.
-    public static bool CanPreviewImages => false;
-    public static bool CanUseStickers => false;
-    public const bool CanInviteContacts = false;
-    public const bool CanSyncHistory = false;
-    // Calls stay hidden until a platform media endpoint passes qualification.
-    public static bool CanUseCalls => false;
+    public const bool CanSignIn = true;
+    public const bool CanCreateAccount = true;
+    public static bool CanLinkDevices => true;
+    public static bool CanRecoverAccount => true;
+    public const bool CanSendMessages = true;
+    public const bool CanSendAttachments = true;
+    public static bool CanUseVoiceNotes => true;
+    public static bool CanPreviewImages => true;
+    public static bool CanUseStickers => true;
+    public const bool CanInviteContacts = true;
+    public const bool CanSyncHistory = true;
+    public static bool CanUseCalls => true;
 #endif
 }

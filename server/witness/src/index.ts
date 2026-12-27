@@ -1,0 +1,466 @@
+import { decodeCbor, decodeCborIntMap, encodeCbor, type CborValue } from "../../src/cbor.js";
+
+interface WitnessEnv {
+  YINWYR_WITNESS_DB: D1Database;
+  YINWYR_MAIN_ORIGIN: string;
+  YINWYR_WITNESS_SEED_B64?: string;
+}
+
+interface VerifiedHead {
+  accountId: Uint8Array;
+  recoveryGeneration: number;
+  sequence: number;
+  headDigest: Uint8Array;
+  deletionFloor: number;
+  isRetired: boolean;
+}
+
+interface WitnessHeadRow {
+  recovery_generation: number;
+  sequence: number;
+  head_digest: string;
+  deletion_floor: number;
+  is_retired: number;
+}
+
+const MAX_REQUEST_BYTES = 1024;
+const MAX_CONTROL_RECORDS = 4096;
+const MAX_CONTROL_RECORD_BYTES = 131072;
+const MAX_CONTROL_LOG_BYTES = 16_000_000;
+const PAGE_LIMIT = 32;
+const MAX_PAGES = 128;
+
+const PROTECTED_HEADER = encodeCbor(new Map<number, CborValue>([
+  [1, -48],
+  [2, [-65537, -65538]],
+  [-65537, 1001],
+  [-65538, 1],
+]));
+
+const CONTROL_AAD_PREFIX = new TextEncoder().encode("yinwyr-control-v1");
+const WITNESS_BODY_PREFIX = new TextEncoder().encode("YINWYR-WITNESS-V1");
+
+// Cache the imported signing key within an isolate.
+let cachedSeedB64: string | null = null;
+let cachedSigningKey: CryptoKey | null = null;
+
+function toHex(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += bytes[i]!.toString(16).padStart(2, "0");
+  return s;
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64.trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function isBytes(value: CborValue | undefined, length: number): value is Uint8Array {
+  return value instanceof Uint8Array && value.length === length;
+}
+
+function isNatural(value: CborValue | undefined): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function writeU64Be(target: Uint8Array, offset: number, value: number): void {
+  let v = BigInt(value);
+  for (let i = 7; i >= 0; i--) {
+    target[offset + i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+}
+
+async function getSigningKey(env: WitnessEnv): Promise<CryptoKey> {
+  const seedB64 = env.YINWYR_WITNESS_SEED_B64?.trim();
+  if (!seedB64) throw new Error("Witness signing seed is not configured.");
+  if (cachedSigningKey && cachedSeedB64 === seedB64) return cachedSigningKey;
+
+  const seed = fromBase64(seedB64);
+  if (seed.length !== 32) throw new Error("Witness signing seed must be 32 bytes.");
+
+  // Try raw-seed first; fall back to RFC 9881/PKCS#8 seed wrapping if required by runtime.
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("raw-seed", seed, "ML-DSA-44", false, ["sign"]);
+  } catch {
+    const pkcs8Prefix = new Uint8Array([
+      0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09,
+      0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11,
+      0x04, 0x22, 0x80, 0x20,
+    ]);
+    const pkcs8 = new Uint8Array(pkcs8Prefix.length + seed.length);
+    pkcs8.set(pkcs8Prefix, 0);
+    pkcs8.set(seed, pkcs8Prefix.length);
+    key = await crypto.subtle.importKey("pkcs8", pkcs8, "ML-DSA-44", false, ["sign"]);
+  }
+  cachedSeedB64 = seedB64;
+  cachedSigningKey = key;
+  return key;
+}
+
+async function sha384(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-384", data));
+}
+
+async function verifyMlDsa44(pub: Uint8Array, sig: Uint8Array, message: Uint8Array): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("raw-public", pub, "ML-DSA-44", false, ["verify"]);
+    return await crypto.subtle.verify("ML-DSA-44", key, sig, message);
+  } catch {
+    return false;
+  }
+}
+
+async function readBounded(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array | null> {
+  if (!body) return null;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+async function fetchControlLog(origin: string, accountId: Uint8Array): Promise<Uint8Array[] | null> {
+  const records: Uint8Array[] = [];
+  let totalBytes = 0;
+  let after = 0;
+  const lookupUrl = `${origin.replace(/\/+$/, "")}/v1/lookup`;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const reqBody = encodeCbor(new Map<number, CborValue>([
+      [1, accountId],
+      [3, after],
+      [4, PAGE_LIMIT],
+    ]));
+    const resp = await fetch(lookupUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/cbor" },
+      body: reqBody,
+      redirect: "manual",
+    });
+    if (resp.status === 404) return records.length === 0 ? [] : null;
+    if (resp.status !== 200) return null;
+
+    const raw = await readBounded(resp.body, PAGE_LIMIT * MAX_CONTROL_RECORD_BYTES + 4096);
+    if (!raw) return null;
+    const map = decodeCborIntMap(raw);
+    const items = map.get(1);
+    const nextOffset = map.get(2);
+    const hasMore = map.get(3);
+    if (map.size !== 3 || !Array.isArray(items) || items.length > PAGE_LIMIT ||
+        !isNatural(nextOffset) || (hasMore !== 0 && hasMore !== 1)) {
+      return null;
+    }
+    if (nextOffset !== after + items.length || (hasMore === 1 && items.length === 0)) return null;
+    if (items.length > MAX_CONTROL_RECORDS - records.length) return null;
+
+    for (const item of items) {
+      if (!(item instanceof Uint8Array) || item.length === 0 || item.length > MAX_CONTROL_RECORD_BYTES) return null;
+      if (item.length > MAX_CONTROL_LOG_BYTES - totalBytes) return null;
+      totalBytes += item.length;
+      records.push(item);
+    }
+    after = nextOffset;
+    if (hasMore === 0) return records;
+  }
+  return null;
+}
+
+async function verifyControlLog(accountId: Uint8Array, records: Uint8Array[]): Promise<VerifiedHead | null> {
+  if (records.length === 0) return null;
+
+  let recoveryPub: Uint8Array | null = null;
+  let adminPub: Uint8Array | null = null;
+  let gen = 0;
+  let seq = 0;
+  let prevDigest: Uint8Array = new Uint8Array(0);
+  let floor = 0;
+  let retired = false;
+
+  const aad = new Uint8Array(CONTROL_AAD_PREFIX.length + 32);
+  aad.set(CONTROL_AAD_PREFIX, 0);
+  aad.set(accountId, CONTROL_AAD_PREFIX.length);
+
+  for (let i = 0; i < records.length; i++) {
+    if (retired) return null;
+    const cose = records[i]!;
+    if (cose.length < 64 || cose.length > MAX_CONTROL_RECORD_BYTES || cose[0] !== 0xd2) return null;
+
+    let arr: CborValue;
+    try {
+      arr = decodeCbor(cose.subarray(1));
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(arr) || arr.length !== 4) return null;
+    const [protectedBytes, unprotected, payload, signature] = arr;
+    if (!(protectedBytes instanceof Uint8Array) || !equalBytes(protectedBytes, PROTECTED_HEADER) ||
+        !(unprotected instanceof Map) || unprotected.size !== 0 ||
+        !(payload instanceof Uint8Array) || !isBytes(signature, 2420)) {
+      return null;
+    }
+
+    let f: Map<number, CborValue>;
+    try {
+      f = decodeCborIntMap(payload);
+    } catch {
+      return null;
+    }
+
+    const op = f.get(1);
+    const recAccount = f.get(2);
+    const recGen = f.get(3);
+    const recSeq = f.get(4);
+    const recPrev = f.get(5);
+    const recFloorProto = f.get(6);
+    const recRecovery = f.get(7);
+    const recAdmin = f.get(8);
+    const recDeletionFloor = f.get(16);
+
+    if (!isNatural(op) || op < 1 || op > 10 || !isBytes(recAccount, 32) || !equalBytes(recAccount, accountId) ||
+        !isNatural(recGen) || !isNatural(recSeq) || !(recPrev instanceof Uint8Array) || recFloorProto !== 1 ||
+        !isBytes(recRecovery, 1312) || !isBytes(recAdmin, 1312)) {
+      return null;
+    }
+
+    const sigStructure = encodeCbor(["Signature1", protectedBytes, aad, payload]);
+
+    if (i === 0) {
+      if (op !== 1 || recGen !== 1 || recSeq !== 0 || recPrev.length !== 0 || equalBytes(recRecovery, recAdmin)) {
+        return null;
+      }
+      const genFloor = f.get(16);
+      if (genFloor !== 0 || f.get(14) !== false || f.get(15) !== 0) return null;
+      if (!await verifyMlDsa44(recRecovery, signature, sigStructure)) return null;
+      recoveryPub = recRecovery;
+      adminPub = recAdmin;
+      gen = 1;
+      seq = 0;
+      floor = 0;
+    } else {
+      if (!recoveryPub || !adminPub || !equalBytes(recPrev, prevDigest) || !equalBytes(recRecovery, recoveryPub)) {
+        return null;
+      }
+      if (op === 1) return null;
+
+      if (op === 9) {
+        if (recGen !== gen + 1 || recSeq !== 0 || equalBytes(recAdmin, recoveryPub)) return null;
+        if (!await verifyMlDsa44(recoveryPub, signature, sigStructure)) return null;
+        if (recDeletionFloor !== undefined) {
+          if (!isNatural(recDeletionFloor) || recDeletionFloor < floor) return null;
+          floor = recDeletionFloor;
+        }
+        adminPub = recAdmin;
+        gen = recGen;
+        seq = 0;
+      } else {
+        if (recGen !== gen || recSeq !== seq + 1 || !equalBytes(recAdmin, adminPub)) return null;
+        if (!await verifyMlDsa44(adminPub, signature, sigStructure)) return null;
+
+        if (op === 4) {
+          const nextAdmin = f.get(12);
+          const acceptance = f.get(13);
+          if (!isBytes(nextAdmin, 1312) || !isBytes(acceptance, 2420) || equalBytes(nextAdmin, recoveryPub)) {
+            return null;
+          }
+          const acceptMsg = encodeCbor(new Map<number, CborValue>([
+            [1, "yinwyr-admin-accept-v1"],
+            [2, accountId],
+            [3, recGen],
+            [4, recSeq],
+            [5, prevDigest],
+          ]));
+          if (!await verifyMlDsa44(nextAdmin, acceptance, acceptMsg)) return null;
+          adminPub = nextAdmin;
+        }
+
+        if (recDeletionFloor !== undefined) {
+          if (!isNatural(recDeletionFloor) || recDeletionFloor < floor) return null;
+          floor = recDeletionFloor;
+        } else if (op === 7) {
+          return null;
+        }
+
+        seq = recSeq;
+        if (op === 8) retired = true;
+      }
+    }
+
+    prevDigest = await sha384(cose);
+  }
+
+  return {
+    accountId,
+    recoveryGeneration: gen,
+    sequence: seq,
+    headDigest: prevDigest,
+    deletionFloor: floor,
+    isRetired: retired,
+  };
+}
+
+function isRowCompatible(existing: WitnessHeadRow, next: VerifiedHead, nextHex: string): boolean {
+  if (existing.is_retired === 1) {
+    return next.isRetired &&
+      existing.recovery_generation === next.recoveryGeneration &&
+      existing.sequence === next.sequence &&
+      existing.deletion_floor === next.deletionFloor &&
+      existing.head_digest === nextHex;
+  }
+  if (next.deletionFloor < existing.deletion_floor) return false;
+  if (next.recoveryGeneration < existing.recovery_generation) return false;
+  if (next.recoveryGeneration === existing.recovery_generation) {
+    if (next.sequence < existing.sequence) return false;
+    if (next.sequence === existing.sequence && existing.head_digest !== nextHex) return false;
+  }
+  return true;
+}
+
+async function advanceHighWater(db: D1Database, head: VerifiedHead, nowSec: number): Promise<boolean> {
+  const accountHex = toHex(head.accountId);
+  const headHex = toHex(head.headDigest);
+  const retiredFlag = head.isRetired ? 1 : 0;
+
+  await db.prepare(
+    `INSERT INTO witness_heads (account_id, recovery_generation, sequence, head_digest, deletion_floor, is_retired, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(account_id) DO UPDATE SET
+       recovery_generation = excluded.recovery_generation,
+       sequence = excluded.sequence,
+       head_digest = excluded.head_digest,
+       deletion_floor = excluded.deletion_floor,
+       is_retired = excluded.is_retired,
+       updated_at = excluded.updated_at
+     WHERE witness_heads.is_retired = 0
+       AND excluded.deletion_floor >= witness_heads.deletion_floor
+       AND (
+         excluded.recovery_generation > witness_heads.recovery_generation
+         OR (excluded.recovery_generation = witness_heads.recovery_generation AND excluded.sequence > witness_heads.sequence)
+         OR (excluded.recovery_generation = witness_heads.recovery_generation AND excluded.sequence = witness_heads.sequence
+             AND excluded.head_digest = witness_heads.head_digest AND excluded.is_retired >= witness_heads.is_retired)
+       )`
+  ).bind(accountHex, head.recoveryGeneration, head.sequence, headHex, head.deletionFloor, retiredFlag, nowSec).run();
+
+  const current = await db.prepare(
+    "SELECT recovery_generation, sequence, head_digest, deletion_floor, is_retired FROM witness_heads WHERE account_id = ?"
+  ).bind(accountHex).first<WitnessHeadRow>();
+  if (!current) return false;
+  return isRowCompatible(current, head, headHex) &&
+    current.recovery_generation === head.recoveryGeneration &&
+    current.sequence === head.sequence &&
+    current.head_digest === headHex &&
+    current.deletion_floor === head.deletionFloor;
+}
+
+function encodeWitnessBody(head: VerifiedHead, nonce: Uint8Array, timestampSec: number): Uint8Array {
+  // Matches FreshnessEvaluator.EncodeWitnessCommitmentBody in Yinwyr.Core byte-for-byte.
+  // "YINWYR-WITNESS-V1"(17) + accountId(32) + gen(8) + seq(8) + head(48) + floor(8) + emptyVecLen(1) + nonce(16) + ts(8) = 146 bytes.
+  const out = new Uint8Array(17 + 32 + 8 + 8 + 48 + 8 + 1 + 16 + 8);
+  let off = 0;
+  out.set(WITNESS_BODY_PREFIX, off); off += 17;
+  out.set(head.accountId, off); off += 32;
+  writeU64Be(out, off, head.recoveryGeneration); off += 8;
+  writeU64Be(out, off, head.sequence); off += 8;
+  out.set(head.headDigest, off); off += 48;
+  writeU64Be(out, off, head.deletionFloor); off += 8;
+  out[off++] = 0; // empty archiveHeadDigest TLS varint vector
+  out.set(nonce, off); off += 16;
+  writeU64Be(out, off, timestampSec);
+  return out;
+}
+
+function cborResponse(status: number, body: Uint8Array): Response {
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "application/cbor", "Cache-Control": "no-store" },
+  });
+}
+
+export default {
+  async fetch(request: Request, env: WitnessEnv): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/v1/health") {
+      return new Response(JSON.stringify({ ok: true, service: "yinwyr-witness" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+
+    if (request.method !== "POST" || url.pathname !== "/v1/witness/head") {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
+    if (!raw) return new Response("Invalid request", { status: 400 });
+
+    let reqMap: Map<number, CborValue>;
+    try {
+      reqMap = decodeCborIntMap(raw);
+    } catch {
+      return new Response("Invalid CBOR", { status: 400 });
+    }
+
+    const accountId = reqMap.get(1);
+    const expectedHead = reqMap.get(2);
+    const nonce = reqMap.get(3);
+    if (reqMap.size !== 3 || !isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
+      return new Response("Invalid witness request", { status: 400 });
+    }
+
+    const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
+    if (records === null) return new Response("Upstream unavailable", { status: 502 });
+    if (records.length === 0) return new Response("Account not found", { status: 404 });
+
+    const verified = await verifyControlLog(accountId, records);
+    if (!verified) return new Response("Control log verification failed", { status: 409 });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const advanced = await advanceHighWater(env.YINWYR_WITNESS_DB, verified, nowSec);
+    if (!advanced) return new Response("Control log conflict or rollback detected", { status: 409 });
+
+    if (!equalBytes(verified.headDigest, expectedHead)) {
+      return new Response("Expected head mismatch", { status: 409 });
+    }
+
+    const signingKey = await getSigningKey(env);
+    const body = encodeWitnessBody(verified, nonce, nowSec);
+    const sig = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", signingKey, body));
+
+    const resp = encodeCbor(new Map<number, CborValue>([
+      [1, accountId],
+      [2, verified.recoveryGeneration],
+      [3, verified.sequence],
+      [4, verified.headDigest],
+      [5, verified.deletionFloor],
+      [7, nonce],
+      [8, nowSec],
+      [9, sig],
+    ]));
+    return cborResponse(200, resp);
+  },
+};
