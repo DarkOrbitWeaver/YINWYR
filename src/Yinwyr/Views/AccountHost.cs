@@ -1143,6 +1143,17 @@ public sealed partial class AccountHost : UserControl
                 HandleIncomingGroupTyping(created, chatId, senderAccountId, expiresAt);
             created.PresencePingReceived += HandleIncomingPresencePing;
             created.ProfileUpdated += HandleIncomingProfileUpdate;
+            created.FreshnessAlert += (status, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (shell is null || stopped || stopping) return;
+                string message = status switch
+                {
+                    FreshnessStatus.FloorRegression => "Server verification failed (history rollback). Stop using YINWYR until resolved.",
+                    FreshnessStatus.ClockRegression => "Server verification failed (clock rollback). Stop using YINWYR until resolved.",
+                    _ => "Server verification failed (conflicting account history). Stop using YINWYR until resolved."
+                };
+                shell.ShowSecurityWarning(message);
+            });
             created.GroupMetaUpdated += groupChatId => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 if (CanUseWorkspace() && shell is not null) _ = shell.RefreshLocalWorkspaceAsync();

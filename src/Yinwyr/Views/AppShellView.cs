@@ -78,7 +78,9 @@ public sealed partial class AppShellView : UserControl
     private readonly TextBlock statusBannerText = new();
     private readonly Border statusBanner;
     private readonly Border connectionBanner = new();
+    private readonly Border connectionBannerDot = new();
     private readonly TextBlock connectionBannerText = new();
+    private bool securityWarningActive;
     private DispatcherTimer? offlineBannerTimer;
     private static readonly TimeSpan OfflineBannerDelay = TimeSpan.FromSeconds(3.5);
     private bool serviceConnected = true;
@@ -287,6 +289,7 @@ public sealed partial class AppShellView : UserControl
 
     internal void SetConnectionState(bool connected, bool immediate = false)
     {
+        if (securityWarningActive) return;
         if (serviceConnected == connected && !(!connected && immediate && !connectionBanner.IsVisible)) return;
         serviceConnected = connected;
         settingsPane.SetConnectionState(connected);
@@ -322,9 +325,31 @@ public sealed partial class AppShellView : UserControl
 
     private void ShowOfflineBanner()
     {
+        if (securityWarningActive) return;
+        connectionBanner.Background = Palette.WarningFill;
+        connectionBanner.BorderBrush = Palette.WarningBorder;
+        connectionBannerDot.Background = WarningText;
+        connectionBannerText.Foreground = WarningText;
+        connectionBannerText.TextWrapping = TextWrapping.NoWrap;
         connectionBanner.IsVisible = true;
         connectionBannerText.Text = "Offline";
         AutomationProperties.SetName(connectionBanner, "Offline");
+    }
+
+    internal void ShowSecurityWarning(string message)
+    {
+        securityWarningActive = true;
+        offlineBannerTimer?.Stop();
+        var solidRed = new SolidColorBrush(Color.Parse("#B3262E"));
+        var white = new SolidColorBrush(Color.Parse("#FFFFFF"));
+        connectionBanner.Background = solidRed;
+        connectionBanner.BorderBrush = solidRed;
+        connectionBannerDot.Background = white;
+        connectionBannerText.Foreground = white;
+        connectionBannerText.TextWrapping = TextWrapping.Wrap;
+        connectionBannerText.Text = message;
+        connectionBanner.IsVisible = true;
+        AutomationProperties.SetName(connectionBanner, message);
     }
 
     internal void SetWorkspaceBusy(bool busy)
@@ -887,16 +912,17 @@ public sealed partial class AppShellView : UserControl
         connectionBanner.BorderThickness = new Thickness(0, 0, 0, 1);
         connectionBanner.Padding = new Thickness(12, 3);
         connectionBanner.IsVisible = false;
+        connectionBannerDot.Width = 5;
+        connectionBannerDot.Height = 5;
+        connectionBannerDot.CornerRadius = new CornerRadius(2.5);
+        connectionBannerDot.Background = WarningText;
+        connectionBannerDot.VerticalAlignment = VerticalAlignment.Center;
         connectionBanner.Child = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center,
             Children =
             {
-                new Border
-                {
-                    Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5),
-                    Background = WarningText, VerticalAlignment = VerticalAlignment.Center
-                },
+                connectionBannerDot,
                 connectionBannerText
             }
         };

@@ -22,6 +22,12 @@ public sealed partial class AccountLifecycle
 
     // Service authentication and current membership are separate authorities.
     // The witness is owner-configured and pinned; a service response never supplies it.
+    private void NotifyIfTampered(FreshnessDecision decision)
+    {
+        if (decision.Status is FreshnessStatus.ConflictingHead or FreshnessStatus.FloorRegression or FreshnessStatus.ClockRegression)
+            FreshnessAlert?.Invoke(decision.Status, decision.Reason);
+    }
+
     private async Task<WitnessedDirectory> RefreshDirectoryCoreAsync(CancellationToken ct)
     {
         var verifier = witness ?? throw new InvalidOperationException("Independent directory witness unavailable.");
@@ -73,7 +79,10 @@ public sealed partial class AccountLifecycle
         var decision = FreshnessEvaluator.Evaluate(chain, commitment, nonce, verifier.WitnessPublicKey,
             now, checkpoint.WitnessTimestamp, checkpoint.DeletionFloor);
         if (!decision.ConfirmsControlHead(chain, now))
+        {
+            NotifyIfTampered(decision);
             throw new CryptographicException(decision.Reason);
+        }
         ct.ThrowIfCancellationRequested();
         vault.ApplyWitnessedControlLog(log, decision, now);
         bool active = !chain.IsRetired && chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual(checkpoint.DeviceId));

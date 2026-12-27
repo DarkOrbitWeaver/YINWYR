@@ -162,6 +162,7 @@ async function fetchControlLog(origin: string, accountId: Uint8Array): Promise<U
       headers: { "Content-Type": "application/cbor" },
       body: reqBody,
       redirect: "manual",
+      signal: AbortSignal.timeout(8000),
     });
     if (resp.status === 404) return records.length === 0 ? [] : null;
     if (resp.status !== 200) return null;
@@ -401,66 +402,84 @@ function cborResponse(status: number, body: Uint8Array): Response {
   });
 }
 
+function textResponse(status: number, message: string): Response {
+  return new Response(message, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
 export default {
   async fetch(request: Request, env: WitnessEnv): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/v1/health") {
-      return new Response(JSON.stringify({ ok: true, service: "yinwyr-witness" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    }
-
-    if (request.method !== "POST" || url.pathname !== "/v1/witness/head") {
-      return new Response("Not found", { status: 404 });
-    }
-
-    const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
-    if (!raw) return new Response("Invalid request", { status: 400 });
-
-    let reqMap: Map<number, CborValue>;
     try {
-      reqMap = decodeCborIntMap(raw);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname === "/v1/health") {
+        return new Response(JSON.stringify({ ok: true, service: "yinwyr-witness" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+
+      if (url.pathname !== "/v1/witness/head") {
+        return textResponse(404, "Not found");
+      }
+      if (request.method !== "POST") {
+        return textResponse(405, "Method not allowed");
+      }
+      const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+      if (contentType !== "application/cbor") {
+        return textResponse(415, "Unsupported media type");
+      }
+
+      const raw = await readBounded(request.body, MAX_REQUEST_BYTES);
+      if (!raw) return textResponse(400, "Invalid request");
+
+      let reqMap: Map<number, CborValue>;
+      try {
+        reqMap = decodeCborIntMap(raw);
+      } catch {
+        return textResponse(400, "Invalid CBOR");
+      }
+
+      const accountId = reqMap.get(1);
+      const expectedHead = reqMap.get(2);
+      const nonce = reqMap.get(3);
+      if (reqMap.size !== 3 || !isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
+        return textResponse(400, "Invalid witness request");
+      }
+
+      const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
+      if (records === null) return textResponse(502, "Upstream unavailable");
+      if (records.length === 0) return textResponse(404, "Account not found");
+
+      const verified = await verifyControlLog(accountId, records);
+      if (!verified) return textResponse(409, "Control log verification failed");
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const advanced = await advanceHighWater(env.YINWYR_WITNESS_DB, verified, nowSec);
+      if (!advanced) return textResponse(409, "Control log conflict or rollback detected");
+
+      if (!equalBytes(verified.headDigest, expectedHead)) {
+        return textResponse(409, "Expected head mismatch");
+      }
+
+      const signingKey = await getSigningKey(env);
+      const body = encodeWitnessBody(verified, nonce, nowSec);
+      const sig = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", signingKey, body));
+
+      const resp = encodeCbor(new Map<number, CborValue>([
+        [1, accountId],
+        [2, verified.recoveryGeneration],
+        [3, verified.sequence],
+        [4, verified.headDigest],
+        [5, verified.deletionFloor],
+        [7, nonce],
+        [8, nowSec],
+        [9, sig],
+      ]));
+      return cborResponse(200, resp);
     } catch {
-      return new Response("Invalid CBOR", { status: 400 });
+      return textResponse(503, "Witness unavailable");
     }
-
-    const accountId = reqMap.get(1);
-    const expectedHead = reqMap.get(2);
-    const nonce = reqMap.get(3);
-    if (reqMap.size !== 3 || !isBytes(accountId, 32) || !isBytes(expectedHead, 48) || !isBytes(nonce, 16)) {
-      return new Response("Invalid witness request", { status: 400 });
-    }
-
-    const records = await fetchControlLog(env.YINWYR_MAIN_ORIGIN, accountId);
-    if (records === null) return new Response("Upstream unavailable", { status: 502 });
-    if (records.length === 0) return new Response("Account not found", { status: 404 });
-
-    const verified = await verifyControlLog(accountId, records);
-    if (!verified) return new Response("Control log verification failed", { status: 409 });
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const advanced = await advanceHighWater(env.YINWYR_WITNESS_DB, verified, nowSec);
-    if (!advanced) return new Response("Control log conflict or rollback detected", { status: 409 });
-
-    if (!equalBytes(verified.headDigest, expectedHead)) {
-      return new Response("Expected head mismatch", { status: 409 });
-    }
-
-    const signingKey = await getSigningKey(env);
-    const body = encodeWitnessBody(verified, nonce, nowSec);
-    const sig = new Uint8Array(await crypto.subtle.sign("ML-DSA-44", signingKey, body));
-
-    const resp = encodeCbor(new Map<number, CborValue>([
-      [1, accountId],
-      [2, verified.recoveryGeneration],
-      [3, verified.sequence],
-      [4, verified.headDigest],
-      [5, verified.deletionFloor],
-      [7, nonce],
-      [8, nowSec],
-      [9, sig],
-    ]));
-    return cborResponse(200, resp);
   },
 };

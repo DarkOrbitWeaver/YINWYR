@@ -48,6 +48,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         lifetime = closing.Token;
     }
 
+    public event Action<FreshnessStatus, string>? FreshnessAlert;
+
     public long SessionExpiresAtUnixSeconds => Interlocked.Read(ref sessionExpiry);
     private const int SessionRenewalLeadSeconds = 30;
     public bool SessionApproachingExpiry =>
