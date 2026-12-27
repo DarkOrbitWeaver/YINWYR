@@ -28,7 +28,8 @@ public sealed partial class EncryptedVault
         string title,
         IReadOnlyList<byte[]> memberAccountIds,
         long nowUnixSeconds,
-        byte[]? explicitGroupId = null)
+        byte[]? explicitGroupId = null,
+        bool notifyMembers = false)
     {
         string normalizedTitle = NormalizeGroupTitle(title);
         byte[] groupId = explicitGroupId is { Length: 32 } ? explicitGroupId.ToArray() : RandomNumberGenerator.GetBytes(32);
@@ -106,6 +107,7 @@ public sealed partial class EncryptedVault
                 }
                 InsertGroupMemberInTx(conn, tx, chatId, memberId, memberDisplay, memberHandle, isAdmin: false, nowUnixSeconds);
             }
+            if (notifyMembers) StageGroupMetaInTx(conn, tx, chatId, null, nowUnixSeconds);
         });
         return chatId;
     }
@@ -115,6 +117,7 @@ public sealed partial class EncryptedVault
         string normalizedTitle = NormalizeGroupTitle(newTitle);
         return RunWriteTransaction((conn, tx) =>
         {
+            if (!IsLocalGroupAdmin(conn, tx, chatId)) return false;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -124,7 +127,9 @@ public sealed partial class EncryptedVault
             cmd.Parameters.AddWithValue("$title", normalizedTitle);
             cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
             cmd.Parameters.AddWithValue("$chat", chatId);
-            return cmd.ExecuteNonQuery() == 1;
+            if (cmd.ExecuteNonQuery() != 1) return false;
+            StageGroupMetaInTx(conn, tx, chatId, null, nowUnixSeconds);
+            return true;
         });
     }
 
@@ -132,6 +137,7 @@ public sealed partial class EncryptedVault
     {
         return RunWriteTransaction((conn, tx) =>
         {
+            if (!IsLocalGroupAdmin(conn, tx, chatId)) return 0;
             int added = 0;
             foreach (byte[] memberId in memberAccountIds)
             {
@@ -160,6 +166,7 @@ public sealed partial class EncryptedVault
                 bump.Parameters.AddWithValue("$now", nowUnixSeconds);
                 bump.Parameters.AddWithValue("$chat", chatId);
                 bump.ExecuteNonQuery();
+                StageGroupMetaInTx(conn, tx, chatId, null, nowUnixSeconds);
             }
             return added;
         });
@@ -170,9 +177,13 @@ public sealed partial class EncryptedVault
         if (memberAccountId.Length != 32) return false;
         return RunWriteTransaction((conn, tx) =>
         {
+            if (!IsLocalGroupAdmin(conn, tx, chatId)) return false;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid;";
+            cmd.CommandText = """
+                DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid
+                  AND account_id <> (SELECT account_id FROM account_meta WHERE id = 1);
+                """;
             cmd.Parameters.AddWithValue("$chat", chatId);
             cmd.Parameters.AddWithValue("$aid", memberAccountId);
             int removed = cmd.ExecuteNonQuery();
@@ -198,9 +209,71 @@ public sealed partial class EncryptedVault
                 bump.Parameters.AddWithValue("$now", nowUnixSeconds);
                 bump.Parameters.AddWithValue("$chat", chatId);
                 bump.ExecuteNonQuery();
+                StageGroupMetaInTx(conn, tx, chatId, memberAccountId, nowUnixSeconds);
             }
             return removed == 1;
         });
+    }
+
+    private static bool IsLocalGroupAdmin(Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM group_members m
+            JOIN account_meta a ON a.id = 1 AND m.account_id = a.account_id
+            JOIN conversations c ON c.chat_id = m.chat_id AND c.conversation_kind = 2 AND c.is_hidden_local = 0
+            WHERE m.chat_id = $chat AND m.role = 1;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    // Save the roster notice in the same transaction as the change, including changes made offline.
+    private static void StageGroupMetaInTx(Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId, byte[]? removed, long nowUnixSeconds)
+    {
+        using var roster = conn.CreateCommand();
+        roster.Transaction = tx;
+        roster.Parameters.AddWithValue("$chat", chatId);
+        roster.CommandText = """
+            SELECT g.title, g.revision, m.account_id, m.role, m.account_id = a.account_id
+            FROM group_meta g JOIN group_members m ON m.chat_id = g.chat_id JOIN account_meta a ON a.id = 1
+            WHERE g.chat_id = $chat ORDER BY m.account_id;
+            """;
+        string title = "";
+        long revision = 0;
+        bool ownAdmin = false;
+        List<byte[]> members = [], admins = [], targets = [];
+        using (var rows = roster.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                title = rows.GetString(0);
+                revision = rows.GetInt64(1);
+                byte[] member = rows.GetFieldValue<byte[]>(2);
+                bool admin = rows.GetInt64(3) != 0, own = rows.GetInt64(4) != 0;
+                members.Add(member);
+                if (admin) admins.Add(member);
+                if (own) ownAdmin = admin;
+                else targets.Add(member);
+            }
+        }
+        if (!ownAdmin) return;
+        if (removed is not null) targets.Add(removed);
+        byte[] payload = new GroupMetaPayload(title, revision, members, admins, nowUnixSeconds, Convert.FromHexString(chatId)).Encode();
+        foreach (byte[] target in targets)
+        {
+            using var replace = conn.CreateCommand();
+            replace.Transaction = tx;
+            replace.CommandText = "DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $target AND event_kind = $kind;";
+            replace.Parameters.AddWithValue("$chat", chatId);
+            replace.Parameters.AddWithValue("$target", target);
+            replace.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMeta);
+            replace.ExecuteNonQuery();
+            InsertPendingGroupSendInTx(conn, tx, chatId, target, (int)ApplicationEventKind.GroupMeta, payload, nowUnixSeconds, nowUnixSeconds);
+        }
     }
 
     public bool LeaveLocalGroup(string chatId, long nowUnixSeconds) => RunWriteTransaction((conn, tx) =>
@@ -236,8 +309,14 @@ public sealed partial class EncryptedVault
             }
         }
 
+        cmd.CommandText = "SELECT role FROM group_members WHERE chat_id=$chat AND account_id=(SELECT account_id FROM account_meta WHERE id=1);";
+        bool ownAdmin = cmd.ExecuteScalar() is long role && role != 0;
+        if (ownAdmin && members.Count > 0 && admins.Count == 0)
+            admins.Add(members[0]);
+
         cmd.CommandText = """
             DELETE FROM pending_group_sends WHERE chat_id = $chat;
+            DELETE FROM group_leave_tombstones WHERE chat_id = $chat;
             DELETE FROM group_members WHERE chat_id = $chat;
             DELETE FROM group_meta WHERE chat_id = $chat;
             DELETE FROM drafts WHERE chat_id = $chat;
@@ -312,10 +391,12 @@ public sealed partial class EncryptedVault
         if (groupId.Length != 32 || senderAccountId.Length != 32 || revision <= 0) return false;
         string normalizedTitle = NormalizeGroupTitle(title);
         string chatId = Convert.ToHexString(groupId);
+        var leftAtThisRevision = new HashSet<string>(StringComparer.Ordinal);
         var adminSet = new HashSet<string>(adminAccountIds.Where(a => a.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
         {
             var memberSet = new HashSet<string>(memberAccountIds.Where(m => m.Length == 32).Select(Convert.ToHexString), StringComparer.Ordinal);
-            if (memberSet.Count == 0 || !adminSet.IsSubsetOf(memberSet)) return false;
+            if (memberSet.Count is 0 or > MaxGroupMembers || !adminSet.IsSubsetOf(memberSet))
+                return false;
 
             using (var convCheck = conn.CreateCommand())
             {
@@ -373,8 +454,11 @@ public sealed partial class EncryptedVault
                             AND EXISTS (SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid AND event_kind = $kind);
                         DELETE FROM group_members WHERE chat_id = $chat AND account_id = $aid;
                         DELETE FROM pending_group_sends WHERE chat_id = $chat AND target_account_id = $aid;
+                        INSERT INTO group_leave_tombstones(chat_id, account_id, revision) VALUES($chat,$aid,$rev)
+                            ON CONFLICT(chat_id,account_id) DO UPDATE SET revision=MAX(revision,excluded.revision);
                         UPDATE group_meta SET updated_at = $now WHERE chat_id = $chat;
                         """;
+                    leaveCmd.Parameters.AddWithValue("$rev", revision);
                     leaveCmd.Parameters.AddWithValue("$kind", (int)ApplicationEventKind.GroupMessage);
                     leaveCmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
                     leaveCmd.Parameters.AddWithValue("$uncertain", (int)MessageDeliveryState.Uncertain);
@@ -382,6 +466,19 @@ public sealed partial class EncryptedVault
                     return true;
                 }
                 if (currentRev == revision) return false;
+            }
+
+            using (var leaves = conn.CreateCommand())
+            {
+                leaves.Transaction = tx;
+                leaves.Parameters.AddWithValue("$chat", chatId);
+                leaves.Parameters.AddWithValue("$rev", revision);
+                leaves.CommandText = "SELECT account_id FROM group_leave_tombstones WHERE chat_id=$chat AND revision>=$rev;";
+                using (var rows = leaves.ExecuteReader())
+                    while (rows.Read()) leftAtThisRevision.Add(Convert.ToHexString(rows.GetFieldValue<byte[]>(0)));
+                if (adminSet.IsSubsetOf(leftAtThisRevision)) return false;
+                leaves.CommandText = "DELETE FROM group_leave_tombstones WHERE chat_id=$chat AND revision<$rev;";
+                leaves.ExecuteNonQuery();
             }
 
             using (var conv = conn.CreateCommand())
@@ -432,7 +529,7 @@ public sealed partial class EncryptedVault
             {
                 if (memberId.Length != 32 || seen.Count >= MaxGroupMembers) continue;
                 string key = Convert.ToHexString(memberId);
-                if (!seen.Add(key)) continue;
+                if (leftAtThisRevision.Contains(key) || !seen.Add(key)) continue;
                 string display = "Member";
                 string handle = key[..8].ToLowerInvariant();
                 using (var own = conn.CreateCommand())
@@ -657,7 +754,8 @@ public sealed partial class EncryptedVault
         cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT OR IGNORE INTO group_members(chat_id, account_id, display_name, handle, role, joined_at)
-            VALUES($chat, $aid, $name, $handle, $role, $now);
+            SELECT $chat, $aid, $name, $handle, $role, $now
+            WHERE (SELECT COUNT(*) FROM group_members WHERE chat_id=$chat) < $limit;
             """;
         cmd.Parameters.AddWithValue("$chat", chatId);
         cmd.Parameters.AddWithValue("$aid", accountId);
@@ -665,6 +763,7 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$handle", handle);
         cmd.Parameters.AddWithValue("$role", isAdmin ? 1 : 0);
         cmd.Parameters.AddWithValue("$now", joinedAt);
+        cmd.Parameters.AddWithValue("$limit", MaxGroupMembers);
         return cmd.ExecuteNonQuery();
     }
 

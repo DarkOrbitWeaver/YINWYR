@@ -1800,7 +1800,7 @@ public sealed class MessagingEngine
             writerGate.Release();
         }
 
-        bool anySent = false;
+        int acceptedPeers = 0;
         foreach (var attempt in attempts)
         {
             if (groupTyping is not null) ct.ThrowIfCancellationRequested();
@@ -1824,12 +1824,13 @@ public sealed class MessagingEngine
                         attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false)
                     : await transport.PutInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
                         attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false);
-                if (!attempt.IsSibling && put.Accepted) anySent = true;
+                if (!attempt.IsSibling && put.Accepted) acceptedPeers++;
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException) { }
             finally { CryptographicOperations.ZeroMemory(cap); }
         }
-        return anySent;
+        return acceptedPeers > 0 && (kind is not (ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage) ||
+            acceptedPeers == attempts.Count(attempt => !attempt.IsSibling));
     }
 
     private static List<StoredOutboxAttempt> SealReceipt(MlsGroupSession session, ControlChainState ownChain,

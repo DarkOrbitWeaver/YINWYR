@@ -183,9 +183,8 @@ public sealed partial class AccountHost
             }
             if (ids.Count == 0) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            string chatId = await Task.Run(() => activeVault.CreateLocalGroup(title, ids, now), ct);
-            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
+            string chatId = await Task.Run(() => activeVault.CreateLocalGroup(title, ids, now, notifyMembers: true), ct);
+            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null)
             {
                 await shell.RefreshLocalWorkspaceAsync();
@@ -201,8 +200,7 @@ public sealed partial class AccountHost
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.RenameLocalGroup(chatId, newTitle, now), ct);
-            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
+            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -215,8 +213,7 @@ public sealed partial class AccountHost
             byte[] aid = Convert.FromHexString(memberHexId);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.AddLocalGroupMembers(chatId, [aid], now), ct);
-            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None));
+            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -228,16 +225,9 @@ public sealed partial class AccountHost
         {
             byte[] aid = Convert.FromHexString(memberHexId);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-            {
-                // Notify the removed peer and remaining members after bumping the roster revision.
-                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
-                _ = Task.Run(() => lc.BroadcastGroupMetaAsync(chatId, CancellationToken.None, [aid]));
-            }
-            else
-            {
-                await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
-            }
+            // The new roster is queued for the removed person and everyone who stays.
+            await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
+            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -261,7 +251,8 @@ public sealed partial class AccountHost
             !ReferenceEquals(lifecycle, activeLifecycle) || !HasServiceSession()) return;
         try
         {
-            await Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync());
+            // One pass takes at most 32 rows, so a larger group needs more than one.
+            while (await Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync()) > 0 && !pinLocked && ReferenceEquals(activeLifecycle, lifecycle)) { }
             if (ReferenceEquals(activeLifecycle, lifecycle) && shell is { } workspace && !pinLocked)
                 await workspace.RefreshLocalWorkspaceAsync();
         }

@@ -52,6 +52,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal byte[][] WitnessRefuses { get; set; } = [];
     // Requests to the witness fail once a control record was submitted.
     internal bool WitnessRefusesAfterControl { get; set; }
+    internal byte[][] RefusesPutTo { get; set; } = [];
     internal List<string> Paths { get; } = [];
 
     internal int UploadCount => uploads.Count;
@@ -320,6 +321,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
             case "/v1/inbox/sibling-put":
             {
                 string device = Hex(fields[1]);
+                if (RefusesPutTo.Any(d => Hex(d) == device)) throw new HttpRequestException("Connection lost.");
                 if (!capabilities.Contains(device + Hex(SHA256.HashData((byte[])fields[2])))) return Error(HttpStatusCode.Forbidden, "invalid_capability");
                 return Store(device, fields[3], fields[4], fields[5], fields[6]);
             }

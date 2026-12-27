@@ -274,6 +274,8 @@ internal sealed class ContactInspectorView : UserControl
             }
         }
 
+        bool soleAdminWithMembers = isOwnAdmin && members.Count > 1 &&
+            !members.Any(m => m.IsAdmin && m.AccountId != ownAccountId);
         var leaveBtn = new Button
         {
             Content = "Leave group",
@@ -282,6 +284,12 @@ internal sealed class ContactInspectorView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 12, 0, 0)
         };
+        if (soleAdminWithMembers)
+            body.Children.Add(new TextBlock
+            {
+                Text = "Another member becomes admin when you leave.",
+                FontSize = 12, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap
+            });
         bool confirmLeave = false;
         leaveBtn.Click += (_, _) =>
         {

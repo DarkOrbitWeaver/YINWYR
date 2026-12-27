@@ -859,6 +859,12 @@ public sealed partial class EncryptedVault : IDisposable
                         PRIMARY KEY(chat_id, account_id)
                     );
                     CREATE INDEX IF NOT EXISTS idx_group_members_chat ON group_members(chat_id);
+                    CREATE TABLE IF NOT EXISTS group_leave_tombstones (
+                        chat_id TEXT NOT NULL,
+                        account_id BLOB NOT NULL CHECK(length(account_id)=32),
+                        revision INTEGER NOT NULL,
+                        PRIMARY KEY(chat_id, account_id)
+                    );
                     CREATE TABLE IF NOT EXISTS pending_group_sends (
                         queue_id TEXT PRIMARY KEY,
                         chat_id TEXT NOT NULL,
@@ -1024,6 +1030,19 @@ public sealed partial class EncryptedVault : IDisposable
         using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
         try
         {
+            using (var groupLeaves = conn.CreateCommand())
+            {
+                groupLeaves.Transaction = tx;
+                groupLeaves.CommandText = """
+                    CREATE TABLE IF NOT EXISTS group_leave_tombstones (
+                        chat_id TEXT NOT NULL,
+                        account_id BLOB NOT NULL CHECK(length(account_id)=32),
+                        revision INTEGER NOT NULL,
+                        PRIMARY KEY(chat_id, account_id)
+                    );
+                    """;
+                groupLeaves.ExecuteNonQuery();
+            }
             using (var abandoned = conn.CreateCommand())
             {
                 abandoned.Transaction = tx;
