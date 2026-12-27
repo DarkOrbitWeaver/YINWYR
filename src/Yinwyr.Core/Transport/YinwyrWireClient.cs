@@ -24,8 +24,8 @@ public sealed class ServiceBusyException(string message, HttpStatusCode status, 
 }
 
 // The account no longer includes this device, so no password can sign it in.
-public sealed class DeviceRemovedException()
-    : HttpRequestException("This device was removed from your account.", null, HttpStatusCode.Unauthorized);
+public sealed class DeviceRemovedException(string message = "This device was removed from your account.")
+    : HttpRequestException(message, null, HttpStatusCode.Unauthorized);
 
 // The password was wrong for the salt this device used. CurrentSalt differs when it was changed on another device.
 internal sealed class PasswordRefusedException(byte[] currentSalt)

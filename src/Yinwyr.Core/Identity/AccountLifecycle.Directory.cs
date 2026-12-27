@@ -174,39 +174,42 @@ public sealed partial class AccountLifecycle
         IVaultKeyProtector adminProtector, CancellationToken ct = default)
     {
         byte[] request = confirmedRequest.ToArray();
-        return RunAsync(async token =>
+        return RunAsync(token => ApproveDeviceRequestCoreAsync(request, adminProtector, token), ct);
+    }
+
+    // Runs inside the caller's gate, which can't be entered twice.
+    private async Task<WitnessedDeviceApproval> ApproveDeviceRequestCoreAsync(byte[] request, IVaultKeyProtector adminProtector, CancellationToken token)
+    {
+        var existing = vault.LoadPendingApproval(PairingCeremony.ComputeRequestCommitment(request));
+        if (existing is not null)
+            return await ResumeApprovalCoreAsync(request, existing, token).ConfigureAwait(false);
+        byte[]? admission = null, approval = null;
+        var confirmed = await PublishAdminActionAsync(adminProtector, (chain, now) =>
         {
-            var existing = vault.LoadPendingApproval(PairingCeremony.ComputeRequestCommitment(request));
-            if (existing is not null)
-                return await ResumeApprovalCoreAsync(request, existing, token).ConfigureAwait(false);
-            byte[]? admission = null, approval = null;
-            var confirmed = await PublishAdminActionAsync(adminProtector, (chain, now) =>
-            {
-                var link = PairingCeremony.DecodeLinkRequest(request, now);
-                if (!link.AccountId.AsSpan().SequenceEqual(chain.AccountId))
-                    throw new CryptographicException("Link request targets a different account.");
-                using var publicKey = ECDsa.Create();
-                publicKey.ImportSubjectPublicKeyInfo(link.ServiceP256PublicKey, out int consumed);
-                if (consumed != link.ServiceP256PublicKey.Length || publicKey.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
-                    throw new CryptographicException("Invalid service public key.");
-                var device = new DeviceIdentityRecord(link.DeviceId, link.DeviceLabel, link.ServiceP256PublicKey,
-                    link.MlsSigningMlDsa44PublicKey, link.ArchiveWriterMlDsa44PublicKey, now);
-                return new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.AddDevice,
-                    chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
-                    chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
-                    device,null,null,null,null,null,null,now,link.MailboxCapabilityHash);
-            }, token, (seed, record, candidate) =>
-            {
-                admission = SHA384.HashData(record);
-                approval = PairingCeremony.EncodeAndSignApprovalReturn(seed, candidate.AccountId,
-                    PairingCeremony.ComputeRequestCommitment(request), candidate.RecoveryPublicKey,
-                    candidate.AdminPublicKey, candidate.ComputeRosterDigest(), admission, candidate.SyncEnabled);
-                vault.SavePendingApproval(PairingCeremony.ComputeRequestCommitment(request), record, approval);
-            }).ConfigureAwait(false);
-            if (admission is null || approval is null || !confirmed.Chain.HeadDigest.AsSpan().SequenceEqual(admission))
-                throw new InvalidDataException("Directory changed during approval; reconcile before continuing.");
-            return new WitnessedDeviceApproval(admission, approval, confirmed);
-        }, ct);
+            var link = PairingCeremony.DecodeLinkRequest(request, now);
+            if (!link.AccountId.AsSpan().SequenceEqual(chain.AccountId))
+                throw new CryptographicException("Link request targets a different account.");
+            using var publicKey = ECDsa.Create();
+            publicKey.ImportSubjectPublicKeyInfo(link.ServiceP256PublicKey, out int consumed);
+            if (consumed != link.ServiceP256PublicKey.Length || publicKey.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
+                throw new CryptographicException("Invalid service public key.");
+            var device = new DeviceIdentityRecord(link.DeviceId, link.DeviceLabel, link.ServiceP256PublicKey,
+                link.MlsSigningMlDsa44PublicKey, link.ArchiveWriterMlDsa44PublicKey, now);
+            return new ControlPayload(ControlRecordCodec.CurrentSchemaVersion, ControlRecordType.AddDevice,
+                chain.AccountId, chain.RecoveryGeneration, checked(chain.Sequence+1), chain.HeadDigest,
+                chain.ProtocolFloor, chain.RecoveryPublicKey, chain.AdminPublicKey, chain.Handle,
+                device,null,null,null,null,null,null,now,link.MailboxCapabilityHash);
+        }, token, (seed, record, candidate) =>
+        {
+            admission = SHA384.HashData(record);
+            approval = PairingCeremony.EncodeAndSignApprovalReturn(seed, candidate.AccountId,
+                PairingCeremony.ComputeRequestCommitment(request), candidate.RecoveryPublicKey,
+                candidate.AdminPublicKey, candidate.ComputeRosterDigest(), admission, candidate.SyncEnabled);
+            vault.SavePendingApproval(PairingCeremony.ComputeRequestCommitment(request), record, approval);
+        }).ConfigureAwait(false);
+        if (admission is null || approval is null || !confirmed.Chain.HeadDigest.AsSpan().SequenceEqual(admission))
+            throw new InvalidDataException("Directory changed during approval; reconcile before continuing.");
+        return new WitnessedDeviceApproval(admission, approval, confirmed);
     }
 
     private async Task<WitnessedDeviceApproval> ResumeApprovalCoreAsync(byte[] request, PendingApproval pending, CancellationToken ct)

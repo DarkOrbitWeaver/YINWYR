@@ -201,9 +201,9 @@ public sealed partial class AccountLifecycle
         byte[] request = confirmedRequest.ToArray();
         return RunAsync<bool>(async token =>
         {
-            var result = await ApproveDeviceRequestAsync(request, adminProtector, token).ConfigureAwait(false);
+            var result = await ApproveDeviceRequestCoreAsync(request, adminProtector, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            byte[] welcome = await CreateOwnerGroupWelcomeAsync(request, adminProtector, token).ConfigureAwait(false);
+            byte[] welcome = await CreateOwnerGroupWelcomeCoreAsync(request, adminProtector, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             try
             {

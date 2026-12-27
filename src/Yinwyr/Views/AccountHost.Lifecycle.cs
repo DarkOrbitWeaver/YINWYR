@@ -294,10 +294,13 @@ public sealed partial class AccountHost
         BeginWorkspace(PrepareDeleteAccountConfirmationAsync);
     }
 
+    private CancellationTokenSource? deleteAccountCancellation;
+
     private async Task PrepareDeleteAccountConfirmationAsync(CancellationToken ct)
     {
         // Running inside BeginWorkspace, so `operation` is already active and CanUseWorkspace() is false here.
-        if (stopped || stopping || locking is not null || shell is null || vault is null || lifecycle is null) return;
+        if (stopped || stopping || locking is not null || pinLocked || platformContentHidden ||
+            shell is null || vault is null || lifecycle is null) return;
         AccountDeletionEligibility eligibility;
         try
         {
@@ -319,6 +322,7 @@ public sealed partial class AccountHost
             return;
         }
 
+        ct.ThrowIfCancellationRequested();
         ClearLinkPage();
         EnterSensitiveSurface();
 
@@ -358,7 +362,7 @@ public sealed partial class AccountHost
                     return;
             }
 
-            Content = Page("Deleting account", "", Progress());
+            ct.ThrowIfCancellationRequested();
             await activeLifecycle.RetireAccountAsync(AdminProtector(), password, ct);
             password = null;
             passwordInput?.Clear();
@@ -374,11 +378,9 @@ public sealed partial class AccountHost
                 : "Account deleted. Clear app storage to finish erasing local data.",
                 allowAutoOpen: false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            if (passwordInput is not null) passwordInput.Clear();
-            // User cancelled OS device verification; put the prompt back.
-            RenderDeleteAccountConfirmation(passwordInput, error);
+            passwordInput?.Clear();
         }
         catch (UnauthorizedAccessException)
         {
@@ -391,7 +393,6 @@ public sealed partial class AccountHost
             {
                 error.Text = "Account deletion could not be authorized on this device.";
             }
-            RenderDeleteAccountConfirmation(passwordInput, error);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or CryptographicException or DeviceVerificationUnavailableException)
         {
@@ -399,19 +400,26 @@ public sealed partial class AccountHost
             error.Text = ex is DeviceVerificationUnavailableException
                 ? ex.Message
                 : "Couldn't confirm deletion. Check your connection and try again.";
-            RenderDeleteAccountConfirmation(passwordInput, error);
         }
     }
 
     private void RenderDeleteAccountConfirmation(PasswordInput? passwordInput, TextBlock error)
     {
-        if (stopped || stopping || shell is null || vault is null || lifecycle is null) return;
+        if (stopped || stopping || pinLocked || platformContentHidden || shell is null || vault is null || lifecycle is null)
+            return;
         var cancel = Primary("Cancel");
         var confirm = DangerAction(DeleteAccountActionText);
+        var controls = new List<Control>();
+        if (passwordInput is not null) controls.Add(passwordInput);
+        controls.Add(error);
+        controls.Add(cancel);
+        controls.Add(confirm);
+        var page = Page("Delete account?", "Permanently deletes your account and local data. Cannot be undone.", controls.ToArray());
 
         void ClosePrompt()
         {
             clearPrompt = null;
+            deleteAccountCancellation?.Cancel();
             passwordInput?.Clear();
             LeaveSensitiveSurface();
             ReturnToWorkspace();
@@ -422,19 +430,26 @@ public sealed partial class AccountHost
             passwordInput.OnKeyDown(Key.Enter, () => confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
         confirm.Click += async (_, _) =>
         {
+            if (!ReferenceEquals(Content, page) || !CanUseWorkspace() || pinLocked || platformContentHidden ||
+                deleteAccountCancellation is not null) return;
+            using var deletion = new CancellationTokenSource();
+            deleteAccountCancellation = deletion;
             confirm.IsEnabled = false;
+            confirm.Content = "Deleting…";
             cancel.IsEnabled = false;
             passwordInput?.SetEnabled(false);
             error.Text = "";
             try
             {
-                await ExecuteDeleteAccountAsync(passwordInput, error, CancellationToken.None);
+                await ExecuteDeleteAccountAsync(passwordInput, error, deletion.Token);
             }
             finally
             {
+                deleteAccountCancellation = null;
                 passwordInput?.Clear();
-                if (!stopped && !stopping && shell is not null && !ReferenceEquals(Content, shell) && clearPrompt is not null)
+                if (ReferenceEquals(Content, page))
                 {
+                    confirm.Content = DeleteAccountActionText;
                     confirm.IsEnabled = true;
                     cancel.IsEnabled = true;
                     passwordInput?.SetEnabled(true);
@@ -442,18 +457,8 @@ public sealed partial class AccountHost
             }
         };
 
-        var controls = new List<Control>();
-        if (passwordInput is not null) controls.Add(passwordInput);
-        controls.Add(error);
-        controls.Add(cancel);
-        controls.Add(confirm);
-
-        clearPrompt = () =>
-        {
-            passwordInput?.Clear();
-            ClosePrompt();
-        };
-        Content = Page("Delete account?", "Permanently deletes your account and local data. Cannot be undone.", controls.ToArray());
+        clearPrompt = ClosePrompt;
+        Content = page;
         if (passwordInput is not null) Dispatcher.UIThread.Post(() => passwordInput.FocusInput(), DispatcherPriority.Loaded);
         else Dispatcher.UIThread.Post(() => cancel.Focus(), DispatcherPriority.Loaded);
         Touch();

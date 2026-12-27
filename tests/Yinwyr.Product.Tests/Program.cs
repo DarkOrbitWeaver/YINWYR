@@ -1211,6 +1211,9 @@ internal static partial class Program
                 case "contacts":
                     await ExerciseContactsAsync(window, captures);
                     return;
+                case "pin-gate":
+                    await ExercisePinGateKeepsPromptsBehindItAsync(window);
+                    return;
                 case "mobile-mixed-review":
                     await ExerciseMobileMixedReviewPagingAsync(window, captures);
                     return;
@@ -1328,6 +1331,7 @@ internal static partial class Program
         await ExerciseSendDraftGuardsAsync(window);
         await ExerciseLocalProfileAndRecoveryAsync(window);
         await ExerciseMilestone1AccountLifecycleAsync(window, captures);
+        await ExercisePinGateKeepsPromptsBehindItAsync(window);
         await ExerciseOpenWorkspaceEraseAsync(window);
         ExerciseContactPictureBounds();
         await ExerciseThemeAsync(window, captures);

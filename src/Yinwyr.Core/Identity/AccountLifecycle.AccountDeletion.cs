@@ -58,6 +58,11 @@ public sealed partial class AccountLifecycle
         var preAccount = vault.LoadAccountState() ?? throw new InvalidOperationException("Account not initialized.");
         try
         {
+            if (preAccount.IsRetired && !preAccount.IsFrozenEquivocation && HasWitnessedClosureLocally())
+            {
+                ClearSession();
+                return true;
+            }
             if (!preAccount.IsApprovingDevice || preAccount.WrappedAdminPrivateSeed is not { Length: > 0 } ||
                 preAccount.IsRetired || preAccount.IsFrozenEquivocation)
                 throw new InvalidOperationException("Approving device required to delete this account.");
@@ -67,6 +72,12 @@ public sealed partial class AccountLifecycle
         long nowCheck = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (SessionExpiresAtUnixSeconds <= nowCheck)
         {
+            // An earlier request may have closed the account before this app stopped. Nobody can sign in to it any more.
+            if (await IsAccountClosedAsync(token).ConfigureAwait(false))
+            {
+                ClearSession();
+                return true;
+            }
             if (string.IsNullOrEmpty(password))
                 throw new SessionExpiredException();
             // Re-enter already-held gate directly via internal sign-in helper.

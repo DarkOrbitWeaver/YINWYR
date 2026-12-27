@@ -27,7 +27,7 @@ public sealed partial class AccountHost
     private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
     private const int LinkDropPollIntervalMs = 2500;
 
-    private bool CanLink() => platformReady && AccountAvailability.CanLinkDevices && origin is not null &&
+    private bool CanLink() => platformReady && !pinLocked && !platformContentHidden && AccountAvailability.CanLinkDevices && origin is not null &&
 #if DEBUG
         (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
 #else
@@ -590,16 +590,6 @@ public sealed partial class AccountHost
         YinwyrWireClient wire, LinkDropCredentials creds, byte[] accountId, byte[] expectedCommitment,
         LinkDropReplyEnvelopePayload reply, CancellationToken ct)
     {
-        try
-        {
-            await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
-                wire, creds, accountId, expectedCommitment, consumeReply: true, ct).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Gone ||
-                                             ex.StatusCode == System.Net.HttpStatusCode.NotFound)
-        {
-        }
-
         byte[] approval = reply.ApprovalReturn.ToArray();
         byte[] welcome = reply.OwnerGroupWelcome.ToArray();
         try
@@ -614,10 +604,22 @@ public sealed partial class AccountHost
             if (!CanLink()) throw new CryptographicException("Device linking is unavailable.");
             vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
             lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-            await lifecycle.CompleteDeviceLinkAsync(approval, ct).ConfigureAwait(false);
+            if (!vault.HasAccount()) await lifecycle.CompleteDeviceLinkAsync(approval, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+
+            try
+            {
+                using var burnBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                burnBudget.CancelAfter(TimeSpan.FromSeconds(2));
+                await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
+                    wire, creds, accountId, expectedCommitment, consumeReply: true, burnBudget.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+            {
+                // Admission is already saved. The relay drops an unconsumed reply at expiry.
+            }
 
             await Dispatcher.UIThread.InvokeAsync(async () =>
             {
@@ -1244,6 +1246,7 @@ public sealed partial class AccountHost
 
         approve.Click += (_, _) =>
         {
+            if (!CanLink() || !CanUseWorkspace()) return;
             if (matchCheck.IsChecked != true)
             {
                 error.Text = "Check that both devices show the same code first.";
@@ -1759,7 +1762,7 @@ public sealed partial class AccountHost
         approve.Click += (_, _) =>
         {
             if (check.IsChecked != true) { error.Text = "Check the request on your new device first."; return; }
-            Begin(async ct =>
+            BeginWorkspace(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
                 var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
@@ -1791,7 +1794,7 @@ public sealed partial class AccountHost
         remove.Classes.Remove("primary");
         remove.Classes.Add("danger");
         var cancel = Link("Cancel");
-        remove.Click += (_, _) => Begin(async ct =>
+        remove.Click += (_, _) => BeginWorkspace(async ct =>
         {
             if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
             await lifecycle.RevokeDeviceAsync(id, AdminProtector(), ct);

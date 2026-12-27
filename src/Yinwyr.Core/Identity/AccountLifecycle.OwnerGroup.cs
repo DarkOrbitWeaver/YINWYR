@@ -14,70 +14,73 @@ public sealed partial class AccountLifecycle
         IVaultKeyProtector administrator, CancellationToken ct = default)
     {
         byte[] request = confirmedLinkRequest.ToArray();
-        return RunAsync(async token =>
-        {
-            RequireServiceSession();
-            var pending = vault.LoadPendingApproval(PairingCeremony.ComputeRequestCommitment(request))
-                ?? throw new InvalidOperationException("No locally approved link request.");
-            var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account unavailable.");
-            byte[] seed = [];
-            try
-            {
-                if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 } ||
-                    !administrator.ProbeQualification().CanProtectPrivateKeys)
-                    throw new CryptographicException("Approving device authority unavailable.");
-                seed = await administrator.UnwrapAsync(account.WrappedAdminPrivateSeed,
-                    [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId], token).ConfigureAwait(false);
-                var view = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
-                var chain = view.Chain;
-                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                if (!view.OwnDeviceActive || !view.Freshness.IsCurrentFor(chain,now) || chain.ActiveDevices.Count is <2 or >3 ||
-                    !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44,seed).AsSpan().SequenceEqual(chain.AdminPublicKey))
-                    throw new CryptographicException("Owner-group admission requires current witnessed device authority.");
-                var verified = PairingCeremony.VerifyAdmission(request,pending.ApprovalReturn,vault.LoadControlLog());
-                if (!verified.Chain.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
-                    throw new CryptographicException("Link approval is not current.");
-                var link = PairingCeremony.DecodeLinkRequest(request,verified.Admission.IssuedAtUnixSeconds);
-                if (link.DeviceId.AsSpan().SequenceEqual(account.OwnDeviceId))
-                    throw new CryptographicException("Cannot admit this installation again.");
-                var package = MlsKeyPackage.DecodeMlsMessage(link.OneUseKeyPackageMlsMessage);
-                var suite = MlsCipherSuite.PqHybrid0x0020;
-                byte[] reference = package.Reference(suite);
-                byte[] group = OwnerGroupAdmission.GroupId(chain);
-                var existing = vault.LoadOwnerWelcome(group);
-                if (existing is not null && existing.Admission.AsSpan().SequenceEqual(verified.AdmissionDigest))
-                {
-                    using var persisted=vault.LoadMlsGroupSession(group);
-                    if(persisted is null ||
-                        !OwnerGroupAdmission.Verify(existing.Record,chain,verified.AdmissionDigest,link.DeviceId,reference).Matches(persisted) ||
-                        !OwnerGroupAdmission.MatchesRoster(persisted,chain,account.OwnDeviceId))
-                        throw new CryptographicException("Owner-group bootstrap is no longer current.");
-                    return existing.Record;
-                }
+        return RunAsync(token => CreateOwnerGroupWelcomeCoreAsync(request, administrator, token), ct);
+    }
 
-                using(var parent=vault.LoadMlsGroupSession(group))
-                {
-                    if(parent is not null)
-                        return await AddOwnerDeviceAsync(group,view,account,link.DeviceId,verified.AdmissionDigest,
-                            package,reference,seed,token).ConfigureAwait(false);
-                    if(existing is not null || chain.ActiveDevices.Count!=2)
-                        throw new InvalidOperationException("Existing owner-group state is unavailable; cannot recreate it.");
-                }
-                if (!package.Verify(suite,checked((ulong)now)))
-                    throw new CryptographicException("Owner-group package expired.");
-                using var initial = MlsGroupSession.CreateNewGroup(suite,group,MlsCredential.Basic(account.OwnDeviceId),
-                    account.MlsSigningPrivateSeed,account.MlsSigningPublicKey);
-                using var commit = initial.CreateCommit([new Proposal(ProposalType.Add,AddKeyPackage:package)],forcePath:true,
-                    nowUnixSeconds:checked((ulong)now),rosterValidator:(leaf,_)=>chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity));
-                byte[] record = OwnerGroupAdmission.Sign(chain,verified.AdmissionDigest,link.DeviceId,reference,
-                    commit.WelcomeBytes??throw new CryptographicException("Owner-group Welcome missing."),seed,commit.NextSession);
-                token.ThrowIfCancellationRequested();
-                vault.CommitOwnerBootstrap(chain,view.Freshness,account.OwnDeviceId,verified.AdmissionDigest,link.DeviceId,
-                    reference,record,commit.NextSession,true,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                return record;
+    // Runs inside the caller's gate, which can't be entered twice.
+    private async Task<byte[]> CreateOwnerGroupWelcomeCoreAsync(byte[] request, IVaultKeyProtector administrator, CancellationToken token)
+    {
+        RequireServiceSession();
+        var pending = vault.LoadPendingApproval(PairingCeremony.ComputeRequestCommitment(request))
+            ?? throw new InvalidOperationException("No locally approved link request.");
+        var account = vault.LoadAccountState() ?? throw new InvalidOperationException("Account unavailable.");
+        byte[] seed = [];
+        try
+        {
+            if (!account.IsApprovingDevice || account.WrappedAdminPrivateSeed is not { Length: > 0 } ||
+                !administrator.ProbeQualification().CanProtectPrivateKeys)
+                throw new CryptographicException("Approving device authority unavailable.");
+            seed = await administrator.UnwrapAsync(account.WrappedAdminPrivateSeed,
+                [.. "yinwyr-admin-v1"u8, .. account.AccountId, .. account.OwnDeviceId], token).ConfigureAwait(false);
+            var view = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+            var chain = view.Chain;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (!view.OwnDeviceActive || !view.Freshness.IsCurrentFor(chain,now) || chain.ActiveDevices.Count is <2 or >3 ||
+                !SignaturePrimitives.DerivePublicKey(SignatureAlgorithmKind.MlDsa44,seed).AsSpan().SequenceEqual(chain.AdminPublicKey))
+                throw new CryptographicException("Owner-group admission requires current witnessed device authority.");
+            var verified = PairingCeremony.VerifyAdmission(request,pending.ApprovalReturn,vault.LoadControlLog());
+            if (!verified.Chain.HeadDigest.AsSpan().SequenceEqual(chain.HeadDigest))
+                throw new CryptographicException("Link approval is not current.");
+            var link = PairingCeremony.DecodeLinkRequest(request,verified.Admission.IssuedAtUnixSeconds);
+            if (link.DeviceId.AsSpan().SequenceEqual(account.OwnDeviceId))
+                throw new CryptographicException("Cannot admit this installation again.");
+            var package = MlsKeyPackage.DecodeMlsMessage(link.OneUseKeyPackageMlsMessage);
+            var suite = MlsCipherSuite.PqHybrid0x0020;
+            byte[] reference = package.Reference(suite);
+            byte[] group = OwnerGroupAdmission.GroupId(chain);
+            var existing = vault.LoadOwnerWelcome(group);
+            if (existing is not null && existing.Admission.AsSpan().SequenceEqual(verified.AdmissionDigest))
+            {
+                using var persisted=vault.LoadMlsGroupSession(group);
+                if(persisted is null ||
+                    !OwnerGroupAdmission.Verify(existing.Record,chain,verified.AdmissionDigest,link.DeviceId,reference).Matches(persisted) ||
+                    !OwnerGroupAdmission.MatchesRoster(persisted,chain,account.OwnDeviceId))
+                    throw new CryptographicException("Owner-group bootstrap is no longer current.");
+                return existing.Record;
             }
-            finally { CryptographicOperations.ZeroMemory(seed); ClearAccountSecrets(account); }
-        },ct);
+
+            using(var parent=vault.LoadMlsGroupSession(group))
+            {
+                if(parent is not null)
+                    return await AddOwnerDeviceAsync(group,view,account,link.DeviceId,verified.AdmissionDigest,
+                        package,reference,seed,token).ConfigureAwait(false);
+                if(existing is not null || chain.ActiveDevices.Count!=2)
+                    throw new InvalidOperationException("Existing owner-group state is unavailable; cannot recreate it.");
+            }
+            if (!package.Verify(suite,checked((ulong)now)))
+                throw new CryptographicException("Owner-group package expired.");
+            using var initial = MlsGroupSession.CreateNewGroup(suite,group,MlsCredential.Basic(account.OwnDeviceId),
+                account.MlsSigningPrivateSeed,account.MlsSigningPublicKey);
+            using var commit = initial.CreateCommit([new Proposal(ProposalType.Add,AddKeyPackage:package)],forcePath:true,
+                nowUnixSeconds:checked((ulong)now),rosterValidator:(leaf,_)=>chain.IsAuthorizedMlsLeaf(leaf.SignatureKey,leaf.Credential.Identity));
+            byte[] record = OwnerGroupAdmission.Sign(chain,verified.AdmissionDigest,link.DeviceId,reference,
+                commit.WelcomeBytes??throw new CryptographicException("Owner-group Welcome missing."),seed,commit.NextSession);
+            token.ThrowIfCancellationRequested();
+            vault.CommitOwnerBootstrap(chain,view.Freshness,account.OwnDeviceId,verified.AdmissionDigest,link.DeviceId,
+                reference,record,commit.NextSession,true,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return record;
+        }
+        finally { CryptographicOperations.ZeroMemory(seed); ClearAccountSecrets(account); }
     }
 
     private async Task<byte[]> AddOwnerDeviceAsync(byte[] group,WitnessedDirectory view,StoredAccountState account,

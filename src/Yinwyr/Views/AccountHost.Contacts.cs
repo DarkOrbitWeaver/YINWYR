@@ -25,7 +25,7 @@ public sealed partial class AccountHost
 
     private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
     {
-        if(!CanUseWorkspace()) { cleanup?.Invoke(); return; }
+        if(pinLocked || platformContentHidden || !CanUseWorkspace()) { cleanup?.Invoke(); return; }
         Touch();
         ClearLinkPage();
         var cancellation=new CancellationTokenSource();

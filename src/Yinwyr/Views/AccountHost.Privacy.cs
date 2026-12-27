@@ -267,10 +267,18 @@ public sealed partial class AccountHost
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
         SuspendGroupTyping();
+        EndPromptsForLock();
         shell.CancelWallpaperPicker();
         StopPlaybackForLock();
         shell?.ClearHistoryCache();
         ShowPinGate(message, cancelOperation);
+    }
+
+    private void EndPromptsForLock()
+    {
+        CancelActiveLinkFlow(cancelRemoteOffer: true);
+        ClearLinkPage();
+        clearPrompt?.Invoke();
     }
 
     private void ShowPinGate(string? message, bool cancelOperation)
@@ -422,7 +430,11 @@ public sealed partial class AccountHost
         SuspendGroupTyping();
         shell?.CancelWallpaperPicker();
         if (!pinLocked && lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
-        else StopPlaybackForLock();
+        else
+        {
+            EndPromptsForLock();
+            StopPlaybackForLock();
+        }
         ApplyPrivacySurfaces(clearExisting: true);
         RefreshIncomingCallNotificationForBackground();
     }
@@ -453,6 +465,7 @@ public sealed partial class AccountHost
         if (lockMode == AppLockMode.Pin && shell is not null)
         {
             pinLocked = true;
+            EndPromptsForLock();
             shell.CancelWallpaperPicker();
             _ = StopMediaPlaybackAsync();
             shell?.ClearHistoryCache();

@@ -50,6 +50,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     internal bool FailAfterStore { get; set; }
     // The witness answers for these accounts with an error, as it does while it is down or behind.
     internal byte[][] WitnessRefuses { get; set; } = [];
+    // Requests to the witness fail once a control record was submitted.
+    internal bool WitnessRefusesAfterControl { get; set; }
     internal List<string> Paths { get; } = [];
 
     internal int UploadCount => uploads.Count;
@@ -130,6 +132,17 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         return new TestAccount(directory.FullName, key, vault, wire, lifecycle, account.AccountId, account.OwnDeviceId, approver.RecoveryKey);
     }
 
+    internal AccountLifecycle Reopen(TestAccount account) => new(
+        EncryptedVault.OpenOrCreate(Path.Combine(account.DirectoryPath, "vault.db"), account.Key),
+        new YinwyrWireClient(new Uri(Origin), this), Origin,
+        new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+
+    internal byte[]? LinkReply { get; private set; }
+
+    // A new installation without an account.
+    internal AccountLifecycle Install(string database) => new(EncryptedVault.OpenOrCreate(database, RandomNumberGenerator.GetBytes(32)),
+        new YinwyrWireClient(new Uri(Origin), this), Origin, new HttpFreshnessWitness(WitnessUri, witnessKey, handler: this));
+
     // The account with the lower ID creates the group and claims a KeyPackage;
     // the other one sends a request and waits for the reply.
     internal async Task<(TestAccount Creator, TestAccount Requester)> CreatePairAsync()
@@ -148,6 +161,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
         {
             Paths.Add(path);
             if (Offline || (path == FailPath && !FailAfterStore)) throw new HttpRequestException("Connection lost.");
+            if (path == "/v1/witness/head" && WitnessRefusesAfterControl && Paths.Contains("/v1/control"))
+                throw new HttpRequestException("Connection lost.");
             var response = path == "/v1/witness/head" ? Witness(body) : Route(path, body, token);
             if (path == FailPath) throw new HttpRequestException("Connection lost.");
             return response;
@@ -188,10 +203,19 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 foreach (string old in sessions.Where(s => s.Value.Account == account).Select(s => s.Key).ToArray()) sessions.Remove(old);
                 return Ok(Map((1, SHA384.HashData(reset)), (2, NewSession(chain, chain.ActiveDevices.Single().DeviceId)), (3, now + 900)));
             }
+            case "/v1/auth/device":
+            {
+                var chain = ControlChainState.ReplayLog(logs[Hex(fields[2])]);
+                // Closing an account deletes its device rows, so the service can't say more than this.
+                if (chain.IsRetired) return Error(HttpStatusCode.Unauthorized, "invalid_device_session");
+                if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual((byte[])fields[3]))) return Error(HttpStatusCode.Unauthorized, "device_removed");
+                return Ok(Map((1, NewSession(chain, (byte[])fields[3])), (2, "linked"), (3, now + 900)));
+            }
             case "/v1/auth/finish":
             {
                 string account = Hex(fields[2]);
                 var chain = ControlChainState.ReplayLog(logs[account]);
+                if (chain.IsRetired) return Error(HttpStatusCode.Unauthorized, "invalid_credentials");
                 if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual((byte[])fields[3]))) return Error(HttpStatusCode.Unauthorized, "device_removed");
                 var password = passwords[account];
                 if (!password.Key.AsSpan().SequenceEqual((byte[])fields[4]))
@@ -205,6 +229,11 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 foreach (string old in sessions.Where(s => s.Value.Account == account).Select(s => s.Key).ToArray()) sessions.Remove(old);
                 return Ok(Map((1, NewSession(ControlChainState.ReplayLog(logs[account]), (byte[])fields[3])), (2, "linked"), (3, now + 900)));
             }
+            case "/v1/link/drop/create-offer":
+                return Ok(Map((1, now + 300)));
+            case "/v1/link/drop/submit-reply":
+                LinkReply = (byte[])fields[3];
+                return Ok(Map((1, now + 300)));
             case "/v1/link/enroll":
             {
                 var chain = ControlChainState.ReplayLog(logs[Hex(fields[2])]);

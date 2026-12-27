@@ -140,6 +140,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         byte[] passwordKey = [];
         try
         {
+            if (account.IsRetired && HasWitnessedClosureLocally())
+                throw new DeviceRemovedException("This account was closed.");
             if (account.IsRetired || account.IsFrozenEquivocation) ClearSession();
             RequireActive(account);
             AccountPasswordCheck check = AccountPassword.Validate(password);
@@ -195,6 +197,11 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             }
             Activate(account, enrollment, signedIn, true, token);
             return true;
+        }
+        catch (HttpRequestException ex) when (enrollment.IsConfirmed && IsUnexplainedRefusal(ex))
+        {
+            if (await IsAccountClosedAsync(token).ConfigureAwait(false)) throw new DeviceRemovedException("This account was closed.");
+            throw;
         }
         finally
         {
@@ -269,6 +276,8 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         try
         {
             // Removal also ends "stay signed in", so it's checked first: asking for a sign-in would not help.
+            if (account.IsRetired && HasWitnessedClosureLocally())
+                throw new DeviceRemovedException("This account was closed.");
             RequireActive(account);
             if (!enrollment.IsConfirmed || !enrollment.StaySignedIn) return false;
             if (enrollment.ServiceOrigin != serviceOrigin)
@@ -279,8 +288,40 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
             Activate(account, enrollment, session, true, token);
             return true;
         }
+        catch (HttpRequestException ex) when (IsUnexplainedRefusal(ex))
+        {
+            if (await IsAccountClosedAsync(token).ConfigureAwait(false)) throw new DeviceRemovedException("This account was closed.");
+            throw;
+        }
         finally { ClearAccountSecrets(account); }
     }, ct);
+
+    private static bool IsUnexplainedRefusal(HttpRequestException ex) =>
+        ex is not (DeviceRemovedException or PasswordRefusedException) && ex.StatusCode == System.Net.HttpStatusCode.Unauthorized;
+
+    private bool HasWitnessedClosureLocally()
+    {
+        var checkpoint = vault.ReadDirectoryCheckpoint();
+        if (!checkpoint.Unavailable) return false;
+        var log = vault.LoadControlLog();
+        if (log.Count == 0) return false;
+        var chain = ControlChainState.ReplayLog(log);
+        return chain.IsRetired && chain.AccountId.AsSpan().SequenceEqual(checkpoint.AccountId) &&
+            chain.HeadDigest.AsSpan().SequenceEqual(checkpoint.HeadDigest);
+    }
+
+    // A refusal alone does not establish that the account was closed.
+    private async Task<bool> IsAccountClosedAsync(CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        try { return (await RefreshDirectoryCoreAsync(budget.Token).ConfigureAwait(false)).Chain.IsRetired; }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is (HttpRequestException or IOException or
+            InvalidDataException or InvalidOperationException or CryptographicException or OperationCanceledException))
+        {
+            return false;
+        }
+    }
 
     public Task<bool> ExpireSessionAsync(CancellationToken ct = default) => RunAsync(token =>
     {
