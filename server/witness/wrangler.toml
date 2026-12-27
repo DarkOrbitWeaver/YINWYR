@@ -11,6 +11,14 @@ enabled = false
 [vars]
 YINWYR_MAIN_ORIGIN = "https://yinwyr-api.weaksou.workers.dev"
 
+[[ratelimits]]
+name = "YINWYR_WITNESS_BURST"
+namespace_id = "20261227"
+
+[ratelimits.simple]
+limit = 60
+period = 10
+
 [[d1_databases]]
 binding = "YINWYR_WITNESS_DB"
 database_name = "yinwyr-witness-db"

@@ -4,6 +4,7 @@ export interface Env {
   YINWYR_HISTORY: DurableObjectNamespace;
   YINWYR_INTRODUCTIONS: DurableObjectNamespace;
   YINWYR_MEDIA?: DurableObjectNamespace;
+  YINWYR_MEDIA_BLOBS?: R2Bucket;
   YINWYR_MAX_DAILY_REQUESTS: string;
   YINWYR_ENABLE_HISTORY: string;
   YINWYR_REQUIRE_PQ_TLS?: string;

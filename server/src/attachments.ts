@@ -12,6 +12,7 @@ const maxObjectCount = 256;
 const maxAccountObjects = 64;
 const maxPendingObjects = 6;
 const pendingSeconds = 30 * 60;
+const cleanupIntervalMs = 15 * 60 * 1000;
 const deliverySeconds = 7 * 24 * 3600;
 const daySeconds = 24 * 3600;
 const maxOperations = 4000;
@@ -45,6 +46,14 @@ export class AttachmentStore extends DurableObject<Env> {
         id TEXT NOT NULL, chunk_index INTEGER NOT NULL, ciphertext BLOB NOT NULL,
         PRIMARY KEY(id, chunk_index)
       );
+      CREATE TABLE IF NOT EXISTS attachment_r2_objects (
+        id TEXT PRIMARY KEY, chunk_count INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS attachment_r2_chunks (
+        id TEXT NOT NULL, chunk_index INTEGER NOT NULL, byte_count INTEGER NOT NULL,
+        PRIMARY KEY(id, chunk_index)
+      );
+      CREATE TABLE IF NOT EXISTS attachment_closed_accounts (account_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS attachment_operations (
         account_id TEXT PRIMARY KEY, count INTEGER NOT NULL
       );
@@ -66,13 +75,7 @@ export class AttachmentStore extends DurableObject<Env> {
       const account = request.headers.get("X-Account");
       const device = request.headers.get("X-Device");
       if (route === "/purge-account" && request.method === "POST" && account && /^[0-9a-f]{64}$/.test(account)) {
-        this.ctx.storage.transactionSync(() => {
-          const sql = this.ctx.storage.sql;
-          sql.exec("DELETE FROM attachment_chunks WHERE id IN (SELECT id FROM attachments WHERE account_id=?)", account);
-          sql.exec("DELETE FROM attachments WHERE account_id=?", account);
-          sql.exec("DELETE FROM attachment_operations WHERE account_id=?", account);
-          sql.exec("DELETE FROM attachment_daily_bytes WHERE account_id=?", account);
-        });
+        await this.purgeAccount(account);
         return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
       }
       if (request.method !== "POST" || !account || !/^[0-9a-f]{64}$/.test(account) ||
@@ -99,7 +102,7 @@ export class AttachmentStore extends DurableObject<Env> {
               ciphertext.length > chunkBytes + tagBytes)
             throw new ApiError(400, "attachment_chunk", "Invalid chunk length.");
           const digest = await sha384(ciphertext);
-          this.put(objectId, account, device, index, ciphertext, digest, now);
+          await this.put(objectId, account, device, index, ciphertext, digest, now);
           break;
         }
         case "/complete":
@@ -108,15 +111,15 @@ export class AttachmentStore extends DurableObject<Env> {
           break;
         case "/read":
           if (fields.size !== 2) throw new ApiError(400, "attachment_request", "Invalid request.");
-          result = this.read(objectId, fieldIndex(fields), now);
+          result = await this.read(objectId, fieldIndex(fields), now);
           return new Response(result, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
         case "/cancel":
           if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
-          this.cancel(objectId, account, device, now);
+          await this.removeOwned(objectId, account, device, now, true);
           break;
         case "/delete":
           if (fields.size !== 1) throw new ApiError(400, "attachment_request", "Invalid request.");
-          this.removeOwned(objectId, account, device, now);
+          await this.removeOwned(objectId, account, device, now, false);
           break;
       }
       await this.scheduleExpiry();
@@ -134,6 +137,8 @@ export class AttachmentStore extends DurableObject<Env> {
   private charge(account: string, now: number, cancellation: boolean): void {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
+      if (sql.exec("SELECT 1 FROM attachment_closed_accounts WHERE account_id=?", account).toArray().length)
+        throw new ApiError(403, "attachment_authority", "Account closed.");
       const day = Math.floor(now / daySeconds);
       const budget = sql.exec<{ day: number; count: number }>("SELECT day,count FROM attachment_budget WHERE id=1").one();
       if (day < budget.day) throw new ApiError(503, "attachment_clock", "Attachment service unavailable.");
@@ -167,7 +172,9 @@ export class AttachmentStore extends DurableObject<Env> {
     const storedBytes = size + digests.length * tagBytes;
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
-      this.purge(now);
+      if (sql.exec("SELECT 1 FROM attachment_closed_accounts WHERE account_id=?", account).toArray().length)
+        throw new ApiError(403, "attachment_authority", "Account closed.");
+      this.purgeSqlite(now);
       const existing = this.find(id);
       if (existing) {
         if (existing.account_id !== account || existing.device_id !== device ||
@@ -176,9 +183,11 @@ export class AttachmentStore extends DurableObject<Env> {
         return;
       }
       const usage = sql.exec<{ bytes: number; count: number }>(
-        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE state<>2").one();
+        `SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments
+         WHERE state<>2 OR id IN (SELECT id FROM attachment_r2_objects)`).one();
       const owned = sql.exec<{ bytes: number; count: number }>(
-        "SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments WHERE account_id=? AND state<>2",
+        `SELECT COALESCE(SUM(byte_count),0) AS bytes,COUNT(*) AS count FROM attachments
+         WHERE account_id=? AND (state<>2 OR id IN (SELECT id FROM attachment_r2_objects))`,
         account).one();
       const pending = sql.exec<{ count: number }>(
         "SELECT COUNT(*) AS count FROM attachments WHERE account_id=? AND state=0", account).one();
@@ -198,20 +207,33 @@ export class AttachmentStore extends DurableObject<Env> {
         ON CONFLICT(account_id) DO UPDATE SET day=excluded.day, bytes=excluded.bytes`, account, day, dailyBytes + storedBytes);
       sql.exec("INSERT INTO attachments VALUES(?,?,?,?,?,0,?)",
         id, account, device, descriptor.buffer, storedBytes, now + pendingSeconds);
+      if (this.env.YINWYR_MEDIA_BLOBS)
+        sql.exec("INSERT INTO attachment_r2_objects VALUES(?,?)", id, digests.length);
     });
   }
 
-  private put(id: string, account: string, device: string, index: number,
-    ciphertext: Uint8Array, digest: Uint8Array, now: number): void {
+  private async put(id: string, account: string, device: string, index: number,
+    ciphertext: Uint8Array, digest: Uint8Array, now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
+    if (this.r2ChunkCount(id) !== undefined) {
+      await this.scheduleExpiry();
+      // Finish the write before a delete can remove this object's cleanup record.
+      await this.writeBlob(async () => {
+        const row = this.owner(id, account, device, Math.floor(Date.now() / 1000));
+        this.validateChunk(row, index, ciphertext.length, digest);
+        const prior = sql.exec("SELECT 1 FROM attachment_r2_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
+        if (prior) return;
+        if (row.state !== 0) throw new ApiError(409, "attachment_complete", "Attachment already complete.");
+        if (this.r2ChunkCount(id) === undefined)
+          throw new ApiError(409, "attachment_conflict", "Attachment changed.");
+        await this.bucket().put(blobKey(id, index), ciphertext, { storageClass: "Standard", sha384: digest });
+        sql.exec("INSERT INTO attachment_r2_chunks VALUES(?,?,?)", id, index, ciphertext.length);
+      });
+      return;
+    }
     this.ctx.storage.transactionSync(() => {
       const row = this.owner(id, account, device, now);
-      const descriptor = decodeCborIntMap(new Uint8Array(row.descriptor));
-      const size = descriptor.get(2) as number;
-      const digests = descriptor.get(3) as Uint8Array[];
-      if (index >= digests.length || ciphertext.length !== Math.min(chunkBytes, size - index * chunkBytes) + tagBytes ||
-          !constantTimeEqual(digest, digests[index]!))
-        throw new ApiError(400, "attachment_chunk", "Chunk does not match the reservation.");
+      this.validateChunk(row, index, ciphertext.length, digest);
       const prior = sql.exec<{ ciphertext: ArrayBuffer }>(
         "SELECT ciphertext FROM attachment_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
       if (prior) {
@@ -225,6 +247,15 @@ export class AttachmentStore extends DurableObject<Env> {
     });
   }
 
+  private validateChunk(row: ObjectRow, index: number, bytes: number, digest: Uint8Array): void {
+    const descriptor = decodeCborIntMap(new Uint8Array(row.descriptor));
+    const size = descriptor.get(2) as number;
+    const digests = descriptor.get(3) as Uint8Array[];
+    if (index >= digests.length || bytes !== Math.min(chunkBytes, size - index * chunkBytes) + tagBytes ||
+        !constantTimeEqual(digest, digests[index]!))
+      throw new ApiError(400, "attachment_chunk", "Chunk does not match the reservation.");
+  }
+
   private complete(id: string, account: string, device: string, now: number): void {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
@@ -232,48 +263,110 @@ export class AttachmentStore extends DurableObject<Env> {
       if (row.state === 1) return;
       const descriptor = decodeCborIntMap(new Uint8Array(row.descriptor));
       const count = (descriptor.get(3) as Uint8Array[]).length;
-      const stored = sql.exec<{ count: number; bytes: number }>(
-        "SELECT COUNT(*) AS count,COALESCE(SUM(length(ciphertext)),0) AS bytes FROM attachment_chunks WHERE id=?", id).one();
+      const chunks = this.r2ChunkCount(id) === undefined
+        ? "SELECT COUNT(*) AS count,COALESCE(SUM(length(ciphertext)),0) AS bytes FROM attachment_chunks WHERE id=?"
+        : "SELECT COUNT(*) AS count,COALESCE(SUM(byte_count),0) AS bytes FROM attachment_r2_chunks WHERE id=?";
+      const stored = sql.exec<{ count: number; bytes: number }>(chunks, id).one();
       if (stored.count !== count || stored.bytes !== row.byte_count)
         throw new ApiError(409, "attachment_incomplete", "Attachment is incomplete.");
       sql.exec("UPDATE attachments SET state=1,expires_at=? WHERE id=?", now + deliverySeconds, id);
     });
   }
 
-  private read(id: string, index: number, now: number): Uint8Array {
+  private async read(id: string, index: number, now: number): Promise<Uint8Array> {
     const row = this.find(id);
     if (!row || row.state !== 1 || row.expires_at <= now)
       throw new ApiError(404, "attachment_missing", "Attachment unavailable.");
+    if (this.r2ChunkCount(id) !== undefined) {
+      const chunk = this.ctx.storage.sql.exec<{ byte_count: number }>(
+        "SELECT byte_count FROM attachment_r2_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
+      if (!chunk) throw new ApiError(404, "attachment_missing", "Attachment chunk unavailable.");
+      const object = await this.bucket().get(blobKey(id, index));
+      if (!object || object.size !== chunk.byte_count) {
+        await object?.body.cancel();
+        throw new ApiError(503, "attachment_blob", "Attachment storage unavailable.");
+      }
+      const ciphertext = new Uint8Array(await object.arrayBuffer());
+      const digest = await sha384(ciphertext);
+      const current = this.find(id);
+      if (!current || current.state !== 1 || current.expires_at <= Date.now() / 1000)
+        throw new ApiError(404, "attachment_missing", "Attachment unavailable.");
+      this.validateChunk(current, index, ciphertext.length, digest);
+      return ciphertext;
+    }
     const chunk = this.ctx.storage.sql.exec<{ ciphertext: ArrayBuffer }>(
       "SELECT ciphertext FROM attachment_chunks WHERE id=? AND chunk_index=?", id, index).toArray()[0];
     if (!chunk) throw new ApiError(404, "attachment_missing", "Attachment chunk unavailable.");
     return new Uint8Array(chunk.ciphertext);
   }
 
-  // Owner delete: the owning device can remove its object at any time,
-  // including after completion (cancel only covers unfinished uploads).
-  // Bytes and chunks go now; the row stays as a short-lived tombstone so a
-  // delayed retry cannot recreate the same ID.
-  private removeOwned(id: string, account: string, device: string, now: number): void {
+  private async removeOwned(id: string, account: string, device: string, now: number, pendingOnly: boolean): Promise<void> {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
       const row = this.owner(id, account, device, now, true);
       if (row.state === 2) return;
+      if (pendingOnly && row.state !== 0)
+        throw new ApiError(409, "attachment_complete", "Completed attachments cannot be cancelled.");
       sql.exec("DELETE FROM attachment_chunks WHERE id=?", id);
-      sql.exec("UPDATE attachments SET state=2,byte_count=0,descriptor=X'',expires_at=? WHERE id=?", now + 3600, id);
+      sql.exec("UPDATE attachments SET state=2,descriptor=X'',expires_at=? WHERE id=?", now + 3600, id);
+    });
+    if (this.r2ChunkCount(id) === undefined) return;
+    await this.scheduleExpiry();
+    await this.deleteR2(id);
+  }
+
+  private async purgeAccount(account: string): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const objects = this.ctx.storage.transactionSync(() => {
+      sql.exec("INSERT OR IGNORE INTO attachment_closed_accounts VALUES(?)", account);
+      sql.exec("DELETE FROM attachment_chunks WHERE id IN (SELECT id FROM attachments WHERE account_id=?)", account);
+      sql.exec("DELETE FROM attachments WHERE account_id=? AND id NOT IN (SELECT id FROM attachment_r2_objects)", account);
+      sql.exec("UPDATE attachments SET state=2,descriptor=X'',expires_at=0 WHERE account_id=?", account);
+      sql.exec("DELETE FROM attachment_operations WHERE account_id=?", account);
+      sql.exec("DELETE FROM attachment_daily_bytes WHERE account_id=?", account);
+      return sql.exec<{ id: string }>("SELECT id FROM attachments WHERE account_id=?", account).toArray();
+    });
+    if (objects.length === 0) return;
+    await this.scheduleExpiry();
+    for (const { id } of objects) await this.deleteR2(id);
+    this.ctx.storage.transactionSync(() => this.purgeSqlite(Math.floor(Date.now() / 1000)));
+  }
+
+  private r2ChunkCount(id: string): number | undefined {
+    return this.ctx.storage.sql.exec<{ chunk_count: number }>(
+      "SELECT chunk_count FROM attachment_r2_objects WHERE id=?", id).toArray()[0]?.chunk_count;
+  }
+
+  private bucket(): R2Bucket {
+    const bucket = this.env.YINWYR_MEDIA_BLOBS;
+    if (!bucket) throw new ApiError(503, "attachment_blob", "Attachment storage unavailable.");
+    return bucket;
+  }
+
+  private async deleteR2(id: string): Promise<void> {
+    await this.writeBlob(async () => {
+      const row = this.find(id);
+      const count = this.r2ChunkCount(id);
+      if (count === undefined || !row || (row.state !== 2 && row.expires_at > Date.now() / 1000)) return;
+      await this.bucket().delete(Array.from({ length: count }, (_, index) => blobKey(id, index)));
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("DELETE FROM attachment_r2_chunks WHERE id=?", id);
+        this.ctx.storage.sql.exec("DELETE FROM attachment_r2_objects WHERE id=?", id);
+      });
     });
   }
 
-  private cancel(id: string, account: string, device: string, now: number): void {
-    const sql = this.ctx.storage.sql;
-    this.ctx.storage.transactionSync(() => {
-      const row = this.owner(id, account, device, now, true);
-      if (row.state === 2) return;
-      if (row.state !== 0) throw new ApiError(409, "attachment_complete", "Completed attachments cannot be cancelled.");
-      sql.exec("DELETE FROM attachment_chunks WHERE id=?", id);
-      // Keep the ID retired briefly so a delayed retry cannot recreate the upload.
-      sql.exec("UPDATE attachments SET state=2,byte_count=0,descriptor=X'',expires_at=? WHERE id=?", now + 3600, id);
+  private async writeBlob(write: () => Promise<void>): Promise<void> {
+    const failure = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        await write();
+        return null;
+      } catch (error) {
+        // An ordinary R2 or request failure must not reset the Durable Object.
+        return { error };
+      }
     });
+    if (failure) throw failure.error;
   }
 
   private find(id: string): ObjectRow | undefined {
@@ -290,24 +383,43 @@ export class AttachmentStore extends DurableObject<Env> {
     return row;
   }
 
-  private purge(now: number): void {
+  private purgeSqlite(now: number): void {
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM attachment_chunks WHERE id IN (SELECT id FROM attachments WHERE expires_at<=?)", now);
-    sql.exec("DELETE FROM attachments WHERE expires_at<=?", now);
+    sql.exec("DELETE FROM attachments WHERE expires_at<=? AND id NOT IN (SELECT id FROM attachment_r2_objects)", now);
   }
 
   private async scheduleExpiry(): Promise<void> {
-    const next = this.ctx.storage.sql.exec<{ next: number | null }>("SELECT MIN(expires_at) AS next FROM attachments").one().next;
+    const next = this.ctx.storage.sql.exec<{ next: number | null }>(
+      `SELECT MIN(CASE WHEN state=2 AND id IN (SELECT id FROM attachment_r2_objects)
+                       THEN 0 ELSE expires_at END) AS next FROM attachments`).one().next;
     if (next === null) return;
+    const alarm = next * 1000 <= Date.now() ? Date.now() + cleanupIntervalMs : next * 1000;
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > next * 1000) await this.ctx.storage.setAlarm(next * 1000);
+    if (current === null || current > alarm) await this.ctx.storage.setAlarm(alarm);
   }
 
   override async alarm(): Promise<void> {
     this.ensureSchema();
-    this.ctx.storage.transactionSync(() => this.purge(Math.floor(Date.now() / 1000)));
-    await this.scheduleExpiry();
+    const now = Math.floor(Date.now() / 1000);
+    const sql = this.ctx.storage.sql;
+    const due = this.ctx.storage.transactionSync(() => {
+      this.purgeSqlite(now);
+      return sql.exec<{ id: string }>(
+        `SELECT a.id FROM attachments a JOIN attachment_r2_objects r ON r.id=a.id
+         WHERE a.state=2 OR a.expires_at<=? ORDER BY a.expires_at LIMIT 16`, now).toArray();
+    });
+    try {
+      for (const { id } of due) await this.deleteR2(id);
+      this.ctx.storage.transactionSync(() => this.purgeSqlite(now));
+    } finally {
+      await this.scheduleExpiry();
+    }
   }
+}
+
+function blobKey(id: string, index: number): string {
+  return `attachments/${id}/${index}`;
 }
 
 function fieldBytes(fields: Map<number, CborValue>, field: number, length: number): Uint8Array {

@@ -432,9 +432,18 @@ export default {
           if(!allowed)throw new ApiError(403,"owner_target_denied","Active same-account device required.");
           await chargeSession(session.accountId);
           const stub=env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName("owner:"+dest));
-          return withSecurityHeaders(await stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
+          const response = await stub.fetch(new Request("https://yinwyr-inbox/owner-put",{
             method:"POST", headers:{"X-Yinwyr-Priority":"control"}, body
-          })));
+          }));
+          if (response.ok) {
+            const wake = env.YINWYR_INBOX.get(env.YINWYR_INBOX.idFromName(dest));
+            try {
+              await wake.fetch(new Request("https://yinwyr-inbox/wake", { method: "POST" }));
+            } catch {
+              // Reconnect still drains the owner mailbox.
+            }
+          }
+          return withSecurityHeaders(response);
         }
         case "/v1/owner/pull":
         case "/v1/owner/ack": {

@@ -1,6 +1,7 @@
 import { decodeCbor, decodeCborIntMap, encodeCbor, type CborValue } from "../../src/cbor.js";
 
 interface WitnessEnv {
+  YINWYR_WITNESS_BURST: RateLimit;
   YINWYR_WITNESS_DB: D1Database;
   YINWYR_MAIN_ORIGIN: string;
   YINWYR_WITNESS_SEED_B64?: string;
@@ -379,8 +380,7 @@ async function advanceHighWater(db: D1Database, head: VerifiedHead, nowSec: numb
 }
 
 function encodeWitnessBody(head: VerifiedHead, nonce: Uint8Array, timestampSec: number): Uint8Array {
-  // Matches FreshnessEvaluator.EncodeWitnessCommitmentBody in Yinwyr.Core byte-for-byte.
-  // "YINWYR-WITNESS-V1"(17) + accountId(32) + gen(8) + seq(8) + head(48) + floor(8) + emptyVecLen(1) + nonce(16) + ts(8) = 146 bytes.
+  // The archive head stays empty until it can be verified independently.
   const out = new Uint8Array(17 + 32 + 8 + 8 + 48 + 8 + 1 + 16 + 8);
   let off = 0;
   out.set(WITNESS_BODY_PREFIX, off); off += 17;
@@ -425,6 +425,14 @@ export default {
       }
       if (request.method !== "POST") {
         return textResponse(405, "Method not allowed");
+      }
+      const ip = request.headers.get("CF-Connecting-IP");
+      if (!ip) return textResponse(503, "Witness unavailable");
+      const { success } = await env.YINWYR_WITNESS_BURST.limit({ key: ip });
+      if (!success) {
+        const response = textResponse(429, "Too many requests");
+        response.headers.set("Retry-After", "10");
+        return response;
       }
       const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (contentType !== "application/cbor") {
