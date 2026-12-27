@@ -30,6 +30,7 @@ public sealed partial class AccountHost
                 return;
             }
             ct.ThrowIfCancellationRequested();
+            KickSavedDeviceSync();
             await shell!.RefreshLocalWorkspaceAsync();
             shell.ShowOperationError("Saved to Saved messages.");
         });

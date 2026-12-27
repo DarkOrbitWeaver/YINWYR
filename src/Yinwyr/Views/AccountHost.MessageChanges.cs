@@ -91,11 +91,7 @@ public sealed partial class AccountHost
     private void KickSavedDeviceSync()
     {
         if (!HasServiceSession() || shell is null || shell.CurrentSnapshot.Devices.Count <= 1) return;
-        _ = Task.Run(async () =>
-        {
-            if (await SynchronizeOwnDevicesAsync(CancellationToken.None) && CanUseWorkspace())
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = shell?.RefreshLocalWorkspaceAsync());
-        });
+        KickPendingRetry(restart: true);
     }
 
     private void RequestMessageWithdrawal(string peerId, string chatId, string eventId)

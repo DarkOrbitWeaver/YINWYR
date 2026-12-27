@@ -136,19 +136,12 @@
                   IsVisible="False"/>
         </StackPanel>
 
-        <StackPanel x:Name="LocalRecoveryPanel" Spacing="10" IsVisible="False">
-          <Button x:Name="RetryStorageButton"
-                  Content="Check again"
-                  Classes="secondary"
-                  HorizontalAlignment="Stretch"
-                  MinHeight="42"
-                  IsVisible="False"/>
-          <Button x:Name="LocalRecoveryButton"
-                  Content="Device storage options"
-                  Classes="link"
-                  HorizontalAlignment="Center"
-                  IsVisible="False"/>
-        </StackPanel>
+        <Button x:Name="RetryStorageButton"
+                Content="Retry"
+                Classes="secondary"
+                HorizontalAlignment="Stretch"
+                MinHeight="42"
+                IsVisible="False"/>
 
         <StackPanel x:Name="GuestPanel" Spacing="10" IsVisible="True">
           <Button x:Name="CreateButton"

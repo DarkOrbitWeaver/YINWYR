@@ -497,7 +497,7 @@
     <Setter Property="Padding" Value="16,9"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
-    <Setter Property="Background" Value="#A5383E"/>
+    <Setter Property="Background" Value="#B3262E"/>
     <Setter Property="Foreground" Value="#FFFFFF"/>
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="FontWeight" Value="SemiBold"/>

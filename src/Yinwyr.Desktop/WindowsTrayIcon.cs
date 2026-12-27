@@ -252,7 +252,15 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
     private struct PointI { public int X, Y; }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Msg { public nint Hwnd; public uint Message; public nint WParam, LParam; public uint Time; public PointI Pt; }
+    private struct Msg
+    {
+        public nint Hwnd;
+        public uint Message;
+        public nint WParam, LParam;
+        public uint Time;
+        public PointI Pt;
+        public uint Private;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WndClassW

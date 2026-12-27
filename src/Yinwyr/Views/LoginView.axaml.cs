@@ -34,13 +34,12 @@ public sealed partial class LoginView : UserControl
     public event Action? RecoveryRequested;
     public event Action? ResetPasswordRequested;
     public event Action? RetryStorageRequested;
-    public event Action? LocalRecoveryRequested;
     public event Action? EraseDeviceRequested;
     public event Action? LinkAgainRequested;
 
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
         bool canLink = false, bool canRecover = false,
-        bool hasLocalVault = false, bool canRetryStorage = false, bool canOpenLocalRecovery = false,
+        bool hasLocalVault = false, bool canRetryStorage = false,
         bool showAccountName = false, string? accountHandle = null, bool showRelink = false)
     {
         savedAccountHandle = accountHandle;
@@ -54,7 +53,6 @@ public sealed partial class LoginView : UserControl
             Heading.FontSize = 20;
             Heading.FontWeight = FontWeight.Normal;
             Heading.Foreground = Palette.Secondary;
-            // Subtle typographic emphasis on "lie" inside "believe" — noticeable on a second look, not shouting.
             Heading.Inlines ??= new InlineCollection();
             Heading.Inlines.Add(new Run("Do you be") { FontWeight = FontWeight.Normal, Foreground = Palette.Secondary });
             Heading.Inlines.Add(new Run("lie") { FontWeight = FontWeight.SemiBold, Foreground = Palette.Secondary });
@@ -75,7 +73,7 @@ public sealed partial class LoginView : UserControl
             AutomationProperties.SetName(Heading, headingText);
         }
         Heading.IsVisible = !isBareUnlock;
-        SignInPanel.IsVisible = hasLocalAccount;
+        SignInPanel.IsVisible = hasLocalAccount && canSignIn;
         LocalVaultNotice.Text = !hasLocalAccount && hasLocalVault && !showRelink
             ? "Saved account on this device"
             : "";
@@ -114,9 +112,6 @@ public sealed partial class LoginView : UserControl
 
         RetryStorageButton.IsVisible = canRetryStorage;
         RetryStorageButton.IsEnabled = canRetryStorage;
-        LocalRecoveryButton.IsVisible = canOpenLocalRecovery;
-        LocalRecoveryButton.IsEnabled = canOpenLocalRecovery;
-        LocalRecoveryPanel.IsVisible = canRetryStorage || canOpenLocalRecovery;
 
         SignInError.IsVisible = false;
         SignInError.Text = "";
@@ -151,7 +146,6 @@ public sealed partial class LoginView : UserControl
         RecoveryButton.Click += (_, _) => RecoveryRequested?.Invoke();
         ResetPasswordButton.Click += (_, _) => ResetPasswordRequested?.Invoke();
         RetryStorageButton.Click += (_, _) => RetryStorageRequested?.Invoke();
-        LocalRecoveryButton.Click += (_, _) => LocalRecoveryRequested?.Invoke();
         EraseDeviceButton.Click += (_, _) => EraseDeviceRequested?.Invoke();
         LinkAgainButton.Click += (_, _) => LinkAgainRequested?.Invoke();
         RevealButton.Click += (_, _) =>

@@ -645,6 +645,7 @@ internal sealed partial class ChatPane : UserControl
             LineHeight = OperatingSystem.IsAndroid() ? 22 : 21,
             VerticalContentAlignment = VerticalAlignment.Center
         };
+        if (!OperatingSystem.IsAndroid()) composerBox.ClearSelectionOnLostFocus = false;
         composerBox.Classes.Add("obsidian-inner");
         AutomationProperties.SetName(composerBox, "Message");
         // Android chooses the IME action from TextInputOptions, not AcceptsReturn: ask for a
@@ -697,11 +698,16 @@ internal sealed partial class ChatPane : UserControl
 
         emojiButton = IconActionButton(Icons.Smile, "Insert emoji", 18);
         if (!OperatingSystem.IsAndroid()) emojiButton.Width = emojiButton.Height = 38;
-        var emojiFlyout = new Flyout { Placement = PlacementMode.TopEdgeAlignedLeft };
+        var emojiFlyout = new Flyout
+        {
+            Placement = PlacementMode.TopEdgeAlignedLeft,
+            ShowMode = FlyoutShowMode.Transient,
+            OverlayDismissEventPassThrough = true,
+            OverlayInputPassThroughElement = composerBox
+        };
         emojiFlyout.Opening += (_, _) =>
         {
             emojiTarget = current?.Id;
-            // Leave room for the flyout border and keep the grid within the presenter.
             double width = Math.Clamp(Bounds.Width - 28, 280, 420);
             mediaPicker ??= CreateMediaPicker(width);
             mediaPicker.SetStickersAvailable(CanPickSticker());
@@ -709,6 +715,7 @@ internal sealed partial class ChatPane : UserControl
             emojiFlyout.Content = mediaPicker;
             mediaPicker.ShowNotice(null);
         };
+        emojiFlyout.Opened += (_, _) => FocusEmojiInput(composerBox);
         emojiFlyout.Closed += (_, _) => emojiTarget = null;
         if (OperatingSystem.IsAndroid())
             emojiButton.Click += (_, _) => ToggleMobilePicker();
@@ -2181,17 +2188,18 @@ internal sealed partial class ChatPane : UserControl
         TextBlock body = OperatingSystem.IsAndroid() ? new TextBlock() : new SelectableTextBlock();
         selectable = body as SelectableTextBlock;
         body.FontSize = OperatingSystem.IsAndroid() ? 16 : 15;
-        body.LineHeight = 21 * textScale;
         body.Foreground = PrimaryBrush;
         body.TextWrapping = TextWrapping.Wrap;
         var runs = MediaPicker.TextRuns(text).ToArray();
-        if (runs.Any(r => r.Emoji) || searchTerm.Length > 0)
+        bool hasEmoji = runs.Any(r => r.Emoji);
+        body.LineHeight = (hasEmoji ? 26 : 21) * textScale;
+        if (hasEmoji || searchTerm.Length > 0)
         {
             foreach (var (part, emoji) in runs)
             {
                 if (emoji)
                 {
-                    body.Inlines!.Add(new Run(part) { FontFamily = MediaPicker.EmojiFont });
+                    body.Inlines!.Add(new Run(part) { FontFamily = MediaPicker.EmojiFont, FontSize = 22 * textScale });
                 }
                 else if (searchTerm.Length == 0)
                 {
@@ -2620,7 +2628,19 @@ internal sealed partial class ChatPane : UserControl
         replies[current.Id] = message.Id;
         UpdateReplyBar();
         UpdateSendButtonState();
-        if (!OperatingSystem.IsAndroid()) composerBox.Focus();
+        if (!OperatingSystem.IsAndroid()) FocusEmojiInput(composerBox);
+    }
+
+    private static void FocusEmojiInput(TextBox editor)
+    {
+        if (editor.IsFocused) return;
+        int caret = editor.CaretIndex;
+        int start = editor.SelectionStart;
+        int end = editor.SelectionEnd;
+        if (!editor.Focus()) return;
+        editor.CaretIndex = caret;
+        editor.SelectionStart = start;
+        editor.SelectionEnd = end;
     }
 
     private void UpdateReplyBar()
@@ -3327,6 +3347,7 @@ internal sealed partial class ChatPane : UserControl
         composerBox.CaretIndex = first + glyph.Length;
         composerBox.SelectionStart = composerBox.SelectionEnd = composerBox.CaretIndex;
         mediaPicker?.ShowNotice(null);
+        if (!OperatingSystem.IsAndroid()) composerBox.Focus();
     }
 
     private void RequestSend()
@@ -3338,6 +3359,7 @@ internal sealed partial class ChatPane : UserControl
         if (editingMessage is { } editing && editingRevision is { } editRevision)
         {
             if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxUtf8Bytes) return;
+            ClosePicker();
             EditSubmitRequested?.Invoke(current, editing, text, editRevision);
             return;
         }
@@ -3358,6 +3380,7 @@ internal sealed partial class ChatPane : UserControl
                 return;
             }
             if (textFile && string.IsNullOrEmpty(text)) return;
+            ClosePicker();
             AttachmentSendRequested?.Invoke(current, files, textFile ? text : null,
                 !textFile && !string.IsNullOrWhiteSpace(text));
             return;
@@ -3369,6 +3392,7 @@ internal sealed partial class ChatPane : UserControl
             UpdateReplyBar();
             return;
         }
+        ClosePicker();
         SendRequested?.Invoke(current, text, replyId);
     }
 
@@ -3481,6 +3505,12 @@ internal sealed partial class ChatPane : UserControl
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && emojiButton.Flyout is Flyout { IsOpen: true } picker)
+        {
+            picker.Hide();
+            e.Handled = true;
+            return;
+        }
         if (e.Handled || e.Key != Key.Enter || OperatingSystem.IsAndroid()) return;
         // The input method owns Enter while it is choosing a composition candidate.
         var presenter = composerBox.GetVisualDescendants().OfType<TextPresenter>().FirstOrDefault();

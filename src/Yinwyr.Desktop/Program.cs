@@ -15,10 +15,6 @@ internal static class Program
     {
         if (OperatingSystem.IsWindows()) WindowsWindowSecurity.ApplyProcessHardening();
 
-#if !DEBUG
-        using var installerGuard = new Mutex(false, @"Local\YINWYR.Running");
-#endif
-
 #if DEBUG
         var dev = DebugDevHarness.ParseArgs(args);
         if (dev.Enabled)
@@ -52,8 +48,24 @@ internal static class Program
         }
 #endif
 
-        var notifications = new WindowsNotificationPresenter();
+        bool singleInstance = OperatingSystem.IsWindows();
+#if DEBUG
+        singleInstance &= !dev.Enabled;
+#endif
+        bool firstInstance = true;
+        using var instance = singleInstance ? new Mutex(false, @"Local\YINWYR.Running", out firstInstance) : null;
+        using var activation = singleInstance
+            ? new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YINWYR.Activate")
+            : null;
         bool startInTray = args.Any(a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
+        if (!firstInstance)
+        {
+            if (!startInTray) activation?.Set();
+            return 0;
+        }
+
+        var notifications = new WindowsNotificationPresenter();
+        RegisteredWaitHandle? activationWait = null;
         WindowsTrayIcon? trayIcon = null;
         App.ConfigureDesktop = (window, login) =>
         {
@@ -71,6 +83,7 @@ internal static class Program
             {
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
+                    if (closePending) return;
                     if (!window.IsVisible) window.Show();
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
                     window.Activate();
@@ -86,13 +99,7 @@ internal static class Program
                 });
             }
 
-            bool trayActive =
-#if DEBUG
-                !dev.Enabled;
-#else
-                true;
-#endif
-            if (trayActive)
+            if (singleInstance)
                 trayIcon = new WindowsTrayIcon("YINWYR", RestoreFromTray, ExitFromTray);
 
             (bool, bool) ReadDesktopPrefs() => (desktopPrefs.KeepInTrayOnClose, desktopPrefs.StartWithWindows);
@@ -107,8 +114,11 @@ internal static class Program
                 host?.SuspendGroupTyping();
             };
             window.Activated += (_, _) => host?.RefreshPlatformState();
-            window.Opened += async (_, _) =>
+            window.Opened += OpenAccount;
+            async void OpenAccount(object? sender, EventArgs eventArgs)
             {
+                // Showing the window again keeps the existing vault and host.
+                window.Opened -= OpenAccount;
                 if (!OperatingSystem.IsWindows()) return;
                 bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window,
                     () => { if (host is not null) host.HandleSystemLock(); },
@@ -173,15 +183,18 @@ internal static class Program
                     readDesktopBehavior: ReadDesktopPrefs,
                     saveDesktopBehavior: SaveDesktopPrefs);
                 window.SetView(host);
-                if (startInTray && trayActive)
+                if (activation is not null)
+                    activationWait = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) => RestoreFromTray(),
+                        null, Timeout.Infinite, executeOnlyOnce: false);
+                if (startInTray && trayIcon is not null)
                     window.Hide();
                 else
                     await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
-            };
+            }
             window.Closing += async (_, e) =>
             {
                 if (closeApproved || host is null) return;
-                if (!forceExit && trayActive && desktopPrefs.KeepInTrayOnClose)
+                if (!forceExit && trayIcon is not null && desktopPrefs.KeepInTrayOnClose)
                 {
                     e.Cancel = true;
                     window.Hide();
@@ -203,9 +216,14 @@ internal static class Program
         // inside the window so they share its protection and bounds.
         if (OperatingSystem.IsWindows())
             app.With(new Win32PlatformOptions { OverlayPopups = true });
-        int exitCode = app.StartWithClassicDesktopLifetime(args);
-        trayIcon?.Dispose();
-        notifications.Dispose();
+        int exitCode;
+        try { exitCode = app.StartWithClassicDesktopLifetime(args); }
+        finally
+        {
+            activationWait?.Unregister(null);
+            trayIcon?.Dispose();
+            notifications.Dispose();
+        }
 #if DEBUG
         if (dev.AuditCaptureDir is { } resultDir && !File.Exists(Path.Combine(resultDir, "audit-ok.txt")))
             return 1;

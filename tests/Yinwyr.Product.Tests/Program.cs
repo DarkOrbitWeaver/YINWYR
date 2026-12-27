@@ -1444,6 +1444,7 @@ internal static partial class Program
         Require(gridRight <= presenter.Bounds.Width + 0.5, "The picker fits within its flyout.");
         Console.WriteLine($"OpenMoji: {MediaPicker.CatalogCount} catalog entries, {emojiRows.ItemCount} virtual rows, {emojiRealized} realized.");
         var emojiSearch = media.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Search emoji");
+        emojiSearch.Focus();
         emojiSearch.Text = "goldfish";
         await SettleAsync(window);
         var extra = media.GetVisualDescendants().OfType<Button>()
@@ -1464,10 +1465,11 @@ internal static partial class Program
         var smile = ((Control)picker.Content!).GetVisualDescendants().OfType<Button>()
             .Single(b => AutomationProperties.GetName(b) == "Grinning face");
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(composer.Text == "hello 😀", "Emoji replaces selection in draft.");
+        Require(composer.Text == "hello 😀", $"Emoji replaces the draft selection after using search. Draft was '{composer.Text}'.");
         Require(picker.IsOpen, "Picker remains open after insertion.");
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(composer.Text == "hello 😀😀" && picker.IsOpen, "Repeated emoji insertion keeps the picker open.");
+        Require(composer.Text == "hello 😀😀" && picker.IsOpen && composer.IsFocused,
+            "Repeated emoji insertion keeps the picker open and the composer focused.");
         media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Recent")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
@@ -1481,6 +1483,13 @@ internal static partial class Program
         pane.LoadConversation(chat, "Separate draft", null, false);
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text == "Separate draft", "Stale emoji choice cannot change another draft.");
+        pane.SetMessagingAccess(true, false, true);
+        pane.LoadConversation(other with { PeerAccountId = new string('a', 64) }, "Send 😀", null, false);
+        string? sentEmojiDraft = null;
+        pane.SendRequested += (_, text, _) => sentEmojiDraft = text;
+        picker.ShowAt(emojiButton);
+        composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        Require(sentEmojiDraft == "Send 😀" && !picker.IsOpen, "Enter sends the draft while the picker is open.");
         pane.ClearPrivateText();
 
         var states = other with { Messages =
@@ -1849,6 +1858,27 @@ internal static partial class Program
         pane.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Remove photo-2.png")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(removed == selectedFiles[3], "Each file tray tile removes its exact draft.");
+        var captionButton = pane.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Add emoji to caption");
+        var captionBox = pane.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b)?.StartsWith("Caption for ", StringComparison.Ordinal) == true);
+        var captionPicker = (Flyout)captionButton.Flyout!;
+        string? originalCaption = captionBox.Text;
+        captionBox.CaretIndex = (originalCaption ?? "").Length;
+        captionBox.SelectionStart = captionBox.SelectionEnd = captionBox.CaretIndex;
+        captionPicker.ShowAt(captionButton);
+        var captionMedia = (MediaPicker)captionPicker.Content!;
+        captionMedia.GetVisualDescendants().OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Search emoji").Text = "grinning face";
+        await SettleAsync(window);
+        var captionEmoji = captionMedia.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Grinning face");
+        captionEmoji.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        captionEmoji.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(captionPicker.IsOpen && captionBox.IsFocused && captionBox.Text == originalCaption + "😀😀",
+            "Picking consecutive emoji keeps the caption editor focused and its picker open.");
+        captionBox.Text = originalCaption;
+        captionPicker.Hide();
         IReadOnlyList<AttachmentDraft>? sentFiles = null;
         bool separateText = false;
         string? sentText = null;
@@ -6841,24 +6871,20 @@ internal static partial class Program
 
     private static async Task ExerciseLocalProfileAndRecoveryAsync(MainWindow window)
     {
-        // 1. LoginView standalone: LocalVaultNotice, RetryStorageButton, LocalRecoveryButton, WarningTextBrush error.
         var login = new LoginView();
         window.Width = 410;
         window.Height = 780;
         window.SetView(login);
         await SettleAsync(window);
-        bool retried = false, openedRecovery = false;
+        bool retried = false;
         login.RetryStorageRequested += () => retried = true;
-        login.LocalRecoveryRequested += () => openedRecovery = true;
-        login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
-            message: "YINWYR can't access this device's storage right now.",
-            canLink: false, canRecover: false, hasLocalVault: true, canRetryStorage: true, canOpenLocalRecovery: true);
         login.SetAvailability(hasLocalAccount: true, canSignIn: true, canCreate: false, message: "", showAccountName: true, accountHandle: "someone");
+        Require(!login.FindControl<Button>("RetryStorageButton")!.IsVisible, "Unlock never shows a storage retry.");
         login.FindControl<TextBox>("PasswordBox")!.Text = "";
         login.FindControl<Button>("SignInButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         login.SetAvailability(hasLocalAccount: false, canSignIn: false, canCreate: false,
             message: "YINWYR can't access this device's storage right now.",
-            canLink: false, canRecover: false, hasLocalVault: true, canRetryStorage: true, canOpenLocalRecovery: true);
+            hasLocalVault: true, canRetryStorage: true);
         var signInErr = login.FindControl<TextBlock>("SignInError")!;
         Require(((ISolidColorBrush)signInErr.Foreground!).Color == Palette.WarningText.Color,
             "LoginView sign-in error uses WarningTextBrush for readable warning contrast.");
@@ -6866,13 +6892,11 @@ internal static partial class Program
         signInErr.IsVisible = true;
         await SettleAsync(window);
         var retryBtn = login.FindControl<Button>("RetryStorageButton")!;
-        var recoveryBtn = login.FindControl<Button>("LocalRecoveryButton")!;
         var vaultNotice = login.FindControl<TextBlock>("LocalVaultNotice")!;
-        Require(vaultNotice.IsEffectivelyVisible && retryBtn.IsEffectivelyVisible && recoveryBtn.IsEffectivelyVisible,
-            "LoginView exposes the existing local vault notice, retry storage button, and local recovery options.");
+        Require(vaultNotice.IsEffectivelyVisible && retryBtn.IsEffectivelyVisible,
+            "Inaccessible storage shows a retry.");
         retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        recoveryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        Require(retried && openedRecovery, "LoginView retry and local recovery actions fire their events.");
+        Require(retried, "Retry checks storage again.");
 
         string root = Path.Combine(Path.GetTempPath(), "yinwyr-ws35-host-" + Guid.NewGuid().ToString("N"));
         string accountDir = Path.Combine(root, "account");
@@ -6883,7 +6907,6 @@ internal static partial class Program
         AccountAvailability.SetDebugOverride(true);
         try
         {
-            // 2. WS5 Interrupted vault recovery + explicit local-vs-online erase confirmation + cancel safety.
             Directory.CreateDirectory(accountDir);
             string strayTemp = Path.Combine(accountDir, "vault.key.dead.tmp");
             File.WriteAllBytes(strayTemp, [1, 2, 3]);
@@ -6897,17 +6920,11 @@ internal static partial class Program
                 });
             window.SetView(host);
             await SettleAsync(window);
-            Require(interruptedLogin.FindControl<Button>("LocalRecoveryButton")!.IsEffectivelyVisible,
-                "An interrupted local vault exposes Local vault options on entry.");
-            interruptedLogin.FindControl<Button>("LocalRecoveryButton")!
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            await SettleAsync(window);
-            Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Keep files intact")) &&
-                    host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault")) &&
-                    host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                        (t.Text ?? "").Contains("only removes local files", StringComparison.OrdinalIgnoreCase)),
-                "Interrupted vault recovery shows local-only scope and keeps erase behind explicit options.");
-            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Erase local vault"))
+            var erase = interruptedLogin.FindControl<Button>("EraseDeviceButton")!;
+            Require(erase.IsEffectivelyVisible && !interruptedLogin.FindControl<TextBox>("PasswordBox")!.IsEffectivelyVisible &&
+                    !interruptedLogin.FindControl<Button>("RetryStorageButton")!.IsEffectivelyVisible,
+                "An interrupted vault offers one erase action and no unusable password or retry.");
+            erase
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(host.GetVisualDescendants().OfType<TextBlock>().Any(t =>
@@ -6917,14 +6934,11 @@ internal static partial class Program
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(File.Exists(strayTemp), "Cancelling local vault erase leaves local vault files completely intact.");
-            Require(host.TryNavigateBack(), "Navigating back from recovery returns to sign-in cleanly.");
-            await SettleAsync(window);
-            Require(!File.Exists(Path.Combine(accountDir, "signed.out")),
-                "Navigating back from recovery does not create a signed.out marker.");
+            Require(ReferenceEquals(host.Content, interruptedLogin) && !File.Exists(Path.Combine(accountDir, "signed.out")),
+                "Cancelling returns to entry without marking the account signed out.");
             await host.StopAsync();
             host = null;
 
-            // 3. WS5 VaultPresence.Unavailable: offers Check again & Back, never destructive erase; recovers when obstacle clears.
             File.WriteAllText(blockedPath, "blocking-file");
             var blockedLogin = new LoginView();
             host = new AccountHost(blockedLogin, blockedPath, new Uri("https://yinwyr.test"), _ => null, true,
@@ -6936,18 +6950,11 @@ internal static partial class Program
                 });
             window.SetView(host);
             await SettleAsync(window);
-            Require(blockedLogin.FindControl<Button>("RetryStorageButton")!.IsEffectivelyVisible &&
-                    blockedLogin.FindControl<Button>("LocalRecoveryButton")!.IsEffectivelyVisible,
-                "Unavailable storage shows both Check again and Local vault options on entry.");
-            blockedLogin.FindControl<Button>("LocalRecoveryButton")!
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            await SettleAsync(window);
-            Require(host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Check again")) &&
-                    !host.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Erase local vault")),
-                "Unavailable storage recovery offers retry/back and never offers destructive local erase.");
+            var retry = blockedLogin.FindControl<Button>("RetryStorageButton")!;
+            Require(retry.IsEffectivelyVisible && !blockedLogin.FindControl<Button>("EraseDeviceButton")!.IsEffectivelyVisible,
+                "Inaccessible storage offers retry and never offers erase.");
             File.Delete(blockedPath);
-            host.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Check again"))
-                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            retry.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await SettleAsync(window);
             Require(ReferenceEquals(host.Content, blockedLogin) &&
                     !blockedLogin.FindControl<Button>("RetryStorageButton")!.IsEffectivelyVisible &&
@@ -8472,7 +8479,7 @@ internal static partial class Program
         relinkLogin.LinkAgainRequested += () => relinkFired = true;
         relinkLogin.EraseDeviceRequested += () => eraseFired = true;
         relinkLogin.SetAvailability(true, false, false, "This device was removed from your account.",
-            canLink: true, hasLocalVault: true, canOpenLocalRecovery: true, showRelink: true);
+            canLink: true, hasLocalVault: true, showRelink: true);
         window.SetView(relinkLogin);
         await SettleAsync(window);
         var relinkHeading = relinkLogin.FindControl<TextBlock>("Heading")!.Text;
