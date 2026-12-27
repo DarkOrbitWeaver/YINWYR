@@ -74,7 +74,11 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
                 Source = ChatWallpaperArtwork.GetImage(fallback, theme, inheritedPhoto), Stretch = Stretch.UniformToFill
             }));
         foreach (var kind in ChatWallpaperArtwork.Presets)
+        {
+            if (kind == ChatWallpaperKind.Theme && inheritedKind is not null && current != ChatWallpaperKind.Theme)
+                continue;
             gallery.Children.Add(Choice(kind, PreviewTile(kind)));
+        }
         customThumbnail = new Image { Source = currentPhoto, Stretch = Stretch.UniformToFill };
         customChoice = Choice(ChatWallpaperKind.Custom, customThumbnail);
         if (currentPhoto is not null) gallery.Children.Add(customChoice);
@@ -189,7 +193,8 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch
         };
-        string title = ChatWallpaperArtwork.Name(kind);
+        string title = kind == ChatWallpaperKind.Theme && inheritedKind is not null
+            ? "Theme wallpaper" : ChatWallpaperArtwork.Name(kind);
         var caption = new TextBlock
         {
             Text = title, FontSize = 12, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,

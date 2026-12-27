@@ -7832,7 +7832,7 @@ internal static partial class Program
                 "A chat can turn off its wallpaper while the global default stays active.");
             editChat = shell.ShowConversationWallpaperPickerAsync("chat");
             await SettleAsync(window);
-            Click(FindButton("Use app wallpaper"));
+            Click(FindButton("Default"));
             Click(FindButton("Apply"));
             await editChat;
             Require(vault.ReadChatWallpaperOverride("chat") is null, "A chat can return to the global wallpaper.");
