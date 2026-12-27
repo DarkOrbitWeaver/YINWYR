@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 8;
+    internal const int CurrentSchemaVersion = 9;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -864,6 +864,7 @@ public sealed partial class EncryptedVault : IDisposable
                     """;
                 extra.ExecuteNonQuery();
             }
+            ClearHiddenPeerProfilesInTx(conn, tx);
             using (var dropLegacyTables = conn.CreateCommand())
             {
                 dropLegacyTables.Transaction = tx;

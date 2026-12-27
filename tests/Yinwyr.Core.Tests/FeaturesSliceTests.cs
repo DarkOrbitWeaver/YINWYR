@@ -223,6 +223,84 @@ public sealed class FeaturesSliceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HiddenPeerProfileClearsPreviouslySharedDetails(bool upgrade)
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-hidden-profile-");
+        string path = Path.Combine(directory.FullName, "vault.db");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] peer = RandomNumberGenerator.GetBytes(32);
+        byte[] avatar = RandomNumberGenerator.GetBytes(64);
+        string peerId = Convert.ToHexString(peer);
+        const string sharedName = "Samira Chen";
+        const string handle = "samira";
+        string group;
+        try
+        {
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                SeedOwnAccount(vault);
+                SeedContact(vault, peer, handle, handle);
+                var groupId = RandomNumberGenerator.GetBytes(32);
+                vault.EnsureConversation(new StoredConversation("direct", peer, groupId, false, false, false, 100));
+                Assert.True(vault.UpsertPeerProfile(peer, 1, sharedName, avatar, null, ProfileVisibility.Everyone, 100));
+                Assert.True(vault.SetContactAlias(peer, "Private nickname"));
+                group = vault.CreateLocalGroup("Trip", [peer], 101);
+                vault.AppendLocalGroupTextMessage(group, peer, "Ready", null, 102, isOwn: false);
+                Assert.Equal(sharedName, Assert.Single(vault.LoadGroupMembers(group), member => member.AccountId.SequenceEqual(peer)).DisplayName);
+                if (upgrade)
+                {
+                    vault.RunWriteTransaction((conn, tx) =>
+                    {
+                        using var cmd = conn.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = """
+                            UPDATE peer_profiles SET visibility = $hidden, revision = 2 WHERE account_id = $peer;
+                            PRAGMA user_version = 8;
+                            """;
+                        cmd.Parameters.AddWithValue("$hidden", (int)ProfileVisibility.Nobody);
+                        cmd.Parameters.AddWithValue("$peer", peer);
+                        cmd.ExecuteNonQuery();
+                    });
+                }
+                else
+                {
+                    Assert.True(vault.UpsertPeerProfile(peer, 2, null, null, null, ProfileVisibility.Nobody, 103));
+                    AssertHiddenProfile(vault);
+                }
+            }
+
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            AssertHiddenProfile(reopened);
+
+            void AssertHiddenProfile(EncryptedVault vault)
+            {
+                Assert.False(vault.UpsertPeerProfile(peer, 1, sharedName, avatar, null, ProfileVisibility.Everyone, 104));
+                var profile = Assert.IsType<PeerProfileRecord>(vault.ReadPeerProfile(peer));
+                Assert.Equal(ProfileVisibility.Nobody, profile.Visibility);
+                Assert.Null(profile.DisplayName);
+                Assert.Null(vault.ReadPeerAvatar(peer));
+                Assert.Equal(handle, vault.FindContact(peer)!.DisplayName);
+                var snapshot = vault.BuildWorkspaceSnapshot(isOnline: false, hasMissingProof: false);
+                var friend = Assert.Single(snapshot.Friends, entry => entry.Id == peerId);
+                Assert.Equal("Private nickname", friend.DisplayName);
+                Assert.Equal(handle, friend.ProfileName);
+                var direct = Assert.Single(snapshot.Conversations, chat => chat.Id == "direct");
+                Assert.Equal("Private nickname", direct.DisplayName);
+                var groupChat = Assert.Single(snapshot.Conversations, chat => chat.Id == group);
+                Assert.Equal(handle, Assert.Single(groupChat.Messages).Author);
+                Assert.Equal(handle, Assert.Single(vault.LoadGroupMembers(group), member => member.AccountId.SequenceEqual(peer)).DisplayName);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void PendingGroupSendsPersistRetryAndClear()
     {

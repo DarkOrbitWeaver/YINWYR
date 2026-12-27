@@ -79,6 +79,14 @@ public sealed partial class EncryptedVault
                 return false;
         }
 
+        bool hidden = visibility == ProfileVisibility.Nobody;
+        if (hidden)
+        {
+            normalizedName = null;
+            avatarBytes = null;
+            hashToStore = null;
+        }
+
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
@@ -101,7 +109,11 @@ public sealed partial class EncryptedVault
         cmd.Parameters.AddWithValue("$ts", updatedAtUnixSeconds);
         cmd.ExecuteNonQuery();
 
-        if (normalizedName is not null)
+        if (hidden)
+        {
+            ClearHiddenPeerProfilesInTx(conn, tx, accountId);
+        }
+        else if (normalizedName is not null)
         {
             using var contact = conn.CreateCommand();
             contact.Transaction = tx;
@@ -111,6 +123,28 @@ public sealed partial class EncryptedVault
             contact.ExecuteNonQuery();
         }
         return true;
+    }
+
+    private static void ClearHiddenPeerProfilesInTx(SqliteConnection conn, SqliteTransaction tx, byte[]? accountId = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        string affectedAccounts = accountId is null
+            ? "SELECT account_id FROM peer_profiles WHERE visibility = $hidden"
+            : "SELECT $account";
+        cmd.CommandText = $"""
+            UPDATE peer_profiles SET display_name = NULL, avatar_bytes = NULL, avatar_sha256 = NULL
+            WHERE account_id IN ({affectedAccounts})
+              AND (display_name IS NOT NULL OR avatar_bytes IS NOT NULL OR avatar_sha256 IS NOT NULL);
+            UPDATE contacts SET display_name = handle
+            WHERE account_id IN ({affectedAccounts}) AND display_name <> handle;
+            UPDATE group_members SET display_name = COALESCE(
+                (SELECT contacts.handle FROM contacts WHERE contacts.account_id = group_members.account_id), handle)
+            WHERE account_id IN ({affectedAccounts});
+            """;
+        if (accountId is null) cmd.Parameters.AddWithValue("$hidden", (int)ProfileVisibility.Nobody);
+        else cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.ExecuteNonQuery();
     }
 
     internal bool TryUpsertPeerProfileInTx(
