@@ -151,7 +151,12 @@ public sealed partial class AccountHost
         record.OnKeyDown(Avalonia.Input.Key.Enter, () => password.FocusInput());
         password.OnKeyDown(Avalonia.Input.Key.Enter, () => confirm.FocusInput());
         confirm.OnKeyDown(Avalonia.Input.Key.Enter, () => recover.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
-        EnterSensitiveSurface();
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            clearLinkPage = null;
+            ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
+            return;
+        }
         Content = Page("Recover account", "Old devices are signed out and previous messages are not restored.",
             record, password, confirm, check, error, recover, back);
         FocusEntryPage(record.FocusInput);
@@ -814,8 +819,11 @@ public sealed partial class AccountHost
         if (!CanLink() || shell is null || lifecycle is null || vault is null ||
             stopped || stopping || operation is not null || locking is not null) return;
         ClearLinkPage();
-        EnterSensitiveSurface();
-
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            shell.ShowOperationError(ScreenProtectionUnavailable);
+            return;
+        }
         var scope = BeginLinkFlowScope();
         var activeLifecycle = lifecycle;
 
@@ -1264,6 +1272,10 @@ public sealed partial class AccountHost
                     shell?.RefreshAccountSummary();
                     UpdateServiceAccess();
                     ShowDeviceLinkedSuccess(deviceLabel);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    shell?.ShowOperationError("Approval was interrupted. Check Devices before trying again.");
                 }
                 finally
                 {
@@ -1765,13 +1777,22 @@ public sealed partial class AccountHost
             BeginWorkspace(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
-                var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
-                ct.ThrowIfCancellationRequested();
-                byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
-                ct.ThrowIfCancellationRequested();
-                string packed = PackTransfer(DeviceReplyPrefix, ReturnPrefix, result.ApprovalReturn, OwnerWelcomePrefix, welcome);
-                CryptographicOperations.ZeroMemory(welcome);
-                ShowApprovalReturn(packed);
+                try
+                {
+                    var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
+                    ct.ThrowIfCancellationRequested();
+                    byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
+                    try
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        ShowApprovalReturn(PackTransfer(DeviceReplyPrefix, ReturnPrefix, result.ApprovalReturn, OwnerWelcomePrefix, welcome));
+                    }
+                    finally { CryptographicOperations.ZeroMemory(welcome); }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    shell?.ShowOperationError("Approval was interrupted. Check Devices before trying again.");
+                }
             });
         };
         back.Click += (_, _) => ShowApproveDeviceLinkManual();

@@ -49,6 +49,10 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     }
 
     public long SessionExpiresAtUnixSeconds => Interlocked.Read(ref sessionExpiry);
+    private const int SessionRenewalLeadSeconds = 30;
+    public bool SessionApproachingExpiry =>
+        SessionExpiresAtUnixSeconds is > 0 && SessionExpiresAtUnixSeconds <=
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds() + SessionRenewalLeadSeconds;
 
     public Task RegisterAsync(string rawHandle, string displayName, string deviceLabel, string password,
         IVaultKeyProtector adminProtector, Func<string, CancellationToken, Task<bool>> confirmRecoverySaved,
@@ -269,9 +273,11 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     public Task<bool> RenewSessionAsync(CancellationToken ct = default) => RunAsync(async token =>
     {
         var enrollment = vault.LoadEnrollment() ?? throw new InvalidOperationException("No local account enrollment.");
-        if (SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds() && enrollment is { IsConfirmed: true, StaySignedIn: true })
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long expires = SessionExpiresAtUnixSeconds;
+        if (expires > now + SessionRenewalLeadSeconds && enrollment is { IsConfirmed: true, StaySignedIn: true })
             return true;
-        ClearSession();
+        if (expires <= now) ClearSession();
         var account = vault.LoadAccountState() ?? throw new InvalidDataException("Missing local identity.");
         try
         {
@@ -290,7 +296,13 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         }
         catch (HttpRequestException ex) when (IsUnexplainedRefusal(ex))
         {
+            ClearSession();
             if (await IsAccountClosedAsync(token).ConfigureAwait(false)) throw new DeviceRemovedException("This account was closed.");
+            throw;
+        }
+        catch (DeviceRemovedException)
+        {
+            ClearSession();
             throw;
         }
         finally { ClearAccountSecrets(account); }

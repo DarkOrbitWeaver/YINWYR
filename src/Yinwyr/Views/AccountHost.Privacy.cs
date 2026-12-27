@@ -142,13 +142,18 @@ public sealed partial class AccountHost
     }
 
     private int sensitiveSurfaceDepth;
+    private const string ScreenProtectionUnavailable = "Screen protection is unavailable. Try again.";
+    private sealed class ScreenProtectionException() : IOException(ScreenProtectionUnavailable);
 
     // Recovery keys, private-key prompts and PIN setup must not be capturable
     // even when the ordinary screenshot setting is off.
-    private void EnterSensitiveSurface()
+    private bool EnterSensitiveSurface(bool requireProtection = false)
     {
-        if (Interlocked.Increment(ref sensitiveSurfaceDepth) == 1)
-            applyScreenProtection?.Invoke(true);
+        bool first = Interlocked.Increment(ref sensitiveSurfaceDepth) == 1;
+        if (!first && !requireProtection) return true;
+        if (applyScreenProtection?.Invoke(true) != false || !requireProtection) return true;
+        LeaveSensitiveSurface();
+        return false;
     }
 
     private void LeaveSensitiveSurface()
@@ -574,8 +579,12 @@ public sealed partial class AccountHost
         input.OnKeyDown(Key.Enter, () => submit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
         input.OnKeyDown(Key.Escape, Cancel);
 
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            clearPrompt = null;
+            throw new ScreenProtectionException();
+        }
         using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
-        EnterSensitiveSurface();
         Content = panel;
         Touch();
         FocusEntryPage(input.FocusInput);

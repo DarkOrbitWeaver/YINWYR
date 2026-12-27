@@ -678,6 +678,25 @@ public sealed class FirstConversationTests
         Assert.All(pc.ChatWith(other)!.Messages, m => Assert.Equal(MessageDeliveryState.Delivered, m.Delivery));
     }
 
+    [Fact]
+    public async Task ACallWhoseOpeningReplyWasLostIsLeft()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+        Assert.True(creator.Vault.SetContactFriend(requester.Id, true, Now));
+
+        service.FailPath = "/v1/calls/open";
+        service.FailAfterStore = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            creator.Lifecycle.StartDirectCallAsync(creator.ChatWith(requester)!.Id));
+
+        Assert.Empty(service.OpenCalls);
+    }
+
     // The message was on its way when the phone was removed. It comes from a device that stays.
     [Fact]
     public async Task AMessageSentBeforeADeviceWasRemovedStillArrives()

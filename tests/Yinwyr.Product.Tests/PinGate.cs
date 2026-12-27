@@ -45,9 +45,11 @@ internal static partial class Program
             store.SetSignedOut(true);
 
             bool opened = false;
+            bool canProtectScreen = true;
             var login = new LoginView();
             host = new AccountHost(login, directory, origin, _ => null, true,
                 deviceKeyProtector: () => deviceProtector,
+                applyScreenProtection: enabled => !enabled || canProtectScreen,
                 debugHooks: new AccountHost.DebugHooks
                 {
                     OverrideProtector = purpose => purpose == "administrator" ? administrator : protector,
@@ -66,6 +68,10 @@ internal static partial class Program
             shell.Navigate(AppRoute.Settings);
             shell.SelectSettings(SettingsSection.Devices);
             await SettleAsync(window);
+            canProtectScreen = false;
+            Click(shell.GetVisualDescendants().OfType<Button>().First(b => AutomationProperties.GetName(b) == "Link a device"));
+            await WaitAsync(() => HostShows("Screen protection is unavailable. Try again."), "The link prompt requires screen protection.");
+            canProtectScreen = true;
             Click(shell.GetVisualDescendants().OfType<Button>().First(b => AutomationProperties.GetName(b) == "Link a device"));
             string? code = null;
             await WaitAsync(() => (code = host.GetVisualDescendants().OfType<TextBlock>().Select(AutomationProperties.GetName)

@@ -40,6 +40,7 @@ public sealed partial class AccountHost
     {
         OperationCanceledException => "Cancelled.",
         LocalProfileException => ex.Message,
+        ScreenProtectionException => ex.Message,
         Yinwyr.Core.Transport.ServiceClockException => "Check this device's date and time, then try again.",
         SessionExpiredException => "Your sign-in expired. Sign in again to continue.",
         Yinwyr.Core.Transport.GroupOrderingDisabledException => "The service isn't handling device changes right now, and this chat needs them. Your message is kept.",

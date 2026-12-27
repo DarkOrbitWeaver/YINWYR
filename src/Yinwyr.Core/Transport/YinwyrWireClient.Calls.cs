@@ -222,6 +222,7 @@ public sealed partial class YinwyrWireClient
             throw new InvalidOperationException("A linked device session is required.");
         using var request = BuildCborPost("/v1/calls/" + action, body, includeSession: true);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        await ThrowIfAuthFailureAsync(response, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"Call service returned {(int)response.StatusCode}.", null, response.StatusCode);
         return await ReadBoundedBytesAsync(response.Content, maxResponseBytes, ct).ConfigureAwait(false);

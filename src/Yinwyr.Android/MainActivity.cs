@@ -297,15 +297,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     internal bool SetScreenProtection(bool enabled)
     {
-        void Apply()
-        {
-            if (Window is null) return;
-            if (enabled) Window.AddFlags(WindowManagerFlags.Secure);
-            else Window.ClearFlags(WindowManagerFlags.Secure);
-        }
-        if (Looper.MyLooper() == Looper.MainLooper) Apply();
-        else RunOnUiThread(Apply);
-        return true;
+        if (Looper.MyLooper() != Looper.MainLooper || Window is not { } window) return false;
+        if (enabled) window.AddFlags(WindowManagerFlags.Secure);
+        else window.ClearFlags(WindowManagerFlags.Secure);
+        return window.Attributes is { } attributes && attributes.Flags.HasFlag(WindowManagerFlags.Secure) == enabled;
     }
 
     internal Task StartCallForegroundServiceAsync(CancellationToken ct) =>
@@ -686,30 +681,37 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     private Task EraseAndroidArtifactsAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        try
+        Exception? failure = null;
+        TryCleanup(() =>
         {
             string? filesPath = FilesDir?.AbsolutePath;
             if (!string.IsNullOrWhiteSpace(filesPath))
-            {
-                string welcomeFile = System.IO.Path.Combine(filesPath, "welcome.shown");
-                if (System.IO.File.Exists(welcomeFile)) System.IO.File.Delete(welcomeFile);
-            }
+                System.IO.File.Delete(System.IO.Path.Combine(filesPath, "welcome.shown"));
+        });
+        TryCleanup(() =>
+        {
             string? cachePath = CacheDir?.AbsolutePath;
-            if (!string.IsNullOrWhiteSpace(cachePath) && System.IO.Directory.Exists(cachePath))
+            if (string.IsNullOrWhiteSpace(cachePath)) throw new IOException("Android did not report the cache directory.");
+            if (System.IO.Directory.Exists(cachePath))
             {
                 foreach (string entry in System.IO.Directory.GetFileSystemEntries(cachePath))
-                {
-                    if (System.IO.Directory.Exists(entry)) System.IO.Directory.Delete(entry, recursive: true);
-                    else if (System.IO.File.Exists(entry)) System.IO.File.Delete(entry);
-                }
+                    TryCleanup(() =>
+                    {
+                        if (System.IO.Directory.Exists(entry)) System.IO.Directory.Delete(entry, recursive: true);
+                        else System.IO.File.Delete(entry);
+                    });
             }
-            AndroidMediaExport.ClearPendingExportState(this);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Java.Lang.Exception)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Android artifact cleanup skipped ({ex.GetType().Name}).");
-        }
+        });
+        TryCleanup(() => AndroidMediaExport.ClearPendingExportState(this));
+        if (failure is not null) throw new IOException("Android artifact cleanup was incomplete.", failure);
         return Task.CompletedTask;
+
+        void TryCleanup(Action clean)
+        {
+            try { clean(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Java.Lang.Exception or InvalidOperationException)
+            { failure ??= ex; }
+        }
     }
 
     private static string? TakeNotificationChat(Intent? intent)

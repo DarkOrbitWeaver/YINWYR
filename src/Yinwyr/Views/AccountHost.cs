@@ -182,8 +182,13 @@ public sealed partial class AccountHost : UserControl
             {
                 UpdateServiceAccess();
                 if (operation is null && locking is null && sessionExpiry is not { IsCompleted: false } && lifecycle is { } owner &&
-                    owner.SessionExpiresAtUnixSeconds is > 0 && owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                    sessionExpiry = ExpireSessionAsync(owner);
+                    owner.SessionApproachingExpiry)
+                {
+                    if (owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                        sessionExpiry = ExpireSessionAsync(owner);
+                    else if (activeCall is not null || callBusy)
+                        sessionExpiry = RenewSessionAsync(owner);
+                }
             }
             if (!pinLocked && vault is not null && shell is not null &&
                 Environment.TickCount64 - lastInput >= TimeSpan.FromMinutes(2).TotalMilliseconds &&
@@ -685,6 +690,10 @@ public sealed partial class AccountHost : UserControl
         {
             if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
         }
+        catch (ScreenProtectionException ex)
+        {
+            if (fence.IsStillValid(generation)) await ReturnToEntryAsync(ex.Message);
+        }
         catch (DeviceRemovedException ex)
         {
             if (fence.IsStillValid(generation))
@@ -1078,7 +1087,12 @@ public sealed partial class AccountHost : UserControl
             confirm.Clear();
             LeaveSensitiveSurface();
         };
-        EnterSensitiveSurface();
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            clearLinkPage = null;
+            ShowEntry(ScreenProtectionUnavailable, allowAutoOpen: false);
+            return;
+        }
         Content = Page("Reset password", "Use the recovery key from when you created your account.",
             recovery, password, confirm, error, submit, back);
         FocusEntryPage(recovery.FocusInput);
@@ -2155,6 +2169,11 @@ public sealed partial class AccountHost : UserControl
             result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
         }
 
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            Clear();
+            throw new ScreenProtectionException();
+        }
         clearPrompt = Cancel;
         proceed.Click += (_, _) =>
         {
@@ -2168,7 +2187,6 @@ public sealed partial class AccountHost : UserControl
         };
 
         using var registration = ct.Register(() => Dispatcher.UIThread.Post(Cancel));
-        EnterSensitiveSurface();
         Content = panel;
         Touch();
         key.Focus();
@@ -2224,6 +2242,8 @@ public sealed partial class AccountHost : UserControl
             result.TrySetCanceled(ct.IsCancellationRequested ? ct : new CancellationToken(true));
         }
 
+        if (!EnterSensitiveSurface(requireProtection: true))
+            throw new ScreenProtectionException();
         clearPrompt = CancelInput;
         continueButton.Click += (_, _) =>
         {
@@ -2247,7 +2267,6 @@ public sealed partial class AccountHost : UserControl
 
         using (ct.Register(() => Dispatcher.UIThread.Post(CancelInput)))
         {
-            EnterSensitiveSurface();
             Content = inputPanel;
             input.Focus();
             try { return await result.Task; }

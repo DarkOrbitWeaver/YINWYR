@@ -53,6 +53,8 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     // Requests to the witness fail once a control record was submitted.
     internal bool WitnessRefusesAfterControl { get; set; }
     internal byte[][] RefusesPutTo { get; set; } = [];
+    internal HashSet<string> OpenCalls { get; } = [];
+    internal int RenewalLifetimeSeconds { get; set; } = 900;
     internal List<string> Paths { get; } = [];
 
     internal int UploadCount => uploads.Count;
@@ -210,7 +212,7 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 // Closing an account deletes its device rows, so the service can't say more than this.
                 if (chain.IsRetired) return Error(HttpStatusCode.Unauthorized, "invalid_device_session");
                 if (!chain.ActiveDevices.Any(d => d.DeviceId.AsSpan().SequenceEqual((byte[])fields[3]))) return Error(HttpStatusCode.Unauthorized, "device_removed");
-                return Ok(Map((1, NewSession(chain, (byte[])fields[3])), (2, "linked"), (3, now + 900)));
+                return Ok(Map((1, NewSession(chain, (byte[])fields[3])), (2, "linked"), (3, now + RenewalLifetimeSeconds)));
             }
             case "/v1/auth/finish":
             {
@@ -363,6 +365,12 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
                 if (path == "/v1/groups/advance") groupOrder.TryAdd(slot, Map((1, fields[1]), (2, fields[3]), (3, fields[4]), (4, fields[5]), (5, fields[6])));
                 return groupOrder.TryGetValue(slot, out var winner) ? Ok(winner) : Error(HttpStatusCode.NotFound, "group_order_missing");
             }
+            case "/v1/calls/open":
+                OpenCalls.Add(Hex(fields[1]));
+                return Ok(Map((1, fields[1]), (2, fields[2]), (3, "ringing"), (4, new List<object>())));
+            case "/v1/calls/leave":
+                OpenCalls.Remove(Hex(fields[1]));
+                return Ok(Map((1, true)));
             default:
                 return Error(HttpStatusCode.NotFound, "not_found");
         }

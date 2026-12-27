@@ -394,7 +394,9 @@ public sealed partial class AccountHost
                 error.Text = "Account deletion could not be authorized on this device.";
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or CryptographicException or DeviceVerificationUnavailableException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or
+            InvalidOperationException or CryptographicException or DeviceVerificationUnavailableException or
+            TimeoutException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (passwordInput is not null) passwordInput.Clear();
             error.Text = ex is DeviceVerificationUnavailableException

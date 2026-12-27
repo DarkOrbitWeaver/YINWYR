@@ -20,15 +20,11 @@ internal static class AndroidMediaExport
 
     internal static void ClearPendingExportState(Context context)
     {
-        lock (NamespaceGate) { }
-        try
+        lock (NamespaceGate)
         {
             var prefs = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
-            prefs?.Edit()?.Clear()?.Commit();
-        }
-        catch (Exception ex) when (ex is Java.Lang.Exception or InvalidOperationException)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Media export preference cleanup skipped ({ex.GetType().Name}).");
+            if (prefs?.Edit()?.Clear()?.Commit() != true)
+                throw new IOException("Couldn't clear pending media export preferences.");
         }
     }
 

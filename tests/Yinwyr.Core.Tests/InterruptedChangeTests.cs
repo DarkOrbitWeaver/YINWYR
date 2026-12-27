@@ -69,4 +69,26 @@ public sealed class InterruptedChangeTests
         }
         finally { folder.Delete(recursive: true); }
     }
+
+    [Fact]
+    public async Task EarlyRenewalKeepsTheCurrentSessionUntilReplacementSucceeds()
+    {
+        using var service = new ContactServiceFixture { RenewalLifetimeSeconds = 20 };
+        await using var account = await service.CreateAccountAsync("mira");
+        await account.Lifecycle.DisposeAsync();
+        await using var restarted = service.Reopen(account);
+        Assert.True(await restarted.RenewSessionAsync());
+        long expiry = restarted.SessionExpiresAtUnixSeconds;
+        Assert.True(restarted.SessionApproachingExpiry);
+        Assert.True(expiry > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        service.Offline = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() => restarted.RenewSessionAsync());
+        Assert.Equal(expiry, restarted.SessionExpiresAtUnixSeconds);
+        service.Offline = false;
+        service.RenewalLifetimeSeconds = 900;
+        Assert.True(await restarted.RenewSessionAsync());
+        Assert.True(restarted.SessionExpiresAtUnixSeconds > expiry);
+        Assert.False(restarted.SessionApproachingExpiry);
+    }
 }

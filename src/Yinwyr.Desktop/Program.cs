@@ -160,29 +160,28 @@ internal static class Program
     private static Task EraseDesktopArtifactsAsync(string accountDirectory, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        try
+        Exception? failure = null;
+        string? appRoot = Path.GetDirectoryName(accountDirectory);
+        if (!string.IsNullOrWhiteSpace(appRoot))
         {
-            string? appRoot = Path.GetDirectoryName(accountDirectory);
-            if (!string.IsNullOrWhiteSpace(appRoot))
-            {
-                foreach (string name in new[] { "welcome.shown" })
-                {
-                    string file = Path.Combine(appRoot, name);
-                    if (File.Exists(file)) File.Delete(file);
-                }
-                foreach (string name in new[] { "Cache", "Temp" })
-                {
-                    string dir = Path.Combine(appRoot, name);
-                    if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-                }
-            }
-            string tempDir = Path.Combine(Path.GetTempPath(), "YINWYR");
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            TryCleanup(() => File.Delete(Path.Combine(appRoot, "welcome.shown")));
+            DeleteDirectory(Path.Combine(appRoot, "Cache"));
+            DeleteDirectory(Path.Combine(appRoot, "Temp"));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Desktop artifact cleanup skipped ({ex.GetType().Name}).");
-        }
+        DeleteDirectory(Path.Combine(Path.GetTempPath(), "YINWYR"));
+        if (failure is not null) throw new IOException("Desktop artifact cleanup was incomplete.", failure);
         return Task.CompletedTask;
+
+        void DeleteDirectory(string directory) => TryCleanup(() =>
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch (DirectoryNotFoundException) { }
+        });
+
+        void TryCleanup(Action clean)
+        {
+            try { clean(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failure ??= ex; }
+        }
     }
 }

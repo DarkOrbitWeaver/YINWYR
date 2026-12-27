@@ -28,7 +28,8 @@ public sealed partial class AccountLifecycle
 
             byte[] callId = RandomNumberGenerator.GetBytes(32);
             byte[] contextHash = CallContextHash.Derive(groupId);
-            CallSnapshot snapshot = await wire.OpenCallAsync(callId, contextHash, [peerId], token).ConfigureAwait(false);
+            CallSnapshot snapshot = await EnterCallAsync(callId,
+                () => wire.OpenCallAsync(callId, contextHash, [peerId], token), token).ConfigureAwait(false);
             return new DirectCallSession(chatId, callId, contextHash, groupId, group.GroupContext.Epoch,
                 peerId, snapshot, IsCaller: true);
         }, ct);
@@ -87,7 +88,8 @@ public sealed partial class AccountLifecycle
             if (!group.TryFindLeafForDevice(pending.CallerDeviceId, out uint leaf) || leaf == group.OwnLeafIndex)
                 throw new CryptographicException("Caller device is not an active member of this conversation.");
 
-            CallSnapshot snapshot = await wire.JoinCallAsync(pending.CallId, pending.ContextHash, token).ConfigureAwait(false);
+            CallSnapshot snapshot = await EnterCallAsync(pending.CallId,
+                () => wire.JoinCallAsync(pending.CallId, pending.ContextHash, token), token).ConfigureAwait(false);
             return new DirectCallSession(chatId, pending.CallId, pending.ContextHash, groupId, group.GroupContext.Epoch,
                 conversation.PeerAccountId.ToArray(), snapshot, IsCaller: false);
         }, ct);
@@ -250,6 +252,27 @@ public sealed partial class AccountLifecycle
             throw new CryptographicException("Conversation membership changed; rebuild the call.");
         }
         return group;
+    }
+
+    private async Task<CallSnapshot> EnterCallAsync(byte[] callId, Func<Task<CallSnapshot>> enter, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            CallSnapshot result = await enter().ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or
+            HttpRequestException { StatusCode: null or >= (System.Net.HttpStatusCode)500 })
+        {
+            // A lost reply can leave this device joined. Clean up while the session still allows it.
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await wire.LeaveCallAsync(callId, budget.Token).ConfigureAwait(false); }
+            catch (Exception leave) when (leave is HttpRequestException or IOException or InvalidDataException or
+                InvalidOperationException or OperationCanceledException) { }
+            throw;
+        }
     }
 
     private bool MayCall(StoredConversation conversation) =>
