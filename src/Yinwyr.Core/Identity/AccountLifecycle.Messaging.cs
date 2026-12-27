@@ -216,6 +216,15 @@ public sealed partial class AccountLifecycle
             }
         }
 
+        if (AccountAvailability.CanLinkDevices && own.Chain.ActiveDevices.Count > 1 &&
+            (requestedPeers is null || vault.HasPendingOwnerSync()))
+        {
+            await TryStepAsync("owner sync", async () =>
+            {
+                await SynchronizeSiblingGrantsCoreAsync(own, token).ConfigureAwait(false);
+                changed = true;
+            }).ConfigureAwait(false);
+        }
         await TryStepAsync("introductions", async () => changed |= await ReadIntroductionsAsync(own, token).ConfigureAwait(false) > 0)
             .ConfigureAwait(false);
         // Read after the introductions, so a chat they just opened is received in this pass.

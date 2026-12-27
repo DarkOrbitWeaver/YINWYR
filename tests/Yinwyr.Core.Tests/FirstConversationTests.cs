@@ -925,11 +925,14 @@ public sealed class FirstConversationTests
         var beforeSync = Assert.Single(pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages);
         Assert.Equal(MessageDeliveryState.Queued, beforeSync.Delivery);
 
-        Assert.True(await pc.Lifecycle.SynchronizeSiblingGrantsAsync());
+        Assert.True((await pc.Lifecycle.SyncDirectInboxesAsync()).Changed);
         var afterSend = Assert.Single(pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages);
         Assert.Equal(MessageDeliveryState.Synced, afterSend.Delivery);
 
-        Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        service.FailPath = "/v1/owner/ack";
+        await Assert.ThrowsAsync<HttpRequestException>(() => phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        service.FailPath = null;
+        Assert.True((await phone.Lifecycle.SyncDirectInboxesAsync()).Changed);
         var received = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
         Assert.Equal(eventId, received.Id);
         Assert.Equal("grocery list", received.Body);
@@ -947,6 +950,22 @@ public sealed class FirstConversationTests
         Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
         var withdrawn = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
         Assert.True(withdrawn.IsWithdrawn);
+
+        byte[] content = "Saved attachment"u8.ToArray();
+        using var source = new MemoryStream(content, writable: false);
+        var draft = await pc.Vault.StageFileAttachmentAsync(pcSaved.GroupId, "note.bin", source, default, pcSaved.ChatId, "Caption");
+        string fileId = pc.Vault.AppendSavedAttachment(pcSaved.ChatId, draft, null, now + 3);
+        Assert.Equal(MessageDeliveryState.Queued, pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages.Single(m => m.Id == fileId).Delivery);
+        Assert.True((await pc.Lifecycle.SyncPendingDirectInboxesAsync()).Changed);
+        Assert.True((await phone.Lifecycle.SyncDirectInboxesAsync()).Changed);
+        Assert.Equal(MessageDeliveryState.Synced, pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages.Single(m => m.Id == fileId).Delivery);
+        var receivedFile = phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages.Single(m => m.Id == fileId);
+        Assert.Equal("Caption", receivedFile.Attachment?.Caption);
+        using (var stored = phone.Vault.ReadMessageAttachment(phoneSaved.ChatId, fileId, phoneSaved.GroupId))
+            Assert.Empty(stored.Ciphertext);
+        byte[] downloaded = await phone.Lifecycle.OpenDirectAttachmentAsync(phoneSaved.ChatId, fileId);
+        try { Assert.Equal(content, downloaded); }
+        finally { CryptographicOperations.ZeroMemory(downloaded); }
     }
 
     private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other, bool otherIsAway = false)

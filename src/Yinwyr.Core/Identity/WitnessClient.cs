@@ -44,6 +44,7 @@ public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
+                    // Match the service client's Android revocation behavior.
                     CertificateRevocationCheckMode = OperatingSystem.IsAndroid()
                         ? X509RevocationMode.NoCheck
                         : X509RevocationMode.Online,

@@ -8,8 +8,6 @@ namespace Yinwyr.Core.Identity;
 
 public sealed partial class AccountLifecycle
 {
-    // Runs during an explicit workspace synchronization. No separate recovery
-    // or contact identity is inferred from membership in the owner's group.
     public Task<bool> SynchronizeSiblingGrantsAsync(CancellationToken ct=default)=>RunAsync(async token=>
     {
         RequireServiceSession();
@@ -38,20 +36,33 @@ public sealed partial class AccountLifecycle
         await vault.MessagingGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ulong epoch;
             using(var group=vault.LoadMlsGroupSession(gid))
+            {
                 if(group is null || vault.HasPendingGroupAdvance(gid)||
                     !OwnerGroupAdmission.MatchesRoster(group,chain,local))return false;
+                epoch = group.GroupContext.Epoch;
+            }
+            bool savedSynced = await FlushOwnerOutboxAsync(view, gid, local, epoch, ct).ConfigureAwait(false);
             bool complete=true;
             foreach(var device in chain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(local)))
             {
                 now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if(!view.Freshness.IsCurrentFor(chain,now))throw new CryptographicException("Owner authority expired.");
+                var envelope=vault.LoadOwnerGrantEnvelope(device.DeviceId);
+                if (envelope is { Accepted: true } && envelope.Epoch == epoch && envelope.Expires > now &&
+                    envelope.GroupId.AsSpan().SequenceEqual(gid))
+                {
+                    byte[]? capability = vault.ReadSiblingCapability(device.DeviceId, chain.RecoveryGeneration);
+                    if (capability is null) complete = false;
+                    else CryptographicOperations.ZeroMemory(capability);
+                    continue;
+                }
                 byte[] signed=await IssueSiblingGrantCoreAsync(view,device.DeviceId,ct).ConfigureAwait(false);
                 try
                 {
                     using var grant=SiblingMailboxGrant.Verify(signed,chain,device.DeviceId);
                     using var group=vault.LoadMlsGroupSession(gid)??throw new InvalidOperationException("Owner group unavailable.");
-                    var envelope=vault.LoadOwnerGrantEnvelope(device.DeviceId);
                     if(envelope is null||!envelope.IsCurrent(group,grant,now))
                     {
                         var control=new AuthenticatedAppEvent(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)),
@@ -81,13 +92,12 @@ public sealed partial class AccountLifecycle
                 }
                 finally{CryptographicOperations.ZeroMemory(signed);}
             }
-            bool savedSynced = await FlushOwnerSavedOutboxAsync(view, gid, local, ct).ConfigureAwait(false);
             return complete && savedSynced;
         }
         finally{vault.MessagingGate.Release();}
     }
 
-    private async Task<bool> FlushOwnerSavedOutboxAsync(WitnessedDirectory view, byte[] gid, byte[] local, CancellationToken ct)
+    private async Task<bool> FlushOwnerOutboxAsync(WitnessedDirectory view, byte[] gid, byte[] local, ulong epoch, CancellationToken ct)
     {
         var chain = view.Chain;
         var activeOther = chain.ActiveDevices
@@ -100,6 +110,9 @@ public sealed partial class AccountLifecycle
         if (pending.Count == 0) return true;
 
         bool complete = true;
+        string savedChatId = EncryptedVault.DeriveSavedConversationId(chain.AccountId);
+        byte[] savedGroupId = Convert.FromHexString(savedChatId);
+        var uploaded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in pending)
         {
             ct.ThrowIfCancellationRequested();
@@ -113,14 +126,33 @@ public sealed partial class AccountLifecycle
             byte[]? digest = row.PayloadDigest;
             long expiresAt = row.ExpiresAt ?? 0;
 
-            if (deliveryId is null || sealedBytes is null || digest is null || expiresAt <= now)
+            if (deliveryId is null || sealedBytes is null || digest is null || expiresAt <= now ||
+                !PrivateMessage.TryPeekHeader(sealedBytes, out byte[] sealedGroup, out ulong sealedEpoch, out _) ||
+                sealedEpoch != epoch || !sealedGroup.AsSpan().SequenceEqual(gid))
             {
                 using var group = vault.LoadMlsGroupSession(gid);
                 if (group is null || vault.HasPendingGroupAdvance(gid) || !OwnerGroupAdmission.MatchesRoster(group, chain, local))
                     return false;
+                bool attachment = row.Kind == ApplicationEventKind.FileAttachment;
+                using var file = attachment ? vault.ReadMessageAttachment(savedChatId, row.EventId, savedGroupId) : null;
+                if (file is not null && !uploaded.Contains(row.EventId))
+                {
+                    var descriptor = AttachmentManifest.Describe(file.Manifest, savedGroupId);
+                    try
+                    {
+                        await AttachmentTransfer.UploadAsync(wire, descriptor, file.Ciphertext, ct).ConfigureAwait(false);
+                    }
+                    catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.InsufficientStorage)
+                    {
+                        complete = false;
+                        continue;
+                    }
+                    uploaded.Add(row.EventId);
+                    now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                }
                 var appEvent = new AuthenticatedAppEvent(
-                    row.EventId, gid, chain.AccountId, local, row.LogicalSequence, row.Kind,
-                    row.BodyText, row.TargetEventId, row.CreatedAt, null, null);
+                    row.EventId, attachment ? savedGroupId : gid, chain.AccountId, local, row.LogicalSequence, row.Kind,
+                    row.BodyText, row.TargetEventId, row.CreatedAt, null, file?.Manifest);
                 byte[] encoded = appEvent.Encode();
                 try { sealedBytes = group.SealBucketedApplicationMessage(encoded); }
                 finally { CryptographicOperations.ZeroMemory(encoded); }
@@ -233,7 +265,11 @@ public sealed partial class AccountLifecycle
                         sender=leaf.Credential.Identity;
                         var control=AuthenticatedAppEvent.DecodeForReceive(payload);
                         record=control.BinaryPayload;
-                        if(!control.ConversationGroupId.AsSpan().SequenceEqual(gid)||
+                        bool attachment = control.Kind == ApplicationEventKind.FileAttachment;
+                        bool matchesGroup = attachment
+                            ? Convert.ToHexString(control.ConversationGroupId) == EncryptedVault.DeriveSavedConversationId(chain.AccountId)
+                            : control.ConversationGroupId.AsSpan().SequenceEqual(gid);
+                        if(!matchesGroup||
                             !control.AuthorAccountId.AsSpan().SequenceEqual(chain.AccountId)||
                             !control.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity))
                             throw new CryptographicException("Invalid owner grant event.");
@@ -242,6 +278,12 @@ public sealed partial class AccountLifecycle
                             if(record is not null||control.ExpiresAtUnixSeconds is not null)
                                 throw new CryptographicException("Invalid saved message sync event.");
                             savedEvent=control;
+                        }
+                        else if (attachment)
+                        {
+                            if (control.TargetEventId is not null || control.ExpiresAtUnixSeconds is not null)
+                                throw new CryptographicException("Invalid saved attachment.");
+                            savedEvent = control;
                         }
                         else if(control.Kind!=ApplicationEventKind.CapabilityRotation)
                         {
@@ -268,7 +310,7 @@ public sealed partial class AccountLifecycle
                     finally
                     {
                         if(payload is not null)CryptographicOperations.ZeroMemory(payload);
-                        if(record is not null)CryptographicOperations.ZeroMemory(record);
+                        if(record is not null && savedEvent is null)CryptographicOperations.ZeroMemory(record);
                     }
                     if(unsupported is { } unsup)
                     {
@@ -278,8 +320,15 @@ public sealed partial class AccountLifecycle
                     }
                     else if(savedEvent is not null && sender is not null)
                     {
-                        vault.CommitOwnerSavedEvent(chain,view.Freshness,local,sender,envelope,savedEvent,session,
-                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),meta,loaded.Token);
+                        try
+                        {
+                            vault.CommitOwnerSavedEvent(chain,view.Freshness,local,sender,envelope,savedEvent,session,
+                                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),meta,loaded.Token);
+                        }
+                        finally
+                        {
+                            if (record is not null) CryptographicOperations.ZeroMemory(record);
+                        }
                     }
                     else if(grant is not null)
                     {

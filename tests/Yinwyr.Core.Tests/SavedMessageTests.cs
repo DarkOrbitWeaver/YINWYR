@@ -8,6 +8,80 @@ namespace Yinwyr.Core.Tests;
 public sealed class SavedMessageTests
 {
     [Fact]
+    public void UpgradingPreservesThePendingOwnerEnvelopeAndLocalMessage()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-owner-outbox-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] sibling = RandomNumberGenerator.GetBytes(16);
+        byte[] delivery = RandomNumberGenerator.GetBytes(16);
+        byte[] sealedBytes = RandomNumberGenerator.GetBytes(128);
+        byte[] digest = SHA384.HashData(sealedBytes);
+        string path = Path.Combine(directory.FullName, "vault.db");
+        try
+        {
+            string eventId;
+            string chatId;
+            using (var old = EncryptedVault.OpenOrCreate(path, key))
+            {
+                SeedAccount(old, RandomNumberGenerator.GetBytes(32));
+                chatId = old.EnsureSavedConversation()?.ChatId ?? throw new InvalidOperationException();
+                old.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "INSERT INTO devices VALUES($device,'Sibling',X'',X'',X'',100,0,0);";
+                    cmd.Parameters.AddWithValue("$device", sibling);
+                    cmd.ExecuteNonQuery();
+                });
+                eventId = old.AppendSavedText(chatId, "Before upgrade", null, 101);
+                old.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        UPDATE owner_sync_outbox SET delivery_id=$delivery,sealed_bytes=$ciphertext,payload_digest=$digest,expires_at=1000;
+                        DROP TRIGGER remove_owner_attachment_sync;
+                        ALTER TABLE owner_sync_outbox RENAME TO saved_sync_outbox;
+                        PRAGMA user_version=11;
+                        """;
+                    cmd.Parameters.AddWithValue("$delivery", delivery);
+                    cmd.Parameters.AddWithValue("$ciphertext", sealedBytes);
+                    cmd.Parameters.AddWithValue("$digest", digest);
+                    cmd.ExecuteNonQuery();
+                });
+            }
+
+            using var upgraded = EncryptedVault.OpenExisting(path, key);
+            var pending = Assert.Single(upgraded.LoadPendingSavedSyncRows());
+            Assert.Equal(eventId, pending.EventId);
+            Assert.Equal(sibling, pending.TargetDeviceId);
+            Assert.Equal(delivery, pending.DeliveryId);
+            Assert.Equal(sealedBytes, pending.SealedBytes);
+            Assert.Equal(digest, pending.PayloadDigest);
+            Assert.Throws<InvalidOperationException>(() =>
+                upgraded.ConfirmSavedSyncEnvelope(eventId, sibling, new byte[16], digest, [sibling]));
+            var conversation = Assert.Single(upgraded.BuildWorkspaceSnapshot(false, false).Conversations, c => c.Id == chatId);
+            Assert.Equal("Before upgrade", Assert.Single(conversation.Messages).Body);
+            Assert.Equal(MessageDeliveryState.Queued, Assert.Single(conversation.Messages).Delivery);
+            upgraded.ConfirmSavedSyncEnvelope(eventId, sibling, delivery, digest, [sibling]);
+            Assert.Empty(upgraded.LoadPendingSavedSyncRows());
+            var refreshed = Assert.Single(upgraded.BuildWorkspaceSnapshot(false, false).Conversations, c => c.Id == chatId);
+            Assert.Equal(MessageDeliveryState.Synced, Assert.Single(refreshed.Messages).Delivery);
+            Assert.False(upgraded.RunRead(conn =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT 1 FROM sqlite_schema WHERE name='saved_sync_outbox';";
+                return cmd.ExecuteScalar() is not null;
+            }));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public void SavedConversationIsPrivateStableAndOwnsItsMessages()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-saved-");

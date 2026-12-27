@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 11;
+    internal const int CurrentSchemaVersion = 12;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -478,7 +478,7 @@ public sealed partial class EncryptedVault : IDisposable
                 accepted INTEGER NOT NULL CHECK(accepted IN(0,1))
             );
 
-            CREATE TABLE IF NOT EXISTS saved_sync_outbox (
+            CREATE TABLE IF NOT EXISTS owner_sync_outbox (
                 event_id TEXT NOT NULL,
                 target_device_id BLOB NOT NULL,
                 kind INTEGER NOT NULL,
@@ -765,6 +765,12 @@ public sealed partial class EncryptedVault : IDisposable
                 PRIMARY KEY (event_id, chunk_index)
             );
 
+            CREATE TRIGGER IF NOT EXISTS remove_owner_attachment_sync
+            AFTER DELETE ON message_attachments
+            BEGIN
+                DELETE FROM owner_sync_outbox WHERE event_id=OLD.event_id;
+            END;
+
             CREATE TABLE IF NOT EXISTS download_cache_state (
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 epoch INTEGER NOT NULL CHECK(epoch>=0),
@@ -1018,6 +1024,24 @@ public sealed partial class EncryptedVault : IDisposable
             }
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
+            using (var oldOutbox = conn.CreateCommand())
+            {
+                oldOutbox.Transaction = tx;
+                oldOutbox.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='saved_sync_outbox';";
+                if (oldOutbox.ExecuteScalar() is not null)
+                {
+                    oldOutbox.CommandText = """
+                        INSERT INTO owner_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,
+                            logical_sequence,created_at,delivery_id,sealed_bytes,payload_digest,expires_at,accepted)
+                        SELECT event_id,target_device_id,kind,CASE WHEN accepted=0 THEN body_text ELSE '' END,
+                            target_event_id,logical_sequence,created_at,delivery_id,
+                            CASE WHEN accepted=0 THEN sealed_bytes END,payload_digest,expires_at,accepted
+                        FROM saved_sync_outbox;
+                        DROP TABLE saved_sync_outbox;
+                        """;
+                    oldOutbox.ExecuteNonQuery();
+                }
+            }
             using (var fkCheck = conn.CreateCommand())
             {
                 fkCheck.Transaction = tx;
@@ -1063,21 +1087,6 @@ public sealed partial class EncryptedVault : IDisposable
                         account_id BLOB NOT NULL CHECK(length(account_id)=32),
                         revision INTEGER NOT NULL,
                         PRIMARY KEY(chat_id, account_id)
-                    );
-                    CREATE TABLE IF NOT EXISTS saved_sync_outbox (
-                        event_id TEXT NOT NULL,
-                        target_device_id BLOB NOT NULL,
-                        kind INTEGER NOT NULL,
-                        body_text TEXT NOT NULL,
-                        target_event_id TEXT,
-                        logical_sequence INTEGER NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        delivery_id BLOB,
-                        sealed_bytes BLOB,
-                        payload_digest BLOB,
-                        expires_at INTEGER,
-                        accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN(0,1)),
-                        PRIMARY KEY(event_id, target_device_id)
                     );
                     """;
                 groupLeaves.ExecuteNonQuery();

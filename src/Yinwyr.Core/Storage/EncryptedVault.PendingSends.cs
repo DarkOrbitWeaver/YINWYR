@@ -550,12 +550,16 @@ public sealed partial class EncryptedVault
                         (SELECT 1 FROM conversations c WHERE c.chat_id = e.chat_id AND c.peer_account_id IN stopped)
                 UNION ALL
                 SELECT retry_at FROM outgoing_introductions WHERE peer_account_id NOT IN stopped
+                UNION ALL
+                SELECT $now WHERE EXISTS(SELECT 1 FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
+                    WHERE $ownerSync AND o.accepted=0 AND d.pending_removal=0)
             );
             """;
         cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);
         cmd.Parameters.AddWithValue("$pinned", (int)FriendTrustState.Pinned);
         cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
         cmd.Parameters.AddWithValue("$now", nowUnixSeconds);
+        cmd.Parameters.AddWithValue("$ownerSync", AccountAvailability.CanLinkDevices);
         object? due = cmd.ExecuteScalar();
         return due is null || due == DBNull.Value ? null : Convert.ToInt64(due);
     });

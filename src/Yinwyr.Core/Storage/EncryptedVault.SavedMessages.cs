@@ -143,8 +143,11 @@ public sealed partial class EncryptedVault
             }
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, chatId, nowUnixSeconds);
+            var delivery = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+                ApplicationEventKind.FileAttachment, "", null, sequence, nowUnixSeconds)
+                ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, chatId, owner.AccountId, owner.DeviceId, sequence,
-                "attachment", label, null, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
+                "attachment", label, null, delivery, nowUnixSeconds, null, false, false);
             if (!InsertEventInternal(conn, tx, stored))
                 throw new InvalidOperationException("The saved attachment could not be committed.");
             PromoteStagedAttachmentInTx(conn, tx, eventId, chatId, groupId, draftId, staged.Manifest, matchingDraft, draftRevision);
@@ -173,8 +176,11 @@ public sealed partial class EncryptedVault
             var owner = RequireSavedConversationInTx(conn, tx, saved.ChatId);
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, saved.ChatId, nowUnixSeconds);
+            bool hasSiblings = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+                ApplicationEventKind.TextMessage, body, null, sequence, nowUnixSeconds);
+            var delivery = hasSiblings ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, saved.ChatId, owner.AccountId, owner.DeviceId, sequence,
-                "text", body, null, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
+                "text", body, null, delivery, nowUnixSeconds, null, false, false);
             if (!InsertEventInternal(conn, tx, stored))
                 throw new InvalidOperationException("The saved message could not be committed.");
             TouchConversationInternal(conn, tx, saved.ChatId, nowUnixSeconds);
@@ -218,8 +224,11 @@ public sealed partial class EncryptedVault
                 var owner = RequireSavedConversationInTx(conn, tx, saved.ChatId);
                 string eventId = NewLocalEventId();
                 long sequence = NextLocalSequenceInTx(conn, tx, saved.ChatId, nowUnixSeconds);
+                var delivery = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId,
+                    ApplicationEventKind.FileAttachment, "", null, sequence, nowUnixSeconds)
+                    ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
                 var copy = new StoredChatEvent(eventId, saved.ChatId, owner.AccountId, owner.DeviceId, sequence,
-                    "attachment", label, null, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
+                    "attachment", label, null, delivery, nowUnixSeconds, null, false, false);
                 if (!InsertEventInternal(conn, tx, copy))
                     throw new InvalidOperationException("The saved attachment could not be committed.");
                 PromoteStagedAttachmentInTx(conn, tx, eventId, saved.ChatId, saved.GroupId, stagedId,
@@ -419,7 +428,7 @@ public sealed partial class EncryptedVault
             using var ins = conn.CreateCommand();
             ins.Transaction = tx;
             ins.CommandText = """
-                INSERT INTO saved_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,accepted)
+                INSERT INTO owner_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,accepted)
                 VALUES($eid,$target,$kind,$body,$ref,$seq,$ts,0)
                 ON CONFLICT(event_id,target_device_id) DO NOTHING;
                 """;
@@ -435,7 +444,7 @@ public sealed partial class EncryptedVault
         return true;
     }
 
-    private static string DeriveSavedConversationId(ReadOnlySpan<byte> accountId)
+    internal static string DeriveSavedConversationId(ReadOnlySpan<byte> accountId)
     {
         byte[] input = new byte[SavedConversationDomain.Length + accountId.Length];
         SavedConversationDomain.CopyTo(input, 0);

@@ -128,16 +128,26 @@ public sealed partial class EncryptedVault
         string? TargetEventId, long LogicalSequence, long CreatedAt,
         byte[]? DeliveryId, byte[]? SealedBytes, byte[]? PayloadDigest, long? ExpiresAt);
 
+    internal bool HasPendingOwnerSync() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
+                          WHERE o.accepted=0 AND d.pending_removal=0);
+            """;
+        return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
+    });
+
     internal List<SavedSyncOutboxRow> LoadPendingSavedSyncRows() => RunRead(conn =>
     {
         var list = new List<SavedSyncOutboxRow>();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,
-                   delivery_id,sealed_bytes,payload_digest,expires_at
-            FROM saved_sync_outbox
-            WHERE accepted=0
-            ORDER BY created_at, logical_sequence, event_id
+            SELECT o.event_id,o.target_device_id,o.kind,o.body_text,o.target_event_id,o.logical_sequence,o.created_at,
+                   o.delivery_id,o.sealed_bytes,o.payload_digest,o.expires_at
+            FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
+            WHERE o.accepted=0 AND d.pending_removal=0
+            ORDER BY o.created_at, o.logical_sequence, o.event_id, o.target_device_id
             LIMIT 64;
             """;
         using var r = cmd.ExecuteReader();
@@ -168,7 +178,7 @@ public sealed partial class EncryptedVault
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    UPDATE saved_sync_outbox
+                    UPDATE owner_sync_outbox
                     SET delivery_id=$delivery, sealed_bytes=$ct, payload_digest=$digest, expires_at=$exp
                     WHERE event_id=$eid AND target_device_id=$target AND accepted=0;
                     """;
@@ -191,19 +201,19 @@ public sealed partial class EncryptedVault
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            UPDATE saved_sync_outbox SET accepted=1
+            UPDATE owner_sync_outbox SET accepted=1, sealed_bytes=NULL, body_text=''
             WHERE event_id=$eid AND target_device_id=$target AND delivery_id=$delivery AND payload_digest=$digest;
             """;
         cmd.Parameters.AddWithValue("$eid", eventId);
         cmd.Parameters.AddWithValue("$target", targetDeviceId);
         cmd.Parameters.AddWithValue("$delivery", deliveryId);
         cmd.Parameters.AddWithValue("$digest", digest);
-        cmd.ExecuteNonQuery();
+        if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Owner sync envelope changed.");
 
         if (activeOtherDevices.Count == 0) return;
         using var remaining = conn.CreateCommand();
         remaining.Transaction = tx;
-        remaining.CommandText = "SELECT target_device_id FROM saved_sync_outbox WHERE event_id=$eid AND accepted=0;";
+        remaining.CommandText = "SELECT target_device_id FROM owner_sync_outbox WHERE event_id=$eid AND accepted=0;";
         remaining.Parameters.AddWithValue("$eid", eventId);
         bool stillPending = false;
         using (var r = remaining.ExecuteReader())
@@ -250,14 +260,33 @@ public sealed partial class EncryptedVault
                 if (CheckDedupInTx(conn, tx, delivery, gid, envelope.Digest) != DeliveryDedupStatus.New) return;
                 var savedChat = EnsureSavedConversationInTx(conn, tx)
                     ?? throw new InvalidOperationException("Saved messages unavailable.");
-                if (savedEvent.Kind == ApplicationEventKind.TextMessage)
+                if (savedEvent.Kind is ApplicationEventKind.TextMessage or ApplicationEventKind.FileAttachment)
                 {
+                    var manifest = savedEvent.BinaryPayload;
+                    string type = manifest is null ? "text" : "attachment";
+                    string body = savedEvent.BodyText;
+                    if (manifest is not null)
+                    {
+                        var info = AttachmentManifest.Describe(manifest, savedChat.GroupId).Info;
+                        body = info.Kind == AttachmentKind.Text ? "Text file" : info.Name;
+                    }
                     var stored = new StoredChatEvent(savedEvent.EventId, savedChat.ChatId, chain.AccountId,
-                        senderDevice, savedEvent.LogicalSequence, "text", savedEvent.BodyText,
+                        senderDevice, savedEvent.LogicalSequence, type, body,
                         savedEvent.TargetEventId, MessageDeliveryState.Synced, savedEvent.CreatedAtUnixSeconds,
                         null, false, false);
                     if (InsertEventInternal(conn, tx, stored))
+                    {
+                        if (manifest is not null)
+                        {
+                            using var visible = conn.CreateCommand();
+                            visible.Transaction = tx;
+                            visible.CommandText = "SELECT 1 FROM events WHERE event_id=$id AND is_withdrawn=0 AND is_deleted_local=0;";
+                            visible.Parameters.AddWithValue("$id", savedEvent.EventId);
+                            if (visible.ExecuteScalar() is not null)
+                                InsertMessageAttachmentInTx(conn, tx, savedEvent.EventId, savedChat.GroupId, manifest);
+                        }
                         TouchConversationInternal(conn, tx, savedChat.ChatId, savedEvent.CreatedAtUnixSeconds);
+                    }
                 }
                 else if (savedEvent.Kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage &&
                     savedEvent.TargetEventId is { Length: > 0 } targetId)

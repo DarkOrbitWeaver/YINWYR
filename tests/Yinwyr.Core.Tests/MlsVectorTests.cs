@@ -1,6 +1,7 @@
 ﻿using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Org.BouncyCastle.Crypto.Digests;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Mls;
@@ -10,6 +11,42 @@ namespace Yinwyr.Core.Tests;
 
 public sealed class MlsVectorTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    [InlineData(400)]
+    public void HpkeDigestsMatchAcrossPlatformImplementations(int length)
+    {
+        byte[] input = Enumerable.Range(0, length).Select(i => (byte)(i * 31)).ToArray();
+        var shake = new ShakeDigest(256);
+        shake.BlockUpdate(input);
+        byte[] expanded = new byte[96];
+        shake.OutputFinal(expanded, 0, expanded.Length);
+        Assert.Equal(expanded, HpkeSuite.ComputeShake256(input, expanded.Length));
+
+        var sha3 = new Sha3Digest(256);
+        sha3.BlockUpdate(input);
+        byte[] digest = new byte[32];
+        sha3.DoFinal(digest, 0);
+        Assert.Equal(digest, HpkeSuite.ComputeSha3_256(input));
+    }
+
+    [Fact]
+    public void HybridHpkeOpensItsCiphertextAndRejectsDamage()
+    {
+        var hpke = MlsCipherSuite.PqHybrid0x0020.Hpke;
+        var (secret, publicKey) = hpke.GenerateKeyPair();
+        byte[] plaintext = "key package round trip"u8.ToArray();
+        try
+        {
+            var (enc, ciphertext) = hpke.SealBase(publicKey, "fixture"u8, "context"u8, plaintext);
+            Assert.Equal(plaintext, hpke.OpenBase(enc, secret, "fixture"u8, "context"u8, ciphertext));
+            ciphertext[^1] ^= 1;
+            Assert.ThrowsAny<CryptographicException>(() => hpke.OpenBase(enc, secret, "fixture"u8, "context"u8, ciphertext));
+        }
+        finally { CryptographicOperations.ZeroMemory(secret); }
+    }
+
     private static readonly string FixtureRoot = FindRepoPath("artifacts/test-fixtures");
     private static readonly string MlsVectorsDir = Path.Combine(FixtureRoot, "mls");
     private static readonly string WycheproofDir = Path.Combine(FixtureRoot, "wycheproof/testvectors_v1");

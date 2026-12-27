@@ -75,6 +75,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             var ssl = new SslClientAuthenticationOptions
             {
                 EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
+                // Android's revocation check fails on this transport. Chain and hostname checks still apply.
                 CertificateRevocationCheckMode = AllowInsecureLoopbackForTests(baseUri) || OperatingSystem.IsAndroid()
                     ? X509RevocationMode.NoCheck
                     : X509RevocationMode.Online,
