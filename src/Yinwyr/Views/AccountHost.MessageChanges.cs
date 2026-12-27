@@ -45,7 +45,11 @@ public sealed partial class AccountHost
                 bool saved = await Task.Run(() => vault.EditSavedMessage(chatId, eventId, body, revision, now), ct);
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
-                if (saved) shell.CompleteMessageEdit(chatId, eventId);
+                if (saved)
+                {
+                    shell.CompleteMessageEdit(chatId, eventId);
+                    KickSavedDeviceSync();
+                }
                 else shell.ShowOperationError("The saved message changed before this edit was saved.");
             });
             return;
@@ -84,6 +88,16 @@ public sealed partial class AccountHost
         });
     }
 
+    private void KickSavedDeviceSync()
+    {
+        if (!HasServiceSession() || shell is null || shell.CurrentSnapshot.Devices.Count <= 1) return;
+        _ = Task.Run(async () =>
+        {
+            if (await SynchronizeOwnDevicesAsync(CancellationToken.None) && CanUseWorkspace())
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = shell?.RefreshLocalWorkspaceAsync());
+        });
+    }
+
     private void RequestMessageWithdrawal(string peerId, string chatId, string eventId)
     {
         if (!CanUseWorkspace()) return;
@@ -96,6 +110,7 @@ public sealed partial class AccountHost
                 ct.ThrowIfCancellationRequested();
                 await shell!.RefreshLocalWorkspaceAsync();
                 if (!saved) shell.ShowOperationError("The saved message is no longer available.");
+                else KickSavedDeviceSync();
             });
             return;
         }

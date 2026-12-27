@@ -42,6 +42,7 @@ internal sealed unsafe class SetupWindow
 
     private static SetupWindow? current;
     private readonly bool uninstallMode;
+    private readonly bool isUpdate;
     private readonly SetupPaths paths;
     private readonly string version;
     private readonly string? screenshotPath;
@@ -83,12 +84,13 @@ internal sealed unsafe class SetupWindow
     internal SetupWindow(bool uninstallMode, SetupPaths paths, string version, string? screenshotPath = null)
     {
         this.uninstallMode = uninstallMode;
+        this.isUpdate = !uninstallMode && Directory.Exists(paths.AppDir);
         this.paths = paths;
         this.version = version;
         this.screenshotPath = screenshotPath;
         statusText = uninstallMode
             ? "Choose what to remove from this PC."
-            : (Directory.Exists(paths.AppDir) ? $"Update YINWYR to {version}" : $"Install YINWYR {version}");
+            : (isUpdate ? $"Update YINWYR to {version}" : $"Install YINWYR {version}");
         detailText = uninstallMode
             ? paths.AppDir
             : paths.AppDir;
@@ -265,7 +267,7 @@ internal sealed unsafe class SetupWindow
             }
             detailText = err ?? (uninstallMode ? "YINWYR was removed from this PC." : paths.AppDir);
             state = err is null ? State.Done : State.Failed;
-            if (err is null) statusText = uninstallMode ? "Uninstall complete." : "Installed.";
+            if (err is null) statusText = uninstallMode ? "Uninstall complete." : (isUpdate ? "Updated." : "Installed.");
             else statusText = uninstallMode ? "Uninstall failed." : "Setup failed.";
             PostMessageW(hwnd, WmAppDone, 0, 0);
         });
@@ -442,7 +444,7 @@ internal sealed unsafe class SetupWindow
             else
             {
                 uint bg = downId == IdPrimary ? 0xFFD0D0D0 : hoverId == IdPrimary ? 0xFFFFFFFF : 0xFFF5F5F5;
-                string label = Directory.Exists(paths.AppDir) ? "Update" : "Install";
+                string label = isUpdate ? "Update" : "Install";
                 DrawButton(g, primaryRect, state == State.Failed ? "Retry" : label, bg, bg, 0xFF080808, false, false);
             }
         }

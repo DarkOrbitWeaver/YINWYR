@@ -508,6 +508,12 @@ public sealed partial class AccountHost
                 await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
                 if(draftRevision>0) sentDrafts[chatId]=draftRevision;
                 ShowStored();
+                if(HasServiceSession() && workspace.CurrentSnapshot.Devices.Count>1)
+                    _ = Task.Run(async () =>
+                    {
+                        if (await SynchronizeOwnDevicesAsync(CancellationToken.None) && Current())
+                            Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = workspace.RefreshLocalWorkspaceAsync());
+                    });
                 return true;
             }
             var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,

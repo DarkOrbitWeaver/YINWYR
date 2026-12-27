@@ -81,9 +81,66 @@ public sealed partial class AccountLifecycle
                 }
                 finally{CryptographicOperations.ZeroMemory(signed);}
             }
-            return complete;
+            bool savedSynced = await FlushOwnerSavedOutboxAsync(view, gid, local, ct).ConfigureAwait(false);
+            return complete && savedSynced;
         }
         finally{vault.MessagingGate.Release();}
+    }
+
+    private async Task<bool> FlushOwnerSavedOutboxAsync(WitnessedDirectory view, byte[] gid, byte[] local, CancellationToken ct)
+    {
+        var chain = view.Chain;
+        var activeOther = chain.ActiveDevices
+            .Where(d => !d.DeviceId.AsSpan().SequenceEqual(local))
+            .Select(d => d.DeviceId)
+            .ToArray();
+        if (activeOther.Length == 0) return true;
+
+        var pending = vault.LoadPendingSavedSyncRows();
+        if (pending.Count == 0) return true;
+
+        bool complete = true;
+        foreach (var row in pending)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!activeOther.Any(d => d.AsSpan().SequenceEqual(row.TargetDeviceId))) continue;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (!view.Freshness.IsCurrentFor(chain, now))
+                throw new CryptographicException("Owner authority expired.");
+
+            byte[]? deliveryId = row.DeliveryId;
+            byte[]? sealedBytes = row.SealedBytes;
+            byte[]? digest = row.PayloadDigest;
+            long expiresAt = row.ExpiresAt ?? 0;
+
+            if (deliveryId is null || sealedBytes is null || digest is null || expiresAt <= now)
+            {
+                using var group = vault.LoadMlsGroupSession(gid);
+                if (group is null || vault.HasPendingGroupAdvance(gid) || !OwnerGroupAdmission.MatchesRoster(group, chain, local))
+                    return false;
+                var appEvent = new AuthenticatedAppEvent(
+                    row.EventId, gid, chain.AccountId, local, row.LogicalSequence, row.Kind,
+                    row.BodyText, row.TargetEventId, row.CreatedAt, null, null);
+                byte[] encoded = appEvent.Encode();
+                try { sealedBytes = group.SealBucketedApplicationMessage(encoded); }
+                finally { CryptographicOperations.ZeroMemory(encoded); }
+                deliveryId = RandomNumberGenerator.GetBytes(16);
+                digest = SHA384.HashData(sealedBytes);
+                expiresAt = checked(now + 7 * 24 * 3600);
+                ct.ThrowIfCancellationRequested();
+                vault.StageSavedSyncEnvelope(chain, view.Freshness, local, row, deliveryId, sealedBytes, digest, expiresAt, group, now);
+            }
+
+            if (!view.Freshness.IsCurrentFor(chain, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                throw new CryptographicException("Owner authority expired before saved sync.");
+            var result = await wire.PutOwnerEnvelopeAsync(row.TargetDeviceId, deliveryId, sealedBytes, digest, expiresAt, ct).ConfigureAwait(false);
+            if (result.IsConflict) throw new CryptographicException("Saved sync delivery conflict.");
+            if (result.Accepted)
+                vault.ConfirmSavedSyncEnvelope(row.EventId, row.TargetDeviceId, deliveryId, digest, activeOther);
+            else
+                complete = false;
+        }
+        return complete;
     }
 
     private async Task DrainOwnerGrantsAsync(WitnessedDirectory view,byte[] gid,byte[] local,CancellationToken ct)
@@ -163,6 +220,7 @@ public sealed partial class AccountLifecycle
                     var meta=open.Metadata;
                     byte[]? payload=opened.Content.ApplicationData,record=null;
                     SiblingMailboxGrant? grant=null;
+                    AuthenticatedAppEvent? savedEvent=null;
                     (byte[] Sender,string? EventId,int? Kind,string Reason)? unsupported=null;
                     byte[]? sender=null;
                     try
@@ -179,7 +237,13 @@ public sealed partial class AccountLifecycle
                             !control.AuthorAccountId.AsSpan().SequenceEqual(chain.AccountId)||
                             !control.AuthorDeviceId.AsSpan().SequenceEqual(leaf.Credential.Identity))
                             throw new CryptographicException("Invalid owner grant event.");
-                        if(control.Kind!=ApplicationEventKind.CapabilityRotation)
+                        if(control.Kind is ApplicationEventKind.TextMessage or ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage)
+                        {
+                            if(record is not null||control.ExpiresAtUnixSeconds is not null)
+                                throw new CryptographicException("Invalid saved message sync event.");
+                            savedEvent=control;
+                        }
+                        else if(control.Kind!=ApplicationEventKind.CapabilityRotation)
                         {
                             unsupported=(sender,control.EventId,(int)control.Kind,"unsupported_owner_event");
                         }
@@ -195,7 +259,7 @@ public sealed partial class AccountLifecycle
                     }
                     catch(Exception ex) when(UntrustedInput.IsRejection(ex))
                     {
-                        grant?.Dispose();grant=null;
+                        grant?.Dispose();grant=null;savedEvent=null;
                         if(sender is null)
                             vault.RecordQuarantinedEnvelope(envelope.DeliveryId,gid,envelope.Digest,envelope.Sequence,"invalid_owner_grant",now);
                         else
@@ -211,6 +275,11 @@ public sealed partial class AccountLifecycle
                         vault.CommitOwnerUnsupportedEvent(chain,view.Freshness,local,unsup.Sender,
                             envelope.DeliveryId,envelope.Digest,envelope.Sequence,unsup.EventId,unsup.Kind,
                             unsup.Reason,session,meta,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),loaded.Token);
+                    }
+                    else if(savedEvent is not null && sender is not null)
+                    {
+                        vault.CommitOwnerSavedEvent(chain,view.Freshness,local,sender,envelope,savedEvent,session,
+                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),meta,loaded.Token);
                     }
                     else if(grant is not null)
                     {

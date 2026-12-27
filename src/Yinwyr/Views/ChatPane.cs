@@ -1037,7 +1037,7 @@ internal sealed partial class ChatPane : UserControl
         };
         if (savedConversation)
         {
-            SetSubtitle("On this device", true);
+            SetSubtitle(multiDeviceSync ? "Synced across your devices" : "On this device", true);
         }
         else
         {
@@ -1714,7 +1714,7 @@ internal sealed partial class ChatPane : UserControl
                 FontSize = 11.5, Foreground = SecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery));
+            if (msg.IsOwn) meta.Children.Add(DeliveryGlyph(msg.Delivery, current?.IsSelfConversation == true));
         }
 
         SelectableTextBlock? selectableBody = null;
@@ -2417,8 +2417,8 @@ internal sealed partial class ChatPane : UserControl
         else
         {
             string status = info is not null
-                ? (info.IsWithdrawn ? "Withdrawn" : DeliveryLabel(info.IsOwn, info.Delivery))
-                : (msg.IsWithdrawn ? "Withdrawn" : DeliveryLabel(msg));
+                ? (info.IsWithdrawn ? "Withdrawn" : DeliveryLabel(info.IsOwn, info.Delivery, current?.IsSelfConversation == true))
+                : (msg.IsWithdrawn ? "Withdrawn" : DeliveryLabel(msg, current?.IsSelfConversation == true));
             string time = info is not null ? LocalMessageTime(info.CreatedAt) : $"{msg.DateGroup}, {msg.Timestamp}";
             static Grid InfoRow(string label, string value, IBrush valueBrush)
             {
@@ -2814,6 +2814,10 @@ internal sealed partial class ChatPane : UserControl
         timelineHost.ScrollIntoView(index);
     }
 
+    private bool multiDeviceSync;
+
+    internal void SetMultiDeviceSync(bool enabled) => multiDeviceSync = enabled;
+
     internal void SetLocalWorkspace() => localWorkspace = true;
 
     private void CloseMenus(bool closeComposer = true)
@@ -2829,11 +2833,12 @@ internal sealed partial class ChatPane : UserControl
         foreach (var bubble in RealizedBubbles()) bubble.ContextMenu?.Close();
     }
 
-    private static Control DeliveryGlyph(MessageDeliveryState state)
+    private static Control DeliveryGlyph(MessageDeliveryState state, bool isSavedChat = false)
     {
         Control glyph = state switch
         {
             MessageDeliveryState.Delivered => Icons.Stroke(Icons.CheckDouble, 13, PrimaryBrush, 1.7),
+            MessageDeliveryState.Synced => Icons.Stroke(Icons.CheckDouble, 13, SecondaryBrush, 1.7),
             MessageDeliveryState.Sent => Icons.Stroke(Icons.Check, 13, SecondaryBrush, 1.7),
             MessageDeliveryState.Queued or MessageDeliveryState.WaitingProof or MessageDeliveryState.Sending =>
                 Icons.Stroke(Icons.Clock, 12, SecondaryBrush, 1.7),
@@ -2845,7 +2850,7 @@ internal sealed partial class ChatPane : UserControl
         {
             // Stroke icons are raw visuals and get no UI Automation peer on their own.
             // Wrap the glyph in a peer-backed Label so screen readers announce the state.
-            string label = DeliveryLabel(true, state);
+            string label = DeliveryLabel(true, state, isSavedChat);
             AutomationProperties.SetName(glyph, label);
             var host = new Label
             {
@@ -2868,18 +2873,18 @@ internal sealed partial class ChatPane : UserControl
         return glyph;
     }
 
-    internal static string DeliveryLabel(MessageEntry msg) => DeliveryLabel(msg.IsOwn, msg.Delivery);
+    internal static string DeliveryLabel(MessageEntry msg, bool isSavedChat = false) => DeliveryLabel(msg.IsOwn, msg.Delivery, isSavedChat);
 
-    internal static string DeliveryLabel(bool isOwn, MessageDeliveryState delivery) => !isOwn ? "Received" : delivery switch
+    internal static string DeliveryLabel(bool isOwn, MessageDeliveryState delivery, bool isSavedChat = false) => !isOwn ? "Received" : delivery switch
     {
         // Short status words. The glyph and the inline info card both use these labels.
         MessageDeliveryState.Delivered => "Delivered",
         MessageDeliveryState.Sent => "Sent",
-        MessageDeliveryState.Synced => "Sent from your other device",
+        MessageDeliveryState.Synced => isSavedChat ? "Synced" : "Sent from your other device",
         MessageDeliveryState.Saved => "Saved",
-        MessageDeliveryState.Queued => "Waiting for network",
+        MessageDeliveryState.Queued => isSavedChat ? "Syncing" : "Waiting for network",
         MessageDeliveryState.WaitingProof => "Checking devices",
-        MessageDeliveryState.Sending => "Sending",
+        MessageDeliveryState.Sending => isSavedChat ? "Syncing" : "Sending",
         MessageDeliveryState.Uncertain => "Delivery unknown",
         MessageDeliveryState.Cancelled => "Cancelled",
         MessageDeliveryState.Expired => "Expired before delivery",

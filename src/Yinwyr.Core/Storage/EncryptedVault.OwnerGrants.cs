@@ -122,4 +122,156 @@ public sealed partial class EncryptedVault
         }
         finally{CryptographicOperations.ZeroMemory(snapshot);}
     }
+
+    internal sealed record SavedSyncOutboxRow(
+        string EventId, byte[] TargetDeviceId, ApplicationEventKind Kind, string BodyText,
+        string? TargetEventId, long LogicalSequence, long CreatedAt,
+        byte[]? DeliveryId, byte[]? SealedBytes, byte[]? PayloadDigest, long? ExpiresAt);
+
+    internal List<SavedSyncOutboxRow> LoadPendingSavedSyncRows() => RunRead(conn =>
+    {
+        var list = new List<SavedSyncOutboxRow>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,
+                   delivery_id,sealed_bytes,payload_digest,expires_at
+            FROM saved_sync_outbox
+            WHERE accepted=0
+            ORDER BY created_at, logical_sequence, event_id
+            LIMIT 64;
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new SavedSyncOutboxRow(
+                r.GetString(0), (byte[])r[1], (ApplicationEventKind)r.GetInt32(2), r.GetString(3),
+                r.IsDBNull(4) ? null : r.GetString(4), r.GetInt64(5), r.GetInt64(6),
+                r.IsDBNull(7) ? null : (byte[])r[7], r.IsDBNull(8) ? null : (byte[])r[8],
+                r.IsDBNull(9) ? null : (byte[])r[9], r.IsDBNull(10) ? null : r.GetInt64(10)));
+        }
+        return list;
+    });
+
+    internal void StageSavedSyncEnvelope(ControlChainState chain, FreshnessDecision proof, byte[] local,
+        SavedSyncOutboxRow row, byte[] deliveryId, byte[] sealedBytes, byte[] digest, long expiresAt,
+        MlsGroupSession updated, long now)
+    {
+        if (!proof.IsCurrentFor(chain, now) || deliveryId.Length != 16 || digest.Length != 48 ||
+            expiresAt <= now || !SHA384.HashData(sealedBytes).AsSpan().SequenceEqual(digest))
+            throw new CryptographicException("Invalid saved sync envelope.");
+        byte[] snapshot = updated.ExportSnapshot();
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                CheckOwnerGrantEpoch(conn, tx, chain, local, row.TargetDeviceId, updated);
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    UPDATE saved_sync_outbox
+                    SET delivery_id=$delivery, sealed_bytes=$ct, payload_digest=$digest, expires_at=$exp
+                    WHERE event_id=$eid AND target_device_id=$target AND accepted=0;
+                    """;
+                cmd.Parameters.AddWithValue("$delivery", deliveryId);
+                cmd.Parameters.AddWithValue("$ct", sealedBytes);
+                cmd.Parameters.AddWithValue("$digest", digest);
+                cmd.Parameters.AddWithValue("$exp", expiresAt);
+                cmd.Parameters.AddWithValue("$eid", row.EventId);
+                cmd.Parameters.AddWithValue("$target", row.TargetDeviceId);
+                if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Saved sync row changed.");
+                PersistMlsSessionInTx(conn, tx, updated, snapshot, null, 1, now, proof.WitnessTimestamp, null, requireNoPendingAdvance: true);
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(snapshot); }
+    }
+
+    internal void ConfirmSavedSyncEnvelope(string eventId, byte[] targetDeviceId, byte[] deliveryId, byte[] digest,
+        IReadOnlyCollection<byte[]> activeOtherDevices) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE saved_sync_outbox SET accepted=1
+            WHERE event_id=$eid AND target_device_id=$target AND delivery_id=$delivery AND payload_digest=$digest;
+            """;
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        cmd.Parameters.AddWithValue("$target", targetDeviceId);
+        cmd.Parameters.AddWithValue("$delivery", deliveryId);
+        cmd.Parameters.AddWithValue("$digest", digest);
+        cmd.ExecuteNonQuery();
+
+        if (activeOtherDevices.Count == 0) return;
+        using var remaining = conn.CreateCommand();
+        remaining.Transaction = tx;
+        remaining.CommandText = "SELECT target_device_id FROM saved_sync_outbox WHERE event_id=$eid AND accepted=0;";
+        remaining.Parameters.AddWithValue("$eid", eventId);
+        bool stillPending = false;
+        using (var r = remaining.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                byte[] pending = (byte[])r[0];
+                if (activeOtherDevices.Any(d => d.AsSpan().SequenceEqual(pending)))
+                {
+                    stillPending = true;
+                    break;
+                }
+            }
+        }
+        if (stillPending) return;
+        using var promote = conn.CreateCommand();
+        promote.Transaction = tx;
+        promote.CommandText = """
+            UPDATE events SET delivery_state=$synced
+            WHERE event_id=$eid AND delivery_state IN ($queued, $sending, $saved);
+            """;
+        promote.Parameters.AddWithValue("$synced", (int)MessageDeliveryState.Synced);
+        promote.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+        promote.Parameters.AddWithValue("$sending", (int)MessageDeliveryState.Sending);
+        promote.Parameters.AddWithValue("$saved", (int)MessageDeliveryState.Saved);
+        promote.Parameters.AddWithValue("$eid", eventId);
+        promote.ExecuteNonQuery();
+    });
+
+    internal void CommitOwnerSavedEvent(ControlChainState chain, FreshnessDecision proof, byte[] local,
+        byte[] senderDevice, RelayEnvelope envelope, AuthenticatedAppEvent savedEvent,
+        MlsGroupSession updated, long now, MlsReceiveMetadata? metadata = null, MlsSessionToken? token = null)
+    {
+        if (!proof.IsCurrentFor(chain, now))
+            throw new CryptographicException("Current owner authority required.");
+        string gid = Convert.ToHexString(updated.GroupContext.GroupId);
+        string delivery = Convert.ToHexString(envelope.DeliveryId);
+        byte[] snapshot = updated.ExportSnapshot();
+        try
+        {
+            RunWriteTransaction((conn, tx) =>
+            {
+                CheckOwnerGrantEpoch(conn, tx, chain, local, senderDevice, updated);
+                if (CheckDedupInTx(conn, tx, delivery, gid, envelope.Digest) != DeliveryDedupStatus.New) return;
+                var savedChat = EnsureSavedConversationInTx(conn, tx)
+                    ?? throw new InvalidOperationException("Saved messages unavailable.");
+                if (savedEvent.Kind == ApplicationEventKind.TextMessage)
+                {
+                    var stored = new StoredChatEvent(savedEvent.EventId, savedChat.ChatId, chain.AccountId,
+                        senderDevice, savedEvent.LogicalSequence, "text", savedEvent.BodyText,
+                        savedEvent.TargetEventId, MessageDeliveryState.Synced, savedEvent.CreatedAtUnixSeconds,
+                        null, false, false);
+                    if (InsertEventInternal(conn, tx, stored))
+                        TouchConversationInternal(conn, tx, savedChat.ChatId, savedEvent.CreatedAtUnixSeconds);
+                }
+                else if (savedEvent.Kind is ApplicationEventKind.EditMessage or ApplicationEventKind.WithdrawMessage &&
+                    savedEvent.TargetEventId is { Length: > 0 } targetId)
+                {
+                    if (ApplyMessageControlInTx(conn, tx, savedChat.ChatId, targetId, chain.AccountId,
+                        savedEvent.Kind, savedEvent.BodyText, savedEvent.LogicalSequence,
+                        savedEvent.EventId, savedEvent.CreatedAtUnixSeconds, deferMissing: true))
+                        TouchConversationInternal(conn, tx, savedChat.ChatId, savedEvent.CreatedAtUnixSeconds);
+                }
+                TryInsertDedupInternal(conn, tx, delivery, gid, envelope.Digest, envelope.Sequence, "owner_saved", now);
+                PersistMlsSessionInTx(conn, tx, updated, snapshot, null, 0, now, proof.WitnessTimestamp, token, requireNoPendingAdvance: true);
+                if (metadata is { } meta) ApplyReceiveMetadataGapsInTx(conn, tx, gid, meta, now);
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(snapshot); }
+    }
 }

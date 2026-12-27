@@ -907,6 +907,48 @@ public sealed class FirstConversationTests
         return phone;
     }
 
+    [Fact]
+    public async Task SavedMessagesSyncAcrossLinkedDevicesAndPromoteToSynced()
+    {
+        using var service = new ContactServiceFixture();
+        var (first, other) = await service.CreatePairAsync();
+        await using var pc = first;
+        await using var _unused = other;
+        await using var phone = await LinkAsync(service, pc);
+
+        var pcSaved = pc.Vault.EnsureSavedConversation()!;
+        var phoneSaved = phone.Vault.EnsureSavedConversation()!;
+        Assert.Equal(pcSaved.ChatId, phoneSaved.ChatId);
+
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string eventId = pc.Vault.AppendSavedText(pcSaved.ChatId, "grocery list", null, now);
+        var beforeSync = Assert.Single(pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages);
+        Assert.Equal(MessageDeliveryState.Queued, beforeSync.Delivery);
+
+        Assert.True(await pc.Lifecycle.SynchronizeSiblingGrantsAsync());
+        var afterSend = Assert.Single(pc.Vault.ReadConversationWindow(pcSaved.ChatId, null)!.Messages);
+        Assert.Equal(MessageDeliveryState.Synced, afterSend.Delivery);
+
+        Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        var received = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
+        Assert.Equal(eventId, received.Id);
+        Assert.Equal("grocery list", received.Body);
+        Assert.Equal(MessageDeliveryState.Synced, received.Delivery);
+
+        Assert.True(pc.Vault.EditSavedMessage(pcSaved.ChatId, eventId, "grocery list updated", received.Revision!.Value, now + 1));
+        Assert.True(await pc.Lifecycle.SynchronizeSiblingGrantsAsync());
+        Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        var edited = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
+        Assert.Equal("grocery list updated", edited.Body);
+        Assert.True(edited.IsEdited);
+
+        Assert.True(pc.Vault.WithdrawSavedMessage(pcSaved.ChatId, eventId, now + 2));
+        Assert.True(await pc.Lifecycle.SynchronizeSiblingGrantsAsync());
+        Assert.True(await phone.Lifecycle.SynchronizeSiblingGrantsAsync());
+        var withdrawn = Assert.Single(phone.Vault.ReadConversationWindow(phoneSaved.ChatId, null)!.Messages);
+        Assert.True(withdrawn.IsWithdrawn);
+    }
+
     private static async Task JoinChatAsync(TestAccount phone, TestAccount pc, TestAccount other, bool otherIsAway = false)
     {
         byte[] request = await phone.Lifecycle.CreateDirectDeviceRequestAsync(other.Id, pc.DeviceId);

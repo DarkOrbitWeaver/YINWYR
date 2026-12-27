@@ -478,6 +478,22 @@ public sealed partial class EncryptedVault : IDisposable
                 accepted INTEGER NOT NULL CHECK(accepted IN(0,1))
             );
 
+            CREATE TABLE IF NOT EXISTS saved_sync_outbox (
+                event_id TEXT NOT NULL,
+                target_device_id BLOB NOT NULL,
+                kind INTEGER NOT NULL,
+                body_text TEXT NOT NULL,
+                target_event_id TEXT,
+                logical_sequence INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                delivery_id BLOB,
+                sealed_bytes BLOB,
+                payload_digest BLOB,
+                expires_at INTEGER,
+                accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN(0,1)),
+                PRIMARY KEY(event_id, target_device_id)
+            );
+
             CREATE TABLE IF NOT EXISTS received_sibling_capabilities (
                 target_device_id BLOB PRIMARY KEY NOT NULL,
                 recovery_generation INTEGER NOT NULL,
@@ -1047,6 +1063,21 @@ public sealed partial class EncryptedVault : IDisposable
                         account_id BLOB NOT NULL CHECK(length(account_id)=32),
                         revision INTEGER NOT NULL,
                         PRIMARY KEY(chat_id, account_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS saved_sync_outbox (
+                        event_id TEXT NOT NULL,
+                        target_device_id BLOB NOT NULL,
+                        kind INTEGER NOT NULL,
+                        body_text TEXT NOT NULL,
+                        target_event_id TEXT,
+                        logical_sequence INTEGER NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        delivery_id BLOB,
+                        sealed_bytes BLOB,
+                        payload_digest BLOB,
+                        expires_at INTEGER,
+                        accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN(0,1)),
+                        PRIMARY KEY(event_id, target_device_id)
                     );
                     """;
                 groupLeaves.ExecuteNonQuery();

@@ -27,58 +27,60 @@ public sealed partial class EncryptedVault
     // Stable self-chat id derived from the account so linked devices resolve the same conversation.
     public StoredConversation? EnsureSavedConversation()
     {
-        return RunWriteTransaction((conn, tx) =>
+        return RunWriteTransaction((conn, tx) => EnsureSavedConversationInTx(conn, tx));
+    }
+
+    private static StoredConversation? EnsureSavedConversationInTx(SqliteConnection conn, SqliteTransaction tx)
+    {
+        byte[] accountId;
+        using (var account = conn.CreateCommand())
         {
-            byte[] accountId;
-            using (var account = conn.CreateCommand())
-            {
-                account.Transaction = tx;
-                account.CommandText = """
-                    SELECT account_id FROM account_meta
-                    WHERE id=1 AND is_retired=0 AND is_frozen=0;
-                    """;
-                using var row = account.ExecuteReader();
-                if (!row.Read()) return null;
-                accountId = (byte[])row[0];
-            }
+            account.Transaction = tx;
+            account.CommandText = """
+                SELECT account_id FROM account_meta
+                WHERE id=1 AND is_retired=0 AND is_frozen=0;
+                """;
+            using var row = account.ExecuteReader();
+            if (!row.Read()) return null;
+            accountId = (byte[])row[0];
+        }
 
-            string chatId = DeriveSavedConversationId(accountId);
-            byte[] groupId = Convert.FromHexString(chatId);
-            long lastActivity = 0;
-            using (var existing = conn.CreateCommand())
+        string chatId = DeriveSavedConversationId(accountId);
+        byte[] groupId = Convert.FromHexString(chatId);
+        long lastActivity = 0;
+        using (var existing = conn.CreateCommand())
+        {
+            existing.Transaction = tx;
+            existing.CommandText = "SELECT peer_account_id,group_id_hex,conversation_kind,last_activity FROM conversations WHERE chat_id=$chat;";
+            existing.Parameters.AddWithValue("$chat", chatId);
+            using var row = existing.ExecuteReader();
+            if (row.Read())
             {
-                existing.Transaction = tx;
-                existing.CommandText = "SELECT peer_account_id,group_id_hex,conversation_kind,last_activity FROM conversations WHERE chat_id=$chat;";
-                existing.Parameters.AddWithValue("$chat", chatId);
-                using var row = existing.ExecuteReader();
-                if (row.Read())
-                {
-                    byte[] peer = (byte[])row[0];
-                    string group = row.GetString(1);
-                    int kind = row.GetInt32(2);
-                    if (kind != (int)ConversationKind.SavedMessages || !peer.AsSpan().SequenceEqual(accountId) ||
-                        !string.Equals(group, chatId, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("Saved Messages identity conflicts with an existing conversation.");
-                    lastActivity = row.GetInt64(3);
-                }
+                byte[] peer = (byte[])row[0];
+                string group = row.GetString(1);
+                int kind = row.GetInt32(2);
+                if (kind != (int)ConversationKind.SavedMessages || !peer.AsSpan().SequenceEqual(accountId) ||
+                    !string.Equals(group, chatId, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Saved Messages identity conflicts with an existing conversation.");
+                lastActivity = row.GetInt64(3);
             }
+        }
 
-            using (var save = conn.CreateCommand())
-            {
-                save.Transaction = tx;
-                save.CommandText = """
-                    INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity,conversation_kind)
-                    VALUES($chat,$account,$group,1,0,0,0,1)
-                    ON CONFLICT(chat_id) DO UPDATE SET is_pinned=1,is_archived=0,is_muted=0,is_hidden_local=0,conversation_kind=1;
-                    """;
-                save.Parameters.AddWithValue("$chat", chatId);
-                save.Parameters.AddWithValue("$account", accountId);
-                save.Parameters.AddWithValue("$group", chatId);
-                save.ExecuteNonQuery();
-            }
-            return new StoredConversation(chatId, accountId, groupId, true, false, false, lastActivity,
-                ConversationKind.SavedMessages);
-        });
+        using (var save = conn.CreateCommand())
+        {
+            save.Transaction = tx;
+            save.CommandText = """
+                INSERT INTO conversations(chat_id,peer_account_id,group_id_hex,is_pinned,is_muted,is_archived,last_activity,conversation_kind)
+                VALUES($chat,$account,$group,1,0,0,0,1)
+                ON CONFLICT(chat_id) DO UPDATE SET is_pinned=1,is_archived=0,is_muted=0,is_hidden_local=0,conversation_kind=1;
+                """;
+            save.Parameters.AddWithValue("$chat", chatId);
+            save.Parameters.AddWithValue("$account", accountId);
+            save.Parameters.AddWithValue("$group", chatId);
+            save.ExecuteNonQuery();
+        }
+        return new StoredConversation(chatId, accountId, groupId, true, false, false, lastActivity,
+            ConversationKind.SavedMessages);
     }
 
     public bool IsSavedConversation(string chatId)
@@ -101,8 +103,11 @@ public sealed partial class EncryptedVault
                 throw new InvalidOperationException("The reply target is no longer available.");
             string eventId = NewLocalEventId();
             long sequence = NextLocalSequenceInTx(conn, tx, chatId, nowUnixSeconds);
+            bool hasSiblings = QueueSavedSyncInTx(conn, tx, owner.DeviceId, eventId, ApplicationEventKind.TextMessage,
+                body, reply, sequence, nowUnixSeconds);
+            var delivery = hasSiblings ? MessageDeliveryState.Queued : MessageDeliveryState.Saved;
             var stored = new StoredChatEvent(eventId, chatId, owner.AccountId, owner.DeviceId, sequence,
-                "text", body, reply, MessageDeliveryState.Saved, nowUnixSeconds, null, false, false);
+                "text", body, reply, delivery, nowUnixSeconds, null, false, false);
             if (!InsertEventInternal(conn, tx, stored))
                 throw new InvalidOperationException("The saved message could not be committed.");
             ClearMatchingDraftInTx(conn, tx, chatId, body, draftRevision);
@@ -246,6 +251,8 @@ public sealed partial class EncryptedVault
             if (!ApplyMessageControlInTx(conn, tx, chatId, eventId, owner.AccountId,
                     ApplicationEventKind.EditMessage, body, order, mutationId, nowUnixSeconds, deferMissing: false))
                 return false;
+            QueueSavedSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.EditMessage,
+                body, eventId, order, nowUnixSeconds);
             ClearMatchingEditDraftInTx(conn, tx, chatId, eventId, body, expectedRevision);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
             return true;
@@ -261,6 +268,8 @@ public sealed partial class EncryptedVault
             if (!ApplyMessageControlInTx(conn, tx, chatId, eventId, owner.AccountId,
                     ApplicationEventKind.WithdrawMessage, "", nowUnixSeconds, mutationId, nowUnixSeconds, false))
                 return false;
+            QueueSavedSyncInTx(conn, tx, owner.DeviceId, mutationId, ApplicationEventKind.WithdrawMessage,
+                "", eventId, nowUnixSeconds, nowUnixSeconds);
             TouchConversationInternal(conn, tx, chatId, nowUnixSeconds);
             return true;
         });
@@ -386,6 +395,44 @@ public sealed partial class EncryptedVault
         {
             DiscardStagedAttachment(saved.GroupId, stagedId);
         }
+    }
+
+    private static bool QueueSavedSyncInTx(SqliteConnection conn, SqliteTransaction tx, byte[] ownDeviceId,
+        string eventId, ApplicationEventKind kind, string bodyText, string? targetEventId,
+        long logicalSequence, long createdAt)
+    {
+        var targets = new List<byte[]>();
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = "SELECT device_id FROM devices WHERE pending_removal=0;";
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                byte[] dev = (byte[])r[0];
+                if (!dev.AsSpan().SequenceEqual(ownDeviceId)) targets.Add(dev);
+            }
+        }
+        if (targets.Count == 0) return false;
+        foreach (byte[] target in targets)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO saved_sync_outbox(event_id,target_device_id,kind,body_text,target_event_id,logical_sequence,created_at,accepted)
+                VALUES($eid,$target,$kind,$body,$ref,$seq,$ts,0)
+                ON CONFLICT(event_id,target_device_id) DO NOTHING;
+                """;
+            ins.Parameters.AddWithValue("$eid", eventId);
+            ins.Parameters.AddWithValue("$target", target);
+            ins.Parameters.AddWithValue("$kind", (int)kind);
+            ins.Parameters.AddWithValue("$body", bodyText);
+            ins.Parameters.AddWithValue("$ref", (object?)targetEventId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$seq", logicalSequence);
+            ins.Parameters.AddWithValue("$ts", createdAt);
+            ins.ExecuteNonQuery();
+        }
+        return true;
     }
 
     private static string DeriveSavedConversationId(ReadOnlySpan<byte> accountId)

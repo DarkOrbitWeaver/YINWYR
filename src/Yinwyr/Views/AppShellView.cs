@@ -486,6 +486,7 @@ public sealed partial class AppShellView : UserControl
 
         inactiveTabs.Clear();
         snapshot = next;
+        chatPane.SetMultiDeviceSync(next.Devices.Count > 1);
         readInCurrentWindow.Clear();
         conversations.Clear();
         conversations.AddRange(next.Conversations);
@@ -1246,6 +1247,7 @@ public sealed partial class AppShellView : UserControl
         if (draftSession is not null) throw new InvalidOperationException("Close this workspace before changing accounts.");
         inactiveTabs.Clear();
         snapshot = next;
+        chatPane.SetMultiDeviceSync(next.Devices.Count > 1);
         conversations.Clear();
         conversations.AddRange(next.Conversations);
         friends.Clear();
