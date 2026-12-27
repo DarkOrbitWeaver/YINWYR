@@ -54,6 +54,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly Control headerBookmarkIcon;
     private readonly Border emptyHistoryState;
     private readonly TextBlock titleText;
+    private readonly Control headerGroupIcon;
     private readonly TextBlock subtitleText;
     private readonly Button searchToggleButton;
     private readonly Button moreButton;
@@ -342,6 +343,17 @@ internal sealed partial class ChatPane : UserControl
             Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        headerGroupIcon = Icons.Stroke(Icons.Friends, 15, SecondaryBrush);
+        headerGroupIcon.Name = "GroupHeaderIcon";
+        headerGroupIcon.IsVisible = false;
+        headerGroupIcon.IsHitTestVisible = false;
+        headerGroupIcon.Margin = new Thickness(0, 0, 5, 0);
+        Grid.SetColumn(titleText, 1);
+        var titleRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            Children = { headerGroupIcon, titleText }
+        };
 
         subtitleText = new TextBlock
         {
@@ -350,32 +362,31 @@ internal sealed partial class ChatPane : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        var identityStack = new StackPanel
+        var identityGrid = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 11,
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 11,
             VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                headerAvatar,
-                new StackPanel
-                {
-                    Spacing = 1,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { titleText, subtitleText }
-                }
-            }
+            Children = { headerAvatar }
         };
+        var names = new StackPanel
+        {
+            Spacing = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { titleRow, subtitleText }
+        };
+        Grid.SetColumn(names, 1);
+        identityGrid.Children.Add(names);
 
         headerIdentityButton = new Button
         {
-            Content = identityStack,
+            Content = identityGrid,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 4),
             CornerRadius = new CornerRadius(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         headerIdentityButton.Classes.Add("link");
@@ -1002,6 +1013,7 @@ internal sealed partial class ChatPane : UserControl
             ToolTip.SetTip(headerIdentityButton, savedConversation ? null : detailsLabel);
         }
         if (!string.Equals(titleText.Text, entry.DisplayName, StringComparison.Ordinal)) titleText.Text = entry.DisplayName;
+        headerGroupIcon.IsVisible = entry.IsGroup;
 
         string trustLabel = entry.Trust switch
         {
@@ -3350,6 +3362,7 @@ internal sealed partial class ChatPane : UserControl
         savedHeaderLayout = null;
         headerIdentityButton.IsHitTestVisible = true;
         headerIdentityButton.Focusable = true;
+        headerGroupIcon.IsVisible = false;
         moreButton.IsVisible = true;
         editingMessage = null;
         editingRevision = null;

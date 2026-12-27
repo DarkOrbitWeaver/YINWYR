@@ -64,7 +64,7 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
             gallery.ItemHeight = OperatingSystem.IsAndroid() || change.NewSize.Width < 360 ? 126 : 104;
         };
         foreach (var kind in ChatWallpaperArtwork.Presets)
-            gallery.Children.Add(Choice(kind, new Image { Source = ChatWallpaperArtwork.GetImage(kind, theme), Stretch = Stretch.UniformToFill }));
+            gallery.Children.Add(Choice(kind, PreviewTile(kind)));
         customThumbnail = new Image { Source = currentPhoto, Stretch = Stretch.UniformToFill };
         customChoice = Choice(ChatWallpaperKind.Custom, customThumbnail);
         if (currentPhoto is not null) gallery.Children.Add(customChoice);
@@ -132,7 +132,19 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
         Select(current);
     }
 
-    private Button Choice(ChatWallpaperKind kind, Image picture)
+    private Control PreviewTile(ChatWallpaperKind kind)
+    {
+        if (kind == ChatWallpaperKind.Theme)
+        {
+            var dark = new Image { Source = ChatWallpaperArtwork.GetImage(kind, UiTheme.Obsidian), Stretch = Stretch.UniformToFill };
+            var light = new Image { Source = ChatWallpaperArtwork.GetImage(kind, UiTheme.Snow), Stretch = Stretch.UniformToFill };
+            Grid.SetColumn(light, 1);
+            return new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Children = { dark, light } };
+        }
+        return new Image { Source = ChatWallpaperArtwork.GetImage(kind, theme), Stretch = Stretch.UniformToFill };
+    }
+
+    private Button Choice(ChatWallpaperKind kind, Control picture)
     {
         var button = new Button
         {
@@ -148,7 +160,7 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
         string title = ChatWallpaperArtwork.Name(kind);
         var caption = new TextBlock
         {
-            Text = title, FontSize = 11, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
+            Text = title, FontSize = 12, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
             Foreground = Palette.Primary
         };
         var check = new Border

@@ -7703,6 +7703,7 @@ internal static partial class Program
             Capture(window, captures, "wallpaper-chat-obsidian.png");
 
             await OpenChoicesAsync();
+            CheckWallpaperTiles();
             Capture(window, captures, "wallpaper-picker-obsidian.png");
             Click(FindButton("Night pines"));
             Click(FindButton("Cancel"));
@@ -7729,8 +7730,9 @@ internal static partial class Program
                     custom.PixelSize.Height > custom.PixelSize.Width, "The saved custom portrait fills the chat after reopening.");
             Capture(window, captures, "wallpaper-custom-chat-snow.png");
             await OpenChoicesAsync();
+            CheckWallpaperTiles();
             Capture(window, captures, "wallpaper-picker-snow.png");
-            Click(FindButton("Plain"));
+            Click(FindButton("No wallpaper"));
             Click(FindButton("Apply"));
             for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Plain; attempt++)
                 await SettleAsync(window);
@@ -7738,9 +7740,9 @@ internal static partial class Program
             shell.SelectConversation("chat");
             await SettleAsync(window);
             Require(BackgroundImage().Source is null && vault.ReadChatWallpaper().Image is null,
-                "Plain removes the active image from both the view and the vault.");
+                "No wallpaper removes the active image from both the view and the vault.");
             await OpenChoicesAsync();
-            Click(FindButton("Theme default"));
+            Click(FindButton("Match theme"));
             Click(FindButton("Apply"));
             for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Theme; attempt++)
                 await SettleAsync(window);
@@ -7753,6 +7755,22 @@ internal static partial class Program
 
             Button FindButton(string name) => shell.GetVisualDescendants().OfType<Button>().Single(button =>
                 button.IsEffectivelyVisible && (AutomationProperties.GetName(button) == name || Equals(button.Content, name)));
+            void CheckWallpaperTiles()
+            {
+                var matchTheme = FindButton("Match theme");
+                var noWallpaper = FindButton("No wallpaper");
+                Require(Math.Abs(matchTheme.Bounds.Width - noWallpaper.Bounds.Width) < 1 &&
+                        Math.Abs(matchTheme.Bounds.Height - noWallpaper.Bounds.Height) < 1,
+                    "No wallpaper occupies the same full tile as Match theme.");
+                foreach (var tile in new[] { matchTheme, noWallpaper })
+                {
+                    var label = tile.GetVisualDescendants().OfType<TextBlock>().Single();
+                    Require(tile.Content is Border { Background: ISolidColorBrush background } &&
+                            label.Foreground is ISolidColorBrush foreground &&
+                            Math.Abs(background.Color.R - foreground.Color.R) > 100,
+                        "Wallpaper tile captions remain readable in both themes and selection states.");
+                }
+            }
             Image BackgroundImage() => shell.GetVisualDescendants().OfType<Image>().Single(view => view.Name == "ChatWallpaper");
             async Task OpenChoicesAsync()
             {
@@ -8500,7 +8518,8 @@ internal static partial class Program
             "GRP1", "Atlas Trip", "3 members", "A", "Perfect, see you both there.", "10:15", 0,
             false, false, false, FriendTrustState.Verified, null, groupMsgs, "OWN1", "",
             Kind: ConversationKind.Group, MemberCount: 3, Members: members);
-        var snap = new WorkspaceSnapshot("owner", "You", true, false, [groupChat], friends, [], "OWN1", []);
+        var directChat = MakeChat("DIRECT", "Nadia", [groupMsgs[0]]);
+        var snap = new WorkspaceSnapshot("owner", "You", true, false, [groupChat, directChat], friends, [], "OWN1", []);
 
         // 1. NewGroupView (Obsidian)
         UiTheme.Apply(UiTheme.Obsidian);
@@ -8529,8 +8548,30 @@ internal static partial class Program
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia") &&
                 shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tariq"),
             "Group chat bubbles must show sender names for incoming runs.");
+        var row = shell.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == "Atlas Trip, group chat");
+        Require(row.GetVisualDescendants().Any(control => control.Name == "GroupRowIcon") &&
+                shell.GetVisualDescendants().Any(control => control.Name == "GroupHeaderIcon" && control.IsEffectivelyVisible),
+            "The group chat row and header both show a group marker.");
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "groups-chat-obsidian.png");
+
+        var longGroup = groupChat with { DisplayName = "Atlas Trip and the Saturday Mountain Trail Meeting Group" };
+        shell.LoadSnapshot(snap with { Conversations = [longGroup, directChat] });
+        window.Width = 390;
+        shell.SelectConversation("GRP1");
+        await SettleAsync(window);
+        var groupMarker = shell.GetVisualDescendants().Single(control => control.Name == "GroupHeaderIcon");
+        var titleRow = groupMarker.GetVisualAncestors().OfType<Grid>().First();
+        var groupTitle = titleRow.Children.OfType<TextBlock>().Single();
+        Require(groupMarker.IsEffectivelyVisible && groupMarker.Bounds.Right <= groupTitle.Bounds.Left &&
+                groupTitle.Bounds.Right <= titleRow.Bounds.Width + 1 &&
+                groupTitle.TextTrimming == TextTrimming.CharacterEllipsis,
+            "A long group name trims in the narrow header and the leading marker stays visible.");
+        Capture(window, captureDirectory, "groups-long-name-compact.png");
+        shell.SelectConversation("DIRECT");
+        await SettleAsync(window);
+        Require(!groupMarker.IsEffectivelyVisible, "The group marker is hidden in a direct conversation.");
 
         // 3. Group info inspector (Obsidian & Snow) with crisp white ink on red Leave group button
         var inspector = new ContactInspectorView();

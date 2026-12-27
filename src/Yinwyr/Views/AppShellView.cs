@@ -2176,7 +2176,7 @@ public sealed partial class AppShellView : UserControl
 
     private sealed record ChatListEntry(string Id, string ContactId, string Name, string Handle, string Initial,
         string? ProfileName, string Time, string Preview, int Unread, FriendTrustState Trust,
-        bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft, bool IsSelf);
+        bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft, bool IsSelf, bool IsGroup);
 
     private sealed record ListState(AppRoute Route, string Term, double TextScale, bool Archived, string? Selected,
         string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends,
@@ -2213,7 +2213,7 @@ public sealed partial class AppShellView : UserControl
         bool hasDraft = draft.Length > 0 || chat.StagedFiles.Count > 0;
         return new ChatListEntry(chat.Id, chat.ContactId, chat.DisplayName, chat.Handle, chat.Initial,
             chat.ProfileName, chat.LastTime, ChatRowPreview(chat, draft), chat.UnreadCount, chat.Trust,
-            chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation);
+            chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation, chat.IsGroup);
     }
 
     private bool HasVisibleActivity(ConversationEntry chat) =>
@@ -2514,7 +2514,7 @@ public sealed partial class AppShellView : UserControl
         }
 
         var topLine = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        topLine.Children.Add(new TextBlock
+        var name = new TextBlock
         {
             Text = c.DisplayName,
             FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
@@ -2522,7 +2522,21 @@ public sealed partial class AppShellView : UserControl
             Foreground = PrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        if (c.IsGroup)
+        {
+            var groupIcon = Icons.Stroke(Icons.Friends, 15, SecondaryBrush);
+            groupIcon.Name = "GroupRowIcon";
+            groupIcon.IsHitTestVisible = false;
+            Grid.SetColumn(name, 1);
+            topLine.Children.Add(new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                ColumnSpacing = 5,
+                Children = { groupIcon, name }
+            });
+        }
+        else topLine.Children.Add(name);
         Grid.SetColumn(topRight, 1);
         topLine.Children.Add(topRight);
 
@@ -2571,7 +2585,8 @@ public sealed partial class AppShellView : UserControl
         var btn = new Button { Content = grid, MinHeight = OperatingSystem.IsAndroid() ? 74 : 72, Margin = OperatingSystem.IsAndroid() ? new Thickness(8, 1) : new Thickness(8, 2) };
         btn.Classes.Add("list-row");
         if (active) btn.Classes.Add("active");
-        AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{c.DisplayName}, {c.UnreadCount} unread" : c.DisplayName);
+        string rowName = c.IsGroup ? $"{c.DisplayName}, group chat" : c.DisplayName;
+        AutomationProperties.SetName(btn, c.UnreadCount > 0 ? $"{rowName}, {c.UnreadCount} unread" : rowName);
         btn.Click += (_, _) => OpenConversation(c.Id, focusComposer: false);
         if (OperatingSystem.IsAndroid())
         {

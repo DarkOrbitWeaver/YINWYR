@@ -17,12 +17,12 @@ internal static class ChatWallpaperArtwork
 
     internal static string Name(ChatWallpaperKind kind) => kind switch
     {
-        ChatWallpaperKind.Theme => "Theme default",
+        ChatWallpaperKind.Theme => "Match theme",
         ChatWallpaperKind.Moontrail => "Moontrail",
         ChatWallpaperKind.Snowfield => "Snowfield",
         ChatWallpaperKind.NightPines => "Night pines",
         ChatWallpaperKind.Custom => "Your photo",
-        _ => "Plain"
+        _ => "No wallpaper"
     };
 
     internal static Bitmap? GetImage(ChatWallpaperKind kind, string theme, Bitmap? custom = null) => kind switch
