@@ -11,9 +11,9 @@ internal static class ChatWallpaperArtwork
     internal static readonly ChatWallpaperKind[] Presets =
         [ChatWallpaperKind.Theme, ChatWallpaperKind.Moontrail, ChatWallpaperKind.Snowfield, ChatWallpaperKind.NightPines, ChatWallpaperKind.Plain];
 
-    private static readonly Lazy<Bitmap> Moontrail = new(() => Load("moontrail"));
-    private static readonly Lazy<Bitmap> Snowfield = new(() => Load("snowfield"));
-    private static readonly Lazy<Bitmap> NightPines = new(() => Load("night-pines"));
+    private static readonly Lazy<Bitmap> Moontrail = new(() => Load("moontrail.webp"));
+    private static readonly Lazy<Bitmap> Snowfield = new(() => Load("snowfield.webp"));
+    private static readonly Lazy<Bitmap> NightPines = new(() => Load("night-pines.jpg"));
 
     internal static string Name(ChatWallpaperKind kind) => kind switch
     {
@@ -49,7 +49,7 @@ internal static class ChatWallpaperArtwork
 
     private static Bitmap Load(string name)
     {
-        using var stream = AssetLoader.Open(new Uri($"avares://Yinwyr/Assets/Wallpapers/{name}.jpg"));
+        using var stream = AssetLoader.Open(new Uri($"avares://Yinwyr/Assets/Wallpapers/{name}"));
         return new Bitmap(stream);
     }
 
