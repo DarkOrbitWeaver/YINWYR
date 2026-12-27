@@ -1,0 +1,374 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using Microsoft.Win32;
+
+namespace Yinwyr.Setup;
+
+internal sealed record InstallProgress(string Activity, int Done, int Total);
+
+internal sealed record SetupPaths(string AppDir, string DataDir, string ShortcutPath, string UninstallKey, string RunningMutex)
+{
+    internal string Executable => Path.Combine(AppDir, "Yinwyr.Desktop.exe");
+    internal string Uninstaller => Path.Combine(AppDir, "Uninstall.exe");
+
+    internal static SetupPaths Default()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        return new SetupPaths(
+            Path.Combine(local, "Programs", "YINWYR"),
+            Path.Combine(local, "YINWYR"),
+            Path.Combine(programs, "YINWYR.lnk"),
+            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DarkOrbitWeaver.YINWYR",
+            @"Local\YINWYR.Running");
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal static class InstallerCore
+{
+    internal const string PayloadResource = "Yinwyr.Setup.payload.zip";
+    internal const string ManifestResource = "Yinwyr.Setup.manifest.txt";
+    internal const string DefaultVersion = "0.1.0-beta.2";
+
+    internal static string ReadVersion()
+    {
+        var manifest = ReadManifest();
+        if (manifest is { Version.Length: > 0 }) return manifest.Version;
+        var attr = typeof(InstallerCore).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        return string.IsNullOrWhiteSpace(attr) ? DefaultVersion : attr.Split('+')[0];
+    }
+
+    internal static bool HasEmbeddedPayload()
+    {
+        using var stream = typeof(InstallerCore).Assembly.GetManifestResourceStream(PayloadResource);
+        return stream is not null;
+    }
+
+    internal sealed record PayloadManifest(string Version, Dictionary<string, string> Files);
+
+    internal static PayloadManifest? ReadManifest()
+    {
+        using var stream = typeof(InstallerCore).Assembly.GetManifestResourceStream(ManifestResource);
+        if (stream is null) return null;
+        using var reader = new StreamReader(stream);
+        string? version = reader.ReadLine()?.Trim();
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.ReadLine() is { } line)
+        {
+            int sep = line.IndexOf('|');
+            if (sep <= 0 || sep + 1 >= line.Length) continue;
+            string hash = line[..sep].Trim();
+            string rel = line[(sep + 1)..].Trim();
+            if (hash.Length == 64 && rel.Length > 0) files[rel] = hash;
+        }
+        return new PayloadManifest(version ?? DefaultVersion, files);
+    }
+
+    internal static bool IsAppRunning(string mutexName)
+    {
+        if (!Mutex.TryOpenExisting(mutexName, out var existing)) return false;
+        existing.Dispose();
+        return true;
+    }
+
+    internal static void Install(SetupPaths paths, IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        if (IsAppRunning(paths.RunningMutex))
+            throw new IOException("Close YINWYR before installing or updating.");
+
+        var manifest = ReadManifest() ?? throw new InvalidDataException("Setup payload manifest is missing.");
+        using var zipStream = typeof(InstallerCore).Assembly.GetManifestResourceStream(PayloadResource)
+            ?? throw new InvalidDataException("Setup payload archive is missing.");
+
+        string appFull = Path.GetFullPath(paths.AppDir);
+        string stageDir = appFull + ".staging";
+        string backupDir = appFull + ".previous";
+
+        progress.Report(new("Checking files...", 0, manifest.Files.Count + 2));
+        EnsureNotReparsePoint(appFull);
+        if (Directory.Exists(stageDir)) RemoveTreeSafe(stageDir);
+        Directory.CreateDirectory(stageDir);
+
+        try
+        {
+            int done = 0;
+            using (var zip = new ZipArchive(zipStream, ZipArchiveMode.Read))
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (string.IsNullOrEmpty(entry.Name)) continue;
+
+                    string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                    string target = ResolveChildPath(stageDir, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+
+                    using (var input = entry.Open())
+                    using (var output = File.Create(target))
+                        input.CopyTo(output);
+
+                    string key = rel.Replace('\\', '/');
+                    if (manifest.Files.TryGetValue(key, out string? expectedHash))
+                    {
+                        string actualHash = ComputeSha256Hex(target);
+                        if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"Payload verification failed for {rel}.");
+                    }
+
+                    done++;
+                    progress.Report(new($"Installing {entry.Name}", done, manifest.Files.Count + 2));
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+            string selfExe = Environment.ProcessPath ?? throw new IOException("Couldn't locate setup executable.");
+            File.Copy(selfExe, Path.Combine(stageDir, "Uninstall.exe"), overwrite: true);
+            done++;
+            progress.Report(new("Finishing setup...", done, manifest.Files.Count + 2));
+
+            // Atomic swap with rollback if moving the staged directory fails.
+            if (Directory.Exists(backupDir)) RemoveTreeSafe(backupDir);
+            bool hadExisting = Directory.Exists(appFull);
+            if (hadExisting) Directory.Move(appFull, backupDir);
+            try
+            {
+                Directory.Move(stageDir, appFull);
+            }
+            catch
+            {
+                if (hadExisting && Directory.Exists(backupDir) && !Directory.Exists(appFull))
+                    Directory.Move(backupDir, appFull);
+                throw;
+            }
+            if (Directory.Exists(backupDir))
+            {
+                try { RemoveTreeSafe(backupDir); }
+                catch (IOException) { }
+            }
+
+            string shortcutDir = Path.GetDirectoryName(paths.ShortcutPath)!;
+            Directory.CreateDirectory(shortcutDir);
+            ShellShortcut.Create(paths.ShortcutPath, paths.Executable, paths.AppDir);
+            WriteUninstallRegistration(paths, manifest.Version);
+
+            progress.Report(new("Ready.", manifest.Files.Count + 2, manifest.Files.Count + 2));
+        }
+        catch
+        {
+            if (Directory.Exists(stageDir))
+            {
+                try { RemoveTreeSafe(stageDir); }
+                catch (IOException) { }
+            }
+            throw;
+        }
+    }
+
+    internal static void Uninstall(SetupPaths paths, bool removeVault, bool removeSettings,
+        IProgress<InstallProgress> progress, bool scheduleSelfDelete = true)
+    {
+        if (IsAppRunning(paths.RunningMutex))
+            throw new IOException("Close YINWYR before uninstalling.");
+
+        progress.Report(new("Removing shortcut and registration...", 0, 3));
+        if (File.Exists(paths.ShortcutPath)) File.Delete(paths.ShortcutPath);
+        RemoveUninstallRegistration(paths);
+
+        progress.Report(new("Removing selected local data...", 1, 3));
+        if (removeVault || removeSettings)
+        {
+            string dataRoot = Path.GetFullPath(paths.DataDir);
+            EnsureNotReparsePoint(dataRoot);
+            if (removeSettings)
+            {
+                RemoveAppData(dataRoot, keepAccount: !removeVault);
+            }
+            else if (removeVault)
+            {
+                string accountDir = Path.Combine(dataRoot, "account");
+                if (Directory.Exists(accountDir) || File.Exists(accountDir))
+                    RemoveAppData(accountDir, keepAccount: false);
+            }
+        }
+
+        progress.Report(new("Removing app files...", 2, 3));
+        string appRoot = Path.GetFullPath(paths.AppDir);
+        string selfExe = Path.GetFullPath(Environment.ProcessPath ?? "");
+        if (Directory.Exists(appRoot))
+        {
+            EnsureNotReparsePoint(appRoot);
+            bool runningFromAppDir = selfExe.StartsWith(appRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(appRoot))
+            {
+                if (runningFromAppDir && string.Equals(Path.GetFullPath(entry), selfExe, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                RemoveTreeSafe(entry);
+            }
+            if (!runningFromAppDir)
+            {
+                Directory.Delete(appRoot, recursive: false);
+            }
+            else if (scheduleSelfDelete)
+            {
+                ScheduleDeleteSelf(appRoot, selfExe);
+            }
+        }
+
+        progress.Report(new("Uninstalled.", 3, 3));
+    }
+
+    private static void ScheduleDeleteSelf(string appDir, string selfExe)
+    {
+        // cmd.exe waits briefly for this process to exit, then deletes Uninstall.exe and the empty folder.
+        string args = $"/c ping 127.0.0.1 -n 3 > nul & del /f /q \"{selfExe}\" & rmdir \"{appDir}\"";
+        Process.Start(new ProcessStartInfo("cmd.exe", args)
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            WindowStyle = ProcessWindowStyle.Hidden
+        });
+    }
+
+    private static void WriteUninstallRegistration(SetupPaths paths, string version)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(paths.UninstallKey, writable: true)
+            ?? throw new IOException("Couldn't register YINWYR in Windows Settings.");
+        key.SetValue("DisplayName", "YINWYR");
+        key.SetValue("DisplayVersion", version);
+        key.SetValue("Publisher", "DarkOrbitWeaver");
+        key.SetValue("InstallLocation", paths.AppDir);
+        key.SetValue("DisplayIcon", paths.Executable);
+        key.SetValue("UninstallString", $"\"{paths.Uninstaller}\" --uninstall");
+        key.SetValue("QuietUninstallString", $"\"{paths.Uninstaller}\" --uninstall --silent");
+        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+    }
+
+    private static void RemoveUninstallRegistration(SetupPaths paths)
+    {
+        using var existing = Registry.CurrentUser.OpenSubKey(paths.UninstallKey, writable: false);
+        if (existing is null) return;
+        string? location = existing.GetValue("InstallLocation") as string;
+        if (!string.IsNullOrEmpty(location) &&
+            !string.Equals(Path.GetFullPath(location), Path.GetFullPath(paths.AppDir), StringComparison.OrdinalIgnoreCase))
+            return;
+        Registry.CurrentUser.DeleteSubKeyTree(paths.UninstallKey, throwOnMissingSubKey: false);
+    }
+
+    private static string ResolveChildPath(string root, string relative)
+    {
+        if (Path.IsPathRooted(relative) || relative.Contains("..", StringComparison.Ordinal))
+            throw new InvalidDataException($"Invalid path in payload: {relative}");
+        string fullRoot = Path.GetFullPath(root);
+        string candidate = Path.GetFullPath(Path.Combine(fullRoot, relative));
+        if (!candidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Payload entry escaped install folder: {relative}");
+        return candidate;
+    }
+
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+        var attr = File.GetAttributes(path);
+        if ((attr & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Refusing to modify link or junction: {path}");
+    }
+
+    private static void RemoveAppData(string path, bool keepAccount)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+        EnsureNotReparsePoint(path);
+        var attr = File.GetAttributes(path);
+        if ((attr & FileAttributes.Directory) == 0)
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+            return;
+        }
+        foreach (string child in Directory.EnumerateFileSystemEntries(path))
+        {
+            string name = Path.GetFileName(child);
+            if (keepAccount && string.Equals(name, "account", StringComparison.OrdinalIgnoreCase)) continue;
+            RemoveAppData(child, keepAccount: false);
+        }
+        if (!keepAccount) Directory.Delete(path, recursive: false);
+    }
+
+    private static void RemoveTreeSafe(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+        EnsureNotReparsePoint(path);
+        var attr = File.GetAttributes(path);
+        if ((attr & FileAttributes.Directory) == 0)
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+            return;
+        }
+        foreach (string child in Directory.EnumerateFileSystemEntries(path))
+            RemoveTreeSafe(child);
+        Directory.Delete(path, recursive: false);
+    }
+
+    private static string ComputeSha256Hex(string filePath)
+    {
+        using var stream = File.OpenRead(filePath);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+}
+
+// Explicit COM IShellLinkW + IPersistFile without late-bound WScript.Shell.
+[SupportedOSPlatform("windows")]
+internal static unsafe class ShellShortcut
+{
+    private static readonly Guid ShellLinkClass = new("00021401-0000-0000-C000-000000000046");
+    private static readonly Guid ShellLinkInterface = new("000214F9-0000-0000-C000-000000000046");
+    private static readonly Guid PersistFileInterface = new("0000010B-0000-0000-C000-000000000046");
+    private const int RpcChangedMode = unchecked((int)0x80010106);
+
+    internal static void Create(string file, string target, string workingDirectory)
+    {
+        int hrInit = CoInitializeEx(0, 0);
+        if (hrInit != RpcChangedMode && hrInit < 0)
+            throw new IOException($"Could not initialize COM (0x{hrInit:X8}).");
+
+        nint link = 0, persist = 0;
+        try
+        {
+            Check(CoCreateInstance(in ShellLinkClass, 0, 1, in ShellLinkInterface, out link), "create shortcut");
+            Guid iid = PersistFileInterface;
+            Check(((delegate* unmanaged[Stdcall]<nint, Guid*, nint*, int>)Slot(link, 0))(link, &iid, &persist), "open shortcut persistence");
+            fixed (char* pTarget = target, pWork = workingDirectory, pFile = file)
+            {
+                Check(((delegate* unmanaged[Stdcall]<nint, char*, int>)Slot(link, 20))(link, pTarget), "set shortcut target");
+                Check(((delegate* unmanaged[Stdcall]<nint, char*, int>)Slot(link, 9))(link, pWork), "set shortcut folder");
+                Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(link, 17))(link, pTarget, 0), "set shortcut icon");
+                Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(persist, 6))(persist, pFile, 1), "save shortcut");
+            }
+        }
+        finally
+        {
+            if (persist != 0) _ = ((delegate* unmanaged[Stdcall]<nint, uint>)Slot(persist, 2))(persist);
+            if (link != 0) _ = ((delegate* unmanaged[Stdcall]<nint, uint>)Slot(link, 2))(link);
+            if (hrInit >= 0) CoUninitialize();
+        }
+    }
+
+    private static nint Slot(nint instance, int index) => (*(nint**)instance)[index];
+    private static void Check(int hr, string op)
+    {
+        if (hr < 0) throw new IOException($"Setup could not {op} (0x{hr:X8}).");
+    }
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(nint reserved, uint flags);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoCreateInstance(in Guid clsid, nint outer, uint context, in Guid iid, out nint instance);
+}

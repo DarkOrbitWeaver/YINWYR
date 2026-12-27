@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>YINWYR-Setup</AssemblyName>
+    <RootNamespace>Yinwyr.Setup</RootNamespace>
+    <Product>YINWYR Setup</Product>
+    <Company>DarkOrbitWeaver</Company>
+    <ApplicationIcon>../Yinwyr/Assets/app.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot Condition="'$(Configuration)' == 'Release'">true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TrimMode>partial</TrimMode>
+    <StripSymbols>true</StripSymbols>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SetupVersion)' != ''">
+    <Version>$(SetupVersion)</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../Yinwyr/Assets/wolf-login-compact.jpg" LogicalName="Yinwyr.Setup.wolf.jpg" />
+    <EmbeddedResource Include="../Yinwyr/Assets/wordmark.png" LogicalName="Yinwyr.Setup.wordmark.png" />
+    <EmbeddedResource Include="$(SetupPayload)" LogicalName="Yinwyr.Setup.payload.zip" Condition="'$(SetupPayload)' != ''" />
+    <EmbeddedResource Include="$(SetupManifest)" LogicalName="Yinwyr.Setup.manifest.txt" Condition="'$(SetupManifest)' != ''" />
+  </ItemGroup>
+</Project>
