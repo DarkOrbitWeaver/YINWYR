@@ -515,6 +515,32 @@ public sealed partial class EncryptedVault
         });
     }
 
+    internal bool CanUseGroupTyping(GroupTypingSignal signal, byte[] ownAccountId, byte[] peerAccountId) =>
+        RunRead(conn => CanUseGroupTyping(conn, null, signal, ownAccountId, peerAccountId));
+
+    internal static bool CanUseGroupTyping(Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction? tx, GroupTypingSignal signal, byte[] ownAccountId, byte[] peerAccountId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM group_meta g
+            JOIN conversations c ON c.chat_id = g.chat_id AND c.conversation_kind = $kind AND c.is_hidden_local = 0
+            JOIN local_privacy p ON p.id = 1 AND p.show_typing_indicators = 1 AND p.show_group_typing_indicators = 1
+            JOIN contacts peer ON peer.account_id = $peer AND peer.trust_state = $verified
+            WHERE g.chat_id = $chat AND g.revision = $revision AND $own <> $peer
+              AND EXISTS (SELECT 1 FROM group_members WHERE chat_id = g.chat_id AND account_id = $own)
+              AND EXISTS (SELECT 1 FROM group_members WHERE chat_id = g.chat_id AND account_id = $peer);
+            """;
+        cmd.Parameters.AddWithValue("$kind", (int)ConversationKind.Group);
+        cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);
+        cmd.Parameters.AddWithValue("$chat", signal.ChatId);
+        cmd.Parameters.AddWithValue("$revision", signal.Revision);
+        cmd.Parameters.AddWithValue("$own", ownAccountId);
+        cmd.Parameters.AddWithValue("$peer", peerAccountId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
     public string AppendLocalGroupTextMessage(string chatId, byte[] authorAccountId, string bodyText,
         string? replyToId, long nowUnixSeconds, bool isOwn, string? explicitEventId = null)
     {

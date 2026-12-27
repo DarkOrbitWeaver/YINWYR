@@ -171,6 +171,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
     internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
     internal event Action<bool>? TypingIndicatorsRequested;
+    internal event Action<bool>? GroupTypingIndicatorsRequested;
     internal event Action<string, IReadOnlyList<string>>? NewGroupRequested;
     internal event Action<string, string>? RenameGroupRequested;
     internal event Action<string, string>? AddGroupMemberRequested;
@@ -1200,6 +1201,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.ShowAccountNameOnLockScreenRequested += enabled => ShowAccountNameOnLockScreenRequested?.Invoke(enabled);
         settingsPane.OnlineStatusVisibilityRequested += v => OnlineStatusVisibilityRequested?.Invoke(v);
         settingsPane.TypingIndicatorsRequested += on => TypingIndicatorsRequested?.Invoke(on);
+        settingsPane.GroupTypingIndicatorsRequested += on => GroupTypingIndicatorsRequested?.Invoke(on);
         settingsPane.EditProfileRequested += () => EditProfileRequested?.Invoke();
         settingsPane.LocalProfileDisplayNameRequested += name => LocalProfileDisplayNameRequested?.Invoke(name);
         settingsPane.LocalProfileAvatarRequested += () => LocalProfileAvatarRequested?.Invoke();

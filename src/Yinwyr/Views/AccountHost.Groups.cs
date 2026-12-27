@@ -12,6 +12,8 @@ public sealed partial class AccountHost
     private readonly PresenceTracker presenceTracker = new();
     private DispatcherTimer? presenceTimer;
     private DispatcherTimer? pingTimer;
+    private CancellationTokenSource? groupTypingSend;
+    private bool groupTypingEnabled;
     private readonly Dictionary<string, DateTimeOffset> lastPingSentUtc = new(StringComparer.Ordinal);
 
     private void WireGroupAndPresenceShell(AppShellView target)
@@ -25,6 +27,7 @@ public sealed partial class AccountHost
         target.TypingChanged += RequestSendTyping;
         target.OnlineStatusVisibilityRequested += RequestOnlineStatusVisibility;
         target.TypingIndicatorsRequested += RequestTypingIndicators;
+        target.GroupTypingIndicatorsRequested += RequestGroupTypingIndicators;
 
         if (presenceTimer is null)
         {
@@ -50,6 +53,9 @@ public sealed partial class AccountHost
         closingShell.TypingChanged -= RequestSendTyping;
         closingShell.OnlineStatusVisibilityRequested -= RequestOnlineStatusVisibility;
         closingShell.TypingIndicatorsRequested -= RequestTypingIndicators;
+        closingShell.GroupTypingIndicatorsRequested -= RequestGroupTypingIndicators;
+        groupTypingSend?.Cancel();
+        groupTypingEnabled = false;
         presenceTimer?.Stop();
         presenceTimer = null;
         pingTimer?.Stop();
@@ -77,6 +83,31 @@ public sealed partial class AccountHost
     {
         presenceTracker.RecordTyping(chatId, senderAccountId, isTyping, DateTimeOffset.UtcNow);
         Dispatcher.UIThread.Post(RefreshVisiblePresence);
+    }
+
+    private void HandleIncomingGroupTyping(AccountLifecycle source, string chatId, string senderAccountId, long expiresAt)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!groupTypingEnabled || !ReferenceEquals(lifecycle, source) || !GroupTypingWorkspaceVisible()) return;
+            var now = DateTimeOffset.UtcNow;
+            var expiry = DateTimeOffset.FromUnixTimeSeconds(expiresAt);
+            presenceTracker.RecordGroupTyping(chatId, senderAccountId, expiry, now);
+            RefreshVisiblePresence();
+        });
+    }
+
+    private bool GroupTypingWorkspaceVisible() =>
+        !stopped && !stopping && locking is null && !pinLocked && !platformContentHidden &&
+        shell is not null && ReferenceEquals(Content, shell) && isForeground?.Invoke() == true;
+
+    public void SuspendGroupTyping()
+    {
+        groupTypingSend?.Cancel();
+        presenceTracker.ClearGroupTyping();
+        if (shell is not { } activeShell) return;
+        foreach (var group in activeShell.CurrentSnapshot.Conversations)
+            if (group.IsGroup) activeShell.SetPeerPresence(group.Id, null);
     }
 
     internal void HandleIncomingPresencePing(string senderAccountId)
@@ -116,31 +147,25 @@ public sealed partial class AccountHost
 
     private void RefreshVisiblePresence()
     {
-        if (!CanUseWorkspace() || shell is null) return;
+        if (shell is null || stopped || stopping) return;
         var snap = shell.CurrentSnapshot;
         var now = DateTimeOffset.UtcNow;
+        bool showGroupTyping = groupTypingEnabled && GroupTypingWorkspaceVisible();
+        bool showDirectPresence = CanUseWorkspace();
         foreach (var conv in snap.Conversations)
         {
             if (conv.IsSelfConversation) continue;
-            if (presenceTracker.IsAnyoneTyping(conv.Id, now, out string? typingAccount))
+            if (conv.IsGroup)
             {
-                if (conv.IsGroup && typingAccount is not null)
-                {
-                    string who = conv.Members?.FirstOrDefault(m => m.AccountId == typingAccount)?.DisplayName ?? "Someone";
-                    shell.SetPeerPresence(conv.Id, $"{who} is typing...");
-                }
-                else
-                {
-                    shell.SetPeerPresence(conv.Id, "typing...");
-                }
+                string? typing = showGroupTyping
+                    ? presenceTracker.DescribeGroupTyping(conv.Id, conv.Members, now) : null;
+                shell.SetPeerPresence(conv.Id, typing);
             }
-            else if (!conv.IsGroup)
+            else if (showDirectPresence)
             {
-                shell.SetPeerPresence(conv.Id, presenceTracker.DescribePresence(conv.ContactId, now));
-            }
-            else
-            {
-                shell.SetPeerPresence(conv.Id, null);
+                string? status = presenceTracker.IsAnyoneTyping(conv.Id, now, out _)
+                    ? "typing..." : presenceTracker.DescribePresence(conv.ContactId, now);
+                shell.SetPeerPresence(conv.Id, status);
             }
         }
     }
@@ -249,6 +274,17 @@ public sealed partial class AccountHost
     private void RequestSendTyping(string chatId, bool isTyping)
     {
         if (!CanUseWorkspace() || vault is not { } activeVault) return;
+        if (lifecycle is not { } activeLifecycle || signInNeeded || deviceRemoved || shell is null) return;
+        var conv = shell.CurrentSnapshot.Conversations.FirstOrDefault(c => c.Id == chatId);
+        if (conv is null || conv.IsSelfConversation) return;
+        if (conv.IsGroup)
+        {
+            if (isTyping && groupTypingEnabled && groupTypingSend is null && GroupTypingWorkspaceVisible() &&
+                shell.CurrentSnapshot.IsOnline && shell.ChatVisible && shell.SelectedConversationId == chatId)
+                _ = SendGroupTypingAsync(activeLifecycle, chatId);
+            return;
+        }
+        if (string.IsNullOrEmpty(conv.PeerAccountId)) return;
         try
         {
             if (!activeVault.ReadPrivacyPreferences().ShowTypingIndicators) return;
@@ -257,15 +293,20 @@ public sealed partial class AccountHost
         {
             return;
         }
-        if (lifecycle is not { } activeLifecycle || signInNeeded || deviceRemoved || shell is null) return;
-        var conv = shell.CurrentSnapshot.Conversations.FirstOrDefault(c => c.Id == chatId);
-        if (conv is null || conv.IsSelfConversation || conv.IsGroup || string.IsNullOrEmpty(conv.PeerAccountId)) return;
         try
         {
             byte[] peerId = Convert.FromHexString(conv.PeerAccountId);
             _ = Task.Run(() => activeLifecycle.SendTypingIndicatorAsync(peerId, isTyping, CancellationToken.None));
         }
         catch (FormatException) { }
+    }
+
+    private async Task SendGroupTypingAsync(AccountLifecycle activeLifecycle, string chatId)
+    {
+        using var request = new CancellationTokenSource();
+        groupTypingSend = request;
+        try { await activeLifecycle.SendGroupTypingIndicatorAsync(chatId, request.Token); }
+        finally { groupTypingSend = null; }
     }
 
     private void RequestOnlineStatusVisibility(OnlineStatusVisibility visibility)
@@ -294,6 +335,21 @@ public sealed partial class AccountHost
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
             shell.ShowOperationError("Couldn't save the typing indicator setting.");
+            shell.RefreshPrivacy();
+        }
+    }
+
+    private void RequestGroupTypingIndicators(bool enabled)
+    {
+        if (!AccountLifecycle.GroupTypingAvailable || !CanUseWorkspace() || vault is null || shell is null) return;
+        try
+        {
+            vault.SetShowGroupTypingIndicators(enabled);
+            PresentPrivacy(vault.ReadPrivacyPreferences());
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            shell.ShowOperationError("Couldn't save the group typing setting.");
             shell.RefreshPrivacy();
         }
     }

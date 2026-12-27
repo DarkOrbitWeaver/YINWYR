@@ -298,6 +298,7 @@ public sealed class PresenceTracker
 
     private readonly object gate = new();
     private readonly Dictionary<(string ChatId, string AccountId), DateTimeOffset> typingUntil = new();
+    private readonly Dictionary<(string ChatId, string AccountId), DateTimeOffset> groupTypingUntil = new();
     private readonly Dictionary<string, DateTimeOffset> lastActiveByAccount = new(StringComparer.Ordinal);
 
     public static bool MaySharePresence(OnlineStatusVisibility policy, FriendTrustState? peerTrust) => policy switch
@@ -340,6 +341,50 @@ public sealed class PresenceTracker
         }
     }
 
+    public void RecordGroupTyping(string chatId, string senderAccountId, DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        if (expiresAt <= now) return;
+        lock (gate)
+        {
+            foreach (var entry in groupTypingUntil)
+                if (entry.Value <= now) groupTypingUntil.Remove(entry.Key);
+            var key = (chatId, senderAccountId);
+            if (!groupTypingUntil.TryGetValue(key, out var previous) || previous < expiresAt)
+                groupTypingUntil[key] = expiresAt;
+        }
+    }
+
+    public string? DescribeGroupTyping(string chatId, IReadOnlyList<GroupMemberEntry>? members, DateTimeOffset now)
+    {
+        if (members is null) return null;
+        lock (gate)
+        {
+            int count = 0;
+            string? first = null;
+            string? second = null;
+            foreach (var member in members)
+            {
+                if (!groupTypingUntil.TryGetValue((chatId, member.AccountId), out var expiry) || expiry <= now)
+                    continue;
+                count++;
+                if (count == 1) first = member.DisplayName;
+                if (count == 2) second = member.DisplayName;
+            }
+            return count switch
+            {
+                0 => null,
+                1 => $"{first} is typing…",
+                2 => $"{first} and {second} are typing…",
+                _ => $"{count} people are typing…"
+            };
+        }
+    }
+
+    public void ClearGroupTyping()
+    {
+        lock (gate) groupTypingUntil.Clear();
+    }
+
     public void RecordPresencePing(string accountId, DateTimeOffset nowUtc)
     {
         lock (gate)
@@ -367,6 +412,7 @@ public sealed class PresenceTracker
         lock (gate)
         {
             typingUntil.Clear();
+            groupTypingUntil.Clear();
             lastActiveByAccount.Clear();
         }
     }

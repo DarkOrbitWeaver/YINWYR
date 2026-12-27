@@ -54,6 +54,55 @@ public sealed class FeaturesSliceTests
     }
 
     [Fact]
+    public void GroupTypingCountsCurrentMembersAndExpiresEachSenderSeparately()
+    {
+        GroupMemberEntry[] members =
+        [
+            new("nadia", "Nadia", "nadia", false),
+            new("tariq", "Tariq", "tariq", false),
+            new("samira", "Samira", "samira", false)
+        ];
+        var tracker = new PresenceTracker();
+        var now = DateTimeOffset.UnixEpoch.AddDays(10);
+        tracker.RecordGroupTyping("trip", "outsider", now.AddSeconds(6), now);
+        tracker.RecordGroupTyping("office", "tariq", now.AddSeconds(6), now);
+        Assert.Null(tracker.DescribeGroupTyping("trip", members, now));
+
+        tracker.RecordGroupTyping("trip", "nadia", now.AddSeconds(2), now);
+        Assert.Equal("Nadia is typing…", tracker.DescribeGroupTyping("trip", members, now));
+        tracker.RecordGroupTyping("trip", "tariq", now.AddSeconds(4), now);
+        Assert.Equal("Nadia and Tariq are typing…", tracker.DescribeGroupTyping("trip", members, now));
+        tracker.RecordGroupTyping("trip", "samira", now.AddSeconds(6), now);
+        Assert.Equal("3 people are typing…", tracker.DescribeGroupTyping("trip", members, now));
+        tracker.RecordGroupTyping("trip", "samira", now.AddSeconds(3), now);
+
+        Assert.Equal("Tariq and Samira are typing…", tracker.DescribeGroupTyping("trip", members, now.AddSeconds(2)));
+        Assert.Equal("Samira is typing…", tracker.DescribeGroupTyping("trip", members, now.AddSeconds(4)));
+        Assert.Null(tracker.DescribeGroupTyping("trip", members[..2], now.AddSeconds(4)));
+        Assert.Null(tracker.DescribeGroupTyping("trip", members, now.AddSeconds(6)));
+        tracker.ClearGroupTyping();
+        Assert.Null(tracker.DescribeGroupTyping("trip", members, now));
+    }
+
+    [Fact]
+    public void GroupTypingFrameRequiresShortExpiryAndAnExactScope()
+    {
+        byte[] groupId = RandomNumberGenerator.GetBytes(32);
+        var frame = new AuthenticatedAppEvent("typing", new byte[32], new byte[32], new byte[16], 100,
+            ApplicationEventKind.GroupTypingIndicator, "", null, 100, 106, GroupTypingSignal.Encode(groupId, 3));
+        var decoded = AuthenticatedAppEvent.DecodeForReceive(frame.Encode());
+        Assert.True(GroupTypingSignal.TryDecode(decoded.BinaryPayload, out var scope));
+        Assert.Equal(new GroupTypingSignal(Convert.ToHexString(groupId), 3), scope);
+        Assert.True(GroupTypingSignal.IsCurrent(decoded, 100));
+        Assert.False(GroupTypingSignal.IsCurrent(decoded, 98));
+        Assert.False(GroupTypingSignal.IsCurrent(decoded, 106));
+        Assert.Throws<InvalidDataException>(() => (frame with { ExpiresAtUnixSeconds = 107 }).Encode());
+        Assert.Throws<InvalidDataException>(() => (frame with { ExpiresAtUnixSeconds = null }).Encode());
+        Assert.Throws<InvalidDataException>(() => (frame with { BinaryPayload = new byte[40] }).Encode());
+        Assert.Throws<InvalidDataException>(() => (frame with { BodyText = "draft" }).Encode());
+    }
+
+    [Fact]
     public void ProfileUpdateRoundTripAndMonotonicRevisionGuard()
     {
         byte[] avatar = RandomNumberGenerator.GetBytes(128);

@@ -10,6 +10,7 @@ using Avalonia.VisualTree;
 using System.Security.Cryptography;
 using Yinwyr.Controls;
 using Yinwyr.Core;
+using Yinwyr.Core.Identity;
 using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Views;
@@ -164,6 +165,7 @@ internal sealed class SettingsPane : UserControl
     internal event Action<bool>? ShowAccountNameOnLockScreenRequested;
     internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
     internal event Action<bool>? TypingIndicatorsRequested;
+    internal event Action<bool>? GroupTypingIndicatorsRequested;
     public event Action<double, bool, bool, string>? PreferencesChanged;
     internal event Action? ChatWallpaperRequested;
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
@@ -709,6 +711,25 @@ internal sealed class SettingsPane : UserControl
             if (on != privacy.ShowTypingIndicators) TypingIndicatorsRequested?.Invoke(on);
         };
         body.Children.Add(SettingRow("Typing indicators", typingToggle));
+
+        if (AccountLifecycle.GroupTypingAvailable)
+        {
+            var groupTypingToggle = new ToggleSwitch
+            {
+                IsChecked = privacy.ShowGroupTypingIndicators,
+                OnContent = "",
+                OffContent = "",
+                IsEnabled = privacyConfigurable && privacy.ShowTypingIndicators
+            };
+            AutomationProperties.SetName(groupTypingToggle, "Typing in groups");
+            groupTypingToggle.IsCheckedChanged += (_, _) =>
+            {
+                if (!groupTypingToggle.IsEnabled) return;
+                bool on = groupTypingToggle.IsChecked == true;
+                if (on != privacy.ShowGroupTypingIndicators) GroupTypingIndicatorsRequested?.Invoke(on);
+            };
+            body.Children.Add(SettingRow("Typing in groups", groupTypingToggle, "Visible to verified group members."));
+        }
 
         if (serviceAuthenticated && FindableReader?.Invoke() is { } findable)
         {

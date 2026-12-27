@@ -824,6 +824,8 @@ public sealed partial class EncryptedVault : IDisposable
                 "INTEGER NOT NULL DEFAULT 0 CHECK (online_status_visibility IN (0, 1, 2))");
             EnsureColumn(conn, tx, "local_privacy", "show_typing_indicators",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_typing_indicators IN (0, 1))");
+            EnsureColumn(conn, tx, "local_privacy", "show_group_typing_indicators",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (show_group_typing_indicators IN (0, 1))");
             EnsureColumn(conn, tx, "local_profile", "profile_visibility", "INTEGER NOT NULL DEFAULT 0 CHECK (profile_visibility IN (0, 1, 2))");
             EnsureColumn(conn, tx, "local_profile", "profile_revision", "INTEGER NOT NULL DEFAULT 0");
             using (var extra = conn.CreateCommand())
@@ -1061,6 +1063,8 @@ public sealed partial class EncryptedVault : IDisposable
                 "INTEGER NOT NULL DEFAULT 0 CHECK (online_status_visibility IN (0, 1, 2))");
             EnsureColumn(conn, tx, "local_privacy", "show_typing_indicators",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (show_typing_indicators IN (0, 1))");
+            EnsureColumn(conn, tx, "local_privacy", "show_group_typing_indicators",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (show_group_typing_indicators IN (0, 1))");
             EnsureColumn(conn, tx, "local_profile", "profile_revision", "INTEGER NOT NULL DEFAULT 0");
             using (var checkSql = conn.CreateCommand())
             {

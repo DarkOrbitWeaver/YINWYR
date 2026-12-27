@@ -12,6 +12,96 @@ namespace Yinwyr.Core.Tests;
 
 public sealed class EncryptedVaultAndMessagingTests
 {
+    [Fact]
+    public async Task GroupTypingUsesVerifiedDirectChannelAndCurrentOptedInRoster()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-group-typing-");
+        byte[] aliceKey = RandomNumberGenerator.GetBytes(32), bobKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var av = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "alice.vault"), aliceKey);
+            using var bv = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "bob.vault"), bobKey);
+            var (alice, aliceChain, _, aliceGenesis) = CreatePersona("alice", "Alice");
+            var (bob, bobChain, _, bobGenesis) = CreatePersona("bob", "Bob");
+            byte[] bobCap = RandomNumberGenerator.GetBytes(32);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var relay = new HostileInProcessRelay();
+            relay.RegisterMailbox(bob.OwnDeviceId, bobCap);
+            av.SaveInitialAccount(alice, [], aliceChain);
+            bv.SaveInitialAccount(bob, [], bobChain);
+            av.UpsertContact(new StoredContact(bob.AccountId, bobChain.RecoveryPublicKey, bob.Handle,
+                bob.DisplayName, FriendTrustState.Verified, bobCap, null, "Bob", null, now));
+            bv.UpsertContact(new StoredContact(alice.AccountId, aliceChain.RecoveryPublicKey, alice.Handle,
+                alice.DisplayName, FriendTrustState.Verified, null, null, "Alice", null, now));
+            InstallGrant(av, alice, aliceChain, bob, bobChain, bobCap, now);
+            PinPeer(av, bobChain, now, bobGenesis);
+            PinPeer(bv, aliceChain, now, aliceGenesis);
+
+            byte[] directId = PairingCeremony.DeriveCanonicalDirectGroupId(alice.AccountId, bob.AccountId);
+            using var package = MlsGroupSession.CreateKeyPackage(MlsCipherSuite.PqHybrid0x0020,
+                MlsCredential.Basic(bob.OwnDeviceId), bob.MlsSigningPrivateSeed, bob.MlsSigningPublicKey,
+                (ulong)(now - 60), (ulong)(now + 3600));
+            using var initial = MlsGroupSession.CreateNewGroup(MlsCipherSuite.PqHybrid0x0020, directId,
+                MlsCredential.Basic(alice.OwnDeviceId), alice.MlsSigningPrivateSeed, alice.MlsSigningPublicKey);
+            using var commit = initial.CreateCommit([new Proposal(ProposalType.Add, AddKeyPackage: package.KeyPackage)]);
+            using var joined = MlsGroupSession.JoinFromWelcome(commit.WelcomeBytes!, package);
+            av.SaveMlsGroupSession(commit.NextSession, now);
+            bv.SaveMlsGroupSession(joined, now);
+
+            byte[] appGroup = RandomNumberGenerator.GetBytes(32);
+            string chat = av.CreateLocalGroup("Trip", [bob.AccountId], now, appGroup);
+            bv.CreateLocalGroup("Trip", [alice.AccountId], now, appGroup);
+            var sender = new MessagingEngine(av, relay);
+            var indicator = new List<(string Chat, string Sender, long Expiry)>();
+            var receiver = new MessagingEngine(bv, relay)
+            {
+                OnGroupTypingReceived = (id, author, expiry) => indicator.Add((id, author, expiry))
+            };
+            byte[] scope = GroupTypingSignal.Encode(appGroup, 1);
+
+            Task<bool> SendAsync()
+            {
+                now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                return sender.SendEphemeralEventAsync(directId, bob.AccountId, aliceChain, bobChain,
+                    IdentityAndFreshnessTests.SignedProof(aliceChain, now), IdentityAndFreshnessTests.SignedProof(bobChain, now),
+                    ApplicationEventKind.GroupTypingIndicator, scope, now);
+            }
+
+            Task<int> ReceiveAsync() => receiver.ReceivePendingAsync("chat-alice", directId, bobChain, aliceChain,
+                IdentityAndFreshnessTests.SignedProof(bobChain, now), IdentityAndFreshnessTests.SignedProof(aliceChain, now), 0, now);
+
+            Assert.False(av.ReadPrivacyPreferences().ShowGroupTypingIndicators);
+            Assert.False(await SendAsync());
+            av.SetShowGroupTypingIndicators(true);
+            Assert.True(await SendAsync());
+            Assert.Equal(1, await ReceiveAsync());
+            Assert.Empty(indicator);
+
+            bv.SetShowGroupTypingIndicators(true);
+            Assert.True(await SendAsync());
+            var queued = Assert.Single(await relay.PullInboxAsync(bob.OwnDeviceId, 0, 10));
+            Assert.Equal(now + 6, queued.ExpiresAtUnixSeconds);
+            Assert.Equal(1, await ReceiveAsync());
+            Assert.Equal((chat, Convert.ToHexString(alice.AccountId), now + 6), Assert.Single(indicator));
+            Assert.Equal(0, await ReceiveAsync());
+
+            Assert.True(bv.RemoveLocalGroupMember(chat, alice.AccountId, now));
+            Assert.True(await SendAsync());
+            Assert.Equal(1, await ReceiveAsync());
+            Assert.Single(indicator);
+            Assert.True(av.SetContactTrust(bob.AccountId, FriendTrustState.Blocked, now));
+            Assert.False(await SendAsync());
+            Assert.Empty(av.GetPendingOutboxAttempts());
+            Assert.Empty(bv.BuildWorkspaceSnapshot(true, false, activeChatId: chat).Conversations.Single(c => c.Id == chat).Messages);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aliceKey);
+            CryptographicOperations.ZeroMemory(bobKey);
+            directory.Delete(recursive: true);
+        }
+    }
+
     private sealed class HostileInProcessRelay : IRelayTransport, IEncryptedAttachmentTransport
     {
         private readonly ConcurrentDictionary<string, List<RelayEnvelope>> queues = new();

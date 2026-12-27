@@ -18,7 +18,8 @@ public enum ApplicationEventKind : int
     PresencePing = 11,
     ProfileUpdate = 12,
     GroupMeta = 13,
-    GroupMessage = 14
+    GroupMessage = 14,
+    GroupTypingIndicator = 15
 }
 
 public readonly record struct MessageRevision(long Order, string MutationId);
@@ -90,6 +91,10 @@ public sealed record AuthenticatedAppEvent(
         if (Kind == ApplicationEventKind.GroupMessage &&
             (BodyText.Length != 0 || BinaryPayload is null or { Length: 0 }))
             throw new InvalidDataException("Invalid group message.");
+        if (Kind == ApplicationEventKind.GroupTypingIndicator &&
+            (BodyText.Length != 0 || TargetEventId is not null || !GroupTypingSignal.TryDecode(BinaryPayload, out _) ||
+             ExpiresAtUnixSeconds - CreatedAtUnixSeconds != GroupTypingSignal.LifetimeSeconds))
+            throw new InvalidDataException("Invalid group typing indicator.");
     }
 
     public byte[] Encode()

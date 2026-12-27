@@ -787,14 +787,17 @@ public sealed partial class EncryptedVault
         }
     }
 
-    internal void SaveEphemeralMlsSession(MlsGroupSession session, long nowUnixSeconds, long witnessFloor, MlsSessionToken token)
+    internal bool SaveEphemeralMlsSession(MlsGroupSession session, long nowUnixSeconds, long witnessFloor, MlsSessionToken token,
+        Func<SqliteConnection, SqliteTransaction, bool>? authorize = null)
     {
         byte[] blob = session.ExportSnapshot();
         try
         {
-            RunWriteTransaction((conn, tx) =>
+            return RunWriteTransaction((conn, tx) =>
             {
+                if (authorize is not null && !authorize(conn, tx)) return false;
                 PersistMlsSessionInTx(conn, tx, session, blob, null, 0, nowUnixSeconds, witnessFloor, token, requireNoPendingAdvance: true);
+                return true;
             });
         }
         finally { CryptographicOperations.ZeroMemory(blob); }

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Data.Sqlite;
 using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Mls;
@@ -56,6 +57,7 @@ public sealed class MessagingEngine
     private SemaphoreSlim writerGate => vault.MessagingGate;
 
     public Action<string, string, bool>? OnTypingReceived { get; set; }
+    public Action<string, string, long>? OnGroupTypingReceived { get; set; }
     public Action<string>? OnPresencePingReceived { get; set; }
     public Action<string, long>? OnProfileUpdated { get; set; }
     public Action<string>? OnGroupMetaUpdated { get; set; }
@@ -1155,6 +1157,32 @@ public sealed class MessagingEngine
                             continue;
                         }
 
+                        if (appEvent.Kind == ApplicationEventKind.GroupTypingIndicator)
+                        {
+                            var notify = OnGroupTypingReceived;
+                            GroupTypingSignal scope = default;
+                            bool mayDisplay = notify is not null && !sibling &&
+                                GroupTypingSignal.IsCurrent(appEvent, DateTimeOffset.UtcNow.ToUnixTimeSeconds()) &&
+                                GroupTypingSignal.TryDecode(appEvent.BinaryPayload, out scope);
+                            bool accepted = false;
+                            Action<SqliteConnection, SqliteTransaction>? checkRoster = mayDisplay
+                                ? (conn, tx) => accepted = EncryptedVault.CanUseGroupTyping(conn, tx, scope,
+                                    ownChain.AccountId, appEvent.AuthorAccountId)
+                                : null;
+                            if (vault.CommitEphemeralEvent(env.DeliveryId, env.Digest, env.Sequence, "group_typing",
+                                    session, meta, nowUnixSeconds, authority, token, onCommit: checkRoster))
+                            {
+                                if (accepted)
+                                    notify?.Invoke(scope.ChatId, Convert.ToHexString(appEvent.AuthorAccountId),
+                                        appEvent.ExpiresAtUnixSeconds.GetValueOrDefault());
+                                processed++;
+                            }
+                            if (meta.SkippedCount > 0) gaps++;
+                            AddAckIfMissing(ackIds, env.DeliveryId);
+                            if (!sawSkippedDeferred) highestContiguousAcked = Math.Max(highestContiguousAcked, env.Sequence);
+                            continue;
+                        }
+
                         if (appEvent.Kind == ApplicationEventKind.PresencePing)
                         {
                             string senderHex = Convert.ToHexString(appEvent.AuthorAccountId);
@@ -1710,8 +1738,17 @@ public sealed class MessagingEngine
         CancellationToken ct = default)
     {
         if (kind is not (ApplicationEventKind.TypingIndicator or ApplicationEventKind.PresencePing
-                or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage))
+                or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage
+                or ApplicationEventKind.GroupTypingIndicator))
             throw new ArgumentException("Only ephemeral/meta event kinds are supported.", nameof(kind));
+        GroupTypingSignal? groupTyping = null;
+        if (kind == ApplicationEventKind.GroupTypingIndicator)
+        {
+            if (!GroupTypingSignal.TryDecode(binaryPayload, out var scope))
+                throw new InvalidDataException("Invalid group typing scope.");
+            groupTyping = scope;
+        }
+        long? typingExpiry = groupTyping is null ? null : nowUnixSeconds + GroupTypingSignal.LifetimeSeconds;
 
         List<StoredOutboxAttempt> attempts;
         await writerGate.WaitAsync(ct).ConfigureAwait(false);
@@ -1735,11 +1772,14 @@ public sealed class MessagingEngine
                 session.IsOwnApplicationSenderExhausted ||
                 !ValidateGroupMembershipAgainstRosters(session, ownChain, peerChain, out _))
                 return false;
+            if (groupTyping is { } typing && (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= typingExpiry ||
+                !vault.CanUseGroupTyping(typing, ownChain.AccountId, peerAccountId)))
+                return false;
 
             string eventId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
             var appEvent = new AuthenticatedAppEvent(
                 eventId, groupId, ownChain.AccountId, account.OwnDeviceId, nowUnixSeconds,
-                kind, "", null, nowUnixSeconds, null, binaryPayload);
+                kind, "", null, nowUnixSeconds, typingExpiry, binaryPayload);
             byte[] encoded = appEvent.Encode();
             byte[] sealedBytes;
             try { sealedBytes = session.SealBucketedApplicationMessage(encoded); }
@@ -1748,8 +1788,11 @@ public sealed class MessagingEngine
             attempts = AddressToEveryDevice(ownChain, peerChain, account.OwnDeviceId, eventId, groupId,
                 sealedBytes, SHA384.HashData(sealedBytes), nowUnixSeconds);
 
-            vault.SaveEphemeralMlsSession(session, nowUnixSeconds,
-                Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), token);
+            Func<SqliteConnection, SqliteTransaction, bool>? authorize = groupTyping is { } current
+                ? (conn, tx) => EncryptedVault.CanUseGroupTyping(conn, tx, current, ownChain.AccountId, peerAccountId)
+                : null;
+            if (!vault.SaveEphemeralMlsSession(session, nowUnixSeconds,
+                Math.Max(ownProof.WitnessTimestamp, peerProof.WitnessTimestamp), token, authorize)) return false;
         }
         finally
         {
@@ -1760,6 +1803,9 @@ public sealed class MessagingEngine
         bool anySent = false;
         foreach (var attempt in attempts)
         {
+            if (groupTyping is not null) ct.ThrowIfCancellationRequested();
+            if (groupTyping is { } typing && (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= typingExpiry ||
+                !vault.CanUseGroupTyping(typing, ownChain.AccountId, peerAccountId))) break;
             byte[]? cap = attempt.IsSibling
                 ? vault.ReadSiblingCapability(attempt.TargetDeviceId, ownChain.RecoveryGeneration)
                 : vault.ReadPeerMailboxCapability(peerChain.AccountId, attempt.TargetDeviceId, peerChain.RecoveryGeneration);
@@ -1772,7 +1818,7 @@ public sealed class MessagingEngine
                     ApplicationEventKind.PresencePing => 180,
                     _ => EnvelopeTtlSeconds
                 };
-                long expiry = nowUnixSeconds + ttl;
+                long expiry = typingExpiry ?? nowUnixSeconds + ttl;
                 var put = attempt.IsSibling
                     ? await transport.PutSiblingInboxAsync(attempt.TargetDeviceId, cap, attempt.DeliveryId,
                         attempt.SealedBytes, attempt.PayloadDigest, expiry, ct).ConfigureAwait(false)

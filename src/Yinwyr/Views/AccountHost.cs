@@ -1125,6 +1125,8 @@ public sealed partial class AccountHost : UserControl
             wire = CreateWire();
             var created = new AccountLifecycle(opened, wire, origin.GetLeftPart(UriPartial.Authority), verifier);
             created.TypingReceived += HandleIncomingTyping;
+            created.GroupTypingReceived += (chatId, senderAccountId, expiresAt) =>
+                HandleIncomingGroupTyping(created, chatId, senderAccountId, expiresAt);
             created.PresencePingReceived += HandleIncomingPresencePing;
             created.ProfileUpdated += HandleIncomingProfileUpdate;
             created.GroupMetaUpdated += groupChatId => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -1852,6 +1854,7 @@ public sealed partial class AccountHost : UserControl
         suppressAutoOpen = true;
         if (locking is not null) return locking;
         if (stopped) return Task.CompletedTask;
+        SuspendGroupTyping();
         idleTimer.Stop();
         fence.AdvanceGeneration();
         pinLocked = false;

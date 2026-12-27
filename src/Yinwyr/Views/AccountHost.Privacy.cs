@@ -231,6 +231,9 @@ public sealed partial class AccountHost
 
     private void PresentPrivacy(PrivacyPreferences privacy)
     {
+        groupTypingEnabled = AccountLifecycle.GroupTypingAvailable &&
+            privacy.ShowTypingIndicators && privacy.ShowGroupTypingIndicators;
+        if (!groupTypingEnabled) SuspendGroupTyping();
         var store = Store();
         shell?.SetPrivacyState(privacy, store.CanCreateDeviceUnlock,
             verifyDevice is not null && store.CanUseDeviceUnlock && privacy.LockMode != AppLockMode.RequireUnlockKey);
@@ -263,6 +266,7 @@ public sealed partial class AccountHost
     {
         if (pinLocked || shell is null || vault is null || lockMode != AppLockMode.Pin) return;
         pinLocked = true;
+        SuspendGroupTyping();
         shell.CancelWallpaperPicker();
         StopPlaybackForLock();
         shell?.ClearHistoryCache();
@@ -415,6 +419,7 @@ public sealed partial class AccountHost
         if (exportingAttachments || verifyingDevicePresence) operationCancellation?.Cancel();
         _ = ClearOwnedSensitiveClipboardAsync();
         platformContentHidden = true;
+        SuspendGroupTyping();
         shell?.CancelWallpaperPicker();
         if (!pinLocked && lockMode == AppLockMode.Pin && shell is not null) EnterPinLock();
         else StopPlaybackForLock();
@@ -442,6 +447,7 @@ public sealed partial class AccountHost
     public void HandleAppBackground()
     {
         if (stopped || stopping || vault is null) return;
+        SuspendGroupTyping();
         // Platform schedules a grace-period sensitive clipboard clear so users can leave to paste a recovery key.
         if (shell?.ActiveViewer is AttachmentImageView viewer) viewer.PauseForBackground();
         if (lockMode == AppLockMode.Pin && shell is not null)

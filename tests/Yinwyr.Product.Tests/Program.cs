@@ -8603,12 +8603,16 @@ internal static partial class Program
         var shell = new AppShellView();
         shell.LoadSnapshot(snap);
         shell.SelectConversation("GRP1");
-        shell.SetPeerPresence("GRP1", "Nadia is typing...");
+        var tracker = new PresenceTracker();
+        var typingAt = DateTimeOffset.UtcNow;
+        tracker.RecordGroupTyping("GRP1", "AAAA", typingAt.AddSeconds(3), typingAt);
+        tracker.RecordGroupTyping("GRP1", "BBBB", typingAt.AddSeconds(6), typingAt);
+        shell.SetPeerPresence("GRP1", tracker.DescribeGroupTyping("GRP1", members, typingAt));
         window.Width = 1040; window.Height = 680;
         window.Content = shell;
         await SettleAsync(window);
-        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia is typing..."),
-            "Group chat header must show live typing subtitle.");
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia and Tariq are typing…"),
+            "The group header shows both people typing.");
         Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Nadia") &&
                 shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tariq"),
             "Group chat bubbles must show sender names for incoming runs.");
@@ -8619,6 +8623,16 @@ internal static partial class Program
             "The group chat row and header both show a group marker.");
         if (captureDirectory is not null)
             Capture(window, captureDirectory, "groups-chat-obsidian.png");
+        UiTheme.Apply(UiTheme.Snow);
+        shell.SetPeerPresence("GRP1", tracker.DescribeGroupTyping("GRP1", members, typingAt.AddSeconds(3)));
+        await SettleAsync(window);
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Tariq is typing…"),
+            "The remaining typer stays visible after the other expires.");
+        Capture(window, captureDirectory, "groups-chat-snow.png");
+        shell.SetPeerPresence("GRP1", tracker.DescribeGroupTyping("GRP1", members, typingAt.AddSeconds(6)));
+        Require(shell.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "3 members"),
+            "The member count returns when typing expires.");
+        UiTheme.Apply(UiTheme.Obsidian);
 
         var longGroup = groupChat with { DisplayName = "Atlas Trip and the Saturday Mountain Trail Meeting Group" };
         shell.LoadSnapshot(snap with { Conversations = [longGroup, directChat] });

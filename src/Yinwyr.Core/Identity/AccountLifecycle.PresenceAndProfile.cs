@@ -7,13 +7,19 @@ namespace Yinwyr.Core.Identity;
 public sealed partial class AccountLifecycle
 {
     public event Action<string, string, bool>? TypingReceived;
+    public event Action<string, string, long>? GroupTypingReceived;
     public event Action<string>? PresencePingReceived;
     public event Action<string, long>? ProfileUpdated;
     public event Action<string>? GroupMetaUpdated;
+    public static bool GroupTypingAvailable => AccountAvailability.CanSendMessages;
+    private readonly SemaphoreSlim groupTypingGate = new(1, 1);
 
     private MessagingEngine AttachEngineCallbacks(MessagingEngine engine)
     {
         engine.OnTypingReceived = (chatId, senderHex, isTyping) => TypingReceived?.Invoke(chatId, senderHex, isTyping);
+        if (GroupTypingAvailable)
+            engine.OnGroupTypingReceived = (chatId, senderHex, expiresAt) =>
+                GroupTypingReceived?.Invoke(chatId, senderHex, expiresAt);
         engine.OnPresencePingReceived = senderHex => PresencePingReceived?.Invoke(senderHex);
         engine.OnProfileUpdated = (senderHex, rev) => ProfileUpdated?.Invoke(senderHex, rev);
         engine.OnGroupMetaUpdated = groupChatId => GroupMetaUpdated?.Invoke(groupChatId);
@@ -40,6 +46,59 @@ public sealed partial class AccountLifecycle
         {
             return false;
         }
+    }
+
+    public async Task SendGroupTypingIndicatorAsync(string chatId, CancellationToken ct = default)
+    {
+        if (!GroupTypingAvailable || !groupTypingGate.Wait(0)) return;
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(GroupTypingSignal.LifetimeSeconds));
+            long startedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await RunAsync(async token =>
+            {
+                RequireServiceSession();
+                var meta = vault.LoadGroupMeta(chatId);
+                if (meta is null) return false;
+                var checkpoint = vault.ReadDirectoryCheckpoint();
+                if (checkpoint.Unavailable) return false;
+                var scope = new GroupTypingSignal(meta.ChatId, meta.Revision);
+                var recipients = new List<byte[]>();
+                foreach (var member in vault.LoadGroupMembers(chatId))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!vault.CanUseGroupTyping(scope, checkpoint.AccountId, member.AccountId) ||
+                        vault.ReadPeerCheckpoint(member.AccountId) is not { } peerCheckpoint) continue;
+                    byte[] directId = PairingCeremony.DeriveCanonicalDirectGroupId(checkpoint.AccountId, member.AccountId,
+                        checkpoint.Generation, peerCheckpoint.RecoveryGeneration);
+                    if (vault.HasMlsGroupSession(directId)) recipients.Add(member.AccountId);
+                }
+                if (recipients.Count == 0) return false;
+                var own = await RefreshDirectoryCoreAsync(token).ConfigureAwait(false);
+                if (!own.OwnDeviceActive) return false;
+                byte[] payload = GroupTypingSignal.Encode(Convert.FromHexString(scope.ChatId), scope.Revision);
+                var engine = new MessagingEngine(vault, wire);
+                foreach (byte[] peerId in recipients)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!vault.CanUseGroupTyping(scope, own.Chain.AccountId, peerId)) continue;
+                    try
+                    {
+                        var peer = await RefreshPeerDirectoryAsync(peerId, token).ConfigureAwait(false);
+                        byte[] directId = PairingCeremony.DeriveCanonicalDirectGroupId(own.Chain.AccountId, peerId,
+                            own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
+                        await engine.SendEphemeralEventAsync(directId, peerId, own.Chain, peer.Chain, own.Freshness,
+                            peer.Freshness, ApplicationEventKind.GroupTypingIndicator, payload, startedAt, token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not SessionExpiredException && CanTryAgainLater(ex)) { }
+                }
+                return true;
+            }, budget.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (CanTryAgainLater(ex) || ex is OperationCanceledException or Microsoft.Data.Sqlite.SqliteException) { }
+        finally { groupTypingGate.Release(); }
     }
 
     public async Task<bool> SendPresencePingAsync(byte[] peerAccountId, CancellationToken ct = default)

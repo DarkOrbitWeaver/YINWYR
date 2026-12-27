@@ -664,7 +664,8 @@ internal sealed partial class ChatPane : UserControl
             }
             UpdateAttachmentBar();
             UpdateSendButtonState();
-            if (current is { IsSelfConversation: false } activeChat)
+            if (current is { IsSelfConversation: false } activeChat &&
+                (!activeChat.IsGroup || (composerBox.IsFocused && editingMessage is null)))
             {
                 bool hasText = !string.IsNullOrWhiteSpace(composerText);
                 var nowUtc = DateTimeOffset.UtcNow;
@@ -961,6 +962,8 @@ internal sealed partial class ChatPane : UserControl
         bool stagedFilesChanged = !sameChat || !current!.StagedFiles.SequenceEqual(entry.StagedFiles);
         if (!sameChat)
         {
+            lastTypingState = false;
+            lastTypingSentUtc = default;
             ClearVoiceMetadata();
             ResetEditState(restoreDraft: false);
             firstUnreadMessageId = null;

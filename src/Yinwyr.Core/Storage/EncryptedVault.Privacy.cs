@@ -20,7 +20,8 @@ public enum OnlineStatusVisibility
 public sealed record PrivacyPreferences(AppLockMode LockMode, bool HasPin, bool ProtectScreenContent = false,
     bool VerifyDownloads = false, bool CleanMediaMetadata = true, bool ShowAccountNameOnLockScreen = false,
     OnlineStatusVisibility OnlineStatusVisibility = OnlineStatusVisibility.FriendsOnly,
-    bool ShowTypingIndicators = true);
+    bool ShowTypingIndicators = true,
+    bool ShowGroupTypingIndicators = false);
 
 public sealed partial class EncryptedVault
 {
@@ -32,7 +33,11 @@ public sealed partial class EncryptedVault
     public PrivacyPreferences ReadPrivacyPreferences() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection, verify_downloads, clean_media_metadata, show_account_name_on_lock_screen, online_status_visibility, show_typing_indicators FROM local_privacy WHERE id=1;";
+        cmd.CommandText = """
+            SELECT lock_mode, pin_hash, pin_salt, pin_iterations, screen_protection, verify_downloads,
+                   clean_media_metadata, show_account_name_on_lock_screen, online_status_visibility,
+                   show_typing_indicators, show_group_typing_indicators FROM local_privacy WHERE id=1;
+            """;
         using var row = cmd.ExecuteReader();
         if (!row.Read()) return new PrivacyPreferences(AppLockMode.Normal, false);
 
@@ -51,7 +56,7 @@ public sealed partial class EncryptedVault
             ? (OnlineStatusVisibility)onlineRaw
             : OnlineStatusVisibility.FriendsOnly;
         return new PrivacyPreferences(mode, mode == AppLockMode.Pin && hasPin, row.GetInt32(4) != 0, row.GetInt32(5) != 0,
-            row.GetInt32(6) != 0, row.GetInt32(7) != 0, onlineVis, row.GetInt32(9) != 0);
+            row.GetInt32(6) != 0, row.GetInt32(7) != 0, onlineVis, row.GetInt32(9) != 0, row.GetInt32(10) != 0);
     });
 
     public void SetPinLock(string pin)
@@ -167,6 +172,22 @@ public sealed partial class EncryptedVault
                 INSERT INTO local_privacy(id, lock_mode, show_typing_indicators)
                 VALUES(1, 0, $show)
                 ON CONFLICT(id) DO UPDATE SET show_typing_indicators=excluded.show_typing_indicators;
+                """;
+            cmd.Parameters.AddWithValue("$show", enabled ? 1 : 0);
+            cmd.ExecuteNonQuery();
+        });
+    }
+
+    public void SetShowGroupTypingIndicators(bool enabled)
+    {
+        RunWriteTransaction((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO local_privacy(id, lock_mode, show_group_typing_indicators)
+                VALUES(1, 0, $show)
+                ON CONFLICT(id) DO UPDATE SET show_group_typing_indicators=excluded.show_group_typing_indicators;
                 """;
             cmd.Parameters.AddWithValue("$show", enabled ? 1 : 0);
             cmd.ExecuteNonQuery();

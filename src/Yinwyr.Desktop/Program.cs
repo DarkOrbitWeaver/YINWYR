@@ -59,7 +59,11 @@ internal static class Program
 #endif
             AccountHost? host = null;
             bool closeApproved = false, closePending = false;
-            window.Deactivated += (_, _) => host?.PauseVoiceOnInterruption();
+            window.Deactivated += (_, _) =>
+            {
+                host?.PauseVoiceOnInterruption();
+                host?.SuspendGroupTyping();
+            };
             window.Activated += (_, _) => host?.RefreshPlatformState();
             window.Opened += async (_, _) =>
             {
