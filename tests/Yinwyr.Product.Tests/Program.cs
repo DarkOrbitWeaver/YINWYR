@@ -1273,6 +1273,9 @@ internal static partial class Program
                 case "chat-wallpaper":
                     await ExerciseChatWallpaperAsync(window, captures);
                     return;
+                case "android-fullscreen":
+                    await ExerciseAndroidFullscreenAsync(window, captures);
+                    return;
                 default:
                     throw new ArgumentException($"Unknown focused check '{focus}'.");
             }
@@ -1280,6 +1283,7 @@ internal static partial class Program
         await ExerciseTabSwipeAsync(window, captures);
         await ExerciseQrProfileAndAuditAsync(window, captures);
         await ExerciseChatWallpaperAsync(window, captures);
+        await ExerciseAndroidFullscreenAsync(window, captures);
         await ExercisePagerCatchAsync(window);
         await ExerciseMomentumCatchAsync(window);
         await ExerciseSwipeDismissalAsync(window);
@@ -7676,6 +7680,66 @@ internal static partial class Program
     }
 
 
+    private static async Task ExerciseAndroidFullscreenAsync(MainWindow window, string? captures)
+    {
+        window.Width = 390;
+        window.Height = 500;
+        try
+        {
+            UiTheme.Apply(UiTheme.Snow);
+            bool applied = false, wallpaperDismissed = false;
+            using var wallpaper = new WallpaperPickerView(ChatWallpaperKind.Theme, null, UiTheme.Snow,
+                _ => Task.FromResult<(string FileName, byte[] Bytes)?>(null),
+                _ => applied = true, () => wallpaperDismissed = true, androidLayout: true);
+            window.SetView(wallpaper);
+            await SettleAsync(window);
+            Click(wallpaper.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Night pines"));
+            Capture(window, captures, "android-layout-wallpaper.png");
+            await CheckPageAsync(wallpaper, "Apply");
+            Require(wallpaperDismissed && !applied, "Back dismisses the wallpaper preview without applying it.");
+
+            UiTheme.Apply(UiTheme.Obsidian);
+            bool created = false, groupDismissed = false;
+            var friends = Enumerable.Range(1, 16).Select(i =>
+                new FriendEntry($"friend-{i}", $"Friend {i}", $"friend{i}", "F", FriendTrustState.Verified, "", null,
+                    HasExistingChat: false)).ToArray();
+            var group = new NewGroupView(friends, (_, _) => created = true, () => groupDismissed = true,
+                () => { }, androidLayout: true);
+            window.SetView(group);
+            await SettleAsync(window);
+            Capture(window, captures, "android-layout-new-group.png");
+            await CheckPageAsync(group, "Create group");
+            Require(groupDismissed && !created, "Back dismisses the group form without creating a group.");
+
+            async Task CheckPageAsync(Control page, string primaryText)
+            {
+                var header = page.GetVisualDescendants().OfType<AndroidPageHeader>().Single();
+                var scroll = page.GetVisualDescendants().OfType<ScrollViewer>().First();
+                var back = header.GetVisualDescendants().OfType<Button>()
+                    .Single(button => AutomationProperties.GetName(button) == "Back");
+                var primary = page.GetVisualDescendants().OfType<Button>()
+                    .Single(button => button.IsEffectivelyVisible && Equals(button.Content, primaryText));
+                Require(back.Bounds is { Width: >= 48, Height: >= 48 } && primary.Bounds.Height >= 48,
+                    "The Back and primary actions have full touch targets.");
+                var headerBefore = header.TranslatePoint(default, page);
+                var primaryBefore = primary.TranslatePoint(default, page);
+                scroll.Offset = new Vector(0, 160);
+                await SettleAsync(window);
+                Require(scroll.Offset.Y > 0 && header.TranslatePoint(default, page) == headerBefore &&
+                        primary.TranslatePoint(default, page) == primaryBefore,
+                    "Scrolling keeps the Back arrow and primary action in place.");
+                Click(back);
+            }
+        }
+        finally
+        {
+            UiTheme.Apply(UiTheme.Obsidian);
+            window.Width = 1120;
+            window.Height = 740;
+        }
+    }
+
     private static async Task ExerciseChatWallpaperAsync(MainWindow window, string? captures)
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-wallpaper-ui-");
@@ -7742,7 +7806,7 @@ internal static partial class Program
             Require(BackgroundImage().Source is null && vault.ReadChatWallpaper().Image is null,
                 "No wallpaper removes the active image from both the view and the vault.");
             await OpenChoicesAsync();
-            Click(FindButton("Match theme"));
+            Click(FindButton("Default"));
             Click(FindButton("Apply"));
             for (int attempt = 0; attempt < 40 && vault.ReadChatWallpaper().Kind != ChatWallpaperKind.Theme; attempt++)
                 await SettleAsync(window);
@@ -7757,12 +7821,12 @@ internal static partial class Program
                 button.IsEffectivelyVisible && (AutomationProperties.GetName(button) == name || Equals(button.Content, name)));
             void CheckWallpaperTiles()
             {
-                var matchTheme = FindButton("Match theme");
+                var defaultTile = FindButton("Default");
                 var noWallpaper = FindButton("No wallpaper");
-                Require(Math.Abs(matchTheme.Bounds.Width - noWallpaper.Bounds.Width) < 1 &&
-                        Math.Abs(matchTheme.Bounds.Height - noWallpaper.Bounds.Height) < 1,
-                    "No wallpaper occupies the same full tile as Match theme.");
-                foreach (var tile in new[] { matchTheme, noWallpaper })
+                Require(Math.Abs(defaultTile.Bounds.Width - noWallpaper.Bounds.Width) < 1 &&
+                        Math.Abs(defaultTile.Bounds.Height - noWallpaper.Bounds.Height) < 1,
+                    "No wallpaper occupies the same full tile as Default.");
+                foreach (var tile in new[] { defaultTile, noWallpaper })
                 {
                     var label = tile.GetVisualDescendants().OfType<TextBlock>().Single();
                     Require(tile.Content is Border { Background: ISolidColorBrush background } &&

@@ -17,7 +17,7 @@ internal static class ChatWallpaperArtwork
 
     internal static string Name(ChatWallpaperKind kind) => kind switch
     {
-        ChatWallpaperKind.Theme => "Match theme",
+        ChatWallpaperKind.Theme => "Default",
         ChatWallpaperKind.Moontrail => "Moontrail",
         ChatWallpaperKind.Snowfield => "Snowfield",
         ChatWallpaperKind.NightPines => "Night pines",

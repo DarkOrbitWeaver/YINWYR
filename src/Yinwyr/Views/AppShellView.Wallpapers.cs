@@ -88,7 +88,8 @@ public sealed partial class AppShellView
         try
         {
             choice = await ShowProfileOverlayAsync<ChatWallpaperPreference?>((accept, dismiss) =>
-                picker = new WallpaperPickerView(wallpaperKind, wallpaperPhoto, theme, pick, accept, dismiss));
+                picker = new WallpaperPickerView(wallpaperKind, wallpaperPhoto, theme, pick, accept, dismiss,
+                    androidLayout: OperatingSystem.IsAndroid()));
         }
         finally { picker?.Dispose(); }
 

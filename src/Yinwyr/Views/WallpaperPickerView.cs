@@ -33,7 +33,7 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
 
     internal WallpaperPickerView(ChatWallpaperKind current, Bitmap? currentPhoto, string theme,
         Func<CancellationToken, Task<(string FileName, byte[] Bytes)?>> pickPhoto,
-        Action<ChatWallpaperPreference> accept, Action dismiss)
+        Action<ChatWallpaperPreference> accept, Action dismiss, bool androidLayout)
     {
         original = selected = current;
         this.currentPhoto = currentPhoto;
@@ -61,7 +61,7 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
         {
             if (change.NewSize.Width <= 0) return;
             gallery.ItemWidth = Math.Floor(change.NewSize.Width / 3);
-            gallery.ItemHeight = OperatingSystem.IsAndroid() || change.NewSize.Width < 360 ? 126 : 104;
+            gallery.ItemHeight = androidLayout || change.NewSize.Width < 360 ? 126 : 104;
         };
         foreach (var kind in ChatWallpaperArtwork.Presets)
             gallery.Children.Add(Choice(kind, PreviewTile(kind)));
@@ -96,7 +96,7 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
         gallery.Children.Add(add);
 
         feedback = new TextBlock { Foreground = Palette.ErrorText, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-        apply = new Button { Content = "Apply", Classes = { "primary" }, MinHeight = 44 };
+        apply = new Button { Content = "Apply", Classes = { "primary" }, MinHeight = androidLayout ? 48 : 44 };
         apply.Click += (_, _) =>
         {
             if (disposed || !apply.IsEnabled) return;
@@ -104,31 +104,53 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
             if (result is not null) photoBytes = null;
             accept(new ChatWallpaperPreference(selected, result));
         };
-        var cancel = new Button { Content = "Cancel", Classes = { "secondary" }, MinHeight = 44 };
-        cancel.Click += (_, _) => dismiss();
-        var footer = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { cancel, apply }
-        };
         var body = new StackPanel
         {
             Spacing = 13,
             Children =
             {
-                new TextBlock { Text = "Chat wallpaper", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary },
                 new Border { Height = 144, Background = Palette.Canvas, CornerRadius = new CornerRadius(10), ClipToBounds = true, Child = example },
                 gallery,
                 feedback
             }
         };
         var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        Grid.SetRow(footer, 1);
-        Content = new Grid
+
+        if (androidLayout)
         {
-            RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 14, Margin = new Thickness(16),
-            Children = { scroll, footer }
-        };
+            Background = Palette.Canvas;
+            scroll.Padding = new Thickness(16, 12, 16, 8);
+            apply.Margin = new Thickness(16, 8, 16, 16);
+            apply.HorizontalAlignment = HorizontalAlignment.Stretch;
+            apply.HorizontalContentAlignment = HorizontalAlignment.Center;
+            Grid.SetRow(scroll, 1);
+            Grid.SetRow(apply, 2);
+            Content = new Grid
+            {
+                RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+                Children = { new AndroidPageHeader("Chat wallpaper", dismiss), scroll, apply }
+            };
+        }
+        else
+        {
+            body.Children.Insert(0, new TextBlock
+            {
+                Text = "Chat wallpaper", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary
+            });
+            var cancel = new Button { Content = "Cancel", Classes = { "secondary" }, MinHeight = 44 };
+            cancel.Click += (_, _) => dismiss();
+            var footer = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
+                Children = { cancel, apply }
+            };
+            Grid.SetRow(footer, 1);
+            Content = new Grid
+            {
+                RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 14, Margin = new Thickness(16),
+                Children = { scroll, footer }
+            };
+        }
         Select(current);
     }
 

@@ -1,7 +1,10 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yinwyr.Controls;
 using Yinwyr.Core;
 
 namespace Yinwyr.Views;
@@ -20,23 +23,21 @@ public sealed class NewGroupView : Border
         Action<string, IReadOnlyList<string>> onCreate,
         Action onClose,
         Action openFriends)
+        : this(friends, onCreate, onClose, openFriends, androidLayout: OperatingSystem.IsAndroid())
+    {
+    }
+
+    internal NewGroupView(
+        IReadOnlyList<FriendEntry> friends,
+        Action<string, IReadOnlyList<string>> onCreate,
+        Action onClose,
+        Action openFriends,
+        bool androidLayout)
     {
         this.onCreate = onCreate;
         this.onClose = onClose;
 
-        MaxWidth = 420;
-        CornerRadius = new CornerRadius(14);
-        Padding = new Thickness(20);
         HorizontalAlignment = HorizontalAlignment.Stretch;
-        VerticalAlignment = VerticalAlignment.Center;
-
-        var title = new TextBlock
-        {
-            Text = "New group",
-            FontSize = 18,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Palette.Primary
-        };
 
         nameBox = new TextBox
         {
@@ -44,7 +45,9 @@ public sealed class NewGroupView : Border
             MaxLength = 64,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        if (androidLayout) nameBox.MinHeight = 48;
         nameBox.Classes.Add("login");
+        AutomationProperties.SetName(nameBox, "Group name");
         nameBox.TextChanged += (_, _) => UpdateButton();
 
         var memberList = new StackPanel { Spacing = 4 };
@@ -105,6 +108,7 @@ public sealed class NewGroupView : Border
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     Margin = new Thickness(0, 2)
                 };
+                if (androidLayout) check.MinHeight = 48;
                 string fid = friend.Id;
                 check.IsCheckedChanged += (_, _) =>
                 {
@@ -116,12 +120,6 @@ public sealed class NewGroupView : Border
             }
         }
 
-        var scroller = new ScrollViewer
-        {
-            MaxHeight = 260,
-            Content = memberList
-        };
-
         errorText = new TextBlock
         {
             FontSize = 12.5,
@@ -129,13 +127,6 @@ public sealed class NewGroupView : Border
             IsVisible = false,
             TextWrapping = TextWrapping.Wrap
         };
-
-        var cancelButton = new Button
-        {
-            Content = "Cancel",
-            Classes = { "link" }
-        };
-        cancelButton.Click += (_, _) => this.onClose();
 
         createButton = new Button
         {
@@ -154,32 +145,67 @@ public sealed class NewGroupView : Border
         };
         friendsButton.Click += (_, _) => openFriends();
 
-        var footer = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { cancelButton, createButton, friendsButton }
-        };
-
         nameBox.IsVisible = canPickMembers;
-        Child = new StackPanel
+        var fields = new StackPanel
         {
             Spacing = 12,
             Children =
             {
-                title,
                 nameBox,
                 new TextBlock
                 {
                     Text = "Members", FontSize = 12.5, FontWeight = FontWeight.Medium,
                     Foreground = Palette.Secondary, IsVisible = canPickMembers
                 },
-                scroller,
-                errorText,
-                footer
+                androidLayout ? memberList : new ScrollViewer { MaxHeight = 260, Content = memberList },
+                errorText
             }
         };
+        if (androidLayout)
+        {
+            Background = Palette.Canvas;
+            var scroll = new ScrollViewer
+            {
+                Content = fields,
+                Padding = new Thickness(16, 12, 16, 8),
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            var actions = new Grid { Margin = new Thickness(16, 8, 16, 16), Children = { createButton, friendsButton } };
+            foreach (var button in new[] { createButton, friendsButton })
+            {
+                button.MinHeight = 48;
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.HorizontalContentAlignment = HorizontalAlignment.Center;
+            }
+            Grid.SetRow(scroll, 1);
+            Grid.SetRow(actions, 2);
+            Child = new Grid
+            {
+                RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+                Children = { new AndroidPageHeader("New group", this.onClose), scroll, actions }
+            };
+        }
+        else
+        {
+            MaxWidth = 420;
+            CornerRadius = new CornerRadius(14);
+            Padding = new Thickness(20);
+            VerticalAlignment = VerticalAlignment.Center;
+            fields.Children.Insert(0, new TextBlock
+            {
+                Text = "New group", FontSize = 18, FontWeight = FontWeight.SemiBold, Foreground = Palette.Primary
+            });
+            var cancel = new Button { Content = "Cancel", Classes = { "link" } };
+            cancel.Click += (_, _) => this.onClose();
+            fields.Children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Children = { cancel, createButton, friendsButton }
+            });
+            Child = fields;
+        }
         Loaded += (_, _) =>
         {
             if (!canPickMembers) friendsButton.Focus();
