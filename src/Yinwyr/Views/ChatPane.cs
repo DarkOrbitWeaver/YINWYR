@@ -642,7 +642,6 @@ internal sealed partial class ChatPane : UserControl
             MinHeight = 26,
             MaxHeight = OperatingSystem.IsAndroid() ? 128 : 120,
             FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
-            FontFamily = new FontFamily("Segoe UI, avares://Yinwyr/Assets/OpenMoji#OpenMoji"),
             LineHeight = OperatingSystem.IsAndroid() ? 22 : 21,
             VerticalContentAlignment = VerticalAlignment.Center
         };

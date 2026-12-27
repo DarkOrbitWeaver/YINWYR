@@ -97,6 +97,15 @@ public sealed partial class EncryptedVault
             (byte[])r[4],(byte[])r[5],(byte[])r[6],(byte[])r[7],r.IsDBNull(8)?null:(byte[])r[8]) : null;
     });
 
+    public bool DiscardUnsubmittedPendingDeviceLink(byte[] request) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM pending_link WHERE id=1 AND request_bytes=$request AND approval_return IS NULL;";
+        cmd.Parameters.AddWithValue("$request", request);
+        return cmd.ExecuteNonQuery() == 1;
+    });
+
     internal void SaveVerifiedLinkReturn(byte[] request,byte[] approval) => RunWriteTransaction((conn,tx)=>
     {
         using var cmd=conn.CreateCommand();

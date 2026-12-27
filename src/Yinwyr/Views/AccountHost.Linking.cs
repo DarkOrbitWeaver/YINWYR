@@ -296,6 +296,8 @@ public sealed partial class AccountHost
         Content = Page("Connect this device",
             "On your signed-in device, open Settings → Devices → Link a device.",
             stack);
+        if (OperatingSystem.IsAndroid())
+            Dispatcher.UIThread.Post(() => stack.InvalidateVisual(), DispatcherPriority.Background);
         if (!CanScanQrCamera) FocusEntryPage(() => input.Focus());
         Touch();
     }
@@ -422,9 +424,11 @@ public sealed partial class AccountHost
     private async Task RunNewDeviceOfferSubmitAsync(LinkDropCredentials creds, byte[]? knownAccountId, CancellationTokenSource scope)
     {
         var ct = scope.Token;
+        string step = "wire";
         try
         {
             using var wire = CreateWire(new Uri(creds.ServiceOrigin, UriKind.Absolute));
+            step = "poll";
             var initialPoll = await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
                 wire, creds, knownAccountId, null, consumeReply: false, ct).ConfigureAwait(false);
             byte[]? accountId = knownAccountId ?? initialPoll.AccountId;
@@ -439,13 +443,28 @@ public sealed partial class AccountHost
                 return;
             }
 
+            step = "vault";
             vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
+            step = "lifecycle";
             lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+            step = "begin";
             string deviceLabel = OperatingSystem.IsAndroid() ? "Android" : "Windows";
             byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(accountId, deviceLabel, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            var (safetyCode, requestCommitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
-                wire, creds, accountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+            step = "submit";
+            string safetyCode;
+            byte[] requestCommitment;
+            try
+            {
+                (safetyCode, requestCommitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
+                    wire, creds, accountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
+            {
+                // The drop box rejected the request as missing/expired, so no approval can exist for this link.
+                vault.DiscardUnsubmittedPendingDeviceLink(encodedRequest);
+                throw;
+            }
             ct.ThrowIfCancellationRequested();
 
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -465,6 +484,8 @@ public sealed partial class AccountHost
         catch (Exception ex)
         {
             creds.Zero();
+            string diag = $"[{step}] {ex.GetType().Name}: {ex.Message}";
+            System.Diagnostics.Trace.TraceWarning("Link offer failed " + diag);
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
@@ -980,6 +1001,13 @@ public sealed partial class AccountHost
                     {
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired or cancelled.";
+                        error.Text = "Generate a fresh code to link a device.";
+                        if (error.Parent is StackPanel panel && !panel.Children.OfType<Button>().Any(b => Equals(b.Content, "New code")))
+                        {
+                            var refresh = Primary("New code");
+                            refresh.Click += (_, _) => ShowApproveDeviceLink();
+                            panel.Children.Add(refresh);
+                        }
                     });
                     return;
                 }

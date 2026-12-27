@@ -1,5 +1,6 @@
 ﻿using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Org.BouncyCastle.Crypto.Digests;
 using Org.BouncyCastle.Crypto.Kems;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
@@ -274,7 +275,7 @@ public sealed class HpkeSuite
             return X25519KemShared(recipientPrivateKey, enc, enc, recipientPub);
         }
 
-        byte[] expanded = Shake256.HashData(recipientPrivateKey, 96);
+        byte[] expanded = ComputeShake256(recipientPrivateKey, 96);
         byte[]? mlSs = null;
         byte[] dh = new byte[32];
         try
@@ -479,7 +480,7 @@ public sealed class HpkeSuite
 
         try
         {
-            return Shake256.HashData(input, 32);
+            return ComputeShake256(input, 32);
         }
         finally
         {
@@ -489,7 +490,7 @@ public sealed class HpkeSuite
 
     private static byte[] DeriveHybridPublicKey(ReadOnlySpan<byte> seed)
     {
-        byte[] expanded = Shake256.HashData(seed, 96);
+        byte[] expanded = ComputeShake256(seed, 96);
         try
         {
             byte[] mlPk;
@@ -537,12 +538,35 @@ public sealed class HpkeSuite
         input[133] = 0x5c;
         try
         {
-            return SHA3_256.HashData(input);
+            return ComputeSha3_256(input);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(input);
         }
+    }
+
+    // Android's .NET runtime lacks OS Shake256 and SHA3-256, so fall back to BouncyCastle.
+    internal static byte[] ComputeShake256(ReadOnlySpan<byte> input, int outputLength)
+    {
+        if (Shake256.IsSupported)
+            return Shake256.HashData(input, outputLength);
+        var digest = new ShakeDigest(256);
+        digest.BlockUpdate(input);
+        byte[] output = new byte[outputLength];
+        digest.OutputFinal(output, 0, outputLength);
+        return output;
+    }
+
+    internal static byte[] ComputeSha3_256(ReadOnlySpan<byte> input)
+    {
+        if (SHA3_256.IsSupported)
+            return SHA3_256.HashData(input);
+        var digest = new Sha3Digest(256);
+        digest.BlockUpdate(input);
+        byte[] output = new byte[32];
+        digest.DoFinal(output, 0);
+        return output;
     }
 
     private static byte[] LabeledExtract(
