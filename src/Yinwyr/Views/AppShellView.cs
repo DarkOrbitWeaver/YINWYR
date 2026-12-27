@@ -1188,6 +1188,7 @@ public sealed partial class AppShellView : UserControl
         settingsPane.UnblockContactRequested += ConfirmUnblockContact;
         settingsPane.PreferencesChanged += ApplyAppearance;
         settingsPane.ChatWallpaperRequested += ShowChatWallpaperPicker;
+        chatPane.ChatWallpaperRequested += async id => await ShowConversationWallpaperPickerAsync(id);
         chatPane.AttachedToVisualTree += (_, _) => PresentChatWallpaper();
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
         settingsPane.SoundSettingsChanged += ApplySoundSettings;
@@ -1870,6 +1871,11 @@ public sealed partial class AppShellView : UserControl
         var scroll = savedPosition;
         if (scroll is { MessageId: { } savedId } && !conv.Messages.Any(m => m.Id == savedId)) scroll = null;
         chatPane.LoadConversation(conv, draft, scroll, Compact);
+        if (entering)
+        {
+            CancelWallpaperPicker();
+            RefreshConversationWallpaper();
+        }
         if (localVault is { } vault && !cachedReady)
         {
             var cancellation = new CancellationTokenSource();

@@ -47,6 +47,54 @@ public sealed class AppearancePreferencesTests
     }
 
     [Fact]
+    public void ChatOverridesKeepTheGlobalChoiceAndAreRemovedWhenAChatIsDeleted()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-chat-wallpaper-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        string path = Path.Combine(directory.FullName, "vault.db");
+        byte[] photo = [0xff, 0xd8, 0xff, 0xe0];
+        try
+        {
+            using (var old = EncryptedVault.OpenOrCreate(path, key))
+            {
+                old.EnsureConversation(new StoredConversation("first", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                old.EnsureConversation(new StoredConversation("second", RandomNumberGenerator.GetBytes(32),
+                    RandomNumberGenerator.GetBytes(32), false, false, false, 1));
+                old.SaveChatWallpaper(new(ChatWallpaperKind.Snowfield));
+                old.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "DROP TABLE chat_wallpaper_overrides; PRAGMA user_version=10;";
+                    cmd.ExecuteNonQuery();
+                });
+            }
+            using (var vault = EncryptedVault.OpenExisting(path, key))
+            {
+                Assert.Null(vault.ReadChatWallpaperOverride("first"));
+                Assert.True(vault.SaveChatWallpaperOverride("first", new(ChatWallpaperKind.Custom, photo)));
+                Assert.True(vault.SaveChatWallpaperOverride("second", new(ChatWallpaperKind.Plain)));
+                Assert.False(vault.SaveChatWallpaperOverride("missing", new(ChatWallpaperKind.Plain)));
+            }
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal(photo, reopened.ReadChatWallpaperOverride("first")?.Image);
+            Assert.Equal(ChatWallpaperKind.Plain, reopened.ReadChatWallpaperOverride("second")?.Kind);
+            Assert.Equal(ChatWallpaperKind.Snowfield, reopened.ReadChatWallpaper().Kind);
+            Assert.True(reopened.SaveChatWallpaperOverride("first", new(ChatWallpaperKind.Inherit)));
+            Assert.Null(reopened.ReadChatWallpaperOverride("first"));
+            Assert.True(reopened.DeleteLocalConversation("second", 2));
+            Assert.Null(reopened.ReadChatWallpaperOverride("second"));
+            Assert.False(reopened.SaveChatWallpaperOverride("second", new(ChatWallpaperKind.Plain)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ExistingVaultKeepsAppearanceAfterReopening()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-appearance-");

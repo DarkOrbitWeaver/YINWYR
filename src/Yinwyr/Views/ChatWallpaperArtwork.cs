@@ -22,6 +22,7 @@ internal static class ChatWallpaperArtwork
         ChatWallpaperKind.Snowfield => "Snowfield",
         ChatWallpaperKind.NightPines => "Night pines",
         ChatWallpaperKind.Custom => "Your photo",
+        ChatWallpaperKind.Inherit => "Use app wallpaper",
         _ => "No wallpaper"
     };
 

@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 10;
+    internal const int CurrentSchemaVersion = 11;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -585,6 +585,14 @@ public sealed partial class EncryptedVault : IDisposable
                 is_archived INTEGER NOT NULL DEFAULT 0,
                 last_activity INTEGER NOT NULL,
                 conversation_kind INTEGER NOT NULL DEFAULT 0 CHECK(conversation_kind IN(0,1,2))
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_wallpaper_overrides (
+                chat_id TEXT PRIMARY KEY REFERENCES conversations(chat_id) ON DELETE CASCADE,
+                kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 5),
+                image BLOB NULL,
+                CHECK ((kind = 5 AND image IS NOT NULL AND length(image) BETWEEN 4 AND 2097152)
+                    OR (kind <> 5 AND image IS NULL))
             );
 
             CREATE TABLE IF NOT EXISTS events (

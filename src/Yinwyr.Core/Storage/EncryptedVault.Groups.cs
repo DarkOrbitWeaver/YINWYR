@@ -317,6 +317,7 @@ public sealed partial class EncryptedVault
         cmd.CommandText = """
             DELETE FROM pending_group_sends WHERE chat_id = $chat;
             DELETE FROM group_leave_tombstones WHERE chat_id = $chat;
+            DELETE FROM chat_wallpaper_overrides WHERE chat_id = $chat;
             DELETE FROM group_members WHERE chat_id = $chat;
             DELETE FROM group_meta WHERE chat_id = $chat;
             DELETE FROM drafts WHERE chat_id = $chat;

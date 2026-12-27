@@ -181,6 +181,8 @@ internal sealed partial class ChatPane : UserControl
     public event Action<ConversationEntry>? MuteToggled;
     public event Action<ConversationEntry>? ArchiveToggled;
     public event Action<ConversationEntry>? DeleteChatRequested;
+    internal event Action<string>? ChatWallpaperRequested;
+    internal bool CanChangeWallpaper { get; set; }
     public event Action<MessageEntry>? CopyMessageRequested;
     public event Action<MessageEntry>? DeleteMessageRequested;
     internal event Action<ConversationEntry, IReadOnlyList<string>>? DeleteMessagesRequested;
@@ -1007,8 +1009,8 @@ internal sealed partial class ChatPane : UserControl
             savedHeaderLayout = savedConversation;
             headerIdentityButton.IsHitTestVisible = !savedConversation;
             headerIdentityButton.Focusable = !savedConversation;
-            moreButton.IsVisible = !savedConversation;
         }
+        moreButton.IsVisible = !savedConversation || CanChangeWallpaper;
         string detailsLabel = savedConversation ? "Saved messages" : entry.IsGroup ? "Group details" : "Contact details";
         if (AutomationProperties.GetName(headerIdentityButton) != detailsLabel)
         {
@@ -3471,7 +3473,7 @@ internal sealed partial class ChatPane : UserControl
 
     private void OpenHeaderMenu()
     {
-        if (current is not { IsSelfConversation: false } chat) return;
+        if (current is not { } chat || (chat.IsSelfConversation && !CanChangeWallpaper)) return;
         headerMenu?.Hide();
         var actions = BuildConversationActions(chat);
         if (OperatingSystem.IsAndroid())

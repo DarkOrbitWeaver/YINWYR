@@ -80,6 +80,7 @@ public sealed partial class EncryptedVault
             DELETE FROM pending_attachment_sends WHERE chat_id=$chat;
             DELETE FROM pending_text_sends WHERE chat_id=$chat;
             DELETE FROM drafts WHERE chat_id=$chat;
+            DELETE FROM chat_wallpaper_overrides WHERE chat_id=$chat;
             DELETE FROM pending_message_controls WHERE chat_id=$chat AND kind<>3;
             UPDATE conversations SET is_hidden_local=1,is_pinned=0,last_activity=0 WHERE chat_id=$chat;
             """;

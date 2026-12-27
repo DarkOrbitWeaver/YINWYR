@@ -15,6 +15,10 @@ internal static class Program
     {
         if (OperatingSystem.IsWindows()) WindowsWindowSecurity.ApplyProcessHardening();
 
+#if !DEBUG
+        using var installerGuard = new Mutex(false, @"Local\YINWYR.Running");
+#endif
+
 #if DEBUG
         var dev = DebugDevHarness.ParseArgs(args);
         if (dev.Enabled)

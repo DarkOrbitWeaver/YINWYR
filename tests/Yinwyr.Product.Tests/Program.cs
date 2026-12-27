@@ -7820,6 +7820,22 @@ internal static partial class Program
             Require(ReferenceEquals(BackgroundImage().Source, ChatWallpaperArtwork.GetImage(ChatWallpaperKind.Snowfield, UiTheme.Snow)),
                 "The theme default uses Snowfield in the Snow theme.");
             Capture(window, captures, "wallpaper-chat-snow.png");
+            var editChat = shell.ShowConversationWallpaperPickerAsync("chat");
+            await SettleAsync(window);
+            Capture(window, captures, "wallpaper-override-snow.png");
+            Click(FindButton("No wallpaper"));
+            Click(FindButton("Apply"));
+            await editChat;
+            for (int attempt = 0; attempt < 40 && BackgroundImage().Source is not null; attempt++)
+                await SettleAsync(window);
+            Require(BackgroundImage().Source is null && vault.ReadChatWallpaper().Kind == ChatWallpaperKind.Theme,
+                "A chat can turn off its wallpaper while the global default stays active.");
+            editChat = shell.ShowConversationWallpaperPickerAsync("chat");
+            await SettleAsync(window);
+            Click(FindButton("Use app wallpaper"));
+            Click(FindButton("Apply"));
+            await editChat;
+            Require(vault.ReadChatWallpaperOverride("chat") is null, "A chat can return to the global wallpaper.");
 
             Button FindButton(string name) => shell.GetVisualDescendants().OfType<Button>().Single(button =>
                 button.IsEffectivelyVisible && (AutomationProperties.GetName(button) == name || Equals(button.Content, name)));

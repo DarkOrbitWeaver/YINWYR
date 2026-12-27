@@ -42,6 +42,8 @@ internal sealed partial class ChatPane
     private List<TouchAction> BuildConversationActions(ConversationEntry chat)
     {
         bool StillCurrent() => chat.Id == current?.Id && !workspaceBusy;
+        var wallpaper = new TouchAction("Chat wallpaper", Icons.Image, () => ChatWallpaperRequested?.Invoke(chat.Id), StillCurrent);
+        if (chat.IsSelfConversation) return [wallpaper];
         var actions = new List<TouchAction>
         {
             new(chat.IsPinned ? "Unpin chat" : "Pin chat", chat.IsPinned ? Icons.Unpin : Icons.Pin,
@@ -54,6 +56,7 @@ internal sealed partial class ChatPane
         if (AccountAvailability.CanInviteContacts && IsMessagingEnabled() && !chat.IsArchived && !chat.IsGroup &&
             chat.Trust is FriendTrustState.Verified or FriendTrustState.Pinned)
             actions.Add(new("Your devices in this chat", Icons.Devices, () => ManageMembershipRequested?.Invoke(chat), StillCurrent));
+        if (CanChangeWallpaper) actions.Add(wallpaper);
         actions.Add(new("Delete chat", Icons.Trash, () => DeleteChatRequested?.Invoke(chat), StillCurrent, Destructive: true));
         return actions;
     }

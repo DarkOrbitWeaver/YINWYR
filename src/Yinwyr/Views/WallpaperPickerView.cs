@@ -16,6 +16,8 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
     private readonly ChatWallpaperKind original;
     private readonly string theme;
     private readonly Bitmap? currentPhoto;
+    private readonly ChatWallpaperKind? inheritedKind;
+    private readonly Bitmap? inheritedPhoto;
     private readonly Func<CancellationToken, Task<(string FileName, byte[] Bytes)?>> pickPhoto;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Image preview;
@@ -33,12 +35,15 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
 
     internal WallpaperPickerView(ChatWallpaperKind current, Bitmap? currentPhoto, string theme,
         Func<CancellationToken, Task<(string FileName, byte[] Bytes)?>> pickPhoto,
-        Action<ChatWallpaperPreference> accept, Action dismiss, bool androidLayout)
+        Action<ChatWallpaperPreference> accept, Action dismiss, bool androidLayout,
+        ChatWallpaperKind? inheritedKind = null, Bitmap? inheritedPhoto = null)
     {
         original = selected = current;
         this.currentPhoto = currentPhoto;
         this.theme = theme;
         this.pickPhoto = pickPhoto;
+        this.inheritedKind = inheritedKind;
+        this.inheritedPhoto = inheritedPhoto;
 
         preview = new Image { Stretch = Stretch.UniformToFill };
         var example = new Grid
@@ -63,6 +68,11 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
             gallery.ItemWidth = Math.Floor(change.NewSize.Width / 3);
             gallery.ItemHeight = androidLayout || change.NewSize.Width < 360 ? 126 : 104;
         };
+        if (inheritedKind is { } fallback)
+            gallery.Children.Add(Choice(ChatWallpaperKind.Inherit, new Image
+            {
+                Source = ChatWallpaperArtwork.GetImage(fallback, theme, inheritedPhoto), Stretch = Stretch.UniformToFill
+            }));
         foreach (var kind in ChatWallpaperArtwork.Presets)
             gallery.Children.Add(Choice(kind, PreviewTile(kind)));
         customThumbnail = new Image { Source = currentPhoto, Stretch = Stretch.UniformToFill };
@@ -225,8 +235,10 @@ internal sealed class WallpaperPickerView : UserControl, IDisposable
             option.Check.IsVisible = active;
             AutomationProperties.SetHelpText(option.Button, active ? "Selected" : "");
         }
-        preview.Source = ChatWallpaperArtwork.GetImage(kind, theme, photoPreview ?? currentPhoto);
-        preview.Opacity = ChatWallpaperArtwork.Opacity(kind, theme);
+        var previewKind = kind == ChatWallpaperKind.Inherit ? inheritedKind ?? ChatWallpaperKind.Theme : kind;
+        var photo = kind == ChatWallpaperKind.Inherit ? inheritedPhoto : photoPreview ?? currentPhoto;
+        preview.Source = ChatWallpaperArtwork.GetImage(previewKind, theme, photo);
+        preview.Opacity = ChatWallpaperArtwork.Opacity(previewKind, theme);
         apply.IsEnabled = kind != original || (kind == ChatWallpaperKind.Custom && photoBytes is not null);
     }
 
