@@ -560,6 +560,33 @@ public sealed partial class EncryptedVault
     public byte[]? OpenCachedImageAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default) =>
         OpenCachedMediaAttachment(chatId, eventId, group, AttachmentKind.Image, ct);
 
+    public byte[]? OpenCachedStickerAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default)
+    {
+        byte[]? bytes = OpenCachedMediaAttachment(chatId, eventId, group, AttachmentKind.Sticker, ct);
+        if (bytes is null) return null;
+        try { Messaging.LocalSticker.ValidatePng(bytes); return bytes; }
+        catch { CryptographicOperations.ZeroMemory(bytes); throw; }
+    }
+
+    public byte[]? OpenCachedImageOrStickerAttachment(string chatId, string eventId, byte[] group, bool allowSticker, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var stored = ReadAttachmentForDisplay(chatId, eventId, group, forForward: false);
+        var descriptor = AttachmentManifest.Describe(stored.Manifest, group);
+        if (descriptor.Info.Kind == AttachmentKind.Image)
+        {
+            return stored.Ciphertext.Count == 0 ? null : AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
+        }
+        if (allowSticker && descriptor.Info.Kind == AttachmentKind.Sticker)
+        {
+            if (stored.Ciphertext.Count == 0) return null;
+            byte[] bytes = AttachmentManifest.Open(stored.Manifest, group, stored.Ciphertext, ct);
+            try { Messaging.LocalSticker.ValidatePng(bytes); return bytes; }
+            catch { CryptographicOperations.ZeroMemory(bytes); throw; }
+        }
+        return null;
+    }
+
     public byte[]? OpenCachedVideoAttachment(string chatId, string eventId, byte[] group, CancellationToken ct = default) =>
         OpenCachedMediaAttachment(chatId, eventId, group, AttachmentKind.Video, ct);
 

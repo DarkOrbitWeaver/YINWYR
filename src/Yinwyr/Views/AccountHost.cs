@@ -45,6 +45,8 @@ public sealed partial class AccountHost : UserControl
     private readonly INotificationPresenter? notifications;
     private readonly ISensitiveClipboard? sensitiveClipboard;
     private readonly Func<CancellationToken, Task>? erasePlatformArtifacts;
+    private readonly Func<(bool KeepInTrayOnClose, bool StartWithWindows)>? readDesktopBehavior;
+    private readonly Action<bool, bool>? saveDesktopBehavior;
     private readonly IBackgroundDelivery? backgroundDelivery;
     private readonly Func<IVaultKeyProtector?>? deviceKeyProtector;
     private readonly Func<bool>? isForeground;
@@ -123,7 +125,9 @@ public sealed partial class AccountHost : UserControl
         bool videoCallsSupported = false,
         ISensitiveClipboard? sensitiveClipboard = null,
         Func<CancellationToken, Task>? erasePlatformArtifacts = null,
-        Func<CancellationToken, Task<string?>>? scanQrCamera = null
+        Func<CancellationToken, Task<string?>>? scanQrCamera = null,
+        Func<(bool KeepInTrayOnClose, bool StartWithWindows)>? readDesktopBehavior = null,
+        Action<bool, bool>? saveDesktopBehavior = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -139,6 +143,8 @@ public sealed partial class AccountHost : UserControl
         this.notifications = notifications;
         this.sensitiveClipboard = sensitiveClipboard;
         this.erasePlatformArtifacts = erasePlatformArtifacts;
+        this.readDesktopBehavior = readDesktopBehavior;
+        this.saveDesktopBehavior = saveDesktopBehavior;
         this.backgroundDelivery = backgroundDelivery;
         this.deviceKeyProtector = deviceKeyProtector;
         this.isForeground = isForeground;
@@ -1285,6 +1291,12 @@ public sealed partial class AccountHost : UserControl
         shell.FindableRequested += RequestFindable;
         shell.DownloadVerificationRequested += RequestDownloadVerification;
         shell.NotificationSettingsChanged += UpdateBackgroundDeliveryState;
+        if (readDesktopBehavior is not null)
+        {
+            var desktopBehavior = readDesktopBehavior();
+            shell.SetDesktopBehavior(true, desktopBehavior.KeepInTrayOnClose, desktopBehavior.StartWithWindows);
+            shell.DesktopBehaviorChanged += (closeToTray, launchAtStartup) => saveDesktopBehavior?.Invoke(closeToTray, launchAtStartup);
+        }
         shell.RequestNotificationPermission = RequestNotificationPermissionAsync;
         shell.OpenNotificationSettings = () => backgroundDelivery?.OpenNotificationSettings();
 #if DEBUG

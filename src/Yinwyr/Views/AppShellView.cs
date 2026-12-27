@@ -211,6 +211,8 @@ public sealed partial class AppShellView : UserControl
     internal double TextScale => textScale;
     internal event Action<string, Guid>? VoiceDraftReviewRequested;
     internal event Action<string, Guid>? StickerDraftReviewRequested;
+    internal Task ReloadStickersAsync() => chatPane.ReloadStickersAsync();
+
     internal Func<CancellationToken, Task<IReadOnlyList<StickerEntry>>>? StickerEntryLoader
     {
         get => chatPane.StickerEntryLoader;
@@ -551,8 +553,8 @@ public sealed partial class AppShellView : UserControl
     public bool SheetVisible => sheetScrim.IsVisible;
     public string Draft => chatPane.CurrentDraft;
     public IReadOnlyList<string> VisibleNames => page.Names;
-    internal bool NotificationsEnabled { get; private set; }
-    internal bool NotificationSoundEnabled { get; private set; }
+    internal bool NotificationsEnabled { get; private set; } = true;
+    internal bool NotificationSoundEnabled { get; private set; } = true;
     internal bool NotificationShowPreview { get; private set; } = true;
     internal bool CallRingtoneEnabled { get; private set; } = true;
     internal bool CallCuesEnabled { get; private set; } = true;
@@ -1218,6 +1220,7 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachedToVisualTree += (_, _) => PresentChatWallpaper();
         settingsPane.NotificationSettingsChanged += ApplyNotificationSettings;
         settingsPane.SoundSettingsChanged += ApplySoundSettings;
+        settingsPane.DesktopBehaviorChanged += (closeToTray, launchAtStartup) => DesktopBehaviorChanged?.Invoke(closeToTray, launchAtStartup);
         settingsPane.OpenNotificationSettingsRequested += () => OpenNotificationSettings?.Invoke();
         settingsPane.LockModeRequested += mode => LockModeRequested?.Invoke(mode);
         settingsPane.ChangePinRequested += () => ChangePinRequested?.Invoke();
@@ -1413,6 +1416,11 @@ public sealed partial class AppShellView : UserControl
         NotificationShowPreview = showPreview;
         settingsPane.SetNotifications(enabled, sound, showPreview);
     }
+
+    internal event Action<bool, bool>? DesktopBehaviorChanged;
+
+    internal void SetDesktopBehavior(bool available, bool closeToTray, bool launchAtStartup) =>
+        settingsPane.SetDesktopBehavior(available, closeToTray, launchAtStartup);
 
     internal void SetSoundSettings(bool callRingtone, bool callCues)
     {

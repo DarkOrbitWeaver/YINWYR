@@ -404,7 +404,7 @@ internal sealed class AndroidQrScanner
         buffer.Get(raw);
 
         // Tightly pack luminance and downsample 2x for fast scanning
-        int step = (width >= 1000 || height >= 1000) ? 2 : 1;
+        int step = Math.Max(width, height) >= 2200 ? 2 : 1;
         int sw = width / step;
         int sh = height / step;
         byte[] small = new byte[sw * sh];
@@ -421,7 +421,7 @@ internal sealed class AndroidQrScanner
         }
 
         // Center-crop square viewfinder area (roughly middle 65% of shorter dimension)
-        int cropSide = (int)(Math.Min(sw, sh) * 0.68);
+        int cropSide = (int)(Math.Min(sw, sh) * 0.78);
         int cropX = (sw - cropSide) / 2;
         int cropY = (sh - cropSide) / 2;
         byte[] crop = new byte[cropSide * cropSide];

@@ -225,7 +225,9 @@ public sealed partial class AppShellView
         byte[] group;
         try { group = Convert.FromHexString(chatId); }
         catch (FormatException) { return null; }
-        return await Task.Run(() => vault.OpenCachedImageAttachment(chatId, eventId, group, ct), ct).ConfigureAwait(false);
+        return await Task.Run(() =>
+            vault.OpenCachedImageOrStickerAttachment(chatId, eventId, group, AccountAvailability.CanUseStickers, ct), ct)
+            .ConfigureAwait(false);
     }
 
     // Cached voice bytes never trigger a download; the caller clears the returned buffer.

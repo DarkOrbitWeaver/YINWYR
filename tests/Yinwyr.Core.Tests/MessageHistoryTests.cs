@@ -212,7 +212,7 @@ public sealed class MessageHistoryTests
         }
     }
     [Fact]
-    public void NotificationPreferencesDefaultOffAndRoundTripLocally()
+    public void NotificationPreferencesDefaultOnAndRoundTripLocally()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-notify-");
         byte[] key = RandomNumberGenerator.GetBytes(32);
@@ -221,9 +221,9 @@ public sealed class MessageHistoryTests
             string path = Path.Combine(directory.FullName, "vault.db");
             using (var vault = EncryptedVault.OpenOrCreate(path, key))
             {
-                Assert.Equal(new NotificationPreferences(false, false, true), vault.ReadNotificationPreferences());
-                vault.SaveNotificationPreferences(new NotificationPreferences(true, true, true));
                 Assert.Equal(new NotificationPreferences(true, true, true), vault.ReadNotificationPreferences());
+                vault.SaveNotificationPreferences(new NotificationPreferences(false, false, true));
+                Assert.Equal(new NotificationPreferences(false, false, true), vault.ReadNotificationPreferences());
                 vault.SaveNotificationPreferences(new NotificationPreferences(true, false, false));
             }
             using (var vault = EncryptedVault.OpenOrCreate(path, key))

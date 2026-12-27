@@ -4825,10 +4825,17 @@ internal static partial class Program
         var enable = toggles.Single(t => AutomationProperties.GetName(t) == "Notifications");
         var sound = toggles.Single(t => AutomationProperties.GetName(t) == "Message sounds");
         var previews = toggles.Single(t => AutomationProperties.GetName(t) == "Message previews");
-        Require(!enable.IsChecked == true && !sound.IsChecked == true, "Notifications default to off.");
+        Require(enable.IsChecked == true && sound.IsChecked == true && previews.IsChecked == true,
+            "Notifications, message sounds, and previews default to on.");
+        Require(sound.IsEffectivelyVisible && previews.IsEffectivelyVisible,
+            "Sound and previews are visible when notifications are on.");
+        enable.IsChecked = false;
+        await SettleAsync(window);
+        Require(!shell.NotificationsEnabled, "Disabling notifications updates the workspace setting.");
+        sound = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message sounds");
+        previews = shell.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Message previews");
         Require(!sound.IsEffectivelyVisible && !previews.IsEffectivelyVisible,
             "Sound and previews are hidden while notifications are off.");
-        Require(previews.IsChecked == true, "Message previews are on by default when notifications are enabled.");
         enable.IsChecked = true;
         await SettleAsync(window);
         Require(shell.NotificationsEnabled, "Enabling notifications updates the workspace setting.");
@@ -4959,10 +4966,10 @@ internal static partial class Program
         Require(requested == AppLockMode.Normal, "Turning PIN lock off requests the normal mode.");
         bool? protectionRequested = null;
         shell.ScreenProtectionRequested += enabled => protectionRequested = enabled;
-        var protectionToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Screenshot protection");
-        Require(protectionToggle.IsChecked != true, "Screenshot protection defaults off.");
+        var protectionToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Screen protection (this device)");
+        Require(protectionToggle.IsChecked != true, "Screen protection defaults off.");
         protectionToggle.IsChecked = true;
-        Require(protectionRequested == true, "Enabling screenshot protection requests opt-in.");
+        Require(protectionRequested == true, "Enabling screen protection requests opt-in.");
         bool? downloadVerificationRequested = null;
         shell.DownloadVerificationRequested += enabled => downloadVerificationRequested = enabled;
         var verifyToggle = toggles.Single(t => AutomationProperties.GetName(t) == "Verify downloads");
@@ -4973,8 +4980,8 @@ internal static partial class Program
         shell.SetPrivacyState(new PrivacyPreferences(AppLockMode.Pin, true, true, true), true, true);
         await SettleAsync(window);
         Require(shell.ProtectScreenContent && shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
-                AutomationProperties.GetName(t) == "Screenshot protection" && t.IsChecked == true),
-            "Enabled screenshot protection is reflected in Privacy.");
+                AutomationProperties.GetName(t) == "Screen protection (this device)" && t.IsChecked == true),
+            "Enabled screen protection is reflected in Privacy.");
         Require(shell.GetVisualDescendants().OfType<ToggleSwitch>().Any(t =>
             AutomationProperties.GetName(t) == "Verify downloads" && t.IsChecked == true),
             "The confirmed download preference is shown in Privacy.");
@@ -5075,6 +5082,7 @@ internal static partial class Program
         Capture(window, captures, "notification-generic.png");
 
         var permissionShell = PreviewWorkspace.Create();
+        permissionShell.SetNotificationSettings(false, false, true);
         window.SetView(permissionShell);
         await SettleAsync(window);
         permissionShell.SetNotificationPermissionState(true, false);

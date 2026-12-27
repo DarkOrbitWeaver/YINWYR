@@ -44,7 +44,9 @@ public sealed class HttpFreshnessWitness : IFreshnessWitness, IDisposable
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
-                    CertificateRevocationCheckMode = X509RevocationMode.Online,
+                    CertificateRevocationCheckMode = OperatingSystem.IsAndroid()
+                        ? X509RevocationMode.NoCheck
+                        : X509RevocationMode.Online,
                     RemoteCertificateValidationCallback = pins is { Length: > 0 }
                         ? (_, cert, chain, errors) => ValidateChainAndSpkiPins(cert, chain, errors, pins)
                         : null

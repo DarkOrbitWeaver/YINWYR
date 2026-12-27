@@ -624,7 +624,6 @@ internal sealed partial class ChatPane : UserControl
         olderHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
         newerHistoryIndicator.VerticalAlignment = VerticalAlignment.Bottom;
         newerHistoryIndicator.HorizontalAlignment = HorizontalAlignment.Center;
-        historyArea.Children.Add(chatWallpaper);
         historyArea.Children.Add(historyScroll);
         historyArea.Children.Add(olderHistoryIndicator);
         historyArea.Children.Add(newerHistoryIndicator);
@@ -640,9 +639,11 @@ internal sealed partial class ChatPane : UserControl
             PlaceholderText = "Message",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            MinHeight = 24,
-            MaxHeight = 256,
+            MinHeight = 26,
+            MaxHeight = OperatingSystem.IsAndroid() ? 128 : 120,
             FontSize = OperatingSystem.IsAndroid() ? 16 : 15,
+            FontFamily = new FontFamily("Segoe UI, avares://Yinwyr/Assets/OpenMoji#OpenMoji"),
+            LineHeight = OperatingSystem.IsAndroid() ? 22 : 21,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         composerBox.Classes.Add("obsidian-inner");
@@ -658,10 +659,11 @@ internal sealed partial class ChatPane : UserControl
             string composerText = NormalizeComposerText(raw);
             if (!string.Equals(composerText, raw, StringComparison.Ordinal))
             {
+                int prevCaret = composerBox.CaretIndex;
                 int removed = raw.Length - composerText.Length;
                 updatingComposer = true;
                 composerBox.Text = composerText;
-                composerBox.CaretIndex = Math.Clamp(composerBox.CaretIndex - removed, 0, composerText.Length);
+                composerBox.CaretIndex = Math.Clamp(prevCaret - removed, 0, composerText.Length);
                 updatingComposer = false;
             }
             UpdateAttachmentBar();
@@ -786,8 +788,11 @@ internal sealed partial class ChatPane : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
             ColumnSpacing = OperatingSystem.IsAndroid() ? 2 : 6,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Bottom
         };
+        attachButton.VerticalAlignment = VerticalAlignment.Bottom;
+        emojiButton.VerticalAlignment = VerticalAlignment.Bottom;
+        composerActions.VerticalAlignment = VerticalAlignment.Bottom;
         composerInnerGrid.Children.Add(attachButton);
         Grid.SetColumn(emojiButton, 1);
         composerInnerGrid.Children.Add(emojiButton);
@@ -897,6 +902,9 @@ internal sealed partial class ChatPane : UserControl
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto") };
         chatSurface = root;
+        // Keep wallpaper behind the full chat pane so composer growth doesn't resize it.
+        Grid.SetRowSpan(chatWallpaper, root.RowDefinitions.Count);
+        root.Children.Add(chatWallpaper);
         root.Children.Add(header);
         Grid.SetRow(MediaBarHost, 1);
         root.Children.Add(MediaBarHost);
@@ -922,8 +930,8 @@ internal sealed partial class ChatPane : UserControl
         {
             UpdateResponsiveMetrics(e.NewSize.Width);
             composerBox.MaxHeight = OperatingSystem.IsAndroid()
-                ? Math.Clamp(e.NewSize.Height * 0.26, 64, 144)
-                : Math.Clamp(e.NewSize.Height * 0.42, 72, 256);
+                ? Math.Clamp(e.NewSize.Height * 0.24, 64, 128)
+                : Math.Clamp(e.NewSize.Height * 0.22, 64, 120);
             RefreshFileTray();
             if (mobilePickerHost.IsVisible)
             {
@@ -1637,7 +1645,7 @@ internal sealed partial class ChatPane : UserControl
     {
         bool largeEmoji = IsEmojiOnly(msg, out int emojiCount);
         bool inlineMedia = CanViewAttachments && !msg.IsWithdrawn && !msg.IsPendingSend &&
-            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video;
+            msg.Attachment?.Kind is AttachmentKind.Image or AttachmentKind.Video or AttachmentKind.Sticker;
         bool transparentChrome = largeEmoji || inlineMedia;
         double outer = 14;
         double inner = 5;
@@ -3233,14 +3241,24 @@ internal sealed partial class ChatPane : UserControl
         return picker;
     }
 
+    internal Task ReloadStickersAsync() =>
+        mediaPicker is not null ? mediaPicker.ReloadStickersAsync() : Task.CompletedTask;
+
     private async Task HandleStickerPickerActionAsync(MediaPicker picker, StickerAction action, Guid id)
     {
         if (current is not { } chat || workspaceBusy || StickerActionHandler is not { } handler) return;
         if (action == StickerAction.Select && !CanPickSticker()) return;
-        if (action is StickerAction.Select or StickerAction.Create)
+        if (action == StickerAction.Select)
         {
             ClosePicker();
             await handler(chat.Id, action, id);
+            return;
+        }
+        if (action == StickerAction.Create)
+        {
+            ClosePicker();
+            await handler(chat.Id, action, id);
+            if (mediaPicker is not null) await mediaPicker.ReloadStickersAsync();
             return;
         }
         await handler(chat.Id, action, id);

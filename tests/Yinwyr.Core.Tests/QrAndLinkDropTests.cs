@@ -74,6 +74,37 @@ public sealed class QrAndLinkDropTests
     }
 
     [Fact]
+    public void QrCodeCodec_DecodesTiltedCameraFrameAndRecoversFromModuleErrors()
+    {
+        string payload = "YWQR1:camera-tilt-" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(150)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        bool[,] modules = QrCodeCodec.Encode(payload);
+        int n = modules.GetLength(0);
+        modules[n - 10, n - 10] = !modules[n - 10, n - 10];
+        modules[n - 11, n - 12] = !modules[n - 11, n - 12];
+        modules[n - 14, n - 11] = !modules[n - 14, n - 11];
+
+        byte[] clean = QrCodeCodec.RenderLuminance(modules, scale: 6, quietModules: 4, out int cw, out int ch);
+        int tw = 760, th = 760;
+        var frame = new byte[tw * th];
+        Array.Fill(frame, (byte)32);
+        for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++)
+        {
+            double u = (x - 160.0) / 400.0;
+            double v = (y - 150.0) / 430.0;
+            if (u < -0.05 || u > 1.05 || v < -0.05 || v > 1.05) continue;
+            double w = 1.0 + 0.14 * u + 0.08 * v;
+            int sx = (int)((u / w) * 1.15 * cw);
+            int sy = (int)((v / w) * 1.15 * ch);
+            if (sx >= 0 && sx < cw && sy >= 0 && sy < ch)
+                frame[y * tw + x] = clean[sy * cw + sx] == 0 ? (byte)35 : (byte)230;
+        }
+
+        Assert.True(QrCodeCodec.TryDecodeLuminance(frame, tw, th, out string decoded));
+        Assert.Equal(payload, decoded);
+    }
+
+    [Fact]
     public void LinkDropProtocol_QrAndShortCode_EncodeDecodeAndDeriveDeterministically()
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

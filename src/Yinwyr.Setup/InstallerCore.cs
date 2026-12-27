@@ -10,7 +10,7 @@ namespace Yinwyr.Setup;
 
 internal sealed record InstallProgress(string Activity, int Done, int Total);
 
-internal sealed record SetupPaths(string AppDir, string DataDir, string ShortcutPath, string UninstallKey, string RunningMutex)
+internal sealed record SetupPaths(string AppDir, string DataDir, string ShortcutPath, string DesktopShortcutPath, string UninstallKey, string RunningMutex)
 {
     internal string Executable => Path.Combine(AppDir, "Yinwyr.Desktop.exe");
     internal string Uninstaller => Path.Combine(AppDir, "Uninstall.exe");
@@ -19,10 +19,12 @@ internal sealed record SetupPaths(string AppDir, string DataDir, string Shortcut
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         return new SetupPaths(
             Path.Combine(local, "Programs", "YINWYR"),
             Path.Combine(local, "YINWYR"),
             Path.Combine(programs, "YINWYR.lnk"),
+            Path.Combine(desktop, "YINWYR.lnk"),
             @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DarkOrbitWeaver.YINWYR",
             @"Local\YINWYR.Running");
     }
@@ -33,7 +35,7 @@ internal static class InstallerCore
 {
     internal const string PayloadResource = "Yinwyr.Setup.payload.zip";
     internal const string ManifestResource = "Yinwyr.Setup.manifest.txt";
-    internal const string DefaultVersion = "0.1.0-beta.2";
+    internal const string DefaultVersion = "0.1.0-beta.1";
 
     internal static string ReadVersion()
     {
@@ -76,7 +78,8 @@ internal static class InstallerCore
         return true;
     }
 
-    internal static void Install(SetupPaths paths, IProgress<InstallProgress> progress, CancellationToken ct)
+    internal static void Install(SetupPaths paths, IProgress<InstallProgress> progress, CancellationToken ct,
+        bool createStartMenu = true, bool createDesktop = true)
     {
         if (IsAppRunning(paths.RunningMutex))
             throw new IOException("Close YINWYR before installing or updating.");
@@ -131,7 +134,7 @@ internal static class InstallerCore
             done++;
             progress.Report(new("Finishing setup...", done, manifest.Files.Count + 2));
 
-            // Atomic swap with rollback if moving the staged directory fails.
+            // Swap staged dir in place; restore backup if the move fails.
             if (Directory.Exists(backupDir)) RemoveTreeSafe(backupDir);
             bool hadExisting = Directory.Exists(appFull);
             if (hadExisting) Directory.Move(appFull, backupDir);
@@ -151,9 +154,20 @@ internal static class InstallerCore
                 catch (IOException) { }
             }
 
-            string shortcutDir = Path.GetDirectoryName(paths.ShortcutPath)!;
-            Directory.CreateDirectory(shortcutDir);
-            ShellShortcut.Create(paths.ShortcutPath, paths.Executable, paths.AppDir);
+            if (createStartMenu)
+            {
+                string shortcutDir = Path.GetDirectoryName(paths.ShortcutPath)!;
+                Directory.CreateDirectory(shortcutDir);
+                ShellShortcut.Create(paths.ShortcutPath, paths.Executable, paths.AppDir);
+            }
+            if (createDesktop)
+            {
+                string desktopDir = Path.GetDirectoryName(paths.DesktopShortcutPath)!;
+                Directory.CreateDirectory(desktopDir);
+                ShellShortcut.Create(paths.DesktopShortcutPath, paths.Executable, paths.AppDir);
+            }
+            if (createStartMenu || createDesktop)
+                ShellShortcut.NotifyShellChanged();
             WriteUninstallRegistration(paths, manifest.Version);
 
             progress.Report(new("Ready.", manifest.Files.Count + 2, manifest.Files.Count + 2));
@@ -176,7 +190,10 @@ internal static class InstallerCore
             throw new IOException("Close YINWYR before uninstalling.");
 
         progress.Report(new("Removing shortcut and registration...", 0, 3));
-        if (File.Exists(paths.ShortcutPath)) File.Delete(paths.ShortcutPath);
+        bool removedShortcut = false;
+        if (File.Exists(paths.ShortcutPath)) { File.Delete(paths.ShortcutPath); removedShortcut = true; }
+        if (File.Exists(paths.DesktopShortcutPath)) { File.Delete(paths.DesktopShortcutPath); removedShortcut = true; }
+        if (removedShortcut) ShellShortcut.NotifyShellChanged();
         RemoveUninstallRegistration(paths);
 
         progress.Report(new("Removing selected local data...", 1, 3));
@@ -224,7 +241,7 @@ internal static class InstallerCore
 
     private static void ScheduleDeleteSelf(string appDir, string selfExe)
     {
-        // cmd.exe waits briefly for this process to exit, then deletes Uninstall.exe and the empty folder.
+        // Wait briefly for this process to exit before removing Uninstall.exe.
         string args = $"/c ping 127.0.0.1 -n 3 > nul & del /f /q \"{selfExe}\" & rmdir \"{appDir}\"";
         Process.Start(new ProcessStartInfo("cmd.exe", args)
         {
@@ -322,7 +339,7 @@ internal static class InstallerCore
     }
 }
 
-// Explicit COM IShellLinkW + IPersistFile without late-bound WScript.Shell.
+// Direct COM IShellLinkW/IPersistFile so we don't shell out to WScript.Shell.
 [SupportedOSPlatform("windows")]
 internal static unsafe class ShellShortcut
 {
@@ -359,12 +376,16 @@ internal static unsafe class ShellShortcut
         }
     }
 
+    internal static void NotifyShellChanged() => SHChangeNotify(0x08000000, 0, 0, 0);
+
     private static nint Slot(nint instance, int index) => (*(nint**)instance)[index];
     private static void Check(int hr, string op)
     {
         if (hr < 0) throw new IOException($"Setup could not {op} (0x{hr:X8}).");
     }
 
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern void SHChangeNotify(int eventId, uint flags, nint item1, nint item2);
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int CoInitializeEx(nint reserved, uint flags);
     [DllImport("ole32.dll", ExactSpelling = true)]

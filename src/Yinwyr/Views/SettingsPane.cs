@@ -37,9 +37,12 @@ internal sealed class SettingsPane : UserControl
     private bool enterSends = true;
     private bool reduceMotion;
     private string theme = UiTheme.Obsidian;
-    private bool notificationEnabled;
-    private bool notificationSound;
+    private bool notificationEnabled = true;
+    private bool notificationSound = true;
     private bool notificationShowPreview = true;
+    private bool desktopTrayAvailable;
+    private bool keepInTrayOnClose = true;
+    private bool startWithWindows;
     private bool callRingtoneEnabled = true;
     private bool callCuesEnabled = true;
     private bool notificationsAvailable;
@@ -166,8 +169,17 @@ internal sealed class SettingsPane : UserControl
     internal event Action<OnlineStatusVisibility>? OnlineStatusVisibilityRequested;
     internal event Action<bool>? TypingIndicatorsRequested;
     internal event Action<bool>? GroupTypingIndicatorsRequested;
-    public event Action<double, bool, bool, string>? PreferencesChanged;
+    internal event Action<double, bool, bool, string>? PreferencesChanged;
+    internal event Action<bool, bool>? DesktopBehaviorChanged;
     internal event Action? ChatWallpaperRequested;
+
+    internal void SetDesktopBehavior(bool available, bool closeToTray, bool launchAtStartup)
+    {
+        desktopTrayAvailable = available;
+        keepInTrayOnClose = closeToTray;
+        startWithWindows = launchAtStartup;
+        if (currentSection == SettingsSection.Appearance) Rebuild();
+    }
     internal event Action<bool, bool, bool>? NotificationSettingsChanged;
     internal event Action<bool, bool>? SoundSettingsChanged;
     internal void SetSoundSettings(bool callRingtone, bool callCues)
@@ -636,14 +648,14 @@ internal sealed class SettingsPane : UserControl
         {
             IsChecked = privacy.ProtectScreenContent, OnContent = "", OffContent = "", IsEnabled = privacyConfigurable
         };
-        AutomationProperties.SetName(screenToggle, "Screenshot protection");
+        AutomationProperties.SetName(screenToggle, "Screen protection (this device)");
         screenToggle.IsCheckedChanged += (_, _) =>
         {
             if (!privacyConfigurable) return;
             bool on = screenToggle.IsChecked == true;
             if (on != privacy.ProtectScreenContent) ScreenProtectionRequested?.Invoke(on);
         };
-        body.Children.Add(SettingRow("Screenshot protection", screenToggle));
+        body.Children.Add(SettingRow("Screen protection (this device)", screenToggle));
 
         var cleanMetadataToggle = new ToggleSwitch
         {
@@ -1056,6 +1068,34 @@ internal sealed class SettingsPane : UserControl
         if (!OperatingSystem.IsAndroid())
             body.Children.Add(SettingRow("Enter to send", enterToggle));
         body.Children.Add(SettingRow("Reduce motion", motionToggle));
+        if (OperatingSystem.IsWindows() && desktopTrayAvailable)
+        {
+            var trayToggle = new ToggleSwitch
+            {
+                IsChecked = keepInTrayOnClose,
+                OnContent = "", OffContent = ""
+            };
+            AutomationProperties.SetName(trayToggle, "Keep running in tray when closed");
+            trayToggle.IsCheckedChanged += (_, _) =>
+            {
+                keepInTrayOnClose = trayToggle.IsChecked == true;
+                DesktopBehaviorChanged?.Invoke(keepInTrayOnClose, startWithWindows);
+            };
+            body.Children.Add(SettingRow("Keep running in tray", trayToggle));
+
+            var startupToggle = new ToggleSwitch
+            {
+                IsChecked = startWithWindows,
+                OnContent = "", OffContent = ""
+            };
+            AutomationProperties.SetName(startupToggle, "Start with Windows");
+            startupToggle.IsCheckedChanged += (_, _) =>
+            {
+                startWithWindows = startupToggle.IsChecked == true;
+                DesktopBehaviorChanged?.Invoke(keepInTrayOnClose, startWithWindows);
+            };
+            body.Children.Add(SettingRow("Start with Windows", startupToggle));
+        }
     }
 
     private Button ThemePreset(string label, string key, bool selected,

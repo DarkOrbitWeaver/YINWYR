@@ -213,6 +213,7 @@ internal sealed partial class ChatPane
             return BuildAlbumAttachment(message, info, album, caption);
 
         if (info.Kind == AttachmentKind.Image) return BuildImageAttachment(message, info, caption, open);
+        if (info.Kind == AttachmentKind.Sticker) return BuildStickerAttachment(message, info, open);
         if (info.Kind == AttachmentKind.Video) return BuildVideoAttachment(message, caption);
         if (info.Kind == AttachmentKind.Audio) return BuildAudioAttachment(message, info, caption, open, inlineFooter);
         if (info.Kind == AttachmentKind.Voice) return BuildVoiceAttachment(message, info, caption, open, inlineFooter);
@@ -428,6 +429,45 @@ internal sealed partial class ChatPane
                 Child = new TextBlock { Text = AttachmentPresentation.Size(info.Size), Foreground = Brushes.White, FontSize = 11 }
             });
         }
+        return button;
+    }
+
+    private Control BuildStickerAttachment(MessageEntry message, AttachmentInfo info, Action open)
+    {
+        double size = Math.Clamp(maxBubbleWidth - 24, 112, 168);
+        var placeholder = new ContentControl
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = Icons.Stroke(Icons.Sticker, 32, SecondaryBrush)
+        };
+        var frame = new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(10),
+            Background = Brushes.Transparent,
+            ClipToBounds = true,
+            Child = placeholder
+        };
+        var button = new Button
+        {
+            Content = frame,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(10),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            MinWidth = 0
+        };
+        button.Classes.Add("link");
+        button.Classes.Add("attachment-body");
+        AutomationProperties.SetName(button, $"Sticker: {info.Name}");
+        button.Click += (_, _) => ActivateAttachment(message, open);
+        if (current is { } chat)
+            AttachCachedThumbnail(button, chat.Id, message.Id, frame, placeholder, single: true);
         return button;
     }
 

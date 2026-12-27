@@ -4,7 +4,6 @@ using System.Runtime.Versioning;
 
 namespace Yinwyr.Setup;
 
-// Minimal Obsidian-themed native Win32 + GDI+ window (no WinForms/Avalonia dependency, true Native AOT single file).
 [SupportedOSPlatform("windows")]
 internal sealed unsafe class SetupWindow
 {
@@ -15,6 +14,8 @@ internal sealed unsafe class SetupWindow
     private const int IdCancel = 102;
     private const int IdVaultCheck = 103;
     private const int IdPrefsCheck = 104;
+    private const int IdStartMenuCheck = 105;
+    private const int IdDesktopCheck = 106;
 
     private const uint WsOverlapped = 0x00000000;
     private const uint WsCaption = 0x00C00000;
@@ -60,16 +61,19 @@ internal sealed unsafe class SetupWindow
     private int totalCount = 1;
     private bool removeVault = true;
     private bool removeSettings = true;
+    private bool createStartMenu = true;
+    private bool createDesktop = true;
     private int hoverId;
     private int downId;
     private bool closeWhenDone;
     private CancellationTokenSource? cts;
 
-    // Logical layout rectangles
     private Rect primaryRect;
     private Rect cancelRect;
     private Rect vaultCheckRect;
     private Rect prefsCheckRect;
+    private Rect startMenuCheckRect;
+    private Rect desktopCheckRect;
 
     private readonly record struct Rect(int X, int Y, int W, int H)
     {
@@ -97,6 +101,8 @@ internal sealed unsafe class SetupWindow
         cancelRect = new Rect(LogicalW - 256, LogicalH - 58, 96, 38);
         vaultCheckRect = new Rect(28, 208, LogicalW - 56, 28);
         prefsCheckRect = new Rect(28, 242, LogicalW - 56, 28);
+        startMenuCheckRect = new Rect(28, 236, LogicalW - 56, 26);
+        desktopCheckRect = new Rect(28, 266, LogicalW - 56, 26);
     }
 
     internal int Run()
@@ -144,7 +150,6 @@ internal sealed unsafe class SetupWindow
 
         if (hwnd == 0) return 1;
 
-        // Enable immersive dark title bar on Windows 10/11
         int dark = 1;
         DwmSetWindowAttribute(hwnd, 20, in dark, 4);
         int captionColor = 0x00080808;
@@ -230,6 +235,8 @@ internal sealed unsafe class SetupWindow
         var token = cts.Token;
         bool vault = removeVault;
         bool prefs = removeSettings;
+        bool startMenu = createStartMenu;
+        bool desktop = createDesktop;
         var progress = new Progress<InstallProgress>(p =>
         {
             statusText = p.Activity;
@@ -246,7 +253,7 @@ internal sealed unsafe class SetupWindow
                 if (uninstallMode)
                     InstallerCore.Uninstall(paths, vault, prefs, progress);
                 else
-                    InstallerCore.Install(paths, progress, token);
+                    InstallerCore.Install(paths, progress, token, startMenu, desktop);
             }
             catch (OperationCanceledException)
             {
@@ -276,6 +283,16 @@ internal sealed unsafe class SetupWindow
             removeSettings = !removeSettings;
             InvalidateRect(hwnd, 0, 0);
         }
+        else if (id == IdStartMenuCheck && state == State.Ready && !uninstallMode)
+        {
+            createStartMenu = !createStartMenu;
+            InvalidateRect(hwnd, 0, 0);
+        }
+        else if (id == IdDesktopCheck && state == State.Ready && !uninstallMode)
+        {
+            createDesktop = !createDesktop;
+            InvalidateRect(hwnd, 0, 0);
+        }
         else if (id == IdPrimary)
         {
             StartWork();
@@ -301,6 +318,11 @@ internal sealed unsafe class SetupWindow
             if (vaultCheckRect.Contains(lx, ly)) return IdVaultCheck;
             if (prefsCheckRect.Contains(lx, ly)) return IdPrefsCheck;
         }
+        else if (!uninstallMode && state == State.Ready)
+        {
+            if (startMenuCheckRect.Contains(lx, ly)) return IdStartMenuCheck;
+            if (desktopCheckRect.Contains(lx, ly)) return IdDesktopCheck;
+        }
         if (state != State.Working && primaryRect.Contains(lx, ly)) return IdPrimary;
         if (state != State.Done && cancelRect.Contains(lx, ly)) return IdCancel;
         return 0;
@@ -317,14 +339,12 @@ internal sealed unsafe class SetupWindow
         nint oldBmp = SelectObject(memDc, bmp);
 
         GdipCreateFromHDC(memDc, out nint g);
-        GdipSetSmoothingMode(g, 4); // AntiAlias
-        GdipSetTextRenderingHint(g, 5); // ClearTypeGridFit
-        GdipSetInterpolationMode(g, 7); // HighQualityBicubic
+        GdipSetSmoothingMode(g, 4);
+        GdipSetTextRenderingHint(g, 5);
+        GdipSetInterpolationMode(g, 7);
 
-        // Base Obsidian canvas (#080808)
         FillRectColor(g, 0xFF080808, 0, 0, w, h);
 
-        // Hero band with wolf artwork on right side
         int heroH = Scale(162);
         FillRectColor(g, 0xFF0B0B0B, 0, 0, w, heroH);
         if (wolfImage != 0)
@@ -338,7 +358,7 @@ internal sealed unsafe class SetupWindow
             float dy = (heroH - dh) * 0.42f;
             GdipSetClipRectI(g, 0, 0, w, heroH, 0);
             GdipDrawImageRectRect(g, wolfImage, dx, dy, dw, dh, 0, 0, iw, ih, 2, 0, 0, 0);
-            // Smooth horizontal fade from #0B0B0B into artwork (WrapModeTileFlipX prevents a 1px wrap seam).
+            // WrapModeTileFlipX avoids a 1px seam on the gradient edge.
             int fadeStart = w - Scale(265);
             int fadeWidth = Scale(140);
             var p1 = new PointI(fadeStart, 0);
@@ -350,7 +370,6 @@ internal sealed unsafe class SetupWindow
             GdipResetClip(g);
         }
 
-        // Wordmark + version pill on left side of hero
         if (wordmarkImage != 0)
         {
             GdipGetImageWidth(wordmarkImage, out uint ww);
@@ -367,10 +386,8 @@ internal sealed unsafe class SetupWindow
         string subtitle = uninstallMode ? "Uninstall from this PC" : $"Windows x64  ·  {version}";
         DrawTextLine(g, subtitle, 10, false, 0xFF9E9E9E, Scale(29), Scale(94), Scale(260), Scale(22));
 
-        // Hairline divider under hero (#222222)
         FillRectColor(g, 0xFF222222, 0, heroH, w, 1);
 
-        // Body text
         uint statusColor = state == State.Failed ? 0xFFF08B90 : 0xFFF5F5F5;
         DrawTextLine(g, statusText, 11.5f, true, statusColor, Scale(28), Scale(178), w - Scale(56), Scale(26));
 
@@ -378,6 +395,12 @@ internal sealed unsafe class SetupWindow
         {
             DrawCheckbox(g, vaultCheckRect, "Delete local vault, messages and files", removeVault, hoverId == IdVaultCheck);
             DrawCheckbox(g, prefsCheckRect, "Remove app settings and caches", removeSettings, hoverId == IdPrefsCheck);
+        }
+        else if (!uninstallMode && state == State.Ready)
+        {
+            DrawTextLine(g, detailText, 9.2f, false, 0xFF949494, Scale(28), Scale(206), w - Scale(56), Scale(24));
+            DrawCheckbox(g, startMenuCheckRect, "Create Start Menu shortcut", createStartMenu, hoverId == IdStartMenuCheck);
+            DrawCheckbox(g, desktopCheckRect, "Create Desktop shortcut", createDesktop, hoverId == IdDesktopCheck);
         }
         else
         {
@@ -396,10 +419,8 @@ internal sealed unsafe class SetupWindow
             }
         }
 
-        // Bottom hairline divider
         FillRectColor(g, 0xFF1E1E1E, 0, h - Scale(76), w, 1);
 
-        // Buttons
         if (state != State.Done)
         {
             string cancelLabel = state == State.Working ? "Cancel" : "Close";
@@ -409,7 +430,6 @@ internal sealed unsafe class SetupWindow
         {
             if (uninstallMode && state != State.Done)
             {
-                // Solid red danger button with crisp white text (#FFFFFF on #B3262E).
                 uint bg = downId == IdPrimary ? 0xFF8C1D24 : hoverId == IdPrimary ? 0xFFC72F38 : 0xFFB3262E;
                 DrawButton(g, primaryRect, state == State.Failed ? "Retry" : "Uninstall", bg, bg, 0xFFFFFFFF, false, false);
             }
@@ -482,7 +502,7 @@ internal sealed unsafe class SetupWindow
     private void DrawTextLine(nint g, string text, float ptSize, bool bold, uint color, int x, int y, int w, int h)
     {
         GdipCreateStringFormat(0, 0, out nint fmt);
-        GdipSetStringFormatTrimming(fmt, 3); // EllipsisCharacter
+        GdipSetStringFormatTrimming(fmt, 3);
         GdipCreateFontFamilyFromName("Segoe UI", 0, out nint fam);
         GdipCreateFont(fam, Scale(ptSize), bold ? 1 : 0, 2, out nint font);
         GdipCreateSolidFill(color, out nint brush);

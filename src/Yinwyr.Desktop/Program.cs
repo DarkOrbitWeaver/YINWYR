@@ -53,6 +53,8 @@ internal static class Program
 #endif
 
         var notifications = new WindowsNotificationPresenter();
+        bool startInTray = args.Any(a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
+        WindowsTrayIcon? trayIcon = null;
         App.ConfigureDesktop = (window, login) =>
         {
             if (!OperatingSystem.IsWindows()) return;
@@ -62,7 +64,43 @@ internal static class Program
             if (dev.Enabled) window.Title = $"YINWYR - {dev.Profile} (Local Dev)";
 #endif
             AccountHost? host = null;
-            bool closeApproved = false, closePending = false;
+            DesktopPreferences desktopPrefs = DesktopPreferencesStore.Load();
+            bool closeApproved = false, closePending = false, forceExit = false;
+
+            void RestoreFromTray()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (!window.IsVisible) window.Show();
+                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    window.Activate();
+                });
+            }
+
+            void ExitFromTray()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    forceExit = true;
+                    window.Close();
+                });
+            }
+
+            bool trayActive =
+#if DEBUG
+                !dev.Enabled;
+#else
+                true;
+#endif
+            if (trayActive)
+                trayIcon = new WindowsTrayIcon("YINWYR", RestoreFromTray, ExitFromTray);
+
+            (bool, bool) ReadDesktopPrefs() => (desktopPrefs.KeepInTrayOnClose, desktopPrefs.StartWithWindows);
+            void SaveDesktopPrefs(bool closeToTray, bool launchAtStartup)
+            {
+                desktopPrefs = new DesktopPreferences(closeToTray, launchAtStartup);
+                DesktopPreferencesStore.Save(desktopPrefs);
+            }
             window.Deactivated += (_, _) =>
             {
                 host?.PauseVoiceOnInterruption();
@@ -131,13 +169,24 @@ internal static class Program
                     sensitiveClipboard: sensitiveClipboard,
                     applyScreenProtection: ApplyScreenProtection,
                     verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
-                    erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(productionDirectory, ct));
+                    erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(productionDirectory, ct),
+                    readDesktopBehavior: ReadDesktopPrefs,
+                    saveDesktopBehavior: SaveDesktopPrefs);
                 window.SetView(host);
-                await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
+                if (startInTray && trayActive)
+                    window.Hide();
+                else
+                    await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(productionDirectory)!, !WindowsWindowSecurity.AnimationsEnabled());
             };
             window.Closing += async (_, e) =>
             {
                 if (closeApproved || host is null) return;
+                if (!forceExit && trayActive && desktopPrefs.KeepInTrayOnClose)
+                {
+                    e.Cancel = true;
+                    window.Hide();
+                    return;
+                }
                 e.Cancel = true;
                 if (closePending) return;
                 closePending = true;
@@ -147,12 +196,15 @@ internal static class Program
             };
         };
         var app = AppBuilder.Configure<App>().UsePlatformDetect();
+        if (OperatingSystem.IsWindows())
+            App.UseAndroidEmojiFont(app);
         // Popups default to separate top-level windows. Those windows are not covered by the
         // main window's capture exclusion and can float outside a narrow window. Keep them
         // inside the window so they share its protection and bounds.
         if (OperatingSystem.IsWindows())
             app.With(new Win32PlatformOptions { OverlayPopups = true });
         int exitCode = app.StartWithClassicDesktopLifetime(args);
+        trayIcon?.Dispose();
         notifications.Dispose();
 #if DEBUG
         if (dev.AuditCaptureDir is { } resultDir && !File.Exists(Path.Combine(resultDir, "audit-ok.txt")))

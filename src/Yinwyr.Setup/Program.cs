@@ -17,6 +17,8 @@ internal static class Program
         string? screenshotPath = null;
         bool removeVault = false;
         bool removeSettings = false;
+        bool createStartMenu = true;
+        bool createDesktop = true;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -26,6 +28,8 @@ internal static class Program
                 case "--silent": silent = true; break;
                 case "--remove-vault": removeVault = true; break;
                 case "--remove-settings": removeSettings = true; break;
+                case "--no-start-menu": createStartMenu = false; break;
+                case "--no-desktop": createDesktop = false; break;
                 case "--fixture-root" when i + 1 < args.Length:
                     fixture = true;
                     fixtureRoot = args[++i];
@@ -41,6 +45,7 @@ internal static class Program
                 Path.Combine(fixtureRoot, "Programs", "YINWYR"),
                 Path.Combine(fixtureRoot, "Data", "YINWYR"),
                 Path.Combine(fixtureRoot, "StartMenu", "YINWYR.lnk"),
+                Path.Combine(fixtureRoot, "Desktop", "YINWYR.lnk"),
                 @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DarkOrbitWeaver.YINWYR.Fixture",
                 @"Local\YINWYR.SetupFixture.Running")
             : SetupPaths.Default();
@@ -55,7 +60,7 @@ internal static class Program
                 if (uninstall)
                     InstallerCore.Uninstall(paths, removeVault, removeSettings, progress, scheduleSelfDelete: !fixture);
                 else
-                    InstallerCore.Install(paths, progress, CancellationToken.None);
+                    InstallerCore.Install(paths, progress, CancellationToken.None, createStartMenu, createDesktop);
                 return 0;
             }
             catch

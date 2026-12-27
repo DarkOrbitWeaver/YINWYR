@@ -25,7 +25,10 @@ public sealed partial class AccountHost
                 bool saved = false;
                 try { saved = await CreateLocalStickerAsync(ct); }
                 finally { ShowShellContent(); }
-                if (saved) shell?.ShowOperationError("Sticker saved.");
+                if (saved)
+                {
+                    if (shell is not null) await shell.ReloadStickersAsync();
+                }
             });
             return;
         }
@@ -33,8 +36,11 @@ public sealed partial class AccountHost
         {
             if (action == StickerAction.Select)
             {
-                await lifecycle!.StageDirectStickerAsync(chatId, id, CancellationToken.None);
+                var draft = await lifecycle!.StageDirectStickerAsync(chatId, id, CancellationToken.None);
                 await shell!.RefreshLocalWorkspaceAsync();
+                var chat = vault!.LoadConversations().FirstOrDefault(c => c.ChatId == chatId);
+                string peerId = chat is not null ? Convert.ToHexString(chat.PeerAccountId) : "";
+                RequestAttachmentSend(peerId, chatId, [draft], null, 0);
                 return;
             }
             if (action == StickerAction.Favorite)

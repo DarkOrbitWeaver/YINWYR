@@ -116,13 +116,13 @@ public sealed class QrCodeView : Control
             int x = 0;
             while (x < n)
             {
-                if (!grid[x, y])
+                if (!grid[y, x])
                 {
                     x++;
                     continue;
                 }
                 int start = x;
-                while (x < n && grid[x, y]) x++;
+                while (x < n && grid[y, x]) x++;
                 double rx = Math.Round(originX + start * moduleSize);
                 double ry = Math.Round(originY + y * moduleSize);
                 double rx2 = Math.Round(originX + x * moduleSize);

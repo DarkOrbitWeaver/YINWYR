@@ -75,7 +75,7 @@ public sealed partial class YinwyrWireClient : IRelayTransport, ICloudArchiveTra
             var ssl = new SslClientAuthenticationOptions
             {
                 EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13,
-                CertificateRevocationCheckMode = AllowInsecureLoopbackForTests(baseUri)
+                CertificateRevocationCheckMode = AllowInsecureLoopbackForTests(baseUri) || OperatingSystem.IsAndroid()
                     ? X509RevocationMode.NoCheck
                     : X509RevocationMode.Online,
                 RemoteCertificateValidationCallback = pins is { Length: > 0 }
