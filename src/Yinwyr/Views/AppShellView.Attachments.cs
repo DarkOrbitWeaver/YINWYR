@@ -14,6 +14,8 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView
 {
+    internal void EnableExternalAttachmentOpening() => chatPane.ExternalAttachmentOpeningAvailable = true;
+
     internal void ShowMobileAttachmentReview(string chatId)
     {
         if (!closed && route == AppRoute.Messages && selectedConversationId == chatId && (!Compact || compactDetailOpen))
@@ -127,10 +129,45 @@ public sealed partial class AppShellView
             case AttachmentKind.Video when chatPane.VideoPlaybackAvailable:
                 AttachmentGalleryRequested?.Invoke(chatId, [new SharedAttachmentEntry(eventId, info, 0)], 0);
                 return;
+            case AttachmentKind.File when ExternalAttachmentOpenRequested is not null && AttachmentOpenFile.MimeType(info) is not null:
+                ReviewExternalAttachmentOpen(chatId, eventId, info);
+                return;
             default:
                 AttachmentDownloadRequested?.Invoke(chatId, [eventId]);
                 return;
         }
+    }
+
+    private void ReviewExternalAttachmentOpen(string chatId, string eventId, AttachmentInfo info)
+    {
+        if (closed || workspaceBusy || ExternalAttachmentOpenRequested is null || AttachmentOpenFile.MimeType(info) is null) return;
+        if (localVault is null) return;
+
+        var cancel = new Button { Content = "Cancel", Classes = { "secondary" } };
+        cancel.Click += (_, _) => CloseSheet();
+        var open = new Button { Content = "Open", Classes = { "primary" } };
+        var body = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = info.Name, Foreground = PrimaryBrush, TextWrapping = TextWrapping.Wrap },
+                new TextBlock
+                {
+                    Text = "The app you open it with can read and keep a copy.",
+                    Foreground = SecondaryBrush,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }
+        };
+        open.Click += (_, _) =>
+        {
+            if (closed || !sheetBody.Children.Contains(body)) return;
+            CloseSheet();
+            ExternalAttachmentOpenRequested?.Invoke(chatId, eventId);
+        };
+        ShowSheet("Open in another app?", body, cancel, open);
+        cancel.Focus();
     }
     private void PlayVoiceMessage(string chatId, string eventId, AttachmentInfo info)
     {

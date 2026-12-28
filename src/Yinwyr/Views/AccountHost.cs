@@ -52,6 +52,8 @@ public sealed partial class AccountHost : UserControl
     private readonly Func<bool>? isForeground;
     private readonly Func<bool, bool>? applyScreenProtection;
     private readonly Func<string, AttachmentKind, byte[], CancellationToken, Func<bool>?, AttachmentExportGate?, Task<string?>>? androidGallerySave;
+    private readonly string? attachmentOpenDirectory;
+    private readonly Func<string, string, string, bool>? openAttachmentFile;
     private readonly Func<string, CancellationToken, Task<DeviceVerificationResult>>? verifyDevice;
     private readonly IMediaLibrary? mediaLibrary;
     private readonly IVideoPlaybackHost? videoPlaybackHost;
@@ -127,7 +129,9 @@ public sealed partial class AccountHost : UserControl
         Func<CancellationToken, Task>? erasePlatformArtifacts = null,
         Func<CancellationToken, Task<string?>>? scanQrCamera = null,
         Func<(bool KeepInTrayOnClose, bool StartWithWindows)>? readDesktopBehavior = null,
-        Action<bool, bool>? saveDesktopBehavior = null
+        Action<bool, bool>? saveDesktopBehavior = null,
+        string? attachmentOpenDirectory = null,
+        Func<string, string, string, bool>? openAttachmentFile = null
 #if DEBUG
         , DebugHooks? debugHooks = null
 #endif
@@ -150,6 +154,10 @@ public sealed partial class AccountHost : UserControl
         this.isForeground = isForeground;
         this.applyScreenProtection = applyScreenProtection;
         this.androidGallerySave = androidGallerySave;
+        this.attachmentOpenDirectory = attachmentOpenDirectory;
+        this.openAttachmentFile = openAttachmentFile;
+        if (attachmentOpenDirectory is not null)
+            _ = Task.Run(() => AttachmentOpenFile.CleanupExpired(attachmentOpenDirectory));
         this.verifyDevice = verifyDevice;
         this.mediaLibrary = mediaLibrary;
         this.videoPlaybackHost = videoPlaybackHost;
@@ -1133,6 +1141,11 @@ public sealed partial class AccountHost : UserControl
         shell.MediaDraftReviewRequested += RequestMediaDraftReview;
         shell.DraftThumbnailsRequested += RequestDraftThumbnails;
         shell.AttachmentDownloadRequested += RequestAttachmentDownload;
+        if (attachmentOpenDirectory is not null && openAttachmentFile is not null)
+        {
+            shell.ExternalAttachmentOpenRequested += RequestExternalAttachmentOpen;
+            shell.EnableExternalAttachmentOpening();
+        }
         shell.SendEditRequested += RequestMessageEdit;
         shell.WithdrawRequested += RequestMessageWithdrawal;
         shell.CancelPendingSendRequested += RequestCancelPendingSend;
@@ -1868,6 +1881,7 @@ public sealed partial class AccountHost : UserControl
                 closingShell.MediaDraftReviewRequested -= RequestMediaDraftReview;
                 closingShell.DraftThumbnailsRequested -= RequestDraftThumbnails;
                 closingShell.AttachmentDownloadRequested -= RequestAttachmentDownload;
+                closingShell.ExternalAttachmentOpenRequested -= RequestExternalAttachmentOpen;
                 closingShell.SendEditRequested -= RequestMessageEdit;
                 closingShell.WithdrawRequested -= RequestMessageWithdrawal;
                 closingShell.CancelPendingSendRequested -= RequestCancelPendingSend;

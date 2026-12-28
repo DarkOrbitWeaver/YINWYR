@@ -161,6 +161,8 @@ internal static class Program
                         applyScreenProtection: ApplyScreenProtection,
                         verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                         erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(directory, ct),
+                        attachmentOpenDirectory: Path.Combine(Path.GetDirectoryName(directory)!, "Cache", "OpenAttachments"),
+                        openAttachmentFile: OpenAttachmentFile,
                         debugHooks: DebugDevHarness.CreateHooks(dev, profile, window, () => host));
                     window.SetView(host);
                     await host.ShowWelcomeOnceAsync(Path.GetDirectoryName(directory)!, true);
@@ -181,7 +183,9 @@ internal static class Program
                     verifyDevice: (reason, ct) => WindowsDeviceVerifier.VerifyAsync(window, reason, ct),
                     erasePlatformArtifacts: ct => EraseDesktopArtifactsAsync(productionDirectory, ct),
                     readDesktopBehavior: ReadDesktopPrefs,
-                    saveDesktopBehavior: SaveDesktopPrefs);
+                    saveDesktopBehavior: SaveDesktopPrefs,
+                    attachmentOpenDirectory: Path.Combine(productionRoot, "Cache", "OpenAttachments"),
+                    openAttachmentFile: OpenAttachmentFile);
                 window.SetView(host);
                 if (activation is not null)
                     activationWait = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) => RestoreFromTray(),
@@ -229,6 +233,21 @@ internal static class Program
             return 1;
 #endif
         return exitCode;
+    }
+
+    private static bool OpenAttachmentFile(string path, string mimeType, string displayName)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
+                { UseShellExecute = true, Verb = "open" });
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1155)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception ex) { throw new IOException("Windows could not open the attachment.", ex); }
     }
 
     private static Task EraseDesktopArtifactsAsync(string accountDirectory, CancellationToken ct)

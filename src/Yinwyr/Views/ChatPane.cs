@@ -1904,9 +1904,15 @@ internal sealed partial class ChatPane : UserControl
                 AddAction("Edit message", Icons.Edit, () => EditMessageRequested?.Invoke(current!, msg), () => CanChangeOwnMessage(msg));
             if (msg.CanForward && localWorkspace)
                 AddAction("Forward", Icons.Forward, () => ForwardMessageRequested?.Invoke(current!, msg), () => CanForwardMessage(msg));
-            if (msg.Attachment is not null)
-                AddAction("Download", Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
+            if (msg.Attachment is { } attachment)
+            {
+                if (ExternalAttachmentOpeningAvailable && attachment.Kind == AttachmentKind.Text &&
+                    AttachmentOpenFile.MimeType(attachment) is not null)
+                    AddAction("Open in another app", Icons.File, () => ExternalAttachmentOpenRequested?.Invoke(current!.Id, msg),
+                        () => CanViewAttachments && !workspaceBusy && IsCurrentMessage(msg));
+                AddAction("Save a copy", Icons.Download, () => AttachmentDownloadRequested?.Invoke(current!.Id, msg),
                     () => CanViewAttachments && !workspaceBusy && IsCurrentMessage(msg));
+            }
             if (msg.CanSave && localWorkspace && !selfChat)
                 AddAction("Save to Saved messages", Icons.Bookmark,
                     () => SaveMessageRequested?.Invoke(current!, msg), () => !workspaceBusy && IsCurrentMessage(msg));

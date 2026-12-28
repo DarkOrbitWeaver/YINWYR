@@ -104,6 +104,8 @@ internal sealed partial class ChatPane
     internal event Action<ConversationEntry, AttachmentDraft>? MediaDraftReviewRequested;
     internal event Action? AttachmentTransferCancelRequested;
     internal event Action<string, MessageEntry>? AttachmentOpenRequested;
+    internal event Action<string, MessageEntry>? ExternalAttachmentOpenRequested;
+    internal bool ExternalAttachmentOpeningAvailable { get; set; }
     internal event Action<string, MessageEntry>? AttachmentDownloadRequested;
     internal event Action<string>? AttachmentError;
 
@@ -1188,6 +1190,9 @@ internal sealed partial class ChatPane
 
     private Control BuildFileAttachment(MessageEntry message, AttachmentInfo info, string caption, Action open)
     {
+        bool canOpen = info.Kind == AttachmentKind.Text ||
+            ExternalAttachmentOpeningAvailable && AttachmentOpenFile.MimeType(info) is not null;
+        string action = canOpen ? "Open" : "Save a copy";
         double width = Math.Clamp(maxBubbleWidth - 24, 218, 292);
         var icon = new Border
         {
@@ -1220,7 +1225,11 @@ internal sealed partial class ChatPane
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
             ColumnSpacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { icon, details, Icons.Stroke(Icons.ChevronRight, 15, MutedBrush) }
+            Children =
+            {
+                icon, details,
+                new TextBlock { Text = action, Foreground = PrimaryBrush, VerticalAlignment = VerticalAlignment.Center }
+            }
         };
         Grid.SetColumn(details, 1);
         Grid.SetColumn(row.Children[2], 2);
@@ -1236,7 +1245,7 @@ internal sealed partial class ChatPane
         };
         card.Classes.Add("link");
         card.Classes.Add("attachment-body");
-        AutomationProperties.SetName(card, $"Open {info.Name}");
+        AutomationProperties.SetName(card, $"{action} {info.Name}");
         card.Click += (_, _) => ActivateAttachment(message, open);
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(card);

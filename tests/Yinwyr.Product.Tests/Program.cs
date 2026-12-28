@@ -4562,7 +4562,7 @@ internal static partial class Program
         Require(!pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("Photo ·", StringComparison.Ordinal) == true),
             "Image bubbles do not show a generic photo metadata line under the picture.");
         var fileButton = pane.GetVisualDescendants().OfType<Button>()
-            .Single(b => AutomationProperties.GetName(b) == "Open roadmap.pdf");
+            .Single(b => AutomationProperties.GetName(b) == "Save a copy roadmap.pdf");
         Require(fileButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "roadmap.pdf") &&
             fileButton.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("File ·", StringComparison.Ordinal) == true),
             "Non-image attachments use the file tile with kind and size.");
@@ -4671,7 +4671,7 @@ internal static partial class Program
         string? requestedDownloadChat = null;
         pane.AttachmentDownloadRequested += (chatId, message) => { requestedDownloadChat = chatId; requestedDownload = message; };
         var downloadItem = MessageBubble("doc").ContextMenu!.Items.OfType<MenuItem>()
-            .Single(i => Equals(i.Header, "Download"));
+            .Single(i => Equals(i.Header, "Save a copy"));
         downloadItem.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         Require(requestedDownload?.Id == "doc" && requestedDownloadChat == "mira",
             "Download from a message menu targets the exact attachment message.");
@@ -6201,6 +6201,11 @@ internal static partial class Program
         string fileName = $"yinwyr-h9-{Guid.NewGuid():N}.png";
         string textFileName = Path.ChangeExtension(fileName, ".txt");
         byte[] textFileBytes = "Example notes for the UI test."u8.ToArray();
+        byte[] pdfBytes = "%PDF-1.7\n% fixture\n%%EOF\n"u8.ToArray();
+        string openDirectory = Path.Combine(root, "open-fixture");
+        var handedOff = new TaskCompletionSource<(string Path, string Type, string Name)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        int openCount = 0;
         byte[] peer = FixtureId("peer");
         byte[] group = RandomNumberGenerator.GetBytes(32);
         string chatId = Convert.ToHexString(group).ToLowerInvariant();
@@ -6285,11 +6290,20 @@ internal static partial class Program
                 }
                 await SeedCachedFileAsync("h9-export-event", fileName, pngBytes, 1);
                 await SeedCachedFileAsync("h9-export-text", textFileName, textFileBytes, 3);
+                await SeedCachedFileAsync("h9-open-pdf", "Travel.pdf", pdfBytes, 4);
+                await SeedCachedFileAsync("h9-open-bad", "Unreadable.pdf", textFileBytes, 5);
             }
 
             var alerts = new AlertRecorder();
             AccountHost NewHost() => new(new LoginView(), root, new Uri("https://yinwyr.test"), _ => null, true, notifications: alerts,
                 deviceKeyProtector: () => deviceProtector,
+                attachmentOpenDirectory: openDirectory,
+                openAttachmentFile: (path, type, name) =>
+                {
+                    openCount++;
+                    handedOff.TrySetResult((path, type, name));
+                    return true;
+                },
                 debugHooks: new AccountHost.DebugHooks
                 {
                     OverrideProtector = _ => protector,
@@ -6418,6 +6432,38 @@ internal static partial class Program
                 await SettleAsync(window);
             }
             Require(Listed(), "Closing the photo shows the message that arrived behind it.");
+            var workspace = host.DebugShell!;
+            Button FileTile(string name) => workspace.GetVisualDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b) == $"Open {name}");
+            Button OpenReviewAction(string label) => workspace.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.IsEffectivelyVisible && Equals(b.Content, label));
+            Click(FileTile("Travel.pdf"));
+            await SettleAsync(window);
+            Capture(window, captures, "file-open-obsidian.png");
+            Click(OpenReviewAction("Cancel"));
+            Require(openCount == 0 && !Directory.Exists(openDirectory), "Cancel never stages or opens a file.");
+
+            UiTheme.Apply(UiTheme.Snow);
+            Click(FileTile("Travel.pdf"));
+            await SettleAsync(window);
+            Capture(window, captures, "file-open-snow.png");
+            Click(OpenReviewAction("Open"));
+            var openedFile = await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(openedFile.Type == "application/pdf" && openedFile.Name == "Travel.pdf" &&
+                    Path.GetExtension(openedFile.Path) == ".pdf" && File.ReadAllBytes(openedFile.Path).AsSpan().SequenceEqual(pdfBytes),
+                "Open hands off verified PDF contents with a locally approved file type.");
+            await SettleAsync(window);
+            UiTheme.Apply(UiTheme.Obsidian);
+            Click(FileTile("Unreadable.pdf"));
+            Click(OpenReviewAction("Open"));
+            for (int i = 0; i < 35 && !workspace.GetVisualDescendants().OfType<TextBlock>()
+                     .Any(t => t.IsEffectivelyVisible && t.Text == "This file couldn't be verified."); i++)
+                await SettleAsync(window);
+            Require(openCount == 1 && Directory.GetFiles(openDirectory).Length == 1 &&
+                    workspace.GetVisualDescendants().OfType<TextBlock>()
+                        .Any(t => t.IsEffectivelyVisible && t.Text == "This file couldn't be verified."),
+                "A mislabeled file is refused before the system handler or a temporary copy is used.");
+
             var textTile = host.DebugShell!.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == $"Open {textFileName}");
             Click(textTile);

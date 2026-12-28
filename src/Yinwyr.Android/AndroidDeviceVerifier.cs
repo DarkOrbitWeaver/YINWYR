@@ -71,7 +71,7 @@ internal static class AndroidDeviceVerifier
         try
         {
             return new BiometricPrompt.Builder(activity)
-                .SetTitle("Verify to save a copy")!
+                .SetTitle("Verify it's you")!
                 .SetDescription(reason)!
                 .SetAllowedAuthenticators(Authenticators)!
                 .Build()!;

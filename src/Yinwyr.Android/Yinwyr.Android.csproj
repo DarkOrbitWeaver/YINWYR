@@ -24,6 +24,9 @@
     <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
     <DefineConstants>$(DefineConstants);YINWYR_LOCAL_WORKER</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup>
+    <AndroidManifestPlaceholders>$(AndroidManifestPlaceholders);yinwyrAttachmentAuthority=$(ApplicationId).attachments</AndroidManifestPlaceholders>
+  </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">
     <AndroidResource Include="LocalWorker/network_security_config.xml" Link="Resources/xml/local_worker_network_security_config.xml" />
   </ItemGroup>

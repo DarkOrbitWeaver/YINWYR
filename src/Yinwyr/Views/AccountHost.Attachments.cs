@@ -937,6 +937,84 @@ public sealed partial class AccountHost
         BeginWorkspace(ct => DownloadAttachmentsAsync(chatId, ids, ct));
     }
 
+    private void RequestExternalAttachmentOpen(string chatId, string eventId)
+    {
+        if (!CanUseWorkspace() || IsContentPrivate || !AccountAvailability.CanSendAttachments ||
+            attachmentOpenDirectory is not { } folder || openAttachmentFile is not { } launch ||
+            vault is not { } activeVault || lifecycle is not { } account || shell is not { } workspace) return;
+
+        BeginWorkspace(async ct =>
+        {
+            const string progress = "Opening file…";
+            long generation = fence.CurrentGeneration;
+            var gate = new AttachmentExportGate();
+            using var cancellation = ct.Register(gate.Cancel);
+            string? staged = null;
+            byte[]? bytes = null;
+            bool opened = false;
+            bool Current() => !ct.IsCancellationRequested && !IsContentPrivate && fence.IsStillValid(generation) &&
+                ReferenceEquals(vault, activeVault) && ReferenceEquals(lifecycle, account) && ReferenceEquals(shell, workspace);
+            bool CanRelease() => Current() && activeVault.IsAttachmentExportable(chatId, eventId);
+            void ShowError(string message)
+            {
+                if (Current()) workspace.ShowOperationError(message);
+            }
+
+            exportingAttachments = true;
+            try
+            {
+                if (!CanRelease())
+                {
+                    ShowError("This file is no longer available to open in another app.");
+                    return;
+                }
+                AttachmentInfo info = await account.GetDirectAttachmentInfoAsync(chatId, eventId, ct);
+                if (AttachmentOpenFile.MimeType(info) is not { } mime)
+                {
+                    ShowError("This file type can't be opened here.");
+                    return;
+                }
+                bool verified;
+                try { verified = await VerifyExportUnlockAsync("another app", ct, opening: true); }
+                catch (OperationCanceledException) { return; }
+                if (!verified || !Current()) return;
+                workspace.ShowOperationStatus(progress);
+                bytes = await account.OpenDirectAttachmentAsync(chatId, eventId, ct);
+                if (!Current()) return;
+                staged = await Task.Run(() => AttachmentOpenFile.StageAsync(folder, mime, bytes, ct), ct);
+                if (!gate.TryCommit(() => CanRelease() && (isForeground?.Invoke() ?? true),
+                    () => opened = launch(staged, mime, AttachmentExportFile.SafeFileName(info.Name))))
+                {
+                    ShowError("This file is no longer available to open in another app.");
+                    return;
+                }
+                if (!opened) ShowError("No app could open this file.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (DeviceVerificationUnavailableException ex) { ShowError(ex.Message); }
+            catch (Exception ex) when (IsDownloadFailure(ex, ct))
+            {
+                ShowError(ex switch
+                {
+                    CryptographicException or InvalidDataException => "This file couldn't be verified.",
+                    HttpRequestException or TimeoutException or OperationCanceledException => "Couldn't download this file. Check your connection.",
+                    _ => "Couldn't open this file. Try again."
+                });
+            }
+            finally
+            {
+                if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
+                if (staged is not null)
+                {
+                    if (opened) _ = AttachmentOpenFile.ExpireAsync(staged);
+                    else AttachmentOpenFile.Remove(staged);
+                }
+                workspace.ClearOperationStatus(progress);
+                exportingAttachments = false;
+            }
+        });
+    }
+
     private async Task DownloadAttachmentsAsync(string chatId, IReadOnlyList<string> eventIds, CancellationToken ct,
         Action<string, bool>? report = null, bool showShellResult = true)
     {
@@ -1115,18 +1193,22 @@ public sealed partial class AccountHost
 
     // An external-key vault always proves the unlock key again. Otherwise the device check runs only when
     // the owner turned on Verify downloads; the prompt names where the unencrypted copy will land.
-    private async Task<bool> VerifyExportUnlockAsync(string destination, CancellationToken ct)
+    private async Task<bool> VerifyExportUnlockAsync(string destination, CancellationToken ct, bool opening = false)
     {
         if (lockMode == AppLockMode.RequireUnlockKey || !Store().CanUseDeviceUnlock)
         {
             var protector = new ExternalSecretVaultKeyProtector(
-                token => PromptForKeyAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", token),
+                token => opening
+                    ? PromptForKeyAsync("Verify to open", "Enter your saved unlock key to open the file in another app.", token)
+                    : PromptForKeyAsync("Verify download", $"Enter your saved unlock key to save an unencrypted copy to {destination}.", token),
                 hardware("vault"));
             await new ProtectedVault(directory, protector).VerifyUnlockAsync(vault!, ct);
             return true;
         }
         if (!vault!.ReadPrivacyPreferences().VerifyDownloads) return true;
-        string reason = $"Save an unencrypted copy to {destination}. It will be outside YINWYR, and other apps may read or sync it.";
+        string reason = opening
+            ? "Open this file in another app. The app can read and keep a copy."
+            : $"Save an unencrypted copy to {destination}. It will be outside YINWYR, and other apps may read or sync it.";
         return await ConfirmDevicePresenceAsync(reason, ct);
     }
 

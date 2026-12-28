@@ -203,6 +203,7 @@ public sealed partial class AppShellView : UserControl
     internal event Action<string, IReadOnlyList<Guid>>? AttachmentDraftsDiscardRequested;
     internal event Action<string>? AndroidClipboardRequested;
     internal event Action<string, IReadOnlyList<string>>? AttachmentDownloadRequested;
+    internal event Action<string, string>? ExternalAttachmentOpenRequested;
     internal event Action<string, VoiceRecordingGesture?>? VoiceNoteRequested;
     internal event Action? VoiceComposerStopRequested;
     private Action? voiceNavigation;
@@ -537,6 +538,10 @@ public sealed partial class AppShellView : UserControl
     }
     internal void ShowOperationError(string text)=>ShowLocalError(text);
     internal void ShowOperationStatus(string text) => ShowLocalError(text);
+    internal void ClearOperationStatus(string text)
+    {
+        if (statusBannerText.Text == text) HideStatusBanner();
+    }
 
     internal void RefreshAccountSummary()
     {
@@ -1134,6 +1139,10 @@ public sealed partial class AppShellView : UserControl
         chatPane.AttachmentCaptionRequested += (c, draft, caption) => AttachmentCaptionRequested?.Invoke(c.Id, draft, caption);
         chatPane.AttachmentTransferCancelRequested += () => AttachmentTransferCancelRequested?.Invoke();
         chatPane.AttachmentOpenRequested += OpenChatAttachment;
+        chatPane.ExternalAttachmentOpenRequested += (chatId, message) =>
+        {
+            if (message.Attachment is { } info) ReviewExternalAttachmentOpen(chatId, message.Id, info);
+        };
         chatPane.VoiceSeekRequested += (eventId, position) =>
         {
             if (eventId == CurrentMediaEventId && !mediaLoading && !mediaFailed)
@@ -3346,25 +3355,34 @@ public sealed partial class AppShellView : UserControl
         body.Children.Add(new ScrollViewer { MaxHeight = 160, Content = destination });
         body.Children.Add(new TextBlock
         {
-            Text = "Your browser and the website can see this visit.", Foreground = SecondaryBrush,
+            Text = "The app that opens this link and the website can see this visit.", Foreground = SecondaryBrush,
             TextWrapping = TextWrapping.Wrap
         });
+        var error = new TextBlock { Foreground = Palette.ErrorText, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
+        body.Children.Add(error);
         var cancel = new Button { Content = "Cancel" };
         cancel.Classes.Add("secondary");
         cancel.Click += (_, _) => CloseSheet();
-        var open = new Button { Content = "Open in browser" };
+        var open = new Button { Content = "Open link" };
         open.Classes.Add("primary");
         open.Click += async (_, _) =>
         {
             if (closed || !sheetBody.Children.Contains(body) || !MessageLinks.TryCreate(destination.Text ?? "", out var uri)) return;
             var launcher = TopLevel.GetTopLevel(this)?.Launcher;
             open.IsEnabled = false;
+            error.IsVisible = false;
             bool launched = false;
             try { if (launcher is not null) launched = await launcher.LaunchUriAsync(uri); }
             catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception) { }
             if (closed || !sheetBody.Children.Contains(body)) return;
             if (launched) CloseSheet();
-            else ShowLocalError("Couldn't open this link in your browser.");
+            else
+            {
+                error.Text = "Couldn't open this link.";
+                error.IsVisible = true;
+                open.IsEnabled = true;
+            }
         };
         ShowSheet("Review link", body, cancel, open);
         cancel.Focus();
