@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 14;
+    internal const int CurrentSchemaVersion = 15;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -26,6 +26,11 @@ public sealed partial class EncryptedVault : IDisposable
     private readonly SemaphoreSlim mutex = new(1, 1);
     private SqliteConnection? connection;
     private bool disposed;
+    private long mutationStamp;
+
+    // An odd stamp means a write is in progress. Cached reads may be reused only
+    // when the same even stamp still applies to this open vault.
+    public long MutationStamp => Volatile.Read(ref disposed) ? -1 : Interlocked.Read(ref mutationStamp);
 
     private EncryptedVault(string dbPath, FileStream writerLock, SqliteConnection connection, ReadOnlySpan<byte> key)
     {
@@ -147,7 +152,14 @@ public sealed partial class EncryptedVault : IDisposable
     public T RunWriteTransaction<T>(Func<SqliteConnection, SqliteTransaction, T> action)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+#if YINWYR_PERFORMANCE_TRACE
+        long waiting = PerformanceTrace.Timestamp();
+#endif
         mutex.Wait();
+        Interlocked.Increment(ref mutationStamp);
+#if YINWYR_PERFORMANCE_TRACE
+        long acquired = PerformanceTrace.Timestamp();
+#endif
         try
         {
             var conn = connection ?? throw new ObjectDisposedException(nameof(EncryptedVault));
@@ -166,7 +178,13 @@ public sealed partial class EncryptedVault : IDisposable
         }
         finally
         {
+            Interlocked.Increment(ref mutationStamp);
             mutex.Release();
+#if YINWYR_PERFORMANCE_TRACE
+            long released = PerformanceTrace.Timestamp();
+            PerformanceTrace.Record("vault-write-wait-hold-us",
+                PerformanceTrace.Microseconds(waiting, acquired), PerformanceTrace.Microseconds(acquired, released));
+#endif
         }
     }
 
@@ -182,7 +200,13 @@ public sealed partial class EncryptedVault : IDisposable
     public T RunRead<T>(Func<SqliteConnection, T> action)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+#if YINWYR_PERFORMANCE_TRACE
+        long waiting = PerformanceTrace.Timestamp();
+#endif
         mutex.Wait();
+#if YINWYR_PERFORMANCE_TRACE
+        long acquired = PerformanceTrace.Timestamp();
+#endif
         try
         {
             var conn = connection ?? throw new ObjectDisposedException(nameof(EncryptedVault));
@@ -191,6 +215,11 @@ public sealed partial class EncryptedVault : IDisposable
         finally
         {
             mutex.Release();
+#if YINWYR_PERFORMANCE_TRACE
+            long released = PerformanceTrace.Timestamp();
+            PerformanceTrace.Record("vault-read-wait-hold-us",
+                PerformanceTrace.Microseconds(waiting, acquired), PerformanceTrace.Microseconds(acquired, released));
+#endif
         }
     }
 
@@ -1103,6 +1132,7 @@ public sealed partial class EncryptedVault : IDisposable
                 if (fkCheck.ExecuteScalar() is not null)
                     throw new InvalidDataException("Foreign key violations after schema migration.");
             }
+            CreateHistoryRevisions(conn, tx);
             using (var version = conn.CreateCommand())
             {
                 version.Transaction = tx;

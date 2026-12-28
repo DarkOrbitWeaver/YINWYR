@@ -512,7 +512,7 @@ public sealed partial class AccountHost
                     : "You're offline. Reconnect to send this message and file. Your draft is kept.");
                 return false;
             }
-            bool textSent = await SendTextAsync(shell!, lifecycle!, vault!, peer, chatId, separateText, null, draftRevision);
+            bool textSent = await SendTextAsync(shell!, lifecycle!, vault!, peerId, chatId, separateText, null, draftRevision);
             if (!textSent) return false;
             ct.ThrowIfCancellationRequested();
         }

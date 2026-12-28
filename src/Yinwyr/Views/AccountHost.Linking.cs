@@ -29,13 +29,17 @@ public sealed partial class AccountHost
     private const int LinkDropPollIntervalMs = 2500;
     private const string WaitingForNewDevice = "Waiting for new device";
 
-    private bool CanLink() => platformReady && !pinLocked && !platformContentHidden && AccountAvailability.CanLinkDevices && origin is not null &&
+    private bool CanLinkByPolicy()
+    {
+        if (!platformReady || pinLocked || platformContentHidden || !AccountAvailability.CanLinkDevices || origin is null) return false;
 #if DEBUG
-        (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
+        return AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null;
 #else
-        AccountServiceConfiguration.HasWitnessConfiguration &&
+        return AccountServiceConfiguration.HasWitnessConfiguration;
 #endif
-        Store().IsProtectionQualified;
+    }
+
+    private bool CanLink() => CanLinkByPolicy() && Store().IsProtectionQualified;
 
     private bool CanRecover() => AccountAvailability.CanRecoverAccount && CanEnroll();
 

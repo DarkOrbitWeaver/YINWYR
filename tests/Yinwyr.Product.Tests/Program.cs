@@ -1230,6 +1230,9 @@ internal static partial class Program
                     await ExerciseMessageSearchAsync(window);
                     await ExerciseLargeListAsync(window);
                     return;
+                case "lazy-history":
+                    await ExerciseLazyHistoryAsync(window, captures);
+                    return;
                 case "composer-input":
                     await ExerciseComposerInputAsync(window);
                     return;

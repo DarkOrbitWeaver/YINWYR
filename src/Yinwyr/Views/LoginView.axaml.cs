@@ -20,6 +20,13 @@ public sealed partial class LoginView : UserControl
 {
     private bool? compact;
     private bool? loadedCompactArtwork;
+    private bool? loadingCompactArtwork;
+    private bool artworkReady;
+    private int artworkAttachment;
+#if YINWYR_PERFORMANCE_TRACE
+    private int measurePasses;
+    private int arrangePasses;
+#endif
     private CancellationTokenSource? artworkLoad;
     private bool skipped;
     private DispatcherTimer? revealTimer;
@@ -36,6 +43,17 @@ public sealed partial class LoginView : UserControl
     public event Action? RetryStorageRequested;
     public event Action? EraseDeviceRequested;
     public event Action? LinkAgainRequested;
+    public event Action? EntryActionsReady;
+
+    internal bool CanEnterPassword => SignInPanel.IsVisible && SignInButton.IsEnabled;
+
+    public bool HasActionableEntry =>
+        (SignInPanel.IsVisible && SignInButton.IsVisible && SignInButton.IsEnabled) ||
+        (CreateButton.IsVisible && CreateButton.IsEnabled) ||
+        (LinkButton.IsVisible && LinkButton.IsEnabled) ||
+        (LinkAgainButton.IsVisible && LinkAgainButton.IsEnabled) ||
+        (EraseDeviceButton.IsVisible && EraseDeviceButton.IsEnabled) ||
+        (RetryStorageButton.IsVisible && RetryStorageButton.IsEnabled);
 
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
         bool canLink = false, bool canRecover = false,
@@ -116,6 +134,11 @@ public sealed partial class LoginView : UserControl
         SignInError.IsVisible = false;
         SignInError.Text = "";
         if (hasLocalAccount) ClearPassword();
+        if (HasActionableEntry) EntryActionsReady?.Invoke();
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        if (enabled || canLink || canRecover || hasLocalVault)
+            App.RecordStartup?.Invoke("entry-actions-ready");
+#endif
     }
 
     internal void SetSavedAccountHandle(string? accountHandle, bool showAccountName)
@@ -166,12 +189,36 @@ public sealed partial class LoginView : UserControl
         SizeChanged += (_, e) => ArrangeLayout(e.NewSize);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
         AddHandler(InputElement.KeyDownEvent, (_, _) => Skip(), RoutingStrategies.Tunnel, true);
-        AttachedToVisualTree += (_, _) => LoadArtwork();
+        AttachedToVisualTree += (_, _) =>
+        {
+            if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this) is { } topLevel)
+            {
+                int attachment = ++artworkAttachment;
+                topLevel.RequestAnimationFrame(_ => Dispatcher.UIThread.Post(() =>
+                {
+                    if (attachment != artworkAttachment || !this.IsAttachedToVisualTree()) return;
+                    artworkReady = true;
+                    LoadArtwork();
+                }, DispatcherPriority.Background));
+            }
+            else
+            {
+                artworkReady = true;
+                LoadArtwork();
+            }
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+            if (App.RecordStartup is not null && TopLevel.GetTopLevel(this) is { } top)
+                top.RequestAnimationFrame(_ => App.RecordStartup?.Invoke("entry-frame-request"));
+#endif
+        };
         DetachedFromVisualTree += (_, _) =>
         {
+            artworkAttachment++;
+            artworkReady = false;
             if (revealTimer is not null) Skip();
             artworkLoad?.Cancel();
             artworkLoad = null;
+            loadingCompactArtwork = null;
             ReleaseArtwork();
         };
     }
@@ -267,6 +314,32 @@ public sealed partial class LoginView : UserControl
         revealTimer.Start();
     }
 
+    protected override Size MeasureOverride(Size availableSize)
+    {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
+        if (compact is null && double.IsFinite(availableSize.Width) && double.IsFinite(availableSize.Height))
+            ArrangeLayout(availableSize);
+        Size size = base.MeasureOverride(availableSize);
+#if YINWYR_PERFORMANCE_TRACE
+        Yinwyr.Core.PerformanceTrace.Record("entry-measure-us",
+            Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()), ++measurePasses);
+#endif
+        return size;
+    }
+
+#if YINWYR_PERFORMANCE_TRACE
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+        Size size = base.ArrangeOverride(finalSize);
+        Yinwyr.Core.PerformanceTrace.Record("entry-arrange-us",
+            Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()), ++arrangePasses);
+        return size;
+    }
+#endif
+
     private void ArrangeLayout(Size size)
     {
         var narrow = size.Width < 700;
@@ -289,18 +362,24 @@ public sealed partial class LoginView : UserControl
 
     private void LoadArtwork()
     {
-        if (!this.IsAttachedToVisualTree() || compact is not { } narrow) return;
+        if (!artworkReady || !this.IsAttachedToVisualTree() || compact is not { } narrow) return;
+        if (artworkLoad is not null && loadingCompactArtwork == narrow) return;
         artworkLoad?.Cancel();
         artworkLoad = null;
+        loadingCompactArtwork = null;
         if (loadedCompactArtwork == narrow) return;
 
         var cancellation = new CancellationTokenSource();
         artworkLoad = cancellation;
+        loadingCompactArtwork = narrow;
         _ = LoadArtworkAsync(narrow, cancellation);
     }
 
     private async Task LoadArtworkAsync(bool narrow, CancellationTokenSource cancellation)
     {
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        App.RecordStartup?.Invoke("artwork-decode-start");
+#endif
         var token = cancellation.Token;
         Bitmap? decoded = null;
         try
@@ -317,6 +396,9 @@ public sealed partial class LoginView : UserControl
             Hero.Source = decoded;
             decoded = null;
             loadedCompactArtwork = narrow;
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+            App.RecordStartup?.Invoke("artwork-assigned");
+#endif
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
@@ -326,7 +408,11 @@ public sealed partial class LoginView : UserControl
         finally
         {
             decoded?.Dispose();
-            if (ReferenceEquals(artworkLoad, cancellation)) artworkLoad = null;
+            if (ReferenceEquals(artworkLoad, cancellation))
+            {
+                artworkLoad = null;
+                loadingCompactArtwork = null;
+            }
             cancellation.Dispose();
         }
     }

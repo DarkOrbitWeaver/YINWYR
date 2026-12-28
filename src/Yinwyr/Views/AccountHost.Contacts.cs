@@ -307,19 +307,37 @@ public sealed partial class AccountHost
         if (CanUseContacts() && TryHex(peerId, 32, out var id)) ShowChatDevices(id);
     }
 
-    private void ShowChatDevices(byte[] peerId)
+    private async void ShowChatDevices(byte[] peerId)
     {
-        if (vault is null || lifecycle is null || shell is null) return;
-        ClearLinkPage();
-        var contact = vault.FindContact(peerId);
-        var chat = vault.BuildWorkspaceSnapshot(false, true, summariesOnly: true).Conversations.FirstOrDefault(c =>
-            !c.IsArchived && string.Equals(c.PeerAccountId, Convert.ToHexString(peerId), StringComparison.OrdinalIgnoreCase));
-        if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) || chat is null)
+        if (vault is not { } store || lifecycle is null || shell is not { } workspace) return;
+        var previousPage = Content;
+        long generation = fence.CurrentGeneration;
+        try
         {
-            ReturnToWorkspace();
-            return;
+            var data = await Task.Run(() =>
+            {
+                var contact = store.FindContact(peerId);
+                var chat = store.LoadConversations().FirstOrDefault(c =>
+                    !c.IsArchived && c.PeerAccountId.AsSpan().SequenceEqual(peerId));
+                var chain = ControlChainState.ReplayLog(store.LoadControlLog());
+                return (contact, chat, chain);
+            });
+            if (!fence.IsStillValid(generation) || !ReferenceEquals(vault, store) ||
+                !ReferenceEquals(shell, workspace) || !ReferenceEquals(Content, previousPage)) return;
+            ClearLinkPage();
+            if (data.contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) || data.chat is null)
+            {
+                ReturnToWorkspace();
+                return;
+            }
+            ShowChatDevices(peerId, data.contact.DisplayName, data.chain, data.chat.ChatId);
         }
-        ShowChatDevices(peerId, contact.DisplayName, ControlChainState.ReplayLog(vault.LoadControlLog()), chat.Id);
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (fence.IsStillValid(generation) && ReferenceEquals(shell, workspace))
+                workspace.ShowOperationError("Couldn't read chat devices.");
+        }
     }
 
     private void ShowChatDevices(byte[] peerId, string displayName, ControlChainState own, string chatId)
@@ -380,12 +398,30 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void ShowConversationDeviceRequest(byte[] peerId)
+    private async void ShowConversationDeviceRequest(byte[] peerId)
     {
-        if(vault is null||lifecycle is null||shell is null)return;
+        if (vault is not { } store || lifecycle is null || shell is not { } workspace) return;
+        var previousPage = Content;
+        long generation = fence.CurrentGeneration;
+        ControlChainState chain;
+        DeviceEntry? current;
+        try
+        {
+            var data = await Task.Run(() => (ControlChainState.ReplayLog(store.LoadControlLog()),
+                store.ReadAccountSummary().Devices.SingleOrDefault(d => d.IsCurrentDevice)));
+            chain = data.Item1;
+            current = data.Item2;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or CryptographicException or
+            Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (fence.IsStillValid(generation) && ReferenceEquals(shell, workspace))
+                workspace.ShowOperationError("Couldn't read your devices.");
+            return;
+        }
+        if (!fence.IsStillValid(generation) || !ReferenceEquals(vault, store) ||
+            !ReferenceEquals(shell, workspace) || !ReferenceEquals(Content, previousPage)) return;
         ClearLinkPage();
-        var chain=ControlChainState.ReplayLog(vault.LoadControlLog());
-        var current=vault.BuildWorkspaceSnapshot(false,true,summariesOnly:true).Devices.SingleOrDefault(d=>d.IsCurrentDevice);
         if(current is null || !TryHex(current.Id,16,out var ownDevice)){ReturnToWorkspace();return;}
         var devices=chain.ActiveDevices.Where(d=>!d.DeviceId.AsSpan().SequenceEqual(ownDevice)).ToArray();
         var choices=new ComboBox { ItemsSource=devices.Select(d=>d.Label+" · "+Convert.ToHexString(d.DeviceId)[..4]).ToArray() };
@@ -462,12 +498,7 @@ public sealed partial class AccountHost
             shell is null || vault is null || lifecycle is null) return;
         body=MessageText.Normalize(body);
         if(body.Length==0)return;
-        byte[] peer=[];
-        bool group = vault.LoadGroupMeta(chatId) is not null;
-        bool saved=vault.IsSavedConversation(chatId);
-        if (!saved && (signInNeeded || deviceRemoved || !AccountAvailability.CanSendMessages ||
-            !group && !TryHex(peerId, 32, out peer))) return;
-        _ = SendTextAsync(shell, lifecycle, vault, saved || group ? null : peer, chatId, body, replyId, draftRevision, group);
+        _ = SendTextAsync(shell, lifecycle, vault, peerId, chatId, body, replyId, draftRevision);
     }
 
     private void ForgetSentDraft(string chatId,long draftRevision)
@@ -476,26 +507,53 @@ public sealed partial class AccountHost
     }
 
     // Runs beside the operation slot, so an upload, an open photo or an earlier send can't swallow a text.
-    private async Task<bool> SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,byte[]? peer,
-        string chatId,string body,string? replyId,long draftRevision, bool group = false)
+    private async Task<bool> SendTextAsync(AppShellView workspace,AccountLifecycle owner,EncryptedVault store,string peerId,
+        string chatId,string body,string? replyId,long draftRevision)
     {
         body=MessageText.Normalize(body);
         if(body.Length==0)return false;
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
         // Until the composer clears, another tap on Send carries the same draft revision.
         if(draftRevision>0 && sentDrafts.TryGetValue(chatId,out long alreadySent) && alreadySent==draftRevision) return true;
         if(draftRevision>0) sentDrafts[chatId]=draftRevision;
         Touch();
         long generation=fence.CurrentGeneration;
         bool Current()=>fence.IsStillValid(generation)&&ReferenceEquals(workspace,shell);
+        workspace.SetTextSendPending(chatId, body, true);
+#if YINWYR_PERFORMANCE_TRACE
+        TraceNextFrame("send-feedback-frame-request-us", started);
+#endif
+        bool pendingShown = true;
+        void ClearPending()
+        {
+            if (!pendingShown || !Current()) return;
+            pendingShown = false;
+            workspace.SetTextSendPending(chatId, body, false);
+        }
         void ShowStored()
         {
             if(!Current())return;
+#if YINWYR_PERFORMANCE_TRACE
+            PerformanceTrace.Record("send-stored-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+#endif
+            ClearPending();
             workspace.CompleteReply(chatId,replyId);
             RefreshWorkspaceAfterBackgroundChange();
         }
         try
         {
             if(!await workspace.FlushDraftsAsync()) throw new IOException("Drafts could not be saved.");
+            var conversation = await Task.Run(() => store.LoadConversation(chatId));
+            if (!Current()) return false;
+            if (conversation is null) throw new InvalidOperationException("Conversation unavailable.");
+            bool group = conversation.Kind == ConversationKind.Group;
+            bool saved = conversation.Kind == ConversationKind.SavedMessages;
+            byte[]? peer = null;
+            if (!saved && (signInNeeded || deviceRemoved || !AccountAvailability.CanSendMessages ||
+                !group && (!TryHex(peerId, 32, out peer) || !conversation.PeerAccountId.AsSpan().SequenceEqual(peer))))
+                throw new InvalidOperationException("Sending to this conversation is unavailable.");
             if (group)
             {
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -507,7 +565,7 @@ public sealed partial class AccountHost
                 }
                 return true;
             }
-            if(peer is null)
+            if(saved)
             {
                 long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await Task.Run(()=>store.AppendSavedText(chatId,body,replyId,now,draftRevision));
@@ -516,7 +574,7 @@ public sealed partial class AccountHost
                 if (Current()) KickOwnerSync();
                 return true;
             }
-            var result=await owner.SendDirectTextAsync(peer,body,replyId,default,chatId,draftRevision,
+            var result=await owner.SendDirectTextAsync(peer!,body,replyId,default,chatId,draftRevision,
                 stored:()=>Avalonia.Threading.Dispatcher.UIThread.Post(ShowStored));
             if(!Current())
             {
@@ -562,7 +620,14 @@ public sealed partial class AccountHost
             workspace.ShowOperationError(DescribeWorkspaceFailure(ex));
             return false;
         }
-        finally { if(Current()) KickPendingRetry(); }
+        finally
+        {
+            if(Current())
+            {
+                ClearPending();
+                KickPendingRetry();
+            }
+        }
     }
 
     private void RequestSendReaction(string peerId,string chatId,string messageId,string glyph)

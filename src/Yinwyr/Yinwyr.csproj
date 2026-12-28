@@ -14,7 +14,7 @@
     <AvaloniaResource Include="Assets/**" />
     <InternalsVisibleTo Include="Yinwyr.Product.Tests" />
     <InternalsVisibleTo Include="Yinwyr.Product.Android" />
-    <InternalsVisibleTo Include="Yinwyr.Desktop" Condition="'$(Configuration)' == 'Debug'" />
-    <InternalsVisibleTo Include="Yinwyr.Android" Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'" />
+    <InternalsVisibleTo Include="Yinwyr.Desktop" Condition="'$(Configuration)' == 'Debug' or '$(YinwyrPerformanceTrace)' == 'true'" />
+    <InternalsVisibleTo Include="Yinwyr.Android" Condition="('$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true') or '$(YinwyrPerformanceTrace)' == 'true'" />
   </ItemGroup>
 </Project>

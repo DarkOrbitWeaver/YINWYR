@@ -24,6 +24,21 @@ namespace Yinwyr.Views;
 
 public sealed partial class AppShellView : UserControl
 {
+#if YINWYR_PERFORMANCE_TRACE
+    private static bool dispatcherSamplePending;
+
+    internal static void TraceDispatcherWait()
+    {
+        if (dispatcherSamplePending) return;
+        dispatcherSamplePending = true;
+        long started = PerformanceTrace.Timestamp();
+        Dispatcher.UIThread.Post(() =>
+        {
+            dispatcherSamplePending = false;
+            PerformanceTrace.Record("input-dispatcher-wait-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+        }, DispatcherPriority.Input);
+    }
+#endif
     private static readonly IBrush CanvasBrush = Palette.Canvas;
     private static readonly IBrush ChromeBrush = Palette.Chrome;
     private static readonly IBrush PanelBrush = Palette.Panel;
@@ -115,11 +130,14 @@ public sealed partial class AppShellView : UserControl
         Button AddFriend, Button NewGroup, Button Lock, Grid SearchRow, TextBox Search, Button Clear)
     {
         public Dictionary<string, TextBlock> Drafts { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, (ListRow Row, int Index)> ChatRows { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<string> Names { get; set; } = [];
         public ListState? State { get; set; }
     }
 
     private RootPage page;
+    private bool listSearchQueued;
+    private int listSearchVersion;
     private TextBlock listHeading => page.Heading;
     private TextBox searchBox => page.Search;
 
@@ -374,6 +392,8 @@ public sealed partial class AppShellView : UserControl
     }
 
     internal void CompleteReply(string chatId, string? replyId) => chatPane.CompleteReply(chatId, replyId);
+    internal void SetTextSendPending(string chatId, string text, bool pending) =>
+        chatPane.SetTextSendPending(chatId, text, pending);
     internal void ShowAttachmentProgress(string chatId, AttachmentProgress progress, string? file = null, int number = 0, int count = 0)
     {
         if (workspaceBusy && selectedConversationId == chatId)
@@ -397,22 +417,32 @@ public sealed partial class AppShellView : UserControl
 
     private int workspaceRefreshGeneration;
     private Task workspaceRefresh = Task.CompletedTask;
+    private string? snapshotActiveChatId;
 
-    // A refresh that is overtaken changes nothing itself. It waits for the newer one, because its caller
-    // goes on to read the refreshed state.
-    internal async Task RefreshLocalWorkspaceAsync()
+    internal Task RefreshLocalWorkspaceAsync()
     {
-        int generation = ++workspaceRefreshGeneration;
-        await (workspaceRefresh = RefreshLocalWorkspaceAsync(generation));
-        while (generation != workspaceRefreshGeneration)
+        workspaceRefreshGeneration++;
+        if (workspaceRefresh.IsCompleted) workspaceRefresh = RunWorkspaceRefreshAsync();
+        return workspaceRefresh;
+    }
+
+    private async Task RunWorkspaceRefreshAsync()
+    {
+        // Let a burst of changes share one snapshot, then read again if work arrived during it.
+        await Task.Yield();
+        while (!closed)
         {
-            generation = workspaceRefreshGeneration;
-            await workspaceRefresh;
+            int generation = workspaceRefreshGeneration;
+            await RefreshLocalWorkspaceAsync(generation);
+            if (generation == workspaceRefreshGeneration) return;
         }
     }
 
     private async Task RefreshLocalWorkspaceAsync(int generation)
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
         var session = draftSession;
         var vault = localVault;
         if (closed || session is null || vault is null) return;
@@ -426,7 +456,6 @@ public sealed partial class AppShellView : UserControl
             if (!await session.FlushAsync()) throw new IOException("Could not save current drafts.");
             if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
                 !ReferenceEquals(vault, localVault)) return;
-            CancelHistoryOpen();
             selectedBefore = selectedConversationId;
             ChatPane.HistoryPosition? readingPosition = null;
             ConversationEntry? residentConversation = null;
@@ -447,8 +476,12 @@ public sealed partial class AppShellView : UserControl
             bool online = serviceAuthenticated;
             bool preserveRange = oldestCursor is not null && newestCursor is not null;
             long nextDraftRevision = session.NextRevision;
+            long previousRevision = snapshot.Revision;
+            bool sameProjection = snapshotActiveChatId == selectedBefore && snapshot.IsOnline == online;
             var built = await Task.Run(() =>
             {
+                if (sameProjection && previousRevision != 0 && vault.ReadWorkspaceRevision() == previousRevision)
+                    return (snapshot: (WorkspaceSnapshot?)null, range: (MessageWindow?)null);
                 var snapshot = vault.BuildWorkspaceSnapshot(online, hasMissingProof: true,
                     summariesOnly: true, activeChatId: selectedBefore);
                 MessageWindow? range = null;
@@ -460,10 +493,16 @@ public sealed partial class AppShellView : UserControl
                         System.Diagnostics.Trace.TraceWarning("Could not refresh the loaded history window.");
                     }
                 }
-                return (snapshot, range);
+                return (snapshot: (WorkspaceSnapshot?)snapshot, range);
             });
             if (closed || generation != workspaceRefreshGeneration || !ReferenceEquals(session, draftSession) ||
                 !ReferenceEquals(vault, localVault)) return;
+            if (built.snapshot is null)
+            {
+                if (selectedConversationId == selectedBefore) return;
+                continue;
+            }
+            CancelHistoryOpen();
             // Text typed since the read began is stored first, then replaces the older draft in the snapshot.
             while (selectedConversationId == selectedBefore)
             {
@@ -489,12 +528,17 @@ public sealed partial class AppShellView : UserControl
 
         inactiveTabs.Clear();
         snapshot = next;
+        snapshotActiveChatId = selectedBefore;
         chatPane.SetMultiDeviceSync(next.Devices.Count > 1);
         readInCurrentWindow.Clear();
         conversations.Clear();
         conversations.AddRange(next.Conversations);
-        foreach (string stale in historyCache.Keys.Where(key => conversations.All(chat => chat.Id != key)).ToArray())
-            historyCache.Remove(stale);
+        if (historyCache.Count > 0)
+        {
+            var currentIds = conversations.Select(chat => chat.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (string stale in historyCache.Keys.Where(key => !currentIds.Contains(key)).ToArray())
+                historyCache.Remove(stale);
+        }
         if (preservedRange is not null && selectedBefore is not null)
         {
             int selectedIndex = conversations.FindIndex(c => c.Id == selectedBefore);
@@ -535,6 +579,10 @@ public sealed partial class AppShellView : UserControl
         if (inspectorOpen && selectedConversationId is { } inspId) RefreshInspectorIfOpen(inspId);
         RefreshList();
         ProjectLayout();
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("workspace-refresh-us",
+            PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), conversations.Count);
+#endif
     }
     internal void ShowOperationError(string text)=>ShowLocalError(text);
     internal void ShowOperationStatus(string text) => ShowLocalError(text);
@@ -543,13 +591,25 @@ public sealed partial class AppShellView : UserControl
         if (statusBannerText.Text == text) HideStatusBanner();
     }
 
-    internal void RefreshAccountSummary()
+    private int accountSummaryGeneration;
+
+    internal async void RefreshAccountSummary()
     {
-        if (closed || localVault is null) return;
-        var next=localVault.BuildWorkspaceSnapshot(snapshot.IsOnline,snapshot.HasMissingProof,summariesOnly:true);
-        snapshot=snapshot with { AccountHandle=next.AccountHandle,AccountDisplayName=next.AccountDisplayName,Devices=next.Devices };
-        if(route==AppRoute.Settings && selectedSetting is { } section)
-            settingsPane.ShowSection(section,snapshot,Compact,textScale,enterSends,reduceMotion,theme);
+        if (closed || localVault is not { } vault) return;
+        int generation = ++accountSummaryGeneration;
+        try
+        {
+            var next = await Task.Run(vault.ReadAccountSummary);
+            if (closed || generation != accountSummaryGeneration || !ReferenceEquals(vault, localVault)) return;
+            snapshot = snapshot with { AccountHandle = next.Handle, AccountDisplayName = next.DisplayName, Devices = next.Devices };
+            if (route == AppRoute.Settings && selectedSetting is { } section)
+                settingsPane.ShowSection(section, snapshot, Compact, textScale, enterSends, reduceMotion, theme);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!closed && ReferenceEquals(vault, localVault))
+                ShowLocalError("Couldn't refresh account details.");
+        }
     }
 
     public bool Compact { get; private set; }
@@ -598,18 +658,19 @@ public sealed partial class AppShellView : UserControl
 
     public static async Task<AppShellView> OpenLocalWorkspaceAsync(EncryptedVault vault, CancellationToken ct = default)
     {
-        var (appearance, notifications, privacy, session, state) = await Task.Run(() =>
+        var (appearance, notifications, privacy, sounds, session, state) = await Task.Run(() =>
         {
             var appearance = vault.ReadAppearance();
             var notifications = vault.ReadNotificationPreferences();
             var privacy = vault.ReadPrivacyPreferences();
+            var sounds = vault.ReadSoundPreferences();
             ct.ThrowIfCancellationRequested();
             vault.MigrateLegacySavedMessages(ct);
             ct.ThrowIfCancellationRequested();
             var (session, state) = DraftSession.Open(vault);
-            return (appearance, notifications, privacy, session, state);
+            return (appearance, notifications, privacy, sounds, session, state);
         }, ct);
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
         App.RecordStartup?.Invoke("workspace-data-ready");
 #endif
         AppShellView? shell = null;
@@ -637,9 +698,9 @@ public sealed partial class AppShellView : UserControl
             shell.chatPane.CachedAudioReader = (chatId, eventId, token) => ReadCachedAudioPreviewAsync(vault, chatId, eventId, token);
             shell.chatPane.CachedVoiceReader = (chatId, eventId, token) => ReadCachedVoiceAttachmentAsync(vault, chatId, eventId, token);
             shell.SetPreferences(appearance.TextPercent / 100d, appearance.EnterToSend, appearance.ReduceMotion, appearance.Theme);
-            await shell.LoadChatWallpaperAsync(vault, ct);
+            if (!OperatingSystem.IsAndroid())
+                await shell.LoadChatWallpaperAsync(vault, ct);
             shell.SetNotificationSettings(notifications.Enabled, notifications.Sound, notifications.ShowPreview);
-            var sounds = await Task.Run(vault.ReadSoundPreferences, ct);
             shell.SetSoundSettings(sounds.CallRingtone, sounds.CallCues);
             shell.SetPrivacyState(privacy, configurable: true, downloadVerificationAvailable: true);
             shell.ProjectLayout();
@@ -1852,6 +1913,9 @@ public sealed partial class AppShellView : UserControl
 
     private void OpenConversation(string id, bool focusComposer)
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
         if (selectedConversationId != id && ConfirmVoiceNavigation(() => OpenConversation(id, focusComposer))) return;
         bool entering = selectedConversationId != id || route != AppRoute.Messages || Compact && !compactDetailOpen;
         bool refreshList = !OperatingSystem.IsAndroid() || route != AppRoute.Messages;
@@ -1864,11 +1928,10 @@ public sealed partial class AppShellView : UserControl
             if (previousIndex >= 0)
             {
                 var previous = conversations[previousIndex];
-                if (previous.Messages.Count > 0 && localVault is { } previousVault &&
+                if (previous.Messages.Count > 0 &&
                     historyCache.TryGetValue(previousId, out var priorCache) &&
-                    priorCache.Revision == previousVault.ReadHistoryRevision(previousId) &&
                     WindowAroundAnchor(previous, scrolls.GetValueOrDefault(previousId)?.MessageId) is { } cachedWindow)
-                    StoreHistoryCache(previousId, cachedWindow, previous.Messages[^1], priorCache.Revision);
+                    StoreHistoryCache(previousId, cachedWindow, priorCache.Latest, priorCache.Revision, priorCache.MutationStamp);
                 if (previous.Messages.Count > 1)
                     conversations[previousIndex] = previous with { Messages = [previous.Messages[^1]] };
             }
@@ -1877,30 +1940,28 @@ public sealed partial class AppShellView : UserControl
         if (closed || index < 0) return;
         bool loadFirstUnread = entering && !scrolls.ContainsKey(id) && conversations[index].UnreadCount > 0;
         var conv = conversations[index];
-        bool cachedReady = false;
+        HistoryCacheEntry? candidate = null;
         var savedPosition = scrolls.GetValueOrDefault(conv.Id);
-        if (localVault is { } cacheVault)
+        if (localVault is not null)
         {
             bool haveCache = historyCache.TryGetValue(id, out var cacheEntry);
             bool anchorCovered = savedPosition?.MessageId is not { } anchorId ||
                 haveCache && cacheEntry!.Window.Messages.Any(message => message.Id == anchorId);
-            long historyRevision = haveCache ? cacheVault.ReadHistoryRevision(id) : 0;
             if (!loadFirstUnread && haveCache && anchorCovered &&
-                CacheMatchesLatest(cacheEntry!, conv.Messages, historyRevision))
+                cacheEntry!.MutationStamp >= 0 && (cacheEntry.MutationStamp & 1) == 0 &&
+                localVault.MutationStamp == cacheEntry.MutationStamp &&
+                CacheMatchesLatest(cacheEntry, conv.Messages))
             {
+                candidate = cacheEntry;
                 conv = conv with
                 {
-                    Messages = cacheEntry!.Window.Messages,
+                    Messages = cacheEntry.Window.Messages,
                     HasOlderMessages = cacheEntry.Window.HasOlder,
                     HasNewerMessages = cacheEntry.Window.HasNewer
                 };
-                cachedReady = true;
             }
             else
-            {
-                // The summary carries the latest message. Paging resumes when the full page lands.
                 conv = conv with { HasOlderMessages = false, HasNewerMessages = false };
-            }
             conversations[index] = conv;
         }
         selectedConversationId = conv.Id;
@@ -1929,11 +1990,11 @@ public sealed partial class AppShellView : UserControl
             CancelWallpaperPicker();
             RefreshConversationWallpaper();
         }
-        if (localVault is { } vault && !cachedReady)
+        if (localVault is { } vault)
         {
             var cancellation = new CancellationTokenSource();
             historyOpenCancellation = cancellation;
-            _ = LoadOpenedConversationAsync(vault, id, loadFirstUnread, savedPosition, cancellation);
+            _ = LoadOpenedConversationAsync(vault, id, loadFirstUnread, savedPosition, cancellation, candidate);
         }
         if (inspectorOpen)
         {
@@ -1941,7 +2002,7 @@ public sealed partial class AppShellView : UserControl
             else ShowConversationDetails(conv);
         }
 
-        if (refreshList) RefreshList();
+        if (refreshList) RefreshList(selectionOnly: true);
         ProjectLayout();
         if (entering)
         {
@@ -1953,6 +2014,12 @@ public sealed partial class AppShellView : UserControl
         {
             Dispatcher.UIThread.Post(() => chatPane.FocusComposer(), DispatcherPriority.Loaded);
         }
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("chat-switch-dispatch-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+        if (TopLevel.GetTopLevel(this) is { } top)
+            top.RequestAnimationFrame(_ => PerformanceTrace.Record("chat-switch-frame-request-us",
+                PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp())));
+#endif
     }
 
     private bool reopeningChat;
@@ -2131,6 +2198,7 @@ public sealed partial class AppShellView : UserControl
             }
             else if (e.Key == Key.Down)
             {
+                if (listSearchQueued) RefreshList(searchOnly: true);
                 e.Handled = FocusFirstRow();
             }
         };
@@ -2183,7 +2251,7 @@ public sealed partial class AppShellView : UserControl
         searchBox.TextChanged += (_, _) =>
         {
             clearSearchButton.IsVisible = !string.IsNullOrEmpty(searchBox.Text);
-            if (!updatingSearch && searchBox == page.Search) RefreshList();
+            if (!updatingSearch && searchBox == page.Search) QueueListSearch();
         };
         searchBox.GotFocus += (_, _) => searchFrame.BorderBrush = StrongBorderBrush;
         searchBox.LostFocus += (_, _) => searchFrame.BorderBrush = StrokeBrush;
@@ -2209,13 +2277,77 @@ public sealed partial class AppShellView : UserControl
         return new RootPage(listGrid, listScroll, listRows, items, listHeading, addFriendButton, newGroupButton, lockNowTopButton, searchRow, searchBox, clearSearchButton);
     }
 
-    private void RefreshList() => PopulatePage(page, route, route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "");
-
-    private void PopulatePage(RootPage target, AppRoute destination, string term)
+    private void QueueListSearch()
     {
-        var listState = ReadListState(destination, term);
+        if (string.IsNullOrWhiteSpace(searchBox.Text))
+        {
+            RefreshList(searchOnly: true);
+            return;
+        }
+        if (listSearchQueued) return;
+        listSearchQueued = true;
+        int version = listSearchVersion;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (version != listSearchVersion) return;
+            if (!closed) RefreshList(searchOnly: true);
+            else listSearchQueued = false;
+        }, DispatcherPriority.Background);
+    }
+
+    private void RefreshList(bool searchOnly = false, bool selectionOnly = false)
+    {
+        listSearchQueued = false;
+        listSearchVersion++;
+        string term = route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "";
+        if (selectionOnly && RefreshSelectedRows(term)) return;
+        PopulatePage(page, route, term, searchOnly);
+    }
+
+    private bool RefreshSelectedRows(string term)
+    {
+        var state = page.State;
+        if (route != AppRoute.Messages || state is null || state.Route != route || state.Term != term) return false;
+        string? previous = state.Selected;
+        string? selected = selectedConversationId;
+        if (selected is null || !state.ChatIndex.ContainsKey(selected)) return false;
+        if (previous is not null && !state.ChatIndex.ContainsKey(previous)) return false;
+        if (conversations.Count != state.Chats.Length) return false;
+
+        string?[] ids = previous == selected ? [selected] : [previous, selected];
+        foreach (string? id in ids)
+        {
+            if (id is null) continue;
+            int index = state.ChatIndex[id];
+            if (conversations[index].Id != id || state.Chats[index].HasActivity != HasVisibleActivity(conversations[index])) return false;
+        }
+        foreach (string? id in ids)
+        {
+            if (id is null) continue;
+            int index = state.ChatIndex[id];
+            var chat = conversations[index];
+            var entry = ReadChat(chat);
+            state.Chats[index] = entry;
+            if (!page.ChatRows.TryGetValue(id, out var current)) continue;
+            var key = (entry, IsActiveChat(id), term.Length > 0);
+            if (current.Row.Key.Equals(key)) continue;
+            var target = page;
+            var replacement = new ListRow(id, chat.DisplayName, key, () => CreateChatRow(target, chat, term.Length > 0));
+            target.Items[current.Index] = replacement;
+            target.ChatRows[id] = (replacement, current.Index);
+        }
+        page.State = state with { Selected = OperatingSystem.IsAndroid() ? null : selected };
+        return true;
+    }
+
+    private void PopulatePage(RootPage target, AppRoute destination, string term, bool searchOnly = false)
+    {
         var previous = target.State;
+        var listState = searchOnly && previous?.Route == destination
+            ? previous with { Term = term }
+            : ReadListState(destination, term);
         if (previous is not null && listState.Matches(previous)) return;
+        if (target == page && previous is not null && UpdateChangedChatRows(previous, listState)) return;
         target.State = listState;
         foreach (var row in RealizedRowButtons(target.Rows)) row.ContextMenu?.Close();
         string? focused = FocusedRowId(target);
@@ -2227,22 +2359,64 @@ public sealed partial class AppShellView : UserControl
             _ => MessageRows(target, listState)
         };
         SyncRows(target.Items, rows);
-        // Rows that left the list no longer own a draft preview.
-        foreach (var stale in target.Drafts.Keys.Where(id => !rows.Any(row => row.Id == id)).ToList()) target.Drafts.Remove(stale);
+        target.ChatRows.Clear();
+        for (int i = 0; i < target.Items.Count; i++)
+        {
+            var row = target.Items[i];
+            if (row.Key is ValueTuple<ChatListEntry, bool, bool>) target.ChatRows[row.Id] = (row, i);
+        }
         target.Names = rows.Where(row => row.Name is not null).Select(row => row.Name!).ToList();
         if (previous is not null && previous.Term != term) target.Scroll.Offset = default;
         if (focused is not null && target == page && FocusedRowId(target) != focused)
             FocusRow(rows.FindIndex(row => row.Id == focused));
     }
 
+    private bool UpdateChangedChatRows(ListState previous, ListState next)
+    {
+        if (previous.Route != AppRoute.Messages || next.Route != AppRoute.Messages ||
+            previous.Term.Length != 0 || next.Term.Length != 0 || previous.Archived != next.Archived ||
+            previous.TextScale != next.TextScale || !previous.Friends.SequenceEqual(next.Friends) ||
+            previous.Chats.Length != next.Chats.Length) return false;
+        for (int i = 0; i < next.Chats.Length; i++)
+        {
+            var before = previous.Chats[i];
+            var after = next.Chats[i];
+            if (before.Id != after.Id || before.Pinned != after.Pinned || before.Archived != after.Archived ||
+                before.HasActivity != after.HasActivity || before.IsSelf != after.IsSelf) return false;
+        }
+        for (int i = 0; i < next.Chats.Length; i++)
+        {
+            var chat = next.Chats[i];
+            bool selectionChanged = previous.Selected != next.Selected &&
+                (chat.Id == previous.Selected || chat.Id == next.Selected);
+            if (previous.Chats[i] == chat && !selectionChanged) continue;
+            if (!page.ChatRows.TryGetValue(chat.Id, out var row)) continue;
+            var conversation = conversations[i];
+            var replacement = new ListRow(chat.Id, chat.Name, (chat, IsActiveChat(chat.Id), false),
+                () => CreateChatRow(page, conversation, false));
+            page.Items[row.Index] = replacement;
+            page.ChatRows[chat.Id] = (replacement, row.Index);
+        }
+        page.State = next;
+        return true;
+    }
+
     private sealed record ChatListEntry(string Id, string ContactId, string Name, string Handle, string Initial,
         string? ProfileName, string Time, string Preview, int Unread, FriendTrustState Trust,
-        bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft, bool IsSelf, bool IsGroup);
+        bool Pinned, bool Archived, bool Muted, bool HasActivity, bool HasDraft, bool IsSelf, bool IsGroup, bool IsNewPerson);
 
     private sealed record ListState(AppRoute Route, string Term, double TextScale, bool Archived, string? Selected,
         string? Account, string? Notifications, ChatListEntry[] Chats, FriendEntry[] Friends,
         bool HasFriends, string? AddFriendNote)
     {
+        public Dictionary<string, int> ChatIndex { get; } = Chats
+            .Select((chat, index) => (chat.Id, index))
+            .ToDictionary(item => item.Id, item => item.index, StringComparer.Ordinal);
+        public int[] ChatOrder { get; } = Enumerable.Range(0, Chats.Length)
+            .OrderByDescending(index => Chats[index].IsSelf)
+            .ThenByDescending(index => Chats[index].Pinned)
+            .ToArray();
+
         public bool Matches(ListState other) =>
             Term == other.Term && Route == other.Route && TextScale == other.TextScale && Archived == other.Archived &&
             Selected == other.Selected && Account == other.Account && Notifications == other.Notifications &&
@@ -2274,7 +2448,8 @@ public sealed partial class AppShellView : UserControl
         bool hasDraft = draft.Length > 0 || chat.StagedFiles.Count > 0;
         return new ChatListEntry(chat.Id, chat.ContactId, chat.DisplayName, chat.Handle, chat.Initial,
             chat.ProfileName, chat.LastTime, ChatRowPreview(chat, draft), chat.UnreadCount, chat.Trust,
-            chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation, chat.IsGroup);
+            chat.IsPinned, chat.IsArchived, chat.IsMuted, HasVisibleActivity(chat), hasDraft, chat.IsSelfConversation, chat.IsGroup,
+            chat.IsNewPerson);
     }
 
     private bool HasVisibleActivity(ConversationEntry chat) =>
@@ -2288,7 +2463,7 @@ public sealed partial class AppShellView : UserControl
         bool searching = term.Length > 0;
         if (!searching)
         {
-            int archivedCount = conversations.Count(c => c.IsArchived);
+            int archivedCount = state.Chats.Count(c => c.Archived);
             if (viewingArchived)
                 rows.Add(new ListRow("back", null, 0, () => CreateUtilityRow(Icons.ChevronLeft, "Back to Messages", null, () => ShowArchived(false))));
             else if (archivedCount > 0)
@@ -2296,21 +2471,27 @@ public sealed partial class AppShellView : UserControl
                     () => CreateUtilityRow(Icons.Archive, "Archived", archivedCount.ToString(), () => ShowArchived(true))));
         }
 
-        // state.Chats lists the conversations in the same order.
-        var chats = conversations.Zip(state.Chats, (chat, entry) => (Chat: chat, Entry: entry))
-            .Where(c => searching ? NameMatches(term, c.Chat.DisplayName, c.Chat.ProfileName, c.Chat.Handle)
-                : c.Chat.IsArchived == viewingArchived && c.Entry.HasActivity)
-            .OrderByDescending(c => c.Chat.IsSelfConversation)
-            .ThenByDescending(c => c.Chat.IsPinned)
+        var chats = state.ChatOrder.Select(index => state.Chats[index])
+            .Where(chat => searching ? NameMatches(term, chat.Name, chat.ProfileName, chat.Handle)
+                : chat.Archived == state.Archived && chat.HasActivity)
             .ToList();
         if (searching && chats.Count > 0) rows.Add(new ListRow("chats", null, 0, () => GroupLabel("Chats")));
-        foreach (var (chat, entry) in chats)
-            rows.Add(new ListRow(chat.Id, chat.DisplayName, (entry, IsActiveChat(chat.Id), searching),
+        foreach (var entry in chats)
+        {
+            var key = (entry, IsActiveChat(entry.Id), searching);
+            if (target.ChatRows.TryGetValue(entry.Id, out var existing) && existing.Row.Key.Equals(key))
+            {
+                rows.Add(existing.Row);
+                continue;
+            }
+            var chat = conversations[state.ChatIndex[entry.Id]];
+            rows.Add(new ListRow(chat.Id, chat.DisplayName, key,
                 () => CreateChatRow(target, chat, showArchivedTag: searching)));
+        }
 
         if (searching)
         {
-            var listed = chats.Select(c => c.Chat.ContactId).ToHashSet(StringComparer.Ordinal);
+            var listed = chats.Select(chat => chat.ContactId).ToHashSet(StringComparer.Ordinal);
             var others = SortedFriends(term).Where(f => !listed.Contains(f.Id)).ToList();
             if (others.Count > 0) rows.Add(new ListRow("friends", null, 0, () => GroupLabel("Friends")));
             foreach (var friend in others) rows.Add(FriendRow(friend));
@@ -2466,20 +2647,30 @@ public sealed partial class AppShellView : UserControl
     private void UpdateDraftPreview(string id, string text)
     {
         if (route != AppRoute.Messages || closed) return;
-        var chat = conversations.FirstOrDefault(c => c.Id == id);
-        if (chat is null) return;
-        bool hasDraft = text.Length > 0;
-        var row = page.Items.FirstOrDefault(r => r.Id == id && r.Name is not null);
-        if (row is null || !page.Drafts.TryGetValue(id, out var preview) || (!hasDraft && chat.Messages.Count == 0))
+        var state = page.State;
+        if (state is null || state.Route != AppRoute.Messages || !state.ChatIndex.TryGetValue(id, out int index) ||
+            index >= conversations.Count || conversations[index].Id != id)
         {
             RefreshList();
             return;
         }
-        // The row now shows the new draft, so its key has to say so before the next refresh compares it.
-        row.Key = (ReadChat(chat), IsActiveChat(id), searchBox.Text?.Trim().Length > 0);
-        page.State = null;
+        var chat = conversations[index];
+        var entry = ReadChat(chat);
+        if (state.Chats[index].HasActivity != entry.HasActivity)
+        {
+            RefreshList();
+            return;
+        }
+        state.Chats[index] = entry;
+        if (page.ChatRows.TryGetValue(id, out var row)) row.Row.Key = (entry, IsActiveChat(id), state.Term.Length > 0);
+        if (!page.Drafts.TryGetValue(id, out var preview)) return;
+        SetDraftPreview(preview, chat, text);
+    }
+
+    private static void SetDraftPreview(TextBlock preview, ConversationEntry chat, string text)
+    {
         preview.Text = ChatRowPreview(chat, text);
-        preview.Foreground = hasDraft || chat.StagedFiles.Count > 0 ? Palette.Draft
+        preview.Foreground = text.Length > 0 || chat.StagedFiles.Count > 0 ? Palette.Draft
             : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
     }
 
@@ -2610,7 +2801,16 @@ public sealed partial class AppShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        target.Drafts[c.Id] = previewText;
+        previewText.AttachedToVisualTree += (_, _) =>
+        {
+            target.Drafts[c.Id] = previewText;
+            SetDraftPreview(previewText, c, drafts.GetValueOrDefault(c.Id, ""));
+        };
+        previewText.DetachedFromVisualTree += (_, _) =>
+        {
+            if (target.Drafts.TryGetValue(c.Id, out var current) && ReferenceEquals(current, previewText))
+                target.Drafts.Remove(c.Id);
+        };
         var bottomRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (c.IsMuted) bottomRight.Children.Add(Icons.Stroke(Icons.BellOff, 16, SecondaryBrush));
         if (c.UnreadCount > 0)
@@ -3056,20 +3256,35 @@ public sealed partial class AppShellView : UserControl
         cancel.Focus();
     }
 
-    private void RefreshStorageUsage()
+    private int storageUsageGeneration;
+
+    private async void RefreshStorageUsage()
     {
-        try { settingsPane.SetStorageUsage(localVault?.ReadLocalStorageUsage()); }
+        int generation = ++storageUsageGeneration;
+        if (closed || localVault is not { } vault) return;
+        try
+        {
+            var usage = await Task.Run(vault.ReadLocalStorageUsage);
+            if (!closed && generation == storageUsageGeneration && ReferenceEquals(vault, localVault) &&
+                route == AppRoute.Settings && selectedSetting == SettingsSection.Storage)
+                settingsPane.SetStorageUsage(usage);
+        }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        { settingsPane.SetStorageUsage(null); }
+        {
+            if (!closed && generation == storageUsageGeneration && ReferenceEquals(vault, localVault))
+                settingsPane.SetStorageUsage(null);
+        }
     }
 
-    private void ConfirmClearDownloads()
+    private async void ConfirmClearDownloads()
     {
         if (closed || workspaceBusy || localVault is not { } vault) return;
         LocalStorageUsage usage;
-        try { usage = vault.ReadLocalStorageUsage(); }
+        try { usage = await Task.Run(vault.ReadLocalStorageUsage); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         { ShowLocalError("Couldn't read download usage."); return; }
+        if (closed || workspaceBusy || !ReferenceEquals(vault, localVault) ||
+            route != AppRoute.Settings || selectedSetting != SettingsSection.Storage) return;
         if (usage.DownloadCount == 0) { RefreshStorageUsage(); return; }
         var body = new TextBlock
         {
@@ -3082,14 +3297,16 @@ public sealed partial class AppShellView : UserControl
         cancel.Click += (_, _) => CloseSheet();
         var clear = new Button { Content = "Clear cached downloads" };
         clear.Classes.Add("danger");
-        clear.Click += (_, _) =>
+        clear.Click += async (_, _) =>
         {
             if (closed || workspaceBusy || !ReferenceEquals(vault, localVault)) return;
+            clear.IsEnabled = cancel.IsEnabled = false;
             try
             {
-                if (!vault.ClearDownloadedAttachments(usage.CacheRevision))
+                if (!await Task.Run(() => vault.ClearDownloadedAttachments(usage.CacheRevision)))
                     throw new InvalidOperationException("Download list changed.");
-                CloseSheet();
+                if (closed || !ReferenceEquals(vault, localVault)) return;
+                if (sheetBody.Children.Contains(body)) CloseSheet();
                 RefreshStorageUsage();
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
@@ -3097,6 +3314,7 @@ public sealed partial class AppShellView : UserControl
                 RefreshStorageUsage();
                 if (!closed) ShowLocalError("Couldn't clear downloads. Review the current list and try again.");
             }
+            finally { clear.IsEnabled = cancel.IsEnabled = true; }
         };
         ShowSheet("Clear cached downloads?", body, cancel, clear);
     }
@@ -3940,6 +4158,10 @@ public sealed partial class AppShellView : UserControl
 
     private void ProjectLayout()
     {
+#if YINWYR_PERFORMANCE_TRACE
+        TraceDispatcherWait();
+        long started = PerformanceTrace.Timestamp();
+#endif
         FitWallpaperOverlay();
         double width = Bounds.Width > 0 ? Bounds.Width : 1040;
         bool wasCompact = Compact;
@@ -4029,6 +4251,10 @@ public sealed partial class AppShellView : UserControl
         }
         mediaBar.BorderThickness = chatPlayer ? new Thickness(0, 0, 0, 1) : new Thickness(0, 1, 0, 0);
         QueueVisibleRead();
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("layout-projection-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()),
+            (long)width);
+#endif
     }
 
     private void SetSheetHeight(bool bottom) =>

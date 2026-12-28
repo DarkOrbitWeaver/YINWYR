@@ -1374,10 +1374,7 @@ internal sealed partial class ChatPane
         if (mobilePickerHost.IsVisible) UpdatePickerSwitch();
         var draft = SpecialAttachment;
         var files = current?.StagedFiles ?? [];
-        voiceButton.IsVisible = CanShowAttachments && AccountAvailability.CanUseVoiceNotes &&
-            current is not null && files.Count == 0 && string.IsNullOrWhiteSpace(composerBox.Text);
-        voiceButton.IsEnabled = CanUseAttachmentsForDisplay;
-        sendButton.IsVisible = !voiceButton.IsVisible;
+        UpdateVoiceButtonVisibility();
         if (draft?.Id != reviewedId)
         {
             reviewedId = draft?.Id;
@@ -1479,6 +1476,25 @@ internal sealed partial class ChatPane
     private void UpdateComposerSurface()
     {
         composerFrame.IsVisible = voiceComposer.Child is null;
+    }
+
+    private void UpdateVoiceButtonVisibility()
+    {
+        voiceButton.IsVisible = CanShowAttachments && AccountAvailability.CanUseVoiceNotes &&
+            current is { StagedFiles.Count: 0 } && string.IsNullOrWhiteSpace(composerBox.Text);
+        voiceButton.IsEnabled = CanUseAttachmentsForDisplay;
+        sendButton.IsVisible = !voiceButton.IsVisible;
+    }
+
+    private void UpdateComposerTextAttachments()
+    {
+        if (editingMessage is not null || current is { StagedFiles.Count: > 0 } || workspaceBusy ||
+            mediaLibraryLayer.IsVisible || mobileAttachmentReview.IsVisible)
+        {
+            UpdateAttachmentBar();
+            return;
+        }
+        UpdateVoiceButtonVisibility();
     }
 
     internal static string TextExcerpt(string text)

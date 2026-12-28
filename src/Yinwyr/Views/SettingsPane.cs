@@ -290,6 +290,10 @@ internal sealed class SettingsPane : UserControl
         bool currentReduceMotion,
         string currentTheme)
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+#endif
         if (section != SettingsSection.Account)
         {
             pendingLocalDisplayName = null;
@@ -304,6 +308,10 @@ internal sealed class SettingsPane : UserControl
         backButton.IsVisible = compact;
         headerTitle.Text = SectionTitle(section);
         Rebuild();
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("settings-section-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()),
+            GC.GetAllocatedBytesForCurrentThread() - allocated);
+#endif
     }
 
     internal void ClearPrivateText()

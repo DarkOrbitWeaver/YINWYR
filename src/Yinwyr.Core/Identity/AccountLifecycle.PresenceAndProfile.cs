@@ -4,6 +4,8 @@ using Yinwyr.Core.Storage;
 
 namespace Yinwyr.Core.Identity;
 
+public readonly record struct GroupSendFlushResult(int Accepted, int Processed, bool WorkspaceChanged);
+
 public sealed partial class AccountLifecycle
 {
     public event Action<string, string, bool>? TypingReceived;
@@ -205,35 +207,42 @@ public sealed partial class AccountLifecycle
     private static bool CanTryAgainLater(Exception ex) => ex is HttpRequestException or IOException or
         InvalidOperationException or TimeoutException or InvalidDataException or CryptographicException;
 
-    public async Task<int> FlushPendingGroupSendsAsync(CancellationToken ct = default)
+    public async Task<int> FlushPendingGroupSendsAsync(CancellationToken ct = default) =>
+        (await FlushPendingGroupSendsWithResultAsync(ct).ConfigureAwait(false)).Accepted;
+
+    public async Task<GroupSendFlushResult> FlushPendingGroupSendsWithResultAsync(CancellationToken ct = default)
     {
-        if (!pendingGroupFlushGate.Wait(0)) return 0;
+        if (!pendingGroupFlushGate.Wait(0)) return default;
         try { return await FlushPendingGroupSendsCoreAsync(ct).ConfigureAwait(false); }
         finally { pendingGroupFlushGate.Release(); }
     }
 
-    private async Task<int> FlushPendingGroupSendsCoreAsync(CancellationToken ct)
+    private async Task<GroupSendFlushResult> FlushPendingGroupSendsCoreAsync(CancellationToken ct)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var due = vault.LoadDuePendingGroupSends(now);
-        if (due.Count == 0) return 0;
+        if (due.Count == 0) return default;
 
         WitnessedDirectory own;
         try { own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (CanTryAgainLater(ex))
         {
-            return 0;
+            return default;
         }
 
         int flushed = 0;
+        int processed = 0;
+        bool workspaceChanged = false;
         var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
         foreach (var item in due)
         {
             if (ct.IsCancellationRequested) break;
+            processed++;
             var contact = vault.FindContact(item.TargetAccountId);
             if (contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             {
                 vault.CompletePendingGroupSend(item, accepted: false);
+                workspaceChanged = true;
                 continue;
             }
             var kind = (ApplicationEventKind)item.EventKind;
@@ -245,6 +254,7 @@ public sealed partial class AccountLifecycle
             if (kind == ApplicationEventKind.GroupMessage && !vault.IsGroupMember(item.ChatId, item.TargetAccountId))
             {
                 vault.CompletePendingGroupSend(item, accepted: false);
+                workspaceChanged = true;
                 continue;
             }
             bool accepted = false;
@@ -254,6 +264,7 @@ public sealed partial class AccountLifecycle
                 if (kind == ApplicationEventKind.GroupMessage && !vault.IsGroupMember(item.ChatId, item.TargetAccountId))
                 {
                     vault.CompletePendingGroupSend(item, accepted: false);
+                    workspaceChanged = true;
                     continue;
                 }
                 byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
@@ -266,11 +277,12 @@ public sealed partial class AccountLifecycle
             if (accepted || item.Attempts >= EncryptedVault.MaxPendingGroupSendAttempts)
             {
                 vault.CompletePendingGroupSend(item, accepted);
+                workspaceChanged = true;
                 if (accepted) flushed++;
             }
             else vault.ReschedulePendingGroupSend(item.QueueId, item.Attempts, now);
         }
-        return flushed;
+        return new GroupSendFlushResult(flushed, processed, workspaceChanged);
     }
 
     private async Task<int> FanOutToGroupMembersAsync(

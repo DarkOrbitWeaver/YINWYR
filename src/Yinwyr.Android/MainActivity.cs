@@ -101,6 +101,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
     public async Task<bool> RequestNotificationPermissionAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        AndroidNotificationPresenter.EnsureChannels(this);
         if (!OperatingSystem.IsAndroidVersionAtLeast(33)) return HasNotificationPermission;
         const string permission = global::Android.Manifest.Permission.PostNotifications;
         if (CheckSelfPermission(permission) == Permission.Granted) return HasNotificationPermission;
@@ -514,11 +515,15 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
-#if DEBUG && YINWYR_LOCAL_WORKER
+        using var trace = new AndroidTraceScope("YINWYR activity create");
+#if DEBUG && YINWYR_LOCAL_WORKER && !YINWYR_PERFORMANCE_TRACE
         long started = SystemClock.UptimeMillis();
         App.RecordStartup = stage => global::Android.Util.Log.Info("YinwyrStartup",
             $"{stage} elapsed={SystemClock.UptimeMillis() - started}");
         App.RecordStartup("activity-create");
+#endif
+#if YINWYR_PERFORMANCE_TRACE
+        App.RecordStartup?.Invoke("activity-create");
 #endif
         // Let content draw into the camera cutout instead of letterboxing it.
         if (Window?.Attributes is { } attributes)
@@ -539,6 +544,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         }
         configureMobile = login =>
         {
+            login.EntryActionsReady += ScheduleFullyDrawn;
             notificationPresenter ??= new AndroidNotificationPresenter(this);
             sensitiveClipboard ??= new AndroidSensitiveClipboard(this);
 #if DEBUG && YINWYR_LOCAL_WORKER
@@ -563,8 +569,13 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
                 scanQrCamera: ScanQrWithCameraAsync);
 #endif
             var current = host;
+            current.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == ContentControl.ContentProperty) ScheduleFullyDrawn();
+            };
             current.AttachedToVisualTree += async (_, _) =>
             {
+                ScheduleFullyDrawn();
                 if (backRoot is not null) backRoot.BackRequested -= OnBackRequested;
                 backRoot = TopLevel.GetTopLevel(current);
                 if (backRoot is not null) backRoot.BackRequested += OnBackRequested;
@@ -573,16 +584,20 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
             return host;
         };
         App.ConfigureMobile = configureMobile;
-        base.OnCreate(savedInstanceState);
-#if DEBUG && YINWYR_LOCAL_WORKER
+        using (new AndroidTraceScope("YINWYR activity base create"))
+            base.OnCreate(savedInstanceState);
+#if (DEBUG && YINWYR_LOCAL_WORKER) || YINWYR_PERFORMANCE_TRACE
         App.RecordStartup?.Invoke("activity-created");
 #endif
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
         // Android 15 no longer makes the window smaller for the keyboard, so the text being typed would sit behind it.
         if (OperatingSystem.IsAndroidVersionAtLeast(35))
             FindViewById(global::Android.Resource.Id.Content)?.SetOnApplyWindowInsetsListener(new KeyboardRoom());
-        RegisterNetworkMonitoring();
-        RegisterPlatformPrivacyMonitoring();
+        using (new AndroidTraceScope("YINWYR activity monitors"))
+        {
+            RegisterNetworkMonitoring();
+            RegisterPlatformPrivacyMonitoring();
+        }
         _ = Task.Run(() => AndroidMediaExport.ReconcilePendingOnce(this));
         DeliverPendingCallAction();
     }
@@ -752,6 +767,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnResume()
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
+        using var trace = new AndroidTraceScope("YINWYR activity resume");
         base.OnResume();
         resumed = true;
         SyncPlatformLockState();
@@ -759,6 +778,10 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
         host?.RestorePinGate();
         host?.OnNetworkAvailable();
         DeliverPendingCallAction();
+        ScheduleFullyDrawn();
+#if YINWYR_PERFORMANCE_TRACE
+        host?.TraceNextFrame("android-resume-frame-request-us", started);
+#endif
     }
 
     private sealed class KeyboardRoom : Java.Lang.Object, View.IOnApplyWindowInsetsListener
@@ -814,6 +837,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnPause()
     {
+        using var trace = new AndroidTraceScope("YINWYR activity pause");
         resumed = false;
         ScheduleSensitiveClipboardClear();
         host?.PauseVoiceOnInterruption();
@@ -822,6 +846,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnStop()
     {
+        using var trace = new AndroidTraceScope("YINWYR activity stop");
         _ = qrScanner?.HandleBackPressed();
         SyncPlatformLockState();
         host?.HandleAppBackground();
@@ -830,6 +855,7 @@ public partial class MainActivity : AvaloniaMainActivity, IBackgroundDelivery
 
     protected override void OnDestroy()
     {
+        RemoveStartupDrawListener();
         UnregisterPlatformPrivacyMonitoring();
         if (clipboardHandler is not null && clipboardClear is not null) clipboardHandler.RemoveCallbacks(clipboardClear);
         _ = sensitiveClipboard?.ClearIfCurrentAsync();

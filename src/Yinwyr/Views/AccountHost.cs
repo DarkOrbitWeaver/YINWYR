@@ -63,8 +63,10 @@ public sealed partial class AccountHost : UserControl
     private PinLockView? pinLockView;
     private bool pinLocked;
     private bool suppressAutoOpen;
-    private bool autoOpenPending;
+    private Task<bool>? autoUnlockCheck;
     private bool welcomeChecked;
+    private int entryProbeVersion;
+    private Task<(bool Store, bool Administrator)>? entryQualification;
     private string? pendingChatAfterUnlock;
     private string? fullLockMessage;
     private VoiceRecordingGesture? activeVoiceGesture;
@@ -80,8 +82,11 @@ public sealed partial class AccountHost : UserControl
     private Task? sessionExpiry;
     private CancellationTokenSource? inboxSyncCancellation;
     private Task? inboxSyncTask;
+    private readonly SemaphoreSlim inboxRetryWake = new(0, 1);
+    private volatile bool inboxWaitingForRetry;
     private CancellationTokenSource? pendingRetryCancellation;
     private Task? pendingRetryTask;
+    private readonly SemaphoreSlim pendingRetryWake = new(0, 1);
     private int pendingRetryDelayMs = 1500;
     // The last draft revision sent per chat, so a second tap on Send before the composer clears does not queue twice.
     private readonly Dictionary<string, long> sentDrafts = new(StringComparer.Ordinal);
@@ -258,109 +263,135 @@ public sealed partial class AccountHost : UserControl
         return new ProtectedVault(path, protector, deviceProtector);
     }
 
-    private bool CanAutoUnlock() => platformReady && AccountAvailability.CanSignIn && Store().CanUseDeviceUnlock;
     private bool CanSignInLocal() => platformReady && AccountAvailability.CanSignIn && origin is not null && Store().CanOpenExisting;
-    private bool CanEnroll() => platformReady && AccountAvailability.CanCreateAccount && origin is not null &&
+    private bool CanEnrollByPolicy()
+    {
+        if (!platformReady || !AccountAvailability.CanCreateAccount || origin is null) return false;
 #if DEBUG
-        (AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null) &&
+        return AccountServiceConfiguration.HasWitnessConfiguration || debugHooks?.CreateWitness is not null;
 #else
-        AccountServiceConfiguration.HasWitnessConfiguration &&
+        return AccountServiceConfiguration.HasWitnessConfiguration;
 #endif
-        Store().IsProtectionQualified && AdminProtector().ProbeQualification().CanProtectPrivateKeys;
+    }
+
+    private bool CanEnroll() => CanEnrollByPolicy() && Store().IsProtectionQualified &&
+        AdminProtector().ProbeQualification().CanProtectPrivateKeys;
 
     private void ShowEntry(string? message = null, bool allowAutoOpen = true)
     {
         if (stopped || stopping) return;
+        int version = ++entryProbeVersion;
         idleTimer.Stop();
         UiTheme.Apply(UiTheme.Obsidian);
         pinLocked = false;
         pinLockView = null;
         var store = Store();
-        var presence = store.Presence;
+        login.SetAvailability(true, false, false, "Checking device protection...");
+        Content = login;
+        ApplyPrivacySurfaces();
+        _ = InspectEntryAsync(store, version, message, allowAutoOpen);
+    }
+
+    private async Task InspectEntryAsync(ProtectedVault store, int version, string? message, bool allowAutoOpen)
+    {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
+        VaultPresence presence;
+        bool signedOut;
+        try
+        {
+            (presence, signedOut) = await Task.Run(() =>
+            {
+                var presence = store.Presence;
+                return (presence, presence == VaultPresence.Present && store.IsSignedOut);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Could not inspect local storage ({ex.GetType().Name}).");
+            presence = VaultPresence.Unavailable;
+            signedOut = false;
+        }
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("entry-storage-check-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+#endif
+        if (stopped || stopping || locking is not null || version != entryProbeVersion || !ReferenceEquals(Content, login)) return;
         bool localPresent = presence is VaultPresence.Present or VaultPresence.Interrupted;
         bool canRetryStorage = platformReady && presence == VaultPresence.Unavailable;
         if (presence != VaultPresence.Absent)
         {
-            bool showAccountNameOnLockScreen = TryReadShowAccountNameOnLockScreen();
-            if (deviceRemoved)
+            if (!deviceRemoved && !signedOut && allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present &&
+                platformReady && AccountAvailability.CanSignIn)
             {
-                login.SetAvailability(true, false, false, message ?? "This device was removed from your account.",
-                    canLink: CanLink(), canRecover: false, hasLocalVault: localPresent,
-                    canRetryStorage: canRetryStorage,
-                    showAccountName: false, accountHandle: null, showRelink: true);
-                Content = login;
-                ApplyPrivacySurfaces();
+                _ = CheckAutoUnlockAsync(store, entryProbeVersion);
 #if DEBUG
                 debugHooks?.OnEntryShown?.Invoke(this);
 #endif
                 return;
             }
-            if (presence == VaultPresence.Present && store.IsSignedOut)
-            {
-                bool canSignInAfterSignOut = CanSignInLocal();
-                login.SetAvailability(true, canSignInAfterSignOut, false,
-                    message ?? (canSignInAfterSignOut ? "" : "This device couldn't be unlocked right now. Your saved data has not been erased or replaced."),
-                    false, false, hasLocalVault: true,
-                    showAccountName: showAccountNameOnLockScreen,
-                    accountHandle: showAccountNameOnLockScreen ? TryReadOptionalLockScreenHandle() : null);
-                Content = login;
-                ApplyPrivacySurfaces();
-#if DEBUG
-                debugHooks?.OnEntryShown?.Invoke(this);
-#endif
-                return;
-            }
-            if (allowAutoOpen && !suppressAutoOpen && presence == VaultPresence.Present && CanAutoUnlock())
-            {
-                if (!autoOpenPending)
-                {
-                    autoOpenPending = true;
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        autoOpenPending = false;
-                        if (stopped || stopping || operation is not null || locking is not null) return;
-                        if (!allowAutoOpen || suppressAutoOpen || !CanAutoUnlock())
-                        {
-                            ShowEntry(null, allowAutoOpen: false);
-                            return;
-                        }
-                        Begin(TryAutoOpenAsync, showWaitPage: false);
-                    });
-                }
-                ApplyPrivacySurfaces();
-#if DEBUG
-                debugHooks?.OnEntryShown?.Invoke(this);
-#endif
-                return;
-            }
-            bool canSignIn = presence == VaultPresence.Present && CanSignInLocal();
-            login.SetAvailability(true, canSignIn, false,
-                message ?? (presence switch
-                {
-                    VaultPresence.Interrupted => "Your saved data is incomplete. Keep the existing files intact.",
-                    VaultPresence.Unavailable => "Can't access your saved data. Check storage access.",
-                    _ => canSignIn
-                        ? "Enter your password to unlock this device."
-                        : "Couldn't unlock your saved data."
-                }), false, false, hasLocalVault: localPresent, canRetryStorage: canRetryStorage,
-                showAccountName: showAccountNameOnLockScreen,
-                accountHandle: showAccountNameOnLockScreen ? TryReadOptionalLockScreenHandle() : null);
-            Content = login;
-            ApplyPrivacySurfaces();
-#if DEBUG
-            debugHooks?.OnEntryShown?.Invoke(this);
-#endif
+            login.SetAvailability(true, false, false, "Checking device protection...", hasLocalVault: localPresent,
+                canRetryStorage: canRetryStorage, showRelink: deviceRemoved);
+            _ = CheckLocalEntryAsync(store, presence, signedOut, deviceRemoved, message, entryProbeVersion);
             return;
         }
-        lockMode = AppLockMode.Normal;
-        bool canEnroll = CanEnroll(), canLink = CanLink(), canRecover = CanRecover();
-        login.SetAvailability(false, false, canEnroll, message ??
-            (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
-        Content = login;
-        ApplyPrivacySurfaces();
+        ShowGuestEntry(message);
+    }
+
+    private async Task CheckLocalEntryAsync(ProtectedVault store, VaultPresence presence, bool signedOut,
+        bool removed, string? message, int version)
+    {
+        bool signInAllowed = platformReady && AccountAvailability.CanSignIn && origin is not null;
+        bool linkAllowed = removed && CanLinkByPolicy();
+        bool canSignIn = false, canLink = false, showName = false;
+        string? handle = null;
+        try
+        {
+            (canSignIn, canLink, showName, handle) = await Task.Run(() =>
+            {
+                bool name = !removed && TryReadShowAccountNameOnLockScreen();
+                return ( !removed && presence == VaultPresence.Present && signInAllowed && store.CanOpenExisting,
+                    linkAllowed && store.IsProtectionQualified, name, name ? TryReadOptionalLockScreenHandle() : null);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or CryptographicException or InvalidOperationException or
+            Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Could not check local access ({ex.GetType().Name}).");
+        }
+        if (stopped || stopping || locking is not null || version != entryProbeVersion || !ReferenceEquals(Content, login)) return;
+        string notice = message ?? (removed ? "This device was removed from your account."
+            : signedOut ? canSignIn ? "" : "This device couldn't be unlocked right now. Your saved data has not been erased or replaced."
+            : presence == VaultPresence.Interrupted ? "Your saved data is incomplete. Keep the existing files intact."
+            : presence == VaultPresence.Unavailable ? "Can't access your saved data. Check storage access."
+            : canSignIn ? "Enter your password to unlock this device." : "Couldn't unlock your saved data.");
+        login.SetAvailability(true, canSignIn, false, notice, canLink: canLink, hasLocalVault: presence != VaultPresence.Unavailable,
+            canRetryStorage: platformReady && presence == VaultPresence.Unavailable, showAccountName: showName,
+            accountHandle: handle, showRelink: removed);
 #if DEBUG
         debugHooks?.OnEntryShown?.Invoke(this);
 #endif
+    }
+
+    private async Task CheckAutoUnlockAsync(ProtectedVault store, int version)
+    {
+        var check = autoUnlockCheck ??= Task.Run(() => store.CanUseDeviceUnlock);
+        bool available;
+        try { available = await check; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Could not check device unlock ({ex.GetType().Name}).");
+            available = false;
+        }
+        finally { if (ReferenceEquals(autoUnlockCheck, check)) autoUnlockCheck = null; }
+        if (stopped || stopping || operation is not null || locking is not null ||
+            version != entryProbeVersion || !ReferenceEquals(Content, login)) return;
+        if (!available || suppressAutoOpen)
+        {
+            ShowEntry(allowAutoOpen: false);
+            return;
+        }
+        Begin(TryAutoOpenAsync, showWaitPage: false);
     }
 
     public Task ShowWelcomeOnceAsync(string root, bool reducedMotion)
@@ -397,12 +428,65 @@ public sealed partial class AccountHost : UserControl
     private void ShowGuestEntry(string? message = null)
     {
         if (stopped || stopping) return;
+        int version = ++entryProbeVersion;
         idleTimer.Stop();
         UiTheme.Apply(UiTheme.Obsidian);
         pinLocked = false;
         pinLockView = null;
         lockMode = AppLockMode.Normal;
-        bool canEnroll = CanEnroll(), canLink = CanLink(), canRecover = CanRecover();
+        bool enroll = CanEnrollByPolicy(), link = CanLinkByPolicy();
+        if (!enroll && !link)
+        {
+            ApplyGuestAvailability(message, false, false);
+            return;
+        }
+        login.SetAvailability(false, false, false, "Checking device protection...");
+        Content = login;
+        ApplyPrivacySurfaces();
+        _ = CheckGuestAvailabilityAsync(version, message, enroll, link);
+    }
+
+    private async Task CheckGuestAvailabilityAsync(int version, string? message, bool enroll, bool link)
+    {
+        var check = entryQualification;
+        (bool Store, bool Administrator) result;
+        try
+        {
+            if (check is null)
+            {
+                var device = DeviceProtector();
+                var vaultProtector = Protector("vault");
+                var administrator = enroll ? AdminProtector() : null;
+                check = Task.Run(() =>
+                {
+                    var deviceReport = device?.ProbeQualification();
+                    var vaultReport = deviceReport?.CanProtectDeviceLocalKeys == true
+                        ? null : vaultProtector.ProbeQualification();
+                    var adminReport = administrator is null ? null
+                        : ReferenceEquals(administrator, device) ? deviceReport
+                        : ReferenceEquals(administrator, vaultProtector) ? vaultReport ?? vaultProtector.ProbeQualification()
+                        : administrator.ProbeQualification();
+                    return (deviceReport?.CanProtectDeviceLocalKeys == true || vaultReport?.CanProtectKeys == true,
+                        adminReport?.CanProtectPrivateKeys == true);
+                });
+                entryQualification = check;
+            }
+            result = await check;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Could not check device protection ({ex.GetType().Name}).");
+            result = (false, false);
+        }
+        finally { if (ReferenceEquals(entryQualification, check)) entryQualification = null; }
+        if (stopped || stopping || locking is not null || version != entryProbeVersion || !ReferenceEquals(Content, login)) return;
+        ApplyGuestAvailability(message, enroll && CanEnrollByPolicy() && result.Store && result.Administrator,
+            link && CanLinkByPolicy() && result.Store);
+    }
+
+    private void ApplyGuestAvailability(string? message, bool canEnroll, bool canLink)
+    {
+        bool canRecover = AccountAvailability.CanRecoverAccount && canEnroll;
         login.SetAvailability(false, false, canEnroll, message ??
             (canEnroll || canLink || canRecover ? "" : "Account access is unavailable."), canLink, canRecover);
         Content = login;
@@ -766,8 +850,8 @@ public sealed partial class AccountHost : UserControl
 
     private async Task SignInAsync(string username, string password, CancellationToken ct)
     {
-        if (!CanSignInLocal()) throw new CryptographicException("Sign-in is unavailable.");
         var store = Store();
+        if (!await CanOpenLocalAsync(store, ct)) throw new CryptographicException("Sign-in is unavailable.");
         EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
         vault = opened;
         ct.ThrowIfCancellationRequested();
@@ -796,23 +880,14 @@ public sealed partial class AccountHost : UserControl
         try
         {
             var store = Store();
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
             App.RecordStartup?.Invoke("device-unlock-start");
 #endif
-            vault = await store.OpenDeviceAsync(ct);
-#if DEBUG
+            vault = await Task.Run(() => store.OpenDeviceAsync(ct), ct);
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
             App.RecordStartup?.Invoke("device-unlock-complete");
 #endif
             ct.ThrowIfCancellationRequested();
-            var enrollment = vault.LoadEnrollment();
-            if (enrollment is not null && !enrollment.StaySignedIn)
-            {
-                vault.Dispose();
-                vault = null;
-                store.SetSignedOut(true);
-                ShowEntry(null, allowAutoOpen: false);
-                return;
-            }
             await OpenAfterVaultAsync(ct, fromDeviceKey: true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -831,30 +906,58 @@ public sealed partial class AccountHost : UserControl
 
     private async Task OpenAfterVaultAsync(CancellationToken ct, bool fromDeviceKey)
     {
-        if (vault is null) throw new InvalidOperationException("No unlocked vault.");
-        if (!vault.HasAccount())
+        if (vault is not { } activeVault) throw new InvalidOperationException("No unlocked vault.");
+        var (hasAccount, pendingLink, enrollment) = await Task.Run(() =>
         {
-            if (vault.HasPendingDeviceLink())
+            bool hasAccount = activeVault.HasAccount();
+            return (hasAccount, !hasAccount && activeVault.HasPendingDeviceLink(),
+                hasAccount || fromDeviceKey ? activeVault.LoadEnrollment() : null);
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
+        if (fromDeviceKey && enrollment is { StaySignedIn: false })
+        {
+            var store = Store();
+            await Task.Run(() => store.SetSignedOut(true), ct);
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
+            vault = null;
+            activeVault.Dispose();
+            ShowEntry(null, allowAutoOpen: false);
+            return;
+        }
+        if (!hasAccount)
+        {
+            if (pendingLink)
             {
-                if (!CanLink()) throw new CryptographicException("Device linking is not available.");
-                lifecycle = CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
+                var store = Store();
+                if (!CanLinkByPolicy() || !await Task.Run(() => store.IsProtectionQualified, ct))
+                    throw new CryptographicException("Device linking is not available.");
+                ct.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
+                lifecycle = CreateLifecycle(activeVault) ?? throw new CryptographicException("Account service unavailable.");
                 var request = await lifecycle.ReadPendingLinkRequestAsync(ct) ?? throw new InvalidDataException("Pending link request missing.");
                 ShowPendingDeviceLink(request);
                 return;
             }
-            if (!CanEnroll()) throw new CryptographicException("Enrollment is unavailable.");
+            var enrollmentStore = Store();
+            if (!CanEnrollByPolicy() || !await Task.Run(() => enrollmentStore.IsProtectionQualified &&
+                AdminProtector().ProbeQualification().CanProtectPrivateKeys, ct))
+                throw new CryptographicException("Enrollment is unavailable.");
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
             ShowGuestEntry();
             return;
         }
 
-        var enrollment = vault.LoadEnrollment();
         if (enrollment is null || !enrollment.IsConfirmed)
         {
             var store = Store();
-            store.SetSignedOut(true);
-            var closed = vault;
+            await Task.Run(() => store.SetSignedOut(true), ct);
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
             vault = null;
-            closed.Dispose();
+            activeVault.Dispose();
             ShowEntry(enrollment is null
                 ? "Sign in again to refresh this device."
                 : "Enter your password to finish setting up this account.", allowAutoOpen: false);
@@ -895,11 +998,17 @@ public sealed partial class AccountHost : UserControl
         Store().SetSignedOut(false);
         await OpenWorkspaceAsync(ct, showPinGate: false, authenticated: true);
     }
-    private async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct)
+    private Task<bool> CanOpenLocalAsync(ProtectedVault store, CancellationToken ct)
     {
-        if (store.CanUseDeviceUnlock)
+        if (!platformReady || !AccountAvailability.CanSignIn || origin is null) return Task.FromResult(false);
+        return Task.Run(() => store.CanOpenExisting, ct);
+    }
+
+    private static async Task<EncryptedVault> OpenExistingVaultAsync(ProtectedVault store, CancellationToken ct)
+    {
+        if (await Task.Run(() => store.CanUseDeviceUnlock, ct))
         {
-            try { return await store.OpenDeviceAsync(ct); }
+            try { return await Task.Run(() => store.OpenDeviceAsync(ct), ct); }
             catch (InvalidDataException) when (store.HasExternalUnlock) { return await store.OpenAsync(ct); }
         }
         return await store.OpenAsync(ct);
@@ -907,7 +1016,7 @@ public sealed partial class AccountHost : UserControl
 
     private void ShowPasswordReset()
     {
-        if (stopped || stopping || operation is not null || locking is not null || !CanSignInLocal() || !ReferenceEquals(Content, login))
+        if (stopped || stopping || operation is not null || locking is not null || !login.CanEnterPassword || !ReferenceEquals(Content, login))
             return;
         ClearLinkPage();
         var recovery = new PasswordInput("Recovery key", 4096, "Recovery key", "recovery key", showLabel: true);
@@ -976,8 +1085,8 @@ public sealed partial class AccountHost : UserControl
 
     private async Task ResetPasswordAsync(string recoveryRecord, string newPassword, CancellationToken ct)
     {
-        if (!CanSignInLocal()) throw new EntryException("Sign-in is unavailable.");
         var store = Store();
+        if (!await CanOpenLocalAsync(store, ct)) throw new EntryException("Sign-in is unavailable.");
         EncryptedVault opened = await OpenExistingVaultAsync(store, ct);
         vault = opened;
         ct.ThrowIfCancellationRequested();
@@ -1031,7 +1140,7 @@ public sealed partial class AccountHost : UserControl
             });
             created.GroupMetaUpdated += groupChatId => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                if (CanUseWorkspace() && shell is not null) _ = shell.RefreshLocalWorkspaceAsync();
+                if (CanUseWorkspace()) RefreshWorkspaceAfterBackgroundChange();
             });
             return created;
         }
@@ -1052,34 +1161,41 @@ public sealed partial class AccountHost : UserControl
     }
     private async Task OpenWorkspaceAsync(CancellationToken ct, bool showPinGate = false, bool authenticated = false)
     {
-        if (vault is null) throw new InvalidOperationException("No unlocked vault.");
-        PrivacyPreferences privacy;
-        bool malformedPinReset = false;
-        try { privacy = vault.ReadPrivacyPreferences(); }
-        catch (InvalidDataException) when (authenticated)
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
+        if (vault is not { } activeVault) throw new InvalidOperationException("No unlocked vault.");
+        var (privacy, malformedPinReset) = await Task.Run(() =>
         {
-            if (!vault.ResetMalformedPinLock()) throw;
-            malformedPinReset = true;
-            privacy = vault.ReadPrivacyPreferences();
-        }
+            try { return (activeVault.ReadPrivacyPreferences(), false); }
+            catch (InvalidDataException) when (authenticated)
+            {
+                if (!activeVault.ResetMalformedPinLock()) throw;
+                return (activeVault.ReadPrivacyPreferences(), true);
+            }
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
         ApplyScreenProtectionPreference(privacy.ProtectScreenContent);
         lockMode = privacy.LockMode;
-        if (authenticated) vault.ResetPinFailures();
+        if (authenticated) await Task.Run(activeVault.ResetPinFailures, ct);
         if (showPinGate && privacy.LockMode == AppLockMode.Pin && privacy.HasPin &&
-            vault.ReadPinFailures() >= LocalCodePolicy.MaxFailuresBeforeCancel)
+            await Task.Run(activeVault.ReadPinFailures, ct) >= LocalCodePolicy.MaxFailuresBeforeCancel)
         {
             suppressAutoOpen = true;
             Content = Page("Erasing this device", "", Progress());
             await SignOutCoreAsync(PinLockoutMessage, destroyLocalVault: true, ct);
             return;
         }
-        lifecycle ??= CreateLifecycle(vault);
+        ct.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
+        lifecycle ??= CreateLifecycle(activeVault);
         // Local access is independent of network availability. A failed service
         // authentication never becomes a claim of current identity or membership.
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);
         if (authenticated) deviceRemoved = false;
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
         App.RecordStartup?.Invoke("workspace-load-start");
 #endif
         if (!OperatingSystem.IsAndroid())
@@ -1090,7 +1206,7 @@ public sealed partial class AccountHost : UserControl
                 System.Diagnostics.Trace.TraceWarning($"Stale export cleanup skipped ({ex.GetType().Name}).");
             }
         }
-        shell = await AppShellView.OpenLocalWorkspaceAsync(vault, ct);
+        shell = await AppShellView.OpenLocalWorkspaceAsync(activeVault, ct);
         shell.SetPlatformMotionPreference(platformReducedMotion);
         shell.SetMediaPlaybackAvailable(mediaPlaybackHost is not null);
         shell.SetVideoPlaybackHost(videoPlaybackHost);
@@ -1188,7 +1304,10 @@ public sealed partial class AccountHost : UserControl
         {
             pinLocked = false;
             ShowShellContent();
-#if DEBUG
+#if YINWYR_PERFORMANCE_TRACE
+            TraceNextFrame("workspace-open-frame-request-us", started);
+#endif
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
             App.RecordStartup?.Invoke("workspace-mounted");
             if (App.RecordStartup is not null && TopLevel.GetTopLevel(this) is { } top)
                 top.RequestAnimationFrame(_ => App.RecordStartup?.Invoke("workspace-frame"));
@@ -1196,15 +1315,25 @@ public sealed partial class AccountHost : UserControl
         }
         Touch();
         idleTimer.Start();
+        ApplyPrivacySurfaces();
+        ConsumePendingChat();
+        var workspace = shell;
+        if (OperatingSystem.IsAndroid())
+            Dispatcher.UIThread.Post(() => StartWorkspaceServices(workspace), DispatcherPriority.Background);
+        else
+            StartWorkspaceServices(workspace);
+        if (malformedPinReset)
+            Dispatcher.UIThread.Post(() => shell?.ShowOperationError(
+                "PIN lock was reset because the saved PIN data was invalid. Set a PIN again in Privacy."));
+    }
+
+    private void StartWorkspaceServices(AppShellView workspace)
+    {
+        if (stopped || stopping || locking is not null || !ReferenceEquals(workspace, shell)) return;
         StartSessionRenewal();
         StartInboxSync();
         KickPendingRetry();
         UpdateBackgroundDeliveryState();
-        ApplyPrivacySurfaces();
-        ConsumePendingChat();
-        if (malformedPinReset)
-            Dispatcher.UIThread.Post(() => shell?.ShowOperationError(
-                "PIN lock was reset because the saved PIN data was invalid. Set a PIN again in Privacy."));
     }
 
     private void StartInboxSync()
@@ -1219,24 +1348,25 @@ public sealed partial class AccountHost : UserControl
     public void OnNetworkAvailable()
     {
         if (stopped || stopping || locking is not null || lifecycle is not { } owner || shell is null) return;
-        var previous = inboxSyncCancellation;
-        inboxSyncCancellation = null;
-        inboxSyncTask = null;
-        previous?.Cancel();
         StartInboxSync();
+        if (inboxWaitingForRetry) SignalRetry(inboxRetryWake);
         KickPendingRetry(restart: true);
         _ = FlushGroupSendsAndRefreshAsync(owner);
+    }
+
+    private static void SignalRetry(SemaphoreSlim wake)
+    {
+        try { wake.Release(); }
+        catch (SemaphoreFullException) { }
     }
 
     private void KickPendingRetry(bool restart = false)
     {
         if (!AccountAvailability.CanSendMessages || stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
-        if (pendingRetryTask is { IsCompleted: false } && !restart) return;
-        if (restart && pendingRetryCancellation is { } previous)
+        if (pendingRetryTask is { IsCompleted: false })
         {
-            pendingRetryCancellation = null;
-            pendingRetryTask = null;
-            previous.Cancel();
+            if (restart) SignalRetry(pendingRetryWake);
+            return;
         }
         var cancellation = new CancellationTokenSource();
         pendingRetryCancellation = cancellation;
@@ -1247,11 +1377,16 @@ public sealed partial class AccountHost : UserControl
     {
         var ct = cancellation.Token;
         int delayMilliseconds = Math.Clamp(pendingRetryDelayMs, 1500, 12000);
+        bool waitForService = false;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(delayMilliseconds, ct).ConfigureAwait(false);
+                if (waitForService)
+                    await Task.Delay(delayMilliseconds, ct).ConfigureAwait(false);
+                else
+                    await pendingRetryWake.WaitAsync(TimeSpan.FromMilliseconds(delayMilliseconds), ct).ConfigureAwait(false);
+                waitForService = false;
                 if (stopped || stopping || locking is not null || lifecycle is not { } owner || vault is not { } activeVault)
                     break;
                 bool hadPending = false;
@@ -1291,6 +1426,7 @@ public sealed partial class AccountHost : UserControl
                     delayMilliseconds = result.RetryAfterSeconds is null && stillDue <= nowSec
                         ? Math.Min(300_000, delayMilliseconds * 2)
                         : MessagingEngine.ComputePendingRetryDelayMs(result.RetryAfterSeconds, stillDue, nowSec, delayMilliseconds);
+                    waitForService = result.RetryAfterSeconds is not null;
                     pendingRetryDelayMs = delayMilliseconds;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -1302,6 +1438,7 @@ public sealed partial class AccountHost : UserControl
                     delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(ex.RetryAfterSeconds, null,
                         DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                         Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
+                    waitForService = true;
                     pendingRetryDelayMs = delayMilliseconds;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or
@@ -1431,7 +1568,16 @@ public sealed partial class AccountHost : UserControl
                 if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
                 if (busyRetryAfterSeconds is long busyRetryAfter)
                     retrySeconds = (int)Math.Clamp(busyRetryAfter, 5, 300);
-                await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
+                if (busyRetryAfterSeconds is not null)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    inboxWaitingForRetry = true;
+                    try { await inboxRetryWake.WaitAsync(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false); }
+                    finally { inboxWaitingForRetry = false; }
+                }
                 retrySeconds = Math.Min(30, retrySeconds * 2);
             }
         }
@@ -1819,8 +1965,10 @@ public sealed partial class AccountHost : UserControl
         var closingSyncTask = inboxSyncTask;
         var closingPendingCancellation = pendingRetryCancellation;
         var closingPendingTask = pendingRetryTask;
+        var closingGroupTask = groupFlushTask;
         closingSyncCancellation?.Cancel();
         closingPendingCancellation?.Cancel();
+        groupFlushCancellation?.Cancel();
         var closingShell = shell;
         var closingLifecycle = lifecycle;
         var closingVault = vault;
@@ -1921,6 +2069,9 @@ public sealed partial class AccountHost : UserControl
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { Trace.TraceWarning($"Pending retry stopped with {ex.GetType().Name}."); }
             }
+            try { await closingGroupTask; }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Trace.TraceWarning($"Group sync stopped with {ex.GetType().Name}."); }
             if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
             else closingVault?.Dispose();
         }

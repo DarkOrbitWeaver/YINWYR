@@ -21,9 +21,16 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
     private const int KeyLength = 32;
     private const int NonceLength = 12;
     private const int TagLength = 16;
+#if YINWYR_PERFORMANCE_TRACE
+    private static long probeCount;
+#endif
 
     public PlatformQualificationReport ProbeQualification()
     {
+        using var trace = new AndroidTraceScope("YINWYR device key probe");
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
         try
         {
             var key = GetOrCreateKey(out var level, create: true);
@@ -44,6 +51,14 @@ internal sealed class AndroidDeviceKeyProtector : IVaultKeyProtector
                 KeyProtectionKind.Unsupported, false, false,
                 "Unable to prepare the Android convenience key.");
         }
+#if YINWYR_PERFORMANCE_TRACE
+        finally
+        {
+            Yinwyr.Core.PerformanceTrace.Record("android-device-probe-us",
+                Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()),
+                Interlocked.Increment(ref probeCount));
+        }
+#endif
     }
 
     public Task<byte[]> WrapAsync(byte[] secretKey, byte[] purposeContext, CancellationToken ct)

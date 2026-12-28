@@ -122,7 +122,7 @@ public sealed partial class AccountHost
         Dispatcher.UIThread.Post(() =>
         {
             if (!CanUseWorkspace() || shell is null) return;
-            _ = shell.RefreshLocalWorkspaceAsync();
+            RefreshWorkspaceAfterBackgroundChange();
         });
     }
 
@@ -245,20 +245,58 @@ public sealed partial class AccountHost
         });
     }
 
-    private async Task FlushGroupSendsAndRefreshAsync(AccountLifecycle activeLifecycle)
+    private Task groupFlushTask = Task.CompletedTask;
+    private CancellationTokenSource? groupFlushCancellation;
+    private bool groupFlushRequested;
+
+    private Task FlushGroupSendsAndRefreshAsync(AccountLifecycle activeLifecycle)
     {
         if (!AccountAvailability.CanSendMessages || pinLocked || platformContentHidden || signInNeeded || deviceRemoved ||
-            !ReferenceEquals(lifecycle, activeLifecycle) || !HasServiceSession()) return;
+            !ReferenceEquals(lifecycle, activeLifecycle) || !HasServiceSession()) return Task.CompletedTask;
+        groupFlushRequested = true;
+        if (groupFlushTask.IsCompleted)
+        {
+            groupFlushCancellation = new CancellationTokenSource();
+            groupFlushTask = RunGroupFlushAsync(activeLifecycle, groupFlushCancellation);
+        }
+        return groupFlushTask;
+    }
+
+    private async Task RunGroupFlushAsync(AccountLifecycle activeLifecycle, CancellationTokenSource cancellation)
+    {
+        await Task.Yield();
         try
         {
-            // One pass takes at most 32 rows, so a larger group needs more than one.
-            while (await Task.Run(() => activeLifecycle.FlushPendingGroupSendsAsync()) > 0 && !pinLocked && ReferenceEquals(activeLifecycle, lifecycle)) { }
-            if (ReferenceEquals(activeLifecycle, lifecycle) && shell is { } workspace && !pinLocked)
-                await workspace.RefreshLocalWorkspaceAsync();
+            bool changed = false;
+            while (!cancellation.IsCancellationRequested && !pinLocked && ReferenceEquals(activeLifecycle, lifecycle))
+            {
+                groupFlushRequested = false;
+                GroupSendFlushResult result;
+                do
+                {
+                    result = await Task.Run(() => activeLifecycle.FlushPendingGroupSendsWithResultAsync(cancellation.Token),
+                        cancellation.Token);
+                    changed |= result.WorkspaceChanged;
+                }
+                while (result.Processed > 0 && !cancellation.IsCancellationRequested && !pinLocked &&
+                    ReferenceEquals(activeLifecycle, lifecycle));
+                if (changed && ReferenceEquals(activeLifecycle, lifecycle) && shell is { } workspace && !pinLocked)
+                {
+                    changed = false;
+                    await workspace.RefreshLocalWorkspaceAsync();
+                }
+                if (!groupFlushRequested) break;
+            }
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException)
         {
             System.Diagnostics.Trace.TraceWarning($"Group send retry stopped ({ex.GetType().Name}).");
+        }
+        finally
+        {
+            if (ReferenceEquals(groupFlushCancellation, cancellation)) groupFlushCancellation = null;
+            cancellation.Dispose();
         }
     }
 

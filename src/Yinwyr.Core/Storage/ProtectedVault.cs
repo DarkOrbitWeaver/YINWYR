@@ -176,7 +176,7 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         {
             ct.ThrowIfCancellationRequested();
             if (key.Length != 32) throw new CryptographicException("Invalid unwrapped vault key.");
-            var opened = EncryptedVault.OpenExisting(database, key);
+            var opened = await Task.Run(() => EncryptedVault.OpenExisting(database, key), ct).ConfigureAwait(false);
             try
             {
                 // A fresh full unlock keeps the convenience envelope aligned with the selected mode.
@@ -231,19 +231,20 @@ public sealed class ProtectedVault(string directory, IVaultKeyProtector protecto
         {
             ct.ThrowIfCancellationRequested();
             if (key.Length != 32) throw new CryptographicException("Invalid unwrapped vault key.");
-            var opened = EncryptedVault.OpenExisting(database, key);
-            if (ct.IsCancellationRequested)
+            var opened = await Task.Run(() => EncryptedVault.OpenExisting(database, key), ct).ConfigureAwait(false);
+            try
             {
-                opened.Dispose();
                 ct.ThrowIfCancellationRequested();
+                // A device envelope must never bypass an explicitly stored external-key lock.
+                if (opened.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+                    throw new InvalidDataException("This vault requires its saved unlock key.");
+                return opened;
             }
-            // A device envelope must never bypass an explicitly stored external-key lock.
-            if (opened.ReadPrivacyPreferences().LockMode == AppLockMode.RequireUnlockKey)
+            catch
             {
                 opened.Dispose();
-                throw new InvalidDataException("This vault requires its saved unlock key.");
+                throw;
             }
-            return opened;
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }

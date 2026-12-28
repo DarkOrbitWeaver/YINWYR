@@ -27,6 +27,13 @@
   <PropertyGroup>
     <AndroidManifestPlaceholders>$(AndroidManifestPlaceholders);yinwyrAttachmentAuthority=$(ApplicationId).attachments</AndroidManifestPlaceholders>
   </PropertyGroup>
+  <ItemGroup Condition="'$(YinwyrAndroidAotProfile)' != '' and '$(Configuration)' == 'Release'">
+    <AndroidAotProfile Include="$(YinwyrAndroidAotProfile)" />
+  </ItemGroup>
+  <Target Name="ValidateAndroidAotProfile" BeforeTargets="PrepareForBuild" Condition="'$(YinwyrAndroidAotProfile)' != ''">
+    <Error Condition="'$(Configuration)' != 'Release'" Text="The Android AOT profile requires a Release build." />
+    <Error Condition="!Exists('$(YinwyrAndroidAotProfile)')" Text="The Android AOT profile was not found." />
+  </Target>
   <ItemGroup Condition="'$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true'">
     <AndroidResource Include="LocalWorker/network_security_config.xml" Link="Resources/xml/local_worker_network_security_config.xml" />
   </ItemGroup>

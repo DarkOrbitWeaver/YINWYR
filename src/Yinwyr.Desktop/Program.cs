@@ -13,6 +13,12 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+        App.RecordStartup = stage => PerformanceTrace.Record(stage,
+            PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+        App.RecordStartup("desktop-main");
+#endif
         if (OperatingSystem.IsWindows()) WindowsWindowSecurity.ApplyProcessHardening();
 
 #if DEBUG
@@ -81,12 +87,19 @@ internal static class Program
 
             void RestoreFromTray()
             {
+#if YINWYR_PERFORMANCE_TRACE
+                long started = PerformanceTrace.Timestamp();
+#endif
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
                     if (closePending) return;
                     if (!window.IsVisible) window.Show();
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
                     window.Activate();
+#if YINWYR_PERFORMANCE_TRACE
+                    PerformanceTrace.Record("tray-restore-dispatch-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+                    host?.TraceNextFrame("tray-restore-frame-request-us", started);
+#endif
                 });
             }
 
@@ -113,12 +126,21 @@ internal static class Program
                 host?.PauseVoiceOnInterruption();
                 host?.SuspendGroupTyping();
             };
-            window.Activated += (_, _) => host?.RefreshPlatformState();
+            window.Activated += (_, _) =>
+            {
+#if YINWYR_PERFORMANCE_TRACE
+                App.RecordStartup?.Invoke("window-activated");
+#endif
+                host?.RefreshPlatformState();
+            };
             window.Opened += OpenAccount;
             async void OpenAccount(object? sender, EventArgs eventArgs)
             {
                 // Showing the window again keeps the existing vault and host.
                 window.Opened -= OpenAccount;
+#if YINWYR_PERFORMANCE_TRACE
+                App.RecordStartup?.Invoke("window-opened");
+#endif
                 if (!OperatingSystem.IsWindows()) return;
                 bool lockNotifications = WindowsWindowSecurity.TryRegisterLockNotifications(window,
                     () => { if (host is not null) host.HandleSystemLock(); },

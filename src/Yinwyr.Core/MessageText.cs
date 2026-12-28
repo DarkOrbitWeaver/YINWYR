@@ -25,11 +25,12 @@ public static class MessageText
         return Collapse(value);
     }
 
-    private static string Lines(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
+    private static string Lines(string text) => text.Contains('\r')
+        ? text.Replace("\r\n", "\n").Replace('\r', '\n') : text;
 
     private static string Collapse(string value)
     {
-        if (value.Length == 0) return "";
+        if (!value.Contains('\n')) return value;
         string[] lines = value.Split('\n');
         var emitted = new List<string>(lines.Length);
         bool inBlankRun = false;

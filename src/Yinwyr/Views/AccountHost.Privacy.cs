@@ -84,6 +84,15 @@ public sealed partial class AccountHost
         RequestPendingCallRefresh();
     }
 
+#if YINWYR_PERFORMANCE_TRACE
+    public void TraceNextFrame(string stage, long started)
+    {
+        if (TopLevel.GetTopLevel(this) is not { } top) return;
+        top.RequestAnimationFrame(_ => Yinwyr.Core.PerformanceTrace.Record(stage,
+            Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp())));
+    }
+#endif
+
     private void RequestLockMode(AppLockMode target)
     {
         if (!CanUseWorkspace() || target == lockMode) return;
@@ -325,15 +334,19 @@ public sealed partial class AccountHost
     private async Task TryUnlockPinAsync(PinLockView view, string code)
     {
         if (!pinLocked || !ReferenceEquals(pinLockView, view) || vault is not { } activeVault) return;
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
         // Count the attempt before checking, so killing the app mid-check cannot skip it. A correct
         // PIN resets the counter below. Without a count there is no check, or guesses would be free.
         int failures;
-        try { failures = activeVault.AddPinFailure(); }
+        try { failures = await Task.Run(activeVault.AddPinFailure); }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
-            view.ShowError("Couldn't check your PIN. Try again.");
+            if (pinLocked && ReferenceEquals(pinLockView, view)) view.ShowError("Couldn't check your PIN. Try again.");
             return;
         }
+        if (!pinLocked || !ReferenceEquals(pinLockView, view) || !ReferenceEquals(vault, activeVault)) return;
         if (failures > LocalCodePolicy.MaxFailuresBeforeCancel)
         {
             // Cap was already exhausted (e.g. process killed before erase completed); finish erase now.
@@ -370,6 +383,9 @@ public sealed partial class AccountHost
             pinLocked = false;
             pinLockView = null;
             ShowShellContent();
+#if YINWYR_PERFORMANCE_TRACE
+            TraceNextFrame("pin-unlock-frame-request-us", started);
+#endif
             if (!platformContentHidden && shell?.ActiveViewer is AttachmentImageView viewer)
                 viewer.ResumeForForeground();
             Touch();

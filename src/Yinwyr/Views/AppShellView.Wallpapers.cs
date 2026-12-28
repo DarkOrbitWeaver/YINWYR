@@ -14,6 +14,8 @@ public sealed partial class AppShellView
     private string? overrideWallpaperChat;
     private CancellationTokenSource? wallpaperReadCancellation;
     private Task? wallpaperRead;
+    private Task? initialWallpaperRead;
+    private bool wallpaperLoaded;
     private Task<bool>? wallpaperWrite;
     private Func<CancellationToken, Task<(string FileName, byte[] Bytes)?>>? pickWallpaperPhoto;
     internal Func<CancellationToken, Task<(string FileName, byte[] Bytes)?>>? PickWallpaperPhotoAsync
@@ -35,8 +37,15 @@ public sealed partial class AppShellView
             if (preference.Image is { } bytes)
             {
                 using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(bytes, ct, 1600), ct);
+                if (closed || !ReferenceEquals(localVault, vault)) return;
                 ct.ThrowIfCancellationRequested();
                 wallpaperPhoto = AttachmentBitmap.Create(decoded);
+            }
+            else if (OperatingSystem.IsAndroid())
+            {
+                string currentTheme = theme;
+                await Task.Run(() => ChatWallpaperArtwork.GetImage(preference.Kind, currentTheme), ct);
+                if (closed || !ReferenceEquals(localVault, vault)) return;
             }
             wallpaperKind = preference.Kind;
         }
@@ -46,13 +55,37 @@ public sealed partial class AppShellView
         }
         finally
         {
+            wallpaperLoaded = true;
             if (preference.Image is { } bytes) CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private async Task LoadInitialWallpaperAsync(EncryptedVault vault)
+    {
+        try
+        {
+            await LoadChatWallpaperAsync(vault, CancellationToken.None);
+            PresentChatWallpaper();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            wallpaperLoaded = true;
+            if (!closed) ShowLocalError("Couldn't load the chat wallpaper.");
         }
     }
 
     private void PresentChatWallpaper()
     {
-        if (localVault is null || closed || !chatPane.IsAttachedToVisualTree()) return;
+        if (localVault is not { } vault || closed || !chatPane.IsAttachedToVisualTree()) return;
+        if (OperatingSystem.IsAndroid())
+        {
+            if (selectedConversationId is null) return;
+            if (!wallpaperLoaded)
+            {
+                initialWallpaperRead ??= LoadInitialWallpaperAsync(vault);
+                return;
+            }
+        }
         bool overridden = overrideWallpaperKind is not null && overrideWallpaperChat == selectedConversationId;
         var kind = overridden ? overrideWallpaperKind.GetValueOrDefault() : wallpaperKind;
         chatPane.SetChatWallpaper(ChatWallpaperArtwork.GetImage(kind, theme, overridden ? overrideWallpaperPhoto : wallpaperPhoto),
@@ -158,6 +191,12 @@ public sealed partial class AppShellView
     {
         if (closed || localVault is not { } vault || PickWallpaperPhotoAsync is not { } pick ||
             fullScreenOverlayScrim.IsVisible || wallpaperWrite is not null) return;
+        if (!wallpaperLoaded)
+        {
+            await (initialWallpaperRead ??= LoadInitialWallpaperAsync(vault));
+            if (closed || fullScreenOverlayScrim.IsVisible || wallpaperWrite is not null) return;
+            if (chatId is not null && selectedConversationId != chatId) return;
+        }
         WallpaperPickerView? picker = null;
         ChatWallpaperPreference? choice;
         try

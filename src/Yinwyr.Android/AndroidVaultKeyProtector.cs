@@ -17,6 +17,9 @@ public sealed class AndroidVaultKeyProtector
     private const string AndroidKeyStore = "AndroidKeyStore";
     private const string Transformation = "AES/GCM/NoPadding";
     private readonly string keyAlias;
+#if YINWYR_PERFORMANCE_TRACE
+    private static long probeCount;
+#endif
 
     public AndroidVaultKeyProtector(string keyAlias = "yinwyr_vault_wrap_v1")
     {
@@ -25,6 +28,10 @@ public sealed class AndroidVaultKeyProtector
 
     public PlatformQualificationReport ProbeQualification()
     {
+        using var trace = new AndroidTraceScope("YINWYR vault key probe");
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
         try
         {
             var key = GetOrCreateKey(out var level, create: false);
@@ -47,6 +54,14 @@ public sealed class AndroidVaultKeyProtector
         {
             return new PlatformQualificationReport(KeyProtectionKind.Unsupported, false, false, "Unable to check Android Keystore.");
         }
+#if YINWYR_PERFORMANCE_TRACE
+        finally
+        {
+            Yinwyr.Core.PerformanceTrace.Record("android-vault-probe-us",
+                Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()),
+                Interlocked.Increment(ref probeCount));
+        }
+#endif
     }
 
     internal Cipher CreateAuthorizedUnwrapCipher(ReadOnlySpan<byte> wrappedBlob)

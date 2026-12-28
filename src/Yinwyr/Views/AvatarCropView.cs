@@ -273,7 +273,7 @@ internal sealed class AvatarCropView : UserControl
     {
         if (completed) return;
         completed = true;
-        sourceBitmap.Dispose();
+        AttachmentBitmap.ClearAndDispose(sourceBitmap);
         onComplete(result);
     }
 

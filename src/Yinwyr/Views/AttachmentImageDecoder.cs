@@ -136,10 +136,45 @@ internal static class AttachmentImageDecoder
         bytes[..6].SequenceEqual("GIF87a"u8) || bytes[..6].SequenceEqual("GIF89a"u8);
 }
 
-internal sealed class DecodedAttachmentImage(int width, int height, byte[] pixels) : IDisposable
+internal sealed class DecodedAttachmentImage : IDisposable
 {
-    public int Width { get; } = width;
-    public int Height { get; } = height;
-    public byte[] Pixels { get; } = pixels;
-    public void Dispose() => CryptographicOperations.ZeroMemory(Pixels);
+#if YINWYR_PERFORMANCE_TRACE
+    private static long liveBytes;
+    private static long peakBytes;
+    private int disposed;
+#endif
+
+    public DecodedAttachmentImage(int width, int height, byte[] pixels)
+    {
+        Width = width;
+        Height = height;
+        Pixels = pixels;
+#if YINWYR_PERFORMANCE_TRACE
+        long current = Interlocked.Add(ref liveBytes, pixels.Length);
+        long peak = Volatile.Read(ref peakBytes);
+        while (current > peak)
+        {
+            long previous = Interlocked.CompareExchange(ref peakBytes, current, peak);
+            if (previous == peak) break;
+            peak = previous;
+        }
+        Yinwyr.Core.PerformanceTrace.Record("decoded-live-bytes", current, Volatile.Read(ref peakBytes));
+#endif
+    }
+
+    public int Width { get; }
+    public int Height { get; }
+    public byte[] Pixels { get; }
+
+    public void Dispose()
+    {
+#if YINWYR_PERFORMANCE_TRACE
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+#endif
+        CryptographicOperations.ZeroMemory(Pixels);
+#if YINWYR_PERFORMANCE_TRACE
+        long current = Interlocked.Add(ref liveBytes, -Pixels.Length);
+        Yinwyr.Core.PerformanceTrace.Record("decoded-live-bytes", current, Volatile.Read(ref peakBytes));
+#endif
+    }
 }

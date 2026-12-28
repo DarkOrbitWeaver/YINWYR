@@ -125,6 +125,19 @@ public sealed partial class EncryptedVault
         return cmd.ExecuteScalar() as string;
     });
 
+    public (string Handle, string DisplayName, IReadOnlyList<DeviceEntry> Devices) ReadAccountSummary() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT handle,display_name,own_device_id FROM account_meta WHERE id=1;";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new InvalidOperationException("Account unavailable.");
+        string handle = reader.GetString(0);
+        string name = reader.GetString(1);
+        byte[] device = reader.GetFieldValue<byte[]>(2);
+        reader.Close();
+        return (handle, name, (IReadOnlyList<DeviceEntry>)ReadDeviceEntries(conn, device));
+    });
+
     internal string? ReadAccountDisplayName() => RunRead(conn =>
     {
         using var cmd = conn.CreateCommand();

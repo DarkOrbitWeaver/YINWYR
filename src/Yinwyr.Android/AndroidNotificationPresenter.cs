@@ -37,6 +37,8 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     private const int MessageNotificationCount = 100000;
     private readonly Context context;
     private readonly NotificationManager manager;
+    private static readonly object ChannelGate = new();
+    private static bool channelsReady;
     private static Bitmap? largeIcon;
 
     internal static Bitmap? LargeIcon(Context context)
@@ -71,11 +73,24 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     {
         this.context = context;
         manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
-        EnsureChannels(context);
     }
 
     internal static void EnsureChannels(Context context)
     {
+        lock (ChannelGate)
+        {
+            if (channelsReady) return;
+            CreateChannels(context);
+            channelsReady = true;
+        }
+    }
+
+    private static void CreateChannels(Context context)
+    {
+        using var trace = new AndroidTraceScope("YINWYR notification channels");
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
         var manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
 
         var connection = new NotificationChannel(ConnectionChannel, "Background connection", NotificationImportance.Low)
@@ -86,7 +101,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         connection.EnableVibration(false);
         connection.SetShowBadge(false);
         connection.LockscreenVisibility = NotificationVisibility.Secret;
-        manager.CreateNotificationChannel(connection);
 
         var media = new NotificationChannel(MediaPlaybackChannel, "Audio playback", NotificationImportance.Low)
         {
@@ -96,13 +110,15 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         media.EnableVibration(false);
         media.SetShowBadge(false);
         media.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(media);
 
-        // High importance is what lets Android show call and message heads-up
-        // banners. New channel IDs are used because an installed channel cannot be raised.
-        manager.DeleteNotificationChannel(LegacyCallChannel);
-        manager.DeleteNotificationChannel(LegacyQuietChannel);
-        manager.DeleteNotificationChannel(LegacySilentChannel);
+        // An installed channel cannot be raised to high importance. Remove only
+        // channels from the older IDs when they actually exist.
+        foreach (var channel in manager.NotificationChannels ?? [])
+        {
+            string? id = channel.Id;
+            if (id is LegacyCallChannel or LegacyQuietChannel or LegacySilentChannel)
+                manager.DeleteNotificationChannel(id);
+        }
 
         var quietUri = global::Android.Net.Uri.Parse("android.resource://" + context.PackageName + "/" + Resource.Raw.notification_chime);
         var attributesBuilder = new AudioAttributes.Builder()!;
@@ -118,7 +134,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         call.EnableVibration(false);
         call.SetShowBadge(false);
         call.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(call);
 
         var callSilent = new NotificationChannel(CallSilentChannel, "Calls without sound", NotificationImportance.High)
         {
@@ -128,7 +143,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         callSilent.EnableVibration(false);
         callSilent.SetShowBadge(false);
         callSilent.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(callSilent);
 
         // The in-app call banner is the active-call UI. A default-importance
         // channel updates the shade without covering the banner with a heads-up.
@@ -140,7 +154,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         ongoing.EnableVibration(false);
         ongoing.SetShowBadge(false);
         ongoing.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(ongoing);
 
         var quiet = new NotificationChannel(QuietChannel, "Messages", NotificationImportance.High)
         {
@@ -149,7 +162,6 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         quiet.SetSound(quietUri, attributes);
         quiet.EnableVibration(false);
         quiet.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(quiet);
 
         var silent = new NotificationChannel(SilentChannel, "Silent messages", NotificationImportance.High)
         {
@@ -158,12 +170,17 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
         silent.SetSound(null, null);
         silent.EnableVibration(false);
         silent.LockscreenVisibility = NotificationVisibility.Private;
-        manager.CreateNotificationChannel(silent);
+        manager.CreateNotificationChannels([connection, media, call, callSilent, ongoing, quiet, silent]);
+#if YINWYR_PERFORMANCE_TRACE
+        Yinwyr.Core.PerformanceTrace.Record("notification-channels-us",
+            Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()));
+#endif
     }
 
     public void ShowMessage(string chatId, string? sender, int count, string? preview, bool playSound, Action open, Action<string>? reply = null)
     {
         if (!manager.AreNotificationsEnabled()) return;
+        EnsureChannels(context);
 
         bool generic = IsContentHidden || string.IsNullOrWhiteSpace(sender) || count <= 0;
         string cleaned = NotificationText.Clean(preview);
@@ -224,6 +241,7 @@ internal sealed class AndroidNotificationPresenter : INotificationPresenter
     public void ShowCall(string chatId, string? caller, bool playSound, Action open, Action? answer = null, Action? decline = null, string? callToken = null)
     {
         if (!manager.AreNotificationsEnabled()) return;
+        EnsureChannels(context);
         bool generic = IsContentHidden || string.IsNullOrWhiteSpace(caller);
         string title = generic ? "YINWYR" : caller!;
         bool actionable = !generic && !string.IsNullOrWhiteSpace(chatId);

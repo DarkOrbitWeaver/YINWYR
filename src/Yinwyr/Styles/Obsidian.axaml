@@ -318,52 +318,8 @@
     <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
   </Style>
 
-  <Style Selector="Button.picker-category">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="CornerRadius" Value="8"/>
-  </Style>
-  <Style Selector="Button.picker-category:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
-  </Style>
-  <Style Selector="Button.picker-category.active /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
-  </Style>
-  <Style Selector="Button.picker-tab">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="CornerRadius" Value="6"/>
-  </Style>
-  <Style Selector="Button.picker-tab:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
-  </Style>
-  <Style Selector="Button.touch-emoji:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="Button.touch-emoji:pressed /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="Button.touch-emoji.active /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource SelectedBrush}"/>
-  </Style>
   <Style Selector="Button.touch-chat-row:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <!-- The pill sets its own padding. Clear the link button padding around it. -->
-  <Style Selector="Button.reaction-badge">
-    <Setter Property="Padding" Value="0"/>
-    <Setter Property="MinWidth" Value="0"/>
-    <Setter Property="MinHeight" Value="0"/>
-  </Style>
-  <Style Selector="Button.reaction-badge:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="Button.reaction-badge:pressed /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="TextBox.emoji-search">
-    <Setter Property="MinHeight" Value="36"/>
-    <Setter Property="Padding" Value="8,4"/>
   </Style>
 
   <Style Selector="Button.call-control">

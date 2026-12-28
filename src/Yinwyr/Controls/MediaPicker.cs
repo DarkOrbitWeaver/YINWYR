@@ -11,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Yinwyr.Core;
 using Yinwyr.Views;
 
 namespace Yinwyr.Controls;
@@ -78,6 +79,12 @@ internal sealed class MediaPicker : UserControl
     internal event Action<StickerAction, Guid>? StickerActionRequested;
     internal event Action? SearchModeChanged;
     internal bool IsSearching => touchSearch?.IsVisible == true || docked && stickerMode && stickerSearch.IsFocused;
+#if YINWYR_PERFORMANCE_TRACE
+    private readonly long traceStarted = PerformanceTrace.Timestamp();
+    private int measurePasses;
+    private int arrangePasses;
+    private bool firstGlyphLaidOut;
+#endif
     private static readonly (string Name, string Section, string Key, string Icon)[] Categories =
     [
         ("Recent", "Recent", "#recent", Icons.Clock),
@@ -247,6 +254,37 @@ internal sealed class MediaPicker : UserControl
         if (stickerTabs is not null) stickerTabs.IsVisible = available;
         if (!available && stickerMode) SwitchToEmoji();
     }
+
+#if YINWYR_PERFORMANCE_TRACE
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        long started = PerformanceTrace.Timestamp();
+        Size size = base.MeasureOverride(availableSize);
+        PerformanceTrace.Record("picker-measure-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), ++measurePasses);
+        return size;
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        long started = PerformanceTrace.Timestamp();
+        Size size = base.ArrangeOverride(finalSize);
+        PerformanceTrace.Record("picker-arrange-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), ++arrangePasses);
+        return size;
+    }
+
+    private void TraceGlyphLayout(TextBlock glyph)
+    {
+        glyph.LayoutUpdated += OnLayout;
+        void OnLayout(object? sender, EventArgs args)
+        {
+            if (string.IsNullOrEmpty(glyph.Text)) return;
+            glyph.LayoutUpdated -= OnLayout;
+            if (firstGlyphLaidOut) return;
+            firstGlyphLaidOut = true;
+            PerformanceTrace.Record("picker-first-glyph-layout-us", PerformanceTrace.Microseconds(traceStarted, PerformanceTrace.Timestamp()));
+        }
+    }
+#endif
 
     internal async Task ReloadStickersAsync()
     {
@@ -682,6 +720,9 @@ internal sealed class MediaPicker : UserControl
             FontFamily = EmojiFont, FontSize = 25,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
+#if YINWYR_PERFORMANCE_TRACE
+        TraceGlyphLayout(glyph);
+#endif
         button.Content = glyph;
         button.Focusable = false;
         button.DataContextChanged += (_, _) =>
@@ -744,6 +785,9 @@ internal sealed class MediaPicker : UserControl
 
     private void Filter()
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
         string query = search.Text?.Trim() ?? "";
         string group = Categories[selectedCategory].Key;
         sectionTitle.Text = query.Length > 0 ? "Search results" : Categories[selectedCategory].Section;
@@ -759,6 +803,9 @@ internal sealed class MediaPicker : UserControl
             results.ItemsSource = visible;
             searchResultScroll!.Offset = default;
             ShowNotice(visible.Length == 0 ? "No emoji found" : null);
+#if YINWYR_PERFORMANCE_TRACE
+            PerformanceTrace.Record("emoji-filter-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), visible.Length);
+#endif
             return;
         }
         // Search results and recents change. Other rows depend only on category and column count.
@@ -772,6 +819,9 @@ internal sealed class MediaPicker : UserControl
         if (matchingRows.Length == 0) ShowNotice(group == "#recent" && query.Length == 0 ? "No recent emoji yet" : "No results");
         else ShowNotice(null);
         scroll.Offset = default;
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("emoji-filter-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), matchingRows.Length);
+#endif
     }
 
     private Control CreateRow()
@@ -785,6 +835,9 @@ internal sealed class MediaPicker : UserControl
                 FontFamily = EmojiFont, FontSize = docked ? 27 : 24,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             };
+#if YINWYR_PERFORMANCE_TRACE
+            TraceGlyphLayout(glyph);
+#endif
             var button = new Button
             {
                 Content = glyph, Focusable = !OperatingSystem.IsAndroid(),

@@ -11,7 +11,7 @@ public sealed partial class App : Application
 {
     public static Action<MainWindow, LoginView>? ConfigureDesktop { get; set; }
     public static Func<LoginView, Avalonia.Controls.Control>? ConfigureMobile { get; set; }
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
     internal static Action<string>? RecordStartup { get; set; }
 #endif
 
@@ -29,11 +29,20 @@ public sealed partial class App : Application
 
     public override void Initialize()
     {
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        RecordStartup?.Invoke("framework-initialize-start");
+#endif
         AvaloniaXamlLoader.Load(this);
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        RecordStartup?.Invoke("framework-initialize-end");
+#endif
     }
 
     public override void OnFrameworkInitializationCompleted()
     {
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        RecordStartup?.Invoke("framework-ready-start");
+#endif
         // Release builds have no Debug harness sink. Record the exception type
         // only: messages can carry user data and must not reach traces.
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -58,12 +67,12 @@ public sealed partial class App : Application
         {
             activity.MainViewFactory = () =>
             {
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
                 RecordStartup?.Invoke("entry-start");
 #endif
                 var login = new LoginView();
                 var view = ConfigureMobile?.Invoke(login) ?? login;
-#if DEBUG
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
                 RecordStartup?.Invoke("entry-created");
 #endif
                 return view;
@@ -76,5 +85,8 @@ public sealed partial class App : Application
 
         UiTheme.Apply(UiTheme.Obsidian);
         base.OnFrameworkInitializationCompleted();
+#if DEBUG || YINWYR_PERFORMANCE_TRACE
+        RecordStartup?.Invoke("framework-ready-end");
+#endif
     }
 }

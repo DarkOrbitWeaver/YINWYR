@@ -41,5 +41,20 @@ public class AndroidApp : AvaloniaAndroidApplication<App>
     {
     }
 
-    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) => App.UseAndroidEmojiFont(builder);
+    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
+    {
+        using var trace = new AndroidTraceScope("YINWYR Android app setup");
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+        Yinwyr.Core.PerformanceTrace.Sink = AndroidPerformanceTrace.Record;
+        App.RecordStartup = stage =>
+        {
+            long elapsed = Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp());
+            Yinwyr.Core.PerformanceTrace.Record(stage, elapsed);
+            global::Android.Util.Log.Info("YinwyrStartup", $"{stage} elapsed-us={elapsed}");
+        };
+        App.RecordStartup("android-managed-entry");
+#endif
+        return App.UseAndroidEmojiFont(builder);
+    }
 }

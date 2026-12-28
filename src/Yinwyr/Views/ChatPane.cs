@@ -96,6 +96,7 @@ internal sealed partial class ChatPane : UserControl
     private string? emojiTarget;
     private MediaPicker? mediaPicker;
     private Border? pickerPrewarmHost;
+    private bool chatStylesLoaded;
     private readonly Border mobilePickerHost;
     private readonly Grid chatSurface;
     internal ContentControl MediaBarHost { get; } = new();
@@ -109,6 +110,14 @@ internal sealed partial class ChatPane : UserControl
     private int displayedSendCount;
     private bool displayedReviewAction;
     private bool displayedEditing;
+    private bool displayedTextPending;
+    private string? displayedSendTip;
+    private readonly HashSet<(string ChatId, string Text)> pendingTextSends = [];
+#if YINWYR_PERFORMANCE_TRACE
+    private bool inputFramePending;
+    private int measurePasses;
+    private int arrangePasses;
+#endif
     private readonly Grid composerActions;
     private readonly Button mobileDraftReviewButton;
     private readonly TextBlock mobileDraftReviewText;
@@ -311,7 +320,7 @@ internal sealed partial class ChatPane : UserControl
 
     public ChatPane()
     {
-        MediaPicker.PrewarmCatalog();
+        if (!OperatingSystem.IsAndroid()) MediaPicker.PrewarmCatalog();
         Background = CanvasBrush;
 
         backButton = IconActionButton(Icons.ChevronLeft, "Back", 18);
@@ -458,9 +467,10 @@ internal sealed partial class ChatPane : UserControl
         {
             string nextTerm = chatSearchBox.Text?.Trim() ?? "";
             bool termChanged = !string.Equals(searchTerm, nextTerm, StringComparison.Ordinal);
+            if (!termChanged) return;
             searchTerm = nextTerm;
             if (!rebuildingTimeline) RequestHistorySearch();
-            if (!rebuildingTimeline && termChanged) RebuildTimeline(preserveMatch: false, replaceAll: true);
+            if (!rebuildingTimeline) RefreshRealizedSearchText();
             if (!rebuildingTimeline) UpdateSearchMatches(preserveMatch: false, bringIntoView: true);
         };
         chatSearchBox.KeyDown += (_, e) =>
@@ -655,6 +665,20 @@ internal sealed partial class ChatPane : UserControl
         composerBox.TextChanged += (_, _) =>
         {
             if (updatingComposer) return;
+#if YINWYR_PERFORMANCE_TRACE
+            AppShellView.TraceDispatcherWait();
+            if (!inputFramePending && TopLevel.GetTopLevel(this) is { } top)
+            {
+                inputFramePending = true;
+                long started = PerformanceTrace.Timestamp();
+                top.RequestAnimationFrame(_ =>
+                {
+                    inputFramePending = false;
+                    PerformanceTrace.Record("input-frame-request-us",
+                        PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()));
+                });
+            }
+#endif
             string raw = composerBox.Text ?? "";
             string composerText = NormalizeComposerText(raw);
             if (!string.Equals(composerText, raw, StringComparison.Ordinal))
@@ -666,7 +690,7 @@ internal sealed partial class ChatPane : UserControl
                 composerBox.CaretIndex = Math.Clamp(prevCaret - removed, 0, composerText.Length);
                 updatingComposer = false;
             }
-            UpdateAttachmentBar();
+            UpdateComposerTextAttachments();
             UpdateSendButtonState();
             if (current is { IsSelfConversation: false } activeChat &&
                 (!activeChat.IsGroup || (composerBox.IsFocused && editingMessage is null)))
@@ -957,21 +981,49 @@ internal sealed partial class ChatPane : UserControl
         {
             if (textScale != 1) UiTextScale.Apply(this, textScale);
             if (OperatingSystem.IsAndroid() && mediaPicker is null && Content is Grid)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (this.IsAttachedToVisualTree()) MediaPicker.PrewarmCatalog();
+                }, DispatcherPriority.Background);
                 DispatcherTimer.RunOnce(PrewarmPicker, TimeSpan.FromMilliseconds(700));
+            }
         };
     }
 
     protected override Size MeasureOverride(Size availableSize)
     {
+#if YINWYR_PERFORMANCE_TRACE
+        long started = PerformanceTrace.Timestamp();
+#endif
         if (current is not null && !restorePending && lastMeasureSize.Width > 0 &&
             lastMeasureSize != availableSize)
             resizeAnchor ??= CaptureHistoryPosition();
         lastMeasureSize = availableSize;
-        return base.MeasureOverride(availableSize);
+        Size size = base.MeasureOverride(availableSize);
+#if YINWYR_PERFORMANCE_TRACE
+        PerformanceTrace.Record("chat-measure-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), ++measurePasses);
+#endif
+        return size;
     }
+
+#if YINWYR_PERFORMANCE_TRACE
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        long started = PerformanceTrace.Timestamp();
+        Size size = base.ArrangeOverride(finalSize);
+        PerformanceTrace.Record("chat-arrange-us", PerformanceTrace.Microseconds(started, PerformanceTrace.Timestamp()), ++arrangePasses);
+        return size;
+    }
+#endif
 
     public void LoadConversation(ConversationEntry entry, string draft, HistoryPosition? savedPosition, bool compact)
     {
+        if (!chatStylesLoaded)
+        {
+            Styles.Add(new ChatStyles());
+            chatStylesLoaded = true;
+        }
         bool sameChat = current?.Id == entry.Id;
         bool messagesChanged = !sameChat || !SameTimelineMessages(current!.Messages, entry.Messages) ||
             current.HasOlderMessages != entry.HasOlderMessages || current.HasNewerMessages != entry.HasNewerMessages;
@@ -1240,7 +1292,12 @@ internal sealed partial class ChatPane : UserControl
     {
         searchBar.IsVisible = false;
         chatSearchBox.Text = "";
-        searchTerm = "";
+        if (searchTerm.Length > 0)
+        {
+            searchTerm = "";
+            RequestHistorySearch();
+            RefreshRealizedSearchText();
+        }
         UpdateSearchMatches(preserveMatch: false, bringIntoView: false);
     }
 
@@ -2182,7 +2239,8 @@ internal sealed partial class ChatPane : UserControl
         {
             expandedMessageLengths[msg.Id] = Math.Min(text.Length, visible + MessageExpansionStep);
             var position = CaptureHistoryPosition();
-            RebuildTimeline(preserveMatch: true, replaceAll: true);
+            if (messageIndices.TryGetValue(msg.Id, out int index) && index < timelineRows.Count)
+                timelineRows[index] = timelineRows[index] with { };
             RestoreHistoryPosition(position);
         };
         stack.Children.Add(moreButton);
@@ -2196,9 +2254,31 @@ internal sealed partial class ChatPane : UserControl
         body.FontSize = OperatingSystem.IsAndroid() ? 16 : 15;
         body.Foreground = PrimaryBrush;
         body.TextWrapping = TextWrapping.Wrap;
+        body.Classes.Add("message-body-text");
+        body.Tag = text;
+        SetMessageText(body, text);
+        return body;
+    }
+
+    private void RefreshRealizedSearchText()
+    {
+        foreach (var bubble in RealizedBubbles())
+        {
+            foreach (var body in bubble.GetVisualDescendants().OfType<TextBlock>())
+            {
+                if (body.Classes.Contains("message-body-text") && body.Tag is string text)
+                    SetMessageText(body, text);
+            }
+        }
+    }
+
+    private void SetMessageText(TextBlock body, string text)
+    {
         var runs = MediaPicker.TextRuns(text).ToArray();
         bool hasEmoji = runs.Any(r => r.Emoji);
         body.LineHeight = (hasEmoji ? 26 : 21) * textScale;
+        body.Text = null;
+        body.Inlines?.Clear();
         if (hasEmoji || searchTerm.Length > 0)
         {
             foreach (var (part, emoji) in runs)
@@ -2215,7 +2295,6 @@ internal sealed partial class ChatPane : UserControl
             }
         }
         else body.Text = text;
-        return body;
     }
 
     private static void AddSearchHighlightRuns(InlineCollection target, string text, string term)
@@ -2992,6 +3071,7 @@ internal sealed partial class ChatPane : UserControl
         int byteCount = Encoding.UTF8.GetByteCount(text);
         UpdateByteCounter(text, byteCount);
         bool editing = editingMessage is not null;
+        bool textPending = !editing && current is not null && pendingTextSends.Contains((current.Id, text));
         bool hasStagedFiles = !editing && current is { StagedFiles.Count: > 0 };
         bool reviewChangedText = !editing && SpecialAttachment?.IsTextDraft == true &&
             !string.Equals(reviewedText, text, StringComparison.Ordinal);
@@ -3019,20 +3099,28 @@ internal sealed partial class ChatPane : UserControl
             1 => "Send attachment",
             _ => "Send message"
         };
-        AutomationProperties.SetName(sendButton, label);
-        ToolTip.SetTip(sendButton, OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)");
+        canSend &= !textPending;
+        if (textPending) label = "Saving message";
+        string tip = OperatingSystem.IsAndroid() ? label : enterSends ? $"{label} (Enter)" : $"{label} (Ctrl+Enter)";
+        if (displayedSendTip != tip)
+        {
+            displayedSendTip = tip;
+            AutomationProperties.SetName(sendButton, label);
+            ToolTip.SetTip(sendButton, tip);
+        }
         UpdateMobileReviewSend(canSend, label);
         int countLabel = !editing && current?.StagedFiles.Count is int quantity && quantity > 1 ? quantity : 0;
         bool reviewAction = !editing && reviewChangedText;
         if (sendButton.IsEnabled != canSend || displayedSendCount != countLabel || displayedReviewAction != reviewAction ||
-            displayedEditing != editing)
+            displayedEditing != editing || displayedTextPending != textPending)
         {
             sendButton.IsEnabled = canSend;
             displayedSendCount = countLabel;
             displayedReviewAction = reviewAction;
             displayedEditing = editing;
+            displayedTextPending = textPending;
             var ink = canSend ? Palette.Canvas : MutedBrush;
-            var icon = Icons.Stroke(editing ? Icons.Check : reviewAction ? Icons.Eye : Icons.Send,
+            var icon = Icons.Stroke(textPending ? Icons.Clock : editing ? Icons.Check : reviewAction ? Icons.Eye : Icons.Send,
                 OperatingSystem.IsAndroid() ? 22 : 16, ink);
             sendButton.Content = countLabel == 0 ? icon : new StackPanel
             {
@@ -3042,6 +3130,14 @@ internal sealed partial class ChatPane : UserControl
             };
             sendButton.Width = OperatingSystem.IsAndroid() ? countLabel == 0 ? 48 : 58 : countLabel == 0 ? 38 : 48;
         }
+    }
+
+    internal void SetTextSendPending(string chatId, string text, bool pending)
+    {
+        var key = (chatId, MessageText.Normalize(text));
+        if (pending) pendingTextSends.Add(key);
+        else pendingTextSends.Remove(key);
+        if (current?.Id == chatId) UpdateSendButtonState();
     }
 
     // Isolated synthetic previews only; production hosts never set this. Real send paths recheck AccountAvailability.
@@ -3438,6 +3534,7 @@ internal sealed partial class ChatPane : UserControl
         reviewedId = null;
         reviewedText = null;
         pendingTextReview = null;
+        pendingTextSends.Clear();
         attachmentProgress = null;
         transferFileName = null;
         UpdateAttachmentBar();

@@ -42,11 +42,22 @@ internal static class AndroidMediaExport
             if (reconciled) return;
             reconciled = true;
         }
+        using var trace = new AndroidTraceScope("YINWYR media reconciliation");
+#if YINWYR_PERFORMANCE_TRACE
+        long started = Yinwyr.Core.PerformanceTrace.Timestamp();
+#endif
         try { ReconcilePending(context); }
         catch (Exception ex) when (ex is Java.Lang.Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             System.Diagnostics.Trace.TraceWarning($"Pending media export cleanup skipped ({ex.GetType().Name}).");
         }
+#if YINWYR_PERFORMANCE_TRACE
+        finally
+        {
+            Yinwyr.Core.PerformanceTrace.Record("media-reconcile-us",
+                Yinwyr.Core.PerformanceTrace.Microseconds(started, Yinwyr.Core.PerformanceTrace.Timestamp()));
+        }
+#endif
     }
 
     private static void ReconcilePending(Context context)

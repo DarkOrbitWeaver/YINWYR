@@ -71,6 +71,61 @@ public sealed partial class EncryptedVault
         LoadMessageSelection(conn, chatId, ownName, peerName, ownAccountId, isSavedConversation,
             WindowSelection(chatId, cursor, before, inclusive, limit));
 
+    private static Dictionary<string, MessageWindow> LoadLatestSummaryWindows(SqliteConnection conn, string ownName,
+        byte[]? ownAccountId, string? activeChatId, IReadOnlyDictionary<string, (string Name, bool IsSaved)> contexts,
+        out HashSet<string> pendingChats)
+    {
+        const string selectionSql = """
+            WITH selected AS (
+                SELECT (SELECT e.event_id FROM events e
+                    WHERE e.chat_id=c.chat_id AND e.is_deleted_local=0 AND e.event_type NOT IN ('receipt','control')
+                    ORDER BY e.created_at DESC,e.logical_seq DESC,e.event_id DESC LIMIT 1) AS event_id
+                FROM conversations c WHERE c.is_hidden_local=0 AND ($active IS NULL OR c.chat_id<>$active)
+            )
+            """;
+        void Bind(SqliteCommand cmd) => cmd.Parameters.AddWithValue("$active", (object?)activeChatId ?? DBNull.Value);
+        var eventChats = new Dictionary<string, string>(StringComparer.Ordinal);
+        var older = new Dictionary<string, bool>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = selectionSql + """
+                SELECT e.event_id,e.chat_id,EXISTS(
+                    SELECT 1 FROM events p WHERE p.chat_id=e.chat_id AND p.is_deleted_local=0
+                        AND p.event_type NOT IN ('receipt','control')
+                        AND (p.created_at,p.logical_seq,p.event_id)<(e.created_at,e.logical_seq,e.event_id))
+                FROM selected s JOIN events e ON e.event_id=s.event_id;
+                """;
+            Bind(cmd);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string chatId = reader.GetString(1);
+                eventChats.Add(reader.GetString(0), chatId);
+                older.Add(chatId, reader.GetBoolean(2));
+            }
+        }
+        var selection = new MessageSelection(selectionSql, Bind);
+        var messages = LoadMessagesForChat(conn, "", ownName, "", ownAccountId, selection, false,
+            eventId => contexts[eventChats[eventId]]);
+        var windows = new Dictionary<string, MessageWindow>(StringComparer.Ordinal);
+        foreach (var message in messages)
+        {
+            string chatId = eventChats[message.Id];
+            windows.Add(chatId, new MessageWindow([message], older[chatId], false));
+        }
+        pendingChats = new HashSet<string>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT chat_id FROM pending_text_sends
+                UNION SELECT chat_id FROM pending_attachment_sends;
+                """;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) pendingChats.Add(reader.GetString(0));
+        }
+        return windows;
+    }
+
     private static MessageWindow LoadMessageSelection(SqliteConnection conn, string chatId, string ownName, string peerName,
         byte[]? ownAccountId, bool isSavedConversation, MessageSelection selection)
     {
@@ -99,19 +154,19 @@ public sealed partial class EncryptedVault
             hasOlder = reader.GetBoolean(0);
             hasNewer = reader.GetBoolean(1);
         }
-        // Queued local text belongs at the newest edge of whichever window reaches it.
-        if (!hasNewer)
-        {
-            var pending = LoadPendingTextSendEntriesInTx(conn, chatId, ownName, peerName, ownAccountId);
-            if (pending.Count > 0)
-            {
-                var known = messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-                messages.AddRange(pending.Where(m => known.Add(m.Id)));
-                if (messages.Count > 1)
-                    messages.Sort((left, right) => CompareCursor(left.Cursor!, right.Cursor!));
-            }
-        }
+        // Queued local messages belong at the newest edge of a window.
+        if (!hasNewer) AddPendingMessages(conn, messages, chatId, ownName, peerName, ownAccountId);
         return new MessageWindow(messages, hasOlder, hasNewer);
+    }
+
+    private static void AddPendingMessages(SqliteConnection conn, List<MessageEntry> messages, string chatId,
+        string ownName, string peerName, byte[]? ownAccountId)
+    {
+        var pending = LoadPendingTextSendEntriesInTx(conn, chatId, ownName, peerName, ownAccountId);
+        if (pending.Count == 0) return;
+        var known = messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        messages.AddRange(pending.Where(m => known.Add(m.Id)));
+        messages.Sort((left, right) => CompareCursor(left.Cursor!, right.Cursor!));
     }
     private static (string OwnName, string PeerName, byte[]? OwnAccountId, bool IsSavedConversation)? ReadConversationHeader(
         SqliteConnection conn, string chatId)
@@ -153,112 +208,17 @@ public sealed partial class EncryptedVault
         return reader.Read() ? new MessageCursor(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)) : null;
     });
 
-    // Per-chat content signature used only to validate already-authorized UI history caches.
-    // Unread flags and drafts stay out so merely opening a chat or typing does not invalidate it.
+    // Revisions change in the same transaction as the content they describe.
     public long ReadHistoryRevision(string chatId, CancellationToken ct = default) => RunRead(conn =>
     {
         ct.ThrowIfCancellationRequested();
-        ulong hash = 14695981039346656037UL;
-        void Mix(long value)
-        {
-            hash ^= unchecked((ulong)value);
-            hash *= 1099511628211UL;
-        }
-        void MixText(string? value)
-        {
-            if (value is null) { Mix(-1); return; }
-            var bytes = System.Text.Encoding.UTF8.GetBytes(value);
-            Mix(bytes.Length);
-            foreach (byte b in bytes)
-            {
-                hash ^= b;
-                hash *= 1099511628211UL;
-            }
-        }
-        void MixRow(SqliteDataReader reader)
-        {
-            for (int i = 0; i < reader.FieldCount; i++)
-            {
-                if (reader.IsDBNull(i)) Mix(-1);
-                else if (reader.GetFieldType(i) == typeof(string)) MixText(reader.GetString(i));
-                else if (reader.GetFieldType(i) == typeof(byte[])) MixText(Convert.ToHexString((byte[])reader.GetValue(i)));
-                else Mix(reader.GetInt64(i));
-            }
-        }
-        using (var events = conn.CreateCommand())
-        {
-            events.CommandText = """
-                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(is_deleted_local),0),
-                    COALESCE(SUM(is_withdrawn),0), COALESCE(SUM(COALESCE(edited_at,0)),0),
-                    COALESCE(SUM(COALESCE(edit_order,0)),0), COALESCE(SUM(length(body_text)),0),
-                    COALESCE(SUM(length(event_type)),0), COALESCE(SUM(length(event_id)),0),
-                    COALESCE(MAX(created_at),0), COALESCE(MAX(logical_seq),0),
-                    COALESCE(SUM(COALESCE(expires_at,0)),0)
-                FROM events WHERE chat_id=$chat;
-                """;
-            events.Parameters.AddWithValue("$chat", chatId);
-            using var reader = events.ExecuteReader();
-            if (reader.Read()) MixRow(reader);
-        }
-        using (var reactions = conn.CreateCommand())
-        {
-            reactions.CommandText = """
-                SELECT COUNT(*), COALESCE(SUM(length(er.reaction_text)),0), COALESCE(SUM(er.updated_at),0),
-                    COALESCE(SUM(length(er.mutation_id)),0), COALESCE(MAX(er.mutation_id),'')
-                FROM event_reactions er JOIN events e ON e.event_id=er.event_id WHERE e.chat_id=$chat;
-                """;
-            reactions.Parameters.AddWithValue("$chat", chatId);
-            using var reader = reactions.ExecuteReader();
-            if (reader.Read()) MixRow(reader);
-        }
-        using (var pending = conn.CreateCommand())
-        {
-            pending.CommandText = """
-                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(length(body_text)),0),
-                    COALESCE(SUM(length(COALESCE(reason,''))),0), COALESCE(MAX(created_at),0),
-                    COALESCE(MAX(logical_seq),0)
-                FROM pending_text_sends WHERE chat_id=$chat;
-                """;
-            pending.Parameters.AddWithValue("$chat", chatId);
-            using var reader = pending.ExecuteReader();
-            if (reader.Read()) MixRow(reader);
-        }
-        using (var pendingAttachments = conn.CreateCommand())
-        {
-            pendingAttachments.CommandText = """
-                SELECT COUNT(*), COALESCE(SUM(delivery_state),0), COALESCE(SUM(logical_seq),0),
-                    COALESCE(SUM(length(COALESCE(reason,''))),0), COALESCE(MAX(created_at),0)
-                FROM pending_attachment_sends WHERE chat_id=$chat;
-                """;
-            pendingAttachments.Parameters.AddWithValue("$chat", chatId);
-            using var reader = pendingAttachments.ExecuteReader();
-            if (reader.Read()) MixRow(reader);
-        }
-        using (var attachments = conn.CreateCommand())
-        {
-            attachments.CommandText = """
-                SELECT a.event_id, COALESCE(a.caption,''), a.file_name, a.file_kind, a.byte_count
-                FROM message_attachments a JOIN events e ON e.event_id=a.event_id
-                WHERE e.chat_id=$chat ORDER BY a.event_id;
-                """;
-            attachments.Parameters.AddWithValue("$chat", chatId);
-            using var reader = attachments.ExecuteReader();
-            while (reader.Read()) MixRow(reader);
-        }
-        using (var labels = conn.CreateCommand())
-        {
-            labels.CommandText = """
-                SELECT COALESCE(a.display_name,''), COALESCE(p.display_name,''), COALESCE(n.alias,'')
-                FROM conversations c LEFT JOIN account_meta a ON a.id=1
-                LEFT JOIN contacts p ON p.account_id=c.peer_account_id
-                LEFT JOIN contact_aliases n ON n.account_id=c.peer_account_id
-                WHERE c.chat_id=$chat;
-                """;
-            labels.Parameters.AddWithValue("$chat", chatId);
-            using var reader = labels.ExecuteReader();
-            if (reader.Read()) MixRow(reader);
-        }
-        return unchecked((long)hash);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT MAX(metadata_revision, COALESCE((SELECT revision FROM history_revisions WHERE chat_id=$chat), 0))
+            FROM history_revision_clock WHERE id=1;
+            """;
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        return Convert.ToInt64(cmd.ExecuteScalar());
     });
     public MessageWindow? ReadConversationWindow(string chatId, MessageCursor? cursor, bool before = true, bool inclusive = false,
         int limit = MessageWindowSize) =>

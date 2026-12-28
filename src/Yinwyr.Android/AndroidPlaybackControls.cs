@@ -37,6 +37,7 @@ internal sealed class AndroidPlaybackControls : IDisposable
         session = new MediaSession(context, "yinwyr-playback");
         try
         {
+            AndroidNotificationPresenter.EnsureChannels(context);
             // Attachment loading completes on a worker thread. MediaSession needs a looper for callbacks.
             using var handler = new Handler(Looper.MainLooper ?? throw new InvalidOperationException("Main looper unavailable."));
             session.SetCallback(new SessionCallback(this), handler);

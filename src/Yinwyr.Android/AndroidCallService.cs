@@ -27,7 +27,6 @@ public sealed class AndroidCallService : Service
     {
         base.OnCreate();
         Current = this;
-        AndroidNotificationPresenter.EnsureChannels(this);
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)

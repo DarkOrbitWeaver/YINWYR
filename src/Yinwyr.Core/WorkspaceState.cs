@@ -181,7 +181,8 @@ public sealed record WorkspaceSnapshot(
     string? AccountId = null,
     // Everyone blocked here, friend or not, so a block can always be lifted.
     IReadOnlyList<FriendEntry>? Blocked = null,
-    bool SyncEnabled = false)
+    bool SyncEnabled = false,
+    long Revision = 0)
 {
     public static WorkspaceSnapshot Empty { get; } = new(
         "",
