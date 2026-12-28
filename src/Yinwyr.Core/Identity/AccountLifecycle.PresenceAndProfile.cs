@@ -125,49 +125,42 @@ public sealed partial class AccountLifecycle
         }
     }
 
-    public async Task<int> BroadcastProfileUpdateAsync(
-        byte[]? syncAvatarOverride = null,
-        bool forceTombstone = false,
-        CancellationToken ct = default)
+    private async Task FlushPendingProfileUpdateAsync(WitnessedDirectory own, CancellationToken ct)
     {
-        var profile = vault.ReadLocalProfile();
-        long rev = Math.Max(1, vault.ReadLocalProfileRevision());
-        bool hidden = profile.Visibility == ProfileVisibility.Nobody;
-        if (hidden && !forceTombstone) return 0;
-
-        byte[]? candidate = hidden ? null : (syncAvatarOverride ?? profile.AvatarImage);
-        byte[]? avatar = candidate is { Length: > 0 and <= EncryptedVault.MaxSyncedAvatarBytes } raw
-            ? raw
-            : null;
-        byte[]? hash = avatar is not null ? SHA256.HashData(avatar) : null;
-        string? name = hidden ? null : profile.DisplayNameOverride ?? vault.ReadAccountDisplayName();
-        var payload = new ProfileUpdatePayload(rev, name, profile.Visibility, avatar, hash).Encode();
-
-        var snap = vault.BuildWorkspaceSnapshot(isOnline: true, hasMissingProof: false, summariesOnly: true);
-        int sent = 0;
-        var own = await RefreshDirectoryCoreAsync(ct).ConfigureAwait(false);
-        var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
-        foreach (var friend in snap.Friends)
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var update = vault.LoadDueProfileUpdate(now);
+        if (update is null) return;
+        byte[]? payload = null;
+        try
         {
-            if (ct.IsCancellationRequested) break;
-            if (friend.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned)) continue;
-            byte[] peerId;
-            try { peerId = Convert.FromHexString(friend.Id); }
-            catch (FormatException) { continue; }
-            try
+            if (!vault.SetProfileUpdateRetry(update.Revision, now + 120)) return;
+            payload = update.Encode();
+            var engine = AttachEngineCallbacks(new MessagingEngine(vault, wire));
+            bool complete = true;
+            foreach (byte[] peerId in vault.LoadDirectPeerIds())
             {
-                var peer = await RefreshPeerDirectoryAsync(peerId, ct).ConfigureAwait(false);
-                byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
-                    own.Chain.AccountId, peerId, own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
-                if (await engine.SendEphemeralEventAsync(
-                    gid, peerId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
-                    ApplicationEventKind.ProfileUpdate, payload,
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct).ConfigureAwait(false))
-                    sent++;
+                ct.ThrowIfCancellationRequested();
+                if (vault.ReadLocalProfileRevision() != update.Revision) return;
+                try
+                {
+                    var peer = await RefreshPeerDirectoryAsync(peerId, ct).ConfigureAwait(false);
+                    byte[] gid = PairingCeremony.DeriveCanonicalDirectGroupId(
+                        own.Chain.AccountId, peerId, own.Chain.RecoveryGeneration, peer.Chain.RecoveryGeneration);
+                    complete &= await engine.SendEphemeralEventAsync(
+                        gid, peerId, own.Chain, peer.Chain, own.Freshness, peer.Freshness,
+                        ApplicationEventKind.ProfileUpdate, payload,
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct, update.Revision).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not SessionExpiredException and not Yinwyr.Core.Transport.ServiceBusyException && CanTryAgainLater(ex))
+                { complete = false; }
             }
-            catch (Exception ex) when (CanTryAgainLater(ex)) { }
+            if (complete) vault.SetProfileUpdateRetry(update.Revision, null);
         }
-        return sent;
+        finally
+        {
+            if (payload is not null) CryptographicOperations.ZeroMemory(payload);
+            if (update.AvatarBytes is { } thumb) CryptographicOperations.ZeroMemory(thumb);
+        }
     }
 
     public async Task<int> BroadcastGroupMetaAsync(string chatId, CancellationToken ct = default, IReadOnlyList<byte[]>? extraRecipientIds = null)

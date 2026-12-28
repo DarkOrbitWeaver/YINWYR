@@ -472,8 +472,8 @@ public sealed partial class AccountHost
         try
         {
             vault.SetShowAccountNameOnLockScreen(enabled);
-            UpdateOptionalLockScreenHandleFile(enabled, vault.ReadAccountHandle());
             PresentPrivacy(vault.ReadPrivacyPreferences());
+            RemoveLegacyLockScreenHandle();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -491,52 +491,26 @@ public sealed partial class AccountHost
         return Path.Combine(path, "lock_screen_name.txt");
     }
 
-    // Default is OFF: no username is ever written or shown on the lock screen unless
-    // the user explicitly opts in via Settings -> Privacy. Turning it off or erasing the
-    // device deletes the file immediately.
     private bool TryReadShowAccountNameOnLockScreen()
     {
-        if (vault is not null)
-        {
-            try { return vault.ReadPrivacyPreferences().ShowAccountNameOnLockScreen; }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { }
-        }
-        try { return File.Exists(LockScreenHandlePath()); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        try { return vault?.ReadPrivacyPreferences().ShowAccountNameOnLockScreen == true; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        { return false; }
     }
 
     private string? TryReadOptionalLockScreenHandle()
     {
-        if (!TryReadShowAccountNameOnLockScreen()) return null;
-        try
-        {
-            string path = LockScreenHandlePath();
-            if (!File.Exists(path)) return null;
-            string handle = File.ReadAllText(path).Trim();
-            return string.IsNullOrWhiteSpace(handle) ? null : handle;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        try { return vault?.ReadAccountHandle(); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        { return null; }
     }
 
-    private void UpdateOptionalLockScreenHandleFile(bool enabled, string? accountHandle)
+    private void RemoveLegacyLockScreenHandle()
     {
-        try
-        {
-            string path = LockScreenHandlePath();
-            if (enabled && !string.IsNullOrWhiteSpace(accountHandle))
-            {
-                if (Path.GetDirectoryName(path) is { } parent)
-                    Directory.CreateDirectory(parent);
-                File.WriteAllText(path, accountHandle);
-            }
-            else if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
+        try { File.Delete(LockScreenHandlePath()); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Trace.TraceWarning($"Lock screen handle preference file update skipped ({ex.GetType().Name}).");
+            shell?.ShowOperationError("Couldn't remove the old lock screen name file.");
         }
     }
 }

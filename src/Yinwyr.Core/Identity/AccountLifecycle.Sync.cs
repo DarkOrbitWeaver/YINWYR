@@ -18,6 +18,8 @@ public sealed partial class AccountLifecycle
 
     private sealed class SyncCoordinator(AccountLifecycle lifecycle, EncryptedVault vault, YinwyrWireClient wire)
     {
+        private const int OwnerRetryDelaySeconds = 60;
+
         internal async Task<bool> SynchronizeAsync(WitnessedDirectory view,CancellationToken ct)
         {
             var chain=view.Chain;
@@ -109,7 +111,7 @@ public sealed partial class AccountLifecycle
                 .ToArray();
             if (activeOther.Length == 0) return true;
 
-            var pending = vault.LoadPendingOwnerSyncRows();
+            var pending = vault.LoadPendingOwnerSyncRows(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if (pending.Count == 0) return true;
 
             bool complete = true;
@@ -147,6 +149,7 @@ public sealed partial class AccountLifecycle
                         }
                         catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.InsufficientStorage)
                         {
+                            vault.DeferOwnerSyncRow(row, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + OwnerRetryDelaySeconds);
                             complete = false;
                             continue;
                         }
@@ -181,7 +184,10 @@ public sealed partial class AccountLifecycle
                 if (result.Accepted)
                     vault.ConfirmOwnerSyncEnvelope(row.EventId, row.TargetDeviceId, deliveryId, digest, activeOther);
                 else
+                {
+                    vault.DeferOwnerSyncRow(row, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + OwnerRetryDelaySeconds);
                     complete = false;
+                }
             }
             return complete;
         }

@@ -13,7 +13,7 @@ public sealed partial class EncryptedVault : IDisposable
     // 4 = message-first introductions (contacts.is_new_person, uploaded
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
-    internal const int CurrentSchemaVersion = 13;
+    internal const int CurrentSchemaVersion = 14;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();
@@ -491,6 +491,7 @@ public sealed partial class EncryptedVault : IDisposable
                 sealed_bytes BLOB,
                 payload_digest BLOB,
                 expires_at INTEGER,
+                next_retry_at INTEGER NOT NULL DEFAULT 0,
                 accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN(0,1)),
                 PRIMARY KEY(event_id, target_device_id)
             );
@@ -1044,6 +1045,9 @@ public sealed partial class EncryptedVault : IDisposable
             PruneDeliveryDedupInTx(conn, tx);
             SanitizePreviousReceiveStatesOnOpen(conn, tx);
             EnsureColumn(conn, tx, "owner_sync_outbox", "binary_payload", "BLOB NULL");
+            EnsureColumn(conn, tx, "owner_sync_outbox", "next_retry_at", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumn(conn, tx, "local_profile", "profile_retry_at", "INTEGER NULL");
+            EnsureColumn(conn, tx, "local_profile", "sync_avatar", "BLOB NULL");
             using (var syncTriggers = conn.CreateCommand())
             {
                 syncTriggers.Transaction = tx;

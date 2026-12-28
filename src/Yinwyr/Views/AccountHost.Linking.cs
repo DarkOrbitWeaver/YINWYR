@@ -21,11 +21,13 @@ public sealed partial class AccountHost
     private Action? clearLinkPage;
     private CancellationTokenSource? activeLinkFlowCts;
     private LinkDropCredentials? activeApproverOfferCreds;
+    private Control? deviceApprovalPage;
     private const string RequestPrefix = "YW-LINK-REQUEST-2:";
     private const string ReturnPrefix = "YW-LINK-RETURN-2:";
     private const string OwnerWelcomePrefix = "YW-OWNER-WELCOME-2:";
     private const string DeviceReplyPrefix = "YW-LINK-REPLY-3:";
     private const int LinkDropPollIntervalMs = 2500;
+    private const string WaitingForNewDevice = "Waiting for new device";
 
     private bool CanLink() => platformReady && !pinLocked && !platformContentHidden && AccountAvailability.CanLinkDevices && origin is not null &&
 #if DEBUG
@@ -511,6 +513,7 @@ public sealed partial class AccountHost
         var status = Note("Waiting for approval...");
         status.FontSize = 13;
         status.HorizontalAlignment = HorizontalAlignment.Center;
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var statusPill = new Border
         {
             Background = Palette.Inset,
@@ -880,7 +883,8 @@ public sealed partial class AccountHost
                 AutomationProperties.SetName(qrView, "Device link QR code");
                 string formattedCode = GetDisplayShortCode(creds.ShortCode);
 
-                var status = Note("Waiting for new device");
+                var status = Note(WaitingForNewDevice);
+                AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
                 var error = ErrorNote();
 
                 var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
@@ -993,6 +997,12 @@ public sealed partial class AccountHost
                         });
                         return;
                     }
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping &&
+                            ReferenceEquals(activeLinkFlowCts, scope) && status.Text != WaitingForNewDevice)
+                            status.Text = WaitingForNewDevice;
+                    });
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
@@ -1034,12 +1044,12 @@ public sealed partial class AccountHost
         }
     }
 
-    private void StartApproverScanJoinFlow(AccountLifecycle activeLifecycle)
+    private void StartApproverScanJoinFlow(AccountLifecycle activeLifecycle, string? cameraError = null)
     {
         if (!CanLink() || stopped || stopping || locking is not null) return;
         ClearLinkPage();
 
-        if (CanScanQrCamera)
+        if (cameraError is null && CanScanQrCamera)
         {
             var scope = BeginLinkFlowScope();
             Content = Page("Scan QR code", "Point camera at the QR code on your new device.", Progress());
@@ -1062,6 +1072,7 @@ public sealed partial class AccountHost
         AutomationProperties.SetName(input, "New device code");
 
         var error = ErrorNote();
+        error.Text = cameraError;
         var connect = Primary("Continue");
         var back = Link("Back");
         clearLinkPage = () => input.Text = "";
@@ -1088,10 +1099,12 @@ public sealed partial class AccountHost
         string? scanned = null;
         try { scanned = await scanQrCamera!(ct); }
         catch (OperationCanceledException) { return; }
-        catch (Exception)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or IOException or NotSupportedException)
         {
             if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
-                ShowApproveDeviceLink();
+                StartApproverScanJoinFlow(activeLifecycle, ex is UnauthorizedAccessException
+                    ? "Camera permission is off. Enter the code instead."
+                    : "Couldn't open the camera. Enter the code instead.");
             return;
         }
         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink()) return;
@@ -1258,6 +1271,14 @@ public sealed partial class AccountHost
         AccountLifecycle activeLifecycle, LinkDropCredentials creds, AccountLifecycle.PendingIncomingDeviceLink pending)
     {
         ClearLinkPage();
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            creds.Zero();
+            CryptographicOperations.ZeroMemory(pending.Request);
+            CryptographicOperations.ZeroMemory(pending.RequestCommitment);
+            ShowApproverScanError(activeLifecycle, ScreenProtectionUnavailable);
+            return;
+        }
         activeApproverOfferCreds = creds;
         string deviceLabel = string.IsNullOrWhiteSpace(pending.DeviceLabel) ? "New device" : pending.DeviceLabel;
 
@@ -1277,6 +1298,8 @@ public sealed partial class AccountHost
         clearLinkPage = () =>
         {
             matchCheck.IsChecked = false;
+            CryptographicOperations.ZeroMemory(pending.Request);
+            CryptographicOperations.ZeroMemory(pending.RequestCommitment);
             LeaveSensitiveSurface();
         };
 
@@ -1289,35 +1312,30 @@ public sealed partial class AccountHost
                 return;
             }
             activeApproverOfferCreds = null;
-            BeginWorkspace(async ct =>
+            clearLinkPage = null;
+            matchCheck.IsChecked = false;
+            BeginDeviceApproval(async ct =>
             {
-                try
-                {
-                    if (!CanLink() || !ReferenceEquals(lifecycle, activeLifecycle))
-                        throw new CryptographicException("Device linking unavailable.");
-                    await activeLifecycle.ApproveAndDeliverDeviceLinkAsync(creds, pending.Request, AdminProtector(), ct);
-                    ct.ThrowIfCancellationRequested();
-                    shell?.RefreshAccountSummary();
-                    UpdateServiceAccess();
-                    ShowDeviceLinkedSuccess(deviceLabel);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    shell?.ShowOperationError("Approval was interrupted. Check Devices before trying again.");
-                }
-                finally
-                {
-                    creds.Zero();
-                    CryptographicOperations.ZeroMemory(pending.Request);
-                    CryptographicOperations.ZeroMemory(pending.RequestCommitment);
-                }
+                if (!CanLink() || !ReferenceEquals(lifecycle, activeLifecycle))
+                    throw new CryptographicException("Device linking unavailable.");
+                await activeLifecycle.ApproveAndDeliverDeviceLinkAsync(creds, pending.Request, AdminProtector(), ct);
+                ct.ThrowIfCancellationRequested();
+                shell?.RefreshAccountSummary();
+                UpdateServiceAccess();
+                ShowLinkApprovalSent(deviceLabel);
+            }, () =>
+            {
+                creds.Zero();
+                CryptographicOperations.ZeroMemory(pending.Request);
+                CryptographicOperations.ZeroMemory(pending.RequestCommitment);
+                LeaveSensitiveSurface();
             });
         };
 
         deny.Click += (_, _) =>
         {
             CancelActiveLinkFlow(cancelRemoteOffer: true);
-            LeaveSensitiveSurface();
+            ClearLinkPage();
             shell?.RefreshAccountSummary();
             ShowShellContent();
         };
@@ -1348,21 +1366,38 @@ public sealed partial class AccountHost
         Touch();
     }
 
-    private void ShowDeviceLinkedSuccess(string deviceLabel)
+    private void ShowLinkApprovalSent(string deviceLabel)
     {
         ClearLinkPage();
         var done = Primary("Done");
         done.Click += (_, _) =>
         {
-            LeaveSensitiveSurface();
             shell?.RefreshAccountSummary();
             UpdateServiceAccess();
             ShowShellContent();
         };
-        Content = Page("Device linked", $"{deviceLabel} linked.", done);
+        Content = Page("Approval sent", $"Finish linking on {deviceLabel}.", done);
         Touch();
     }
 
+    private void BeginDeviceApproval(Func<CancellationToken, Task> approve, Action cleanup)
+    {
+        var page = Page("Approving device", "", Progress());
+        deviceApprovalPage = page;
+        BeginWorkspace(approve, () =>
+        {
+            deviceApprovalPage = null;
+            cleanup();
+        }, DescribeDeviceApprovalFailure);
+        if (ReferenceEquals(deviceApprovalPage, page)) Content = page;
+    }
+
+    private static string DescribeDeviceApprovalFailure(Exception error) => error switch
+    {
+        SessionExpiredException or ServiceClockException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+            => DescribeWorkspaceFailure(error),
+        _ => "Couldn't confirm approval. Check Devices before trying again."
+    };
 
     private static string GetDisplayShortCode(string? shortCode)
     {
@@ -1705,7 +1740,8 @@ public sealed partial class AccountHost
             finish.IsEnabled = agreed;
             if (agreed) error.Text = "";
         };
-        var resume = Link("Retry approval");
+        var resume = Link("Resume saved approval");
+        resume.IsVisible = vault?.HasSavedDeviceLinkApproval() == true;
         finish.Click += (_, _) =>
         {
             if (confirmed.IsChecked != true) { error.Text = "Confirm where the link code came from."; return; }
@@ -1769,12 +1805,19 @@ public sealed partial class AccountHost
             try
             {
                 var parsed = PairingCeremony.DecodeLinkRequest(request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                if (!parsed.AccountId.AsSpan().SequenceEqual(chain.AccountId)) { error.Text = "This request targets another account."; return; }
+                if (!parsed.AccountId.AsSpan().SequenceEqual(chain.AccountId))
+                {
+                    CryptographicOperations.ZeroMemory(request);
+                    error.Text = "This request targets another account.";
+                    return;
+                }
                 description = $"Device: {parsed.DeviceLabel}. Confirm that this is the exact request from the new device.";
             }
             catch (InvalidDataException)
             {
-                description = "This request has expired. Start again on the new device.";
+                CryptographicOperations.ZeroMemory(request);
+                error.Text = "This request is invalid or expired. Start again on the new device.";
+                return;
             }
             ShowLinkConfirmation(request, description);
         };
@@ -1785,6 +1828,13 @@ public sealed partial class AccountHost
 
     private void ShowLinkConfirmation(byte[] request, string description)
     {
+        if (!EnterSensitiveSurface(requireProtection: true))
+        {
+            CryptographicOperations.ZeroMemory(request);
+            ReturnToWorkspace();
+            shell?.ShowOperationError(ScreenProtectionUnavailable);
+            return;
+        }
         ClearLinkPage();
         var digest = TransferField("Safety code", Convert.ToHexString(PairingCeremony.ComputeRequestCommitment(request)).ToLowerInvariant(), true, 96);
         var check = ConfirmCheck("I checked this exact request directly with the device I want to link.");
@@ -1798,29 +1848,36 @@ public sealed partial class AccountHost
             if (agreed) error.Text = "";
         };
         var back = Link("Back");
-        clearLinkPage = () => { digest.Text = ""; check.IsChecked = false; };
+        clearLinkPage = () =>
+        {
+            digest.Text = "";
+            check.IsChecked = false;
+            CryptographicOperations.ZeroMemory(request);
+            LeaveSensitiveSurface();
+        };
         approve.Click += (_, _) =>
         {
+            if (!CanLink() || !CanUseWorkspace()) return;
             if (check.IsChecked != true) { error.Text = "Check the request on your new device first."; return; }
-            BeginWorkspace(async ct =>
+            clearLinkPage = null;
+            digest.Text = "";
+            check.IsChecked = false;
+            BeginDeviceApproval(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");
+                var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
+                ct.ThrowIfCancellationRequested();
+                byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
                 try
                 {
-                    var result = await lifecycle.ApproveDeviceRequestAsync(request, AdminProtector(), ct);
                     ct.ThrowIfCancellationRequested();
-                    byte[] welcome = await lifecycle.CreateOwnerGroupWelcomeAsync(request, AdminProtector(), ct);
-                    try
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        ShowApprovalReturn(PackTransfer(DeviceReplyPrefix, ReturnPrefix, result.ApprovalReturn, OwnerWelcomePrefix, welcome));
-                    }
-                    finally { CryptographicOperations.ZeroMemory(welcome); }
+                    ShowApprovalReturn(PackTransfer(DeviceReplyPrefix, ReturnPrefix, result.ApprovalReturn, OwnerWelcomePrefix, welcome));
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    shell?.ShowOperationError("Approval was interrupted. Check Devices before trying again.");
-                }
+                finally { CryptographicOperations.ZeroMemory(welcome); }
+            }, () =>
+            {
+                CryptographicOperations.ZeroMemory(request);
+                LeaveSensitiveSurface();
             });
         };
         back.Click += (_, _) => ShowApproveDeviceLinkManual();
@@ -1861,13 +1918,13 @@ public sealed partial class AccountHost
     private void ShowApprovalReturn(string replyCode)
     {
         ClearLinkPage();
+        if (!EnterSensitiveSurface(requireProtection: true)) throw new ScreenProtectionException();
         var output = TransferField("Link code", replyCode, true, 260_000);
         var done = Primary("Done");
-        clearLinkPage = () => output.Text = "";
+        clearLinkPage = () => { output.Text = ""; LeaveSensitiveSurface(); };
         done.Click += (_, _) =>
         {
             ClearLinkPage();
-            LeaveSensitiveSurface();
             shell?.RefreshAccountSummary();
             UpdateServiceAccess();
             ShowShellContent();

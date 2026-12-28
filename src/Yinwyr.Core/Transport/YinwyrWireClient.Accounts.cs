@@ -17,21 +17,7 @@ public sealed class AccountSession(string token, long expiresAtUnixSeconds)
 
 public static class EnrollmentBinding
 {
-    public static byte[] Compute(ReadOnlySpan<byte> signedGenesis, ReadOnlySpan<byte> writeCapabilityHash, bool recovery = false)
-    {
-        if (writeCapabilityHash.Length != 32 || signedGenesis.Length is < 64 or > YinwyrWireClient.MaxControlBytes)
-            throw new ArgumentException("Invalid enrollment identity or capability.");
-        using var w = new CborCanonicalWriter();
-        w.WriteArrayHeader(recovery ? 3 : 2);
-        if (recovery) w.WriteText("yinwyr-recovery-v1");
-        w.WriteBytes(signedGenesis);
-        w.WriteBytes(writeCapabilityHash);
-        return SHA384.HashData(w.ToArray());
-    }
-
-    // Binding v2 also covers the password credential (like password reset),
-    // so a challenge cannot be replayed with a different password. The server
-    // still accepts v1 from older clients; new flows always use v2.
+    // Bind the password credential to the enrollment or recovery challenge.
     public static byte[] ComputeV2(ReadOnlySpan<byte> signedGenesis, ReadOnlySpan<byte> writeCapabilityHash,
         ReadOnlySpan<byte> passwordSalt, int passwordIterations, ReadOnlySpan<byte> passwordKey, bool recovery = false)
     {

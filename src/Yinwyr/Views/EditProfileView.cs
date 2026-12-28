@@ -15,7 +15,6 @@ namespace Yinwyr.Views;
 // Edit profile screen for photo, display name, username, and visibility.
 internal sealed class EditProfileView : UserControl
 {
-    private readonly string accountHandle;
     private readonly string accountId;
     private readonly string initialDisplayName;
     private readonly ProfileVisibility initialVisibility;
@@ -23,7 +22,7 @@ internal sealed class EditProfileView : UserControl
     private readonly Func<Task<(string FileName, byte[] Bytes)?>> pickPhotoAsync;
     private readonly Func<byte[], Task<byte[]?>> cropPhotoAsync;
     private readonly Func<ProfileEditResult, Task<string?>> saveAsync;
-    private readonly Action closeRequested;
+    private readonly Action<bool> closeRequested;
     private readonly bool canChangeUsername;
     private readonly Func<string, CancellationToken, Task<(string? NewHandle, string? Error)>>? renameUsernameAsync;
     private readonly TextBlock handleText;
@@ -53,7 +52,10 @@ internal sealed class EditProfileView : UserControl
     private WriteableBitmap? stagedAvatarBitmap;
     private WriteableBitmap? initialAvatarBitmap;
     private bool busy;
+    private bool renameBusy;
     private bool disposed;
+
+    internal bool IsBusy => busy || renameBusy;
 
     internal sealed record ProfileEditResult(
         string? DisplayName,
@@ -71,11 +73,10 @@ internal sealed class EditProfileView : UserControl
         Func<Task<(string FileName, byte[] Bytes)?>> pickPhotoAsync,
         Func<byte[], Task<byte[]?>> cropPhotoAsync,
         Func<ProfileEditResult, Task<string?>> saveAsync,
-        Action closeRequested,
+        Action<bool> closeRequested,
         bool canChangeUsername = false,
         Func<string, CancellationToken, Task<(string? NewHandle, string? Error)>>? renameUsernameAsync = null)
     {
-        this.accountHandle = accountHandle;
         this.currentHandle = accountHandle;
         this.accountId = accountId;
         this.initialDisplayName = initialDisplayName;
@@ -300,6 +301,7 @@ internal sealed class EditProfileView : UserControl
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false
         };
+        AutomationProperties.SetLiveSetting(renameError, AutomationLiveSetting.Assertive);
 
         var applyRenameBtn = new Button
         {
@@ -318,7 +320,12 @@ internal sealed class EditProfileView : UserControl
             Padding = new Thickness(12, 6)
         };
         cancelRenameBtn.Classes.Add("secondary");
-        cancelRenameBtn.Click += (_, _) => { renamePanel!.IsVisible = false; renameError.IsVisible = false; };
+        cancelRenameBtn.Click += (_, _) =>
+        {
+            if (IsBusy) return;
+            renamePanel!.IsVisible = false;
+            renameError.IsVisible = false;
+        };
 
         renamePanel = new StackPanel
         {
@@ -360,6 +367,7 @@ internal sealed class EditProfileView : UserControl
             AutomationProperties.SetName(changeHandleBtn, "Change username");
             changeHandleBtn.Click += (_, _) =>
             {
+                if (IsBusy) return;
                 renameInput.Text = currentHandle;
                 renameError.IsVisible = false;
                 renamePanel.IsVisible = !renamePanel.IsVisible;
@@ -482,6 +490,7 @@ internal sealed class EditProfileView : UserControl
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false
         };
+        AutomationProperties.SetLiveSetting(errorNote, AutomationLiveSetting.Assertive);
 
         var formBody = new StackPanel
         {
@@ -543,7 +552,7 @@ internal sealed class EditProfileView : UserControl
         RefreshAvatarPreview();
         KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape && !busy)
+            if (e.Key == Key.Escape)
             {
                 RequestClose();
                 e.Handled = true;
@@ -580,7 +589,7 @@ internal sealed class EditProfileView : UserControl
         {
             ProfileVisibility.Everyone => "Currently shared with verified friends.",
             ProfileVisibility.ContactsOnly => "Shared with verified friends.",
-            ProfileVisibility.Nobody => "Only on this device.",
+            ProfileVisibility.Nobody => "Contacts may still have earlier copies.",
             _ => ""
         };
     }
@@ -595,8 +604,8 @@ internal sealed class EditProfileView : UserControl
     private void RefreshAvatarPreview()
     {
         var bitmap = avatarChanged ? stagedAvatarBitmap : initialAvatarBitmap;
-        string name = string.IsNullOrWhiteSpace(nameInput.Text) ? accountHandle : nameInput.Text.Trim();
-        avatarInitials.Text = AvatarVisual.Initials(name, accountHandle);
+        string name = string.IsNullOrWhiteSpace(nameInput.Text) ? currentHandle : nameInput.Text.Trim();
+        avatarInitials.Text = AvatarVisual.Initials(name, currentHandle);
         avatarInitials.Foreground = AvatarVisual.Foreground(accountId);
         avatarCircle.Background = AvatarVisual.Background(accountId);
 
@@ -619,7 +628,7 @@ internal sealed class EditProfileView : UserControl
 
     private async Task ChangePhotoAsync()
     {
-        if (busy) return;
+        if (IsBusy || disposed) return;
         errorNote.IsVisible = false;
         try
         {
@@ -650,7 +659,7 @@ internal sealed class EditProfileView : UserControl
 
     private void RemovePhoto()
     {
-        if (busy) return;
+        if (IsBusy || disposed) return;
         if (stagedAvatarBitmap is not null) AttachmentBitmap.ClearAndDispose(stagedAvatarBitmap);
         stagedAvatarBitmap = null;
         if (stagedAvatarBytes is not null) CryptographicOperations.ZeroMemory(stagedAvatarBytes);
@@ -661,14 +670,16 @@ internal sealed class EditProfileView : UserControl
 
     private async Task SubmitSaveAsync()
     {
-        if (busy) return;
+        if (IsBusy || disposed) return;
         busy = true;
-        saveButton.IsEnabled = false;
+        saveButton.Content = "Saving…";
+        SetEditingEnabled(false);
         errorNote.IsVisible = false;
+        string? error;
         try
         {
             string? typed = nameInput.Text?.Trim();
-            string? effectiveName = string.IsNullOrWhiteSpace(typed) || string.Equals(typed, accountHandle, StringComparison.OrdinalIgnoreCase)
+            string? effectiveName = string.IsNullOrWhiteSpace(typed) || string.Equals(typed, currentHandle, StringComparison.OrdinalIgnoreCase)
                 ? null
                 : typed;
             var result = new ProfileEditResult(
@@ -677,32 +688,51 @@ internal sealed class EditProfileView : UserControl
                 avatarChanged && stagedAvatarBytes is not null ? "avatar.png" : null,
                 avatarChanged ? stagedAvatarBytes : null,
                 selectedVisibility);
-            string? err = await saveAsync(result);
-            if (!string.IsNullOrEmpty(err))
-            {
-                errorNote.Text = err;
-                errorNote.IsVisible = true;
-                return;
-            }
-            closeRequested();
+            error = await saveAsync(result);
         }
         finally
         {
             busy = false;
-            saveButton.IsEnabled = true;
+            saveButton.Content = "Save";
+            SetEditingEnabled(true);
         }
+        if (disposed) return;
+        if (string.IsNullOrEmpty(error))
+        {
+            closeRequested(true);
+            return;
+        }
+        errorNote.Text = error;
+        errorNote.IsVisible = true;
+    }
+
+    private void SetEditingEnabled(bool enabled)
+    {
+        saveButton.IsEnabled = enabled;
+        nameInput.IsEnabled = enabled;
+        changePhotoBtn.IsEnabled = enabled;
+        removePhotoBtn.IsEnabled = enabled;
+        visEveryoneBtn.IsEnabled = enabled;
+        visContactsBtn.IsEnabled = enabled;
+        visNobodyBtn.IsEnabled = enabled;
+        renamePanel.IsEnabled = enabled;
     }
 
     private async Task SubmitRenameAsync(Button button)
     {
-        if (renameUsernameAsync is null || busy) return;
+        if (renameUsernameAsync is null || IsBusy || disposed) return;
         string candidate = (renameInput.Text ?? "").Trim().TrimStart('@');
         if (string.IsNullOrWhiteSpace(candidate)) return;
         renameCts?.Cancel();
         renameCts?.Dispose();
         var cts = new CancellationTokenSource();
         renameCts = cts;
+        renameBusy = true;
+        object? label = button.Content;
+        button.Content = "Updating…";
         button.IsEnabled = false;
+        renameInput.IsEnabled = false;
+        saveButton.IsEnabled = false;
         renameError.IsVisible = false;
         try
         {
@@ -721,7 +751,11 @@ internal sealed class EditProfileView : UserControl
         }
         finally
         {
+            renameBusy = false;
+            button.Content = label;
             button.IsEnabled = true;
+            renameInput.IsEnabled = true;
+            saveButton.IsEnabled = true;
         }
     }
 
@@ -742,7 +776,7 @@ internal sealed class EditProfileView : UserControl
 
     private void RequestClose()
     {
-        if (busy) return;
-        closeRequested();
+        if (IsBusy || disposed) return;
+        closeRequested(false);
     }
 }

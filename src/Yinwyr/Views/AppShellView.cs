@@ -334,6 +334,7 @@ public sealed partial class AppShellView : UserControl
         connectionBannerText.Foreground = WarningText;
         connectionBannerText.TextWrapping = TextWrapping.NoWrap;
         connectionBanner.IsVisible = true;
+        AutomationProperties.SetLiveSetting(connectionBannerText, AutomationLiveSetting.Polite);
         connectionBannerText.Text = "Offline";
         AutomationProperties.SetName(connectionBanner, "Offline");
     }
@@ -349,6 +350,7 @@ public sealed partial class AppShellView : UserControl
         connectionBannerDot.Background = white;
         connectionBannerText.Foreground = white;
         connectionBannerText.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetLiveSetting(connectionBannerText, AutomationLiveSetting.Assertive);
         connectionBannerText.Text = message;
         connectionBanner.IsVisible = true;
         AutomationProperties.SetName(connectionBanner, message);
@@ -534,6 +536,7 @@ public sealed partial class AppShellView : UserControl
         ProjectLayout();
     }
     internal void ShowOperationError(string text)=>ShowLocalError(text);
+    internal void ShowOperationStatus(string text) => ShowLocalError(text);
 
     internal void RefreshAccountSummary()
     {
@@ -1365,7 +1368,7 @@ public sealed partial class AppShellView : UserControl
     internal void SetDeviceRemoved(bool removed) => settingsPane.SetDeviceRemoved(removed);
 
     // Shows Edit Profile or AvatarCropView as a dialog on PC or full-screen on Android.
-    internal async Task<T> ShowProfileOverlayAsync<T>(Func<Action<T>, Action, Control> buildControl)
+    internal async Task<T> ShowProfileOverlayAsync<T>(Func<Action<T>, Action, Control> buildControl, Func<bool>? canDismiss = null)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var opener = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
@@ -1390,7 +1393,11 @@ public sealed partial class AppShellView : UserControl
         Control view = buildControl(result => Finish(result), () => Finish(CancelValue()));
         fullScreenOverlayCard.Child = view;
         fullScreenOverlayScrim.IsVisible = true;
-        fullScreenOverlayDismiss = () => Finish(CancelValue());
+        fullScreenOverlayDismiss = () =>
+        {
+            if (canDismiss?.Invoke() == false) return;
+            Finish(CancelValue());
+        };
         UiTextScale.Apply(view, textScale);
         ProjectLayout();
         Dispatcher.UIThread.Post(() =>
@@ -2895,7 +2902,7 @@ public sealed partial class AppShellView : UserControl
         statusBannerText.FontSize = 13.5;
         statusBannerText.Foreground = PrimaryBrush;
         statusBannerText.VerticalAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetLiveSetting(statusBannerText, AutomationLiveSetting.Assertive);
+        AutomationProperties.SetLiveSetting(statusBannerText, AutomationLiveSetting.Polite);
 
         var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
         // Neutral glyph: a few callers report success here too ("Nickname saved"), and the text

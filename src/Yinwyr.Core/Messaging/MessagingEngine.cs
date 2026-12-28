@@ -1737,7 +1737,8 @@ public sealed class MessagingEngine
         ApplicationEventKind kind,
         byte[]? binaryPayload,
         long nowUnixSeconds,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        long? profileRevision = null)
     {
         if (kind is not (ApplicationEventKind.TypingIndicator or ApplicationEventKind.PresencePing
                 or ApplicationEventKind.ProfileUpdate or ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage
@@ -1757,6 +1758,7 @@ public sealed class MessagingEngine
         StoredAccountState? account = null;
         try
         {
+            if (profileRevision is long revision && vault.ReadLocalProfileRevision() != revision) return false;
             account = vault.LoadAccountState();
             var contact = vault.FindContact(peerAccountId);
             if (account is null || contact?.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned) ||
@@ -1805,6 +1807,11 @@ public sealed class MessagingEngine
         int acceptedPeers = 0;
         foreach (var attempt in attempts)
         {
+            if (profileRevision is long revision)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (vault.ReadLocalProfileRevision() != revision) return false;
+            }
             if (groupTyping is not null) ct.ThrowIfCancellationRequested();
             if (groupTyping is { } typing && (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= typingExpiry ||
                 !vault.CanUseGroupTyping(typing, ownChain.AccountId, peerAccountId))) break;
@@ -1831,7 +1838,7 @@ public sealed class MessagingEngine
             catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException) { }
             finally { CryptographicOperations.ZeroMemory(cap); }
         }
-        return acceptedPeers > 0 && (kind is not (ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage) ||
+        return acceptedPeers > 0 && (kind is not (ApplicationEventKind.GroupMeta or ApplicationEventKind.GroupMessage or ApplicationEventKind.ProfileUpdate) ||
             acceptedPeers == attempts.Count(attempt => !attempt.IsSibling));
     }
 

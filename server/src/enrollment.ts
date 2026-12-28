@@ -35,11 +35,7 @@ export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: num
       !isPasswordKey(passwordKey) || !isPasswordSalt(passwordSalt) || !isPasswordIterations(passwordIterations))
     invalid();
 
-  // Binding v2 also covers the password fields, like password reset does, so a
-  // challenge cannot be replayed with a different password credential. The v1
-  // binding (genesis + capability hash only) is still accepted for challenges
-  // started by older clients; new clients always start v2.
-  const bindingV1 = await sha384(encodeCbor(recovery ? ["yinwyr-recovery-v1", genesis, capHash] : [genesis, capHash]));
+  // Bind the password credential to the enrollment or recovery challenge.
   const bindingV2 = await sha384(encodeCbor([recovery ? "yinwyr-recovery-v2" : "yinwyr-enrollment-v2",
     genesis, capHash, passwordSalt, passwordIterations, passwordKey]));
   const challenge = await env.YINWYR_ACCOUNTS.prepare(
@@ -49,11 +45,10 @@ export async function completeEnrollment(env: Env, body: Uint8Array, nowSec: num
     throw new ApiError(401, "invalid_challenge", "Enrollment challenge expired or does not match this account.");
   }
   const storedBinding = new Uint8Array(challenge.registration_binding);
-  const binding = constantTimeEqual(storedBinding, bindingV2) ? bindingV2 :
-    constantTimeEqual(storedBinding, bindingV1) ? bindingV1 : null;
-  if (!binding) {
+  if (!constantTimeEqual(storedBinding, bindingV2)) {
     throw new ApiError(401, "invalid_challenge", "Enrollment challenge expired or does not match this account.");
   }
+  const binding = bindingV2;
 
   const parsed = recovery ? await verifyRecoveryReset(genesis) : await verifyAccountGenesis(genesis);
   const account = toHex(parsed.accountId);

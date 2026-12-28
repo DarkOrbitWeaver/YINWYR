@@ -86,6 +86,7 @@ public sealed class PinLockView : UserControl
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center
         };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
 
         unlockButton = new Button
         {

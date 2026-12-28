@@ -36,11 +36,16 @@ internal static class InstallerCore
     internal const string PayloadResource = "Yinwyr.Setup.payload.zip";
     internal const string ManifestResource = "Yinwyr.Setup.manifest.txt";
     internal const string DefaultVersion = "0.1.0-beta.1";
+    private const int MaxPayloadEntries = 1024;
+    private const long MaxExpandedPayloadBytes = 512L * 1024 * 1024;
 
     internal static string ReadVersion()
     {
-        var manifest = ReadManifest();
-        if (manifest is { Version.Length: > 0 }) return manifest.Version;
+        try
+        {
+            if (ReadManifest() is { } manifest) return manifest.Version;
+        }
+        catch (InvalidDataException) { }
         var attr = typeof(InstallerCore).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         return string.IsNullOrWhiteSpace(attr) ? DefaultVersion : attr.Split('+')[0];
     }
@@ -57,18 +62,23 @@ internal static class InstallerCore
     {
         using var stream = typeof(InstallerCore).Assembly.GetManifestResourceStream(ManifestResource);
         if (stream is null) return null;
+        if (stream.Length > 256 * 1024) throw new InvalidDataException("Setup manifest is too large.");
         using var reader = new StreamReader(stream);
         string? version = reader.ReadLine()?.Trim();
+        if (string.IsNullOrWhiteSpace(version)) throw new InvalidDataException("Setup version is missing.");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         while (reader.ReadLine() is { } line)
         {
             int sep = line.IndexOf('|');
-            if (sep <= 0 || sep + 1 >= line.Length) continue;
-            string hash = line[..sep].Trim();
-            string rel = line[(sep + 1)..].Trim();
-            if (hash.Length == 64 && rel.Length > 0) files[rel] = hash;
+            if (sep != 64 || !line.AsSpan(0, sep).ToString().All(Uri.IsHexDigit))
+                throw new InvalidDataException("Setup manifest contains an invalid hash.");
+            string path = NormalizePayloadPath(line[(sep + 1)..]);
+            if (files.Count >= MaxPayloadEntries || !files.TryAdd(path, line[..sep]))
+                throw new InvalidDataException("Setup manifest has too many files or a duplicate path.");
         }
-        return new PayloadManifest(version ?? DefaultVersion, files);
+        if (!files.ContainsKey("Yinwyr.Desktop.exe") || files.ContainsKey("Uninstall.exe"))
+            throw new InvalidDataException("Setup manifest has an invalid executable set.");
+        return new PayloadManifest(version, files);
     }
 
     internal static bool IsAppRunning(string mutexName)
@@ -102,30 +112,46 @@ internal static class InstallerCore
             int done = 0;
             using (var zip = new ZipArchive(zipStream, ZipArchiveMode.Read))
             {
+                if (zip.Entries.Count > MaxPayloadEntries) throw new InvalidDataException("Setup archive has too many entries.");
+                long remainingBytes = MaxExpandedPayloadBytes;
+                var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                byte[] buffer = new byte[64 * 1024];
                 foreach (var entry in zip.Entries)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (string.IsNullOrEmpty(entry.Name)) continue;
-
-                    string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                    if (string.IsNullOrEmpty(entry.Name) && entry.Length == 0) continue;
+                    string key = NormalizePayloadPath(entry.FullName);
+                    if (!manifest.Files.TryGetValue(key, out string? expectedHash) || !extracted.Add(key))
+                        throw new InvalidDataException("Setup archive has an unlisted or duplicate file.");
+                    if (entry.Length < 0 || entry.Length > remainingBytes)
+                        throw new InvalidDataException("Setup archive exceeds the expanded size limit.");
+                    remainingBytes -= entry.Length;
+                    string rel = key.Replace('/', Path.DirectorySeparatorChar);
                     string target = ResolveChildPath(stageDir, rel);
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
                     using (var input = entry.Open())
-                    using (var output = File.Create(target))
-                        input.CopyTo(output);
-
-                    string key = rel.Replace('\\', '/');
-                    if (manifest.Files.TryGetValue(key, out string? expectedHash))
+                    using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
                     {
-                        string actualHash = ComputeSha256Hex(target);
-                        if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException($"Payload verification failed for {rel}.");
+                        long remaining = entry.Length;
+                        int read;
+                        while ((read = input.Read(buffer)) != 0)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (read > remaining) throw new InvalidDataException("Setup file exceeds its declared length.");
+                            output.Write(buffer, 0, read);
+                            remaining -= read;
+                        }
+                        if (remaining != 0) throw new InvalidDataException("Setup file ended early.");
                     }
+                    if (!string.Equals(ComputeSha256Hex(target), expectedHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Payload verification failed for {rel}.");
 
                     done++;
                     progress.Report(new($"Installing {entry.Name}", done, manifest.Files.Count + 2));
                 }
+                if (extracted.Count != manifest.Files.Count)
+                    throw new InvalidDataException("Setup archive is missing a listed file.");
             }
 
             ct.ThrowIfCancellationRequested();
@@ -277,10 +303,28 @@ internal static class InstallerCore
         Registry.CurrentUser.DeleteSubKeyTree(paths.UninstallKey, throwOnMissingSubKey: false);
     }
 
+    private static string NormalizePayloadPath(string path)
+    {
+        string normalized = path.Replace('\\', '/');
+        foreach (string part in normalized.Split('/'))
+        {
+            if (part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ') ||
+                part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || IsReservedFileName(part))
+                throw new InvalidDataException("Setup archive contains an invalid path.");
+        }
+        return normalized;
+    }
+
+    private static bool IsReservedFileName(string part)
+    {
+        string name = part.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+        return name is "CON" or "PRN" or "AUX" or "NUL" ||
+            name.Length == 4 && (name.StartsWith("COM", StringComparison.Ordinal) || name.StartsWith("LPT", StringComparison.Ordinal)) &&
+            "123456789¹²³".Contains(name[3]);
+    }
+
     private static string ResolveChildPath(string root, string relative)
     {
-        if (Path.IsPathRooted(relative) || relative.Contains("..", StringComparison.Ordinal))
-            throw new InvalidDataException($"Invalid path in payload: {relative}");
         string fullRoot = Path.GetFullPath(root);
         string candidate = Path.GetFullPath(Path.Combine(fullRoot, relative));
         if (!candidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))

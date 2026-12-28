@@ -551,8 +551,10 @@ public sealed partial class EncryptedVault
                 UNION ALL
                 SELECT retry_at FROM outgoing_introductions WHERE peer_account_id NOT IN stopped
                 UNION ALL
-                SELECT $now WHERE EXISTS(SELECT 1 FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
-                    WHERE $ownerSync AND o.accepted=0 AND d.pending_removal=0)
+                SELECT MAX($now,o.next_retry_at) FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
+                    WHERE $ownerSync AND o.accepted=0 AND d.pending_removal=0
+                UNION ALL
+                SELECT MAX($now,profile_retry_at) FROM local_profile WHERE profile_retry_at IS NOT NULL
             );
             """;
         cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);

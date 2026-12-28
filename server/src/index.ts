@@ -472,7 +472,7 @@ export default {
         case "/v1/history/read":
         case "/v1/history/head":
         case "/v1/history/retire": {
-          if (env.YINWYR_ENABLE_HISTORY !== "true") {
+          if (url.pathname !== "/v1/history/retire" && env.YINWYR_ENABLE_HISTORY !== "true") {
             throw new ApiError(503, "history_disabled", "Cloud history sync is disabled pending qualification.");
           }
           const session = url.pathname === "/v1/history/retire"

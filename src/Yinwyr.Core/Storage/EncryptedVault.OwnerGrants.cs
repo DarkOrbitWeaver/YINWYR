@@ -138,7 +138,7 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
     });
 
-    internal List<OwnerSyncOutboxRow> LoadPendingOwnerSyncRows() => RunRead(conn =>
+    internal List<OwnerSyncOutboxRow> LoadPendingOwnerSyncRows(long now) => RunRead(conn =>
     {
         var list = new List<OwnerSyncOutboxRow>();
         using var cmd = conn.CreateCommand();
@@ -146,10 +146,11 @@ public sealed partial class EncryptedVault
             SELECT o.event_id,o.target_device_id,o.kind,o.body_text,o.target_event_id,o.logical_sequence,o.created_at,
                    o.delivery_id,o.sealed_bytes,o.payload_digest,o.expires_at,o.binary_payload
             FROM owner_sync_outbox o JOIN devices d ON d.device_id=o.target_device_id
-            WHERE o.accepted=0 AND d.pending_removal=0
+            WHERE o.accepted=0 AND d.pending_removal=0 AND o.next_retry_at<=$now
             ORDER BY o.created_at, o.logical_sequence, o.event_id, o.target_device_id
             LIMIT 64;
             """;
+        cmd.Parameters.AddWithValue("$now", now);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -161,6 +162,20 @@ public sealed partial class EncryptedVault
                 r.IsDBNull(11) ? null : (byte[])r[11]));
         }
         return list;
+    });
+
+    internal void DeferOwnerSyncRow(OwnerSyncOutboxRow row, long retryAt) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE owner_sync_outbox SET next_retry_at=$retry
+            WHERE event_id=$event AND target_device_id=$target AND accepted=0;
+            """;
+        cmd.Parameters.AddWithValue("$retry", retryAt);
+        cmd.Parameters.AddWithValue("$event", row.EventId);
+        cmd.Parameters.AddWithValue("$target", row.TargetDeviceId);
+        cmd.ExecuteNonQuery();
     });
 
     internal void StageOwnerSyncEnvelope(ControlChainState chain, FreshnessDecision proof, byte[] local,

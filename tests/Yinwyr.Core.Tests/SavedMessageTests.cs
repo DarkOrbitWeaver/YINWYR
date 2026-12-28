@@ -8,6 +8,87 @@ namespace Yinwyr.Core.Tests;
 public sealed class SavedMessageTests
 {
     [Fact]
+    public void HiddenProfileUpdateSurvivesRestartAndCannotBeClearedByAnEarlierReceipt()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-profile-retry-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        string path = Path.Combine(directory.FullName, "vault.db");
+        try
+        {
+            long firstRevision;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                SeedAccount(vault, RandomNumberGenerator.GetBytes(32));
+                vault.SetLocalProfileBatch("Fixture Alias", false, null, null, ProfileVisibility.ContactsOnly);
+                var visible = Assert.IsType<ProfileUpdatePayload>(vault.LoadDueProfileUpdate(100));
+                firstRevision = visible.Revision;
+                Assert.Equal("Fixture Alias", visible.DisplayName);
+                Assert.True(vault.SetProfileUpdateRetry(firstRevision, 220));
+                vault.SetLocalProfileBatch("Fixture Alias", false, null, null, ProfileVisibility.Nobody);
+                Assert.False(vault.SetProfileUpdateRetry(firstRevision, null));
+            }
+
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            var hidden = Assert.IsType<ProfileUpdatePayload>(reopened.LoadDueProfileUpdate(101));
+            Assert.True(hidden.Revision > firstRevision);
+            Assert.Equal(ProfileVisibility.Nobody, hidden.Visibility);
+            Assert.Null(hidden.DisplayName);
+            Assert.Null(hidden.AvatarBytes);
+            Assert.True(reopened.SetProfileUpdateRetry(hidden.Revision, 221));
+            Assert.Null(reopened.LoadDueProfileUpdate(220));
+            Assert.NotNull(reopened.LoadDueProfileUpdate(221));
+            Assert.True(reopened.SetProfileUpdateRetry(hidden.Revision, null));
+            Assert.Null(reopened.LoadDueProfileUpdate(222));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void DeferredOwnerRowsDoNotBlockNewerWorkAfterReopen()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-owner-retry-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] sibling = RandomNumberGenerator.GetBytes(16);
+        string path = Path.Combine(directory.FullName, "vault.db");
+        try
+        {
+            string newest;
+            using (var vault = EncryptedVault.OpenOrCreate(path, key))
+            {
+                SeedAccount(vault, RandomNumberGenerator.GetBytes(32));
+                vault.RunWriteTransaction((conn, tx) =>
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "INSERT INTO devices VALUES($device,'Sibling',X'',X'',X'',100,0,0);";
+                    cmd.Parameters.AddWithValue("$device", sibling);
+                    cmd.ExecuteNonQuery();
+                });
+                string chat = vault.EnsureSavedConversation()!.ChatId;
+                for (int i = 0; i < 64; i++) vault.AppendSavedText(chat, "Earlier", null, 101 + i);
+                newest = vault.AppendSavedText(chat, "Newer", null, 200);
+                var firstBatch = vault.LoadPendingOwnerSyncRows(200);
+                Assert.Equal(64, firstBatch.Count);
+                Assert.DoesNotContain(firstBatch, row => row.EventId == newest);
+                foreach (var row in firstBatch) vault.DeferOwnerSyncRow(row, 260);
+            }
+
+            using var reopened = EncryptedVault.OpenExisting(path, key);
+            Assert.Equal(newest, Assert.Single(reopened.LoadPendingOwnerSyncRows(259)).EventId);
+            Assert.Equal(64, reopened.LoadPendingOwnerSyncRows(260).Count);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public void UpgradingPreservesThePendingOwnerEnvelopeAndLocalMessage()
     {
         var directory = Directory.CreateTempSubdirectory("yinwyr-owner-outbox-");
@@ -52,7 +133,7 @@ public sealed class SavedMessageTests
             }
 
             using var upgraded = EncryptedVault.OpenExisting(path, key);
-            var pending = Assert.Single(upgraded.LoadPendingOwnerSyncRows());
+            var pending = Assert.Single(upgraded.LoadPendingOwnerSyncRows(101));
             Assert.Equal(eventId, pending.EventId);
             Assert.Equal(sibling, pending.TargetDeviceId);
             Assert.Equal(delivery, pending.DeliveryId);
@@ -64,7 +145,7 @@ public sealed class SavedMessageTests
             Assert.Equal("Before upgrade", Assert.Single(conversation.Messages).Body);
             Assert.Equal(MessageDeliveryState.Queued, Assert.Single(conversation.Messages).Delivery);
             upgraded.ConfirmOwnerSyncEnvelope(eventId, sibling, delivery, digest, [sibling]);
-            Assert.Empty(upgraded.LoadPendingOwnerSyncRows());
+            Assert.Empty(upgraded.LoadPendingOwnerSyncRows(101));
             var refreshed = Assert.Single(upgraded.BuildWorkspaceSnapshot(false, false).Conversations, c => c.Id == chatId);
             Assert.Equal(MessageDeliveryState.Synced, Assert.Single(refreshed.Messages).Delivery);
             Assert.False(upgraded.RunRead(conn =>

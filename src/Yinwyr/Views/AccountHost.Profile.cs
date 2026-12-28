@@ -44,14 +44,9 @@ public sealed partial class AccountHost
         EditProfileView? activeView = null;
         try
         {
-            await activeShell.ShowProfileOverlayAsync<bool>((onDone, onDismiss) =>
+            if (IsContentPrivate || !ReferenceEquals(shell, activeShell) || !ReferenceEquals(vault, activeVault)) return;
+            bool saved = await activeShell.ShowProfileOverlayAsync<bool>((onDone, _) =>
             {
-                void Close()
-                {
-                    activeView?.Cleanup();
-                    onDone(true);
-                }
-
                 string accountHandle = snap.AccountHandle;
                 activeView = new EditProfileView(
                     accountHandle,
@@ -65,11 +60,13 @@ public sealed partial class AccountHost
                         bytes,
                         OperatingSystem.IsAndroid() ? builder => activeShell.ShowProfileOverlayAsync<byte[]?>(builder) : null),
                     saveAsync: async edit => await CommitProfileEditAsync(activeVault, edit),
-                    closeRequested: Close,
+                    closeRequested: onDone,
                     canChangeUsername: isApproving && !signInNeeded && lifecycle is not null,
                     renameUsernameAsync: async (newHandle, ct) => await CommitUsernameRenameAsync(newHandle, ct));
                 return activeView;
-            });
+            }, canDismiss: () => activeView?.IsBusy != true);
+            if (saved && !IsContentPrivate && ReferenceEquals(shell, activeShell) && ReferenceEquals(vault, activeVault))
+                activeShell.ShowOperationStatus("Profile saved on this device.");
         }
         finally
         {
@@ -132,28 +129,34 @@ public sealed partial class AccountHost
             return "Workspace is unavailable.";
         try
         {
-            if (edit.AvatarChanged && edit.AvatarBytes is { Length: > 0 } rawAvatar)
+            await Task.Run(() =>
             {
-                using var decoded = await Task.Run(() => AttachmentImageDecoder.DecodeThumbnail(rawAvatar, CancellationToken.None, 256));
-                _ = decoded.Width;
-            }
-
-            await Task.Run(() => activeVault.SetLocalProfileBatch(
-                edit.DisplayName,
-                edit.AvatarChanged,
-                edit.AvatarFileName,
-                edit.AvatarBytes,
-                edit.Visibility));
+                byte[]? thumbnail = null;
+                try
+                {
+                    if (edit.AvatarChanged && edit.AvatarBytes is { Length: > 0 } rawAvatar)
+                    {
+                        using var decoded = AttachmentImageDecoder.DecodeThumbnail(rawAvatar, CancellationToken.None, 256);
+                        if (rawAvatar.Length > EncryptedVault.MaxSyncedAvatarBytes)
+                            thumbnail = ProfileAvatarCompressor.CompressForSync(rawAvatar);
+                    }
+                    activeVault.SetLocalProfileBatch(edit.DisplayName, edit.AvatarChanged, edit.AvatarFileName,
+                        edit.AvatarBytes, edit.Visibility, thumbnail);
+                }
+                finally
+                {
+                    if (thumbnail is not null) CryptographicOperations.ZeroMemory(thumbnail);
+                }
+            });
 
             var updated = await Task.Run(activeVault.ReadLocalProfile);
-            shell?.SetLocalProfile(updated);
-            shell?.RefreshAccountSummary();
-            if (lifecycle is { } activeLifecycle && !signInNeeded && !deviceRemoved)
+            if (!IsContentPrivate && ReferenceEquals(vault, activeVault) && shell is { } activeShell)
             {
-                bool hidden = edit.Visibility == ProfileVisibility.Nobody;
-                byte[]? syncThumb = hidden ? null : ProfileAvatarCompressor.CompressForSync(updated.AvatarImage);
-                _ = Task.Run(() => activeLifecycle.BroadcastProfileUpdateAsync(syncThumb, forceTombstone: hidden, CancellationToken.None));
+                activeShell.SetLocalProfile(updated);
+                activeShell.RefreshAccountSummary();
+                KickPendingRetry(restart: true);
             }
+            else if (updated.AvatarImage is { } image) CryptographicOperations.ZeroMemory(image);
             return null;
         }
         catch (LocalProfileException ex) { return ex.Message; }

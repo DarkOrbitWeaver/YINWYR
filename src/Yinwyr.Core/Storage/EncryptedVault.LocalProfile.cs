@@ -122,7 +122,7 @@ public sealed partial class EncryptedVault
                 cmd.CommandText = """
                     INSERT INTO local_profile(id, avatar_image, profile_revision)
                     VALUES(1, $avatar, 1)
-                    ON CONFLICT(id) DO UPDATE SET avatar_image=excluded.avatar_image,
+                    ON CONFLICT(id) DO UPDATE SET avatar_image=excluded.avatar_image,sync_avatar=NULL,
                         profile_revision=local_profile.profile_revision + 1;
                     """;
                 cmd.Parameters.AddWithValue("$avatar", (object?)cleaned ?? DBNull.Value);
@@ -141,10 +141,14 @@ public sealed partial class EncryptedVault
         bool updateAvatar,
         string? avatarFileName,
         byte[]? avatarEncoded,
-        ProfileVisibility visibility)
+        ProfileVisibility visibility,
+        byte[]? syncThumbnail = null)
     {
         if (!Enum.IsDefined(visibility))
             throw new ArgumentOutOfRangeException(nameof(visibility));
+        if (syncThumbnail is { Length: > MaxSyncedAvatarBytes } ||
+            syncThumbnail is not null && (!updateAvatar || avatarEncoded is null))
+            throw new ArgumentException("Invalid profile thumbnail.", nameof(syncThumbnail));
         string? normalizedName = NormalizeDisplayNameInput(displayName);
         byte[]? cleanedAvatar = updateAvatar ? PrepareAvatarImage(avatarFileName, avatarEncoded) : null;
         try
@@ -156,24 +160,29 @@ public sealed partial class EncryptedVault
                 if (updateAvatar)
                 {
                     cmd.CommandText = """
-                        INSERT INTO local_profile(id, display_name_override, avatar_image, profile_visibility, profile_revision)
-                        VALUES(1, $name, $avatar, $vis, 1)
+                        INSERT INTO local_profile(id, display_name_override, avatar_image, profile_visibility, profile_revision,
+                            profile_retry_at,sync_avatar)
+                        VALUES(1, $name, $avatar, $vis, 1, 0, $thumb)
                         ON CONFLICT(id) DO UPDATE SET
                             display_name_override=excluded.display_name_override,
                             avatar_image=excluded.avatar_image,
+                            sync_avatar=excluded.sync_avatar,
                             profile_visibility=excluded.profile_visibility,
+                            profile_retry_at=0,
                             profile_revision=local_profile.profile_revision + 1;
                         """;
                     cmd.Parameters.AddWithValue("$avatar", (object?)cleanedAvatar ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$thumb", (object?)syncThumbnail ?? DBNull.Value);
                 }
                 else
                 {
                     cmd.CommandText = """
-                        INSERT INTO local_profile(id, display_name_override, profile_visibility, profile_revision)
-                        VALUES(1, $name, $vis, 1)
+                        INSERT INTO local_profile(id, display_name_override, profile_visibility, profile_revision,profile_retry_at)
+                        VALUES(1, $name, $vis, 1, 0)
                         ON CONFLICT(id) DO UPDATE SET
                             display_name_override=excluded.display_name_override,
                             profile_visibility=excluded.profile_visibility,
+                            profile_retry_at=0,
                             profile_revision=local_profile.profile_revision + 1;
                         """;
                 }
@@ -195,6 +204,36 @@ public sealed partial class EncryptedVault
         cmd.CommandText = "SELECT profile_revision FROM local_profile WHERE id=1;";
         object? value = cmd.ExecuteScalar();
         return value is null || value is DBNull ? 0L : Convert.ToInt64(value);
+    });
+
+    internal ProfileUpdatePayload? LoadDueProfileUpdate(long now) => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.profile_revision,p.profile_visibility,
+                   CASE WHEN p.profile_visibility!=2 THEN COALESCE(p.display_name_override,a.display_name) END,
+                   CASE WHEN p.profile_visibility!=2 THEN COALESCE(p.sync_avatar,
+                       CASE WHEN length(p.avatar_image)<=$max THEN p.avatar_image END) END
+            FROM local_profile p JOIN account_meta a ON a.id=p.id
+            WHERE p.id=1 AND p.profile_retry_at<=$now;
+            """;
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$max", MaxSyncedAvatarBytes);
+        using var row = cmd.ExecuteReader();
+        if (!row.Read()) return null;
+        byte[]? thumb = row.IsDBNull(3) ? null : row.GetFieldValue<byte[]>(3);
+        return new ProfileUpdatePayload(row.GetInt64(0), row.IsDBNull(2) ? null : row.GetString(2),
+            (ProfileVisibility)row.GetInt32(1), thumb, thumb is null ? null : SHA256.HashData(thumb));
+    });
+
+    internal bool SetProfileUpdateRetry(long revision, long? retryAt) => RunWriteTransaction((conn, tx) =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE local_profile SET profile_retry_at=$retry WHERE id=1 AND profile_revision=$revision;";
+        cmd.Parameters.AddWithValue("$retry", (object?)retryAt ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$revision", revision);
+        return cmd.ExecuteNonQuery() == 1;
     });
 
     private static byte[]? PrepareAvatarImage(string? fileName, byte[]? encoded)

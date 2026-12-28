@@ -128,6 +128,7 @@ public sealed partial class LoginView : UserControl
     public LoginView()
     {
         InitializeComponent();
+        AutomationProperties.SetLiveSetting(SignInError, AutomationLiveSetting.Polite);
         TextInputOptions.SetShowSuggestions(UsernameBox, false);
         TextInputOptions.SetAutoCapitalization(UsernameBox, false);
         TextInputOptions.SetIsSensitive(PasswordBox, true);

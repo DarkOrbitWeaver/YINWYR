@@ -683,7 +683,7 @@ internal sealed class SettingsPane : UserControl
             bool on = showNameOnLockToggle.IsChecked == true;
             if (on != privacy.ShowAccountNameOnLockScreen) ShowAccountNameOnLockScreenRequested?.Invoke(on);
         };
-        body.Children.Add(SettingRow("Show username on lock screen", showNameOnLockToggle));
+        body.Children.Add(SettingRow("Show username on PIN screen", showNameOnLockToggle));
 
         var onlineCombo = new ComboBox
         {
@@ -912,24 +912,21 @@ internal sealed class SettingsPane : UserControl
 
     private void BuildCloudSync()
     {
-        bool multiDevice = snapshot.Devices.Count > 1;
-        bool syncOn = multiDevice || snapshot.SyncEnabled;
-        if (!AccountAvailability.CanSyncHistory && !multiDevice)
+        if (snapshot.Devices.Count <= 1)
         {
-            body.Children.Add(KeyValueRow("Online sync", syncOn ? "On" : "Off"));
+            body.Children.Add(KeyValueRow("Online sync", "Off"));
             return;
         }
         var toggle = new ToggleSwitch
         {
-            IsChecked = syncOn,
+            IsChecked = true,
             OnContent = "",
             OffContent = "",
             IsEnabled = false
         };
         AutomationProperties.SetName(toggle, "Online sync");
         body.Children.Add(SettingRow("Online sync", toggle));
-        if (multiDevice)
-            body.Children.Add(Note("Always on with multiple devices."));
+        body.Children.Add(Note("Always on with multiple devices."));
     }
 
     private void BuildNotifications()

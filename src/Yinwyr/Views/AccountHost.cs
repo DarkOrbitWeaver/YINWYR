@@ -1165,6 +1165,7 @@ public sealed partial class AccountHost : UserControl
         Dispatcher.UIThread.Post(() => debugHooks?.OnWorkspaceOpened?.Invoke(shell, lifecycle, vault));
 #endif
         PresentPrivacy(privacy);
+        RemoveLegacyLockScreenHandle();
         if (backgroundDelivery is not null)
             shell.SetNotificationPermissionState(backgroundDelivery.RequiresNotificationPermission, backgroundDelivery.HasNotificationPermission);
         UpdateServiceAccess();
@@ -1522,6 +1523,7 @@ public sealed partial class AccountHost : UserControl
         if (clearPrompt is not null) { clearPrompt(); return true; }
         if (operation is not null)
         {
+            if (deviceApprovalPage is not null && ReferenceEquals(Content, deviceApprovalPage)) return true;
             if (activeVoiceRecording is not null || activeVoiceReview is not null)
             {
                 StopVoiceForNavigation();
@@ -2205,6 +2207,7 @@ public sealed partial class AccountHost : UserControl
     private static TextBlock ErrorNote()
     {
         var error = Note("");
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
         error.Foreground = Palette.WarningText;
         error.IsVisible = false;
         error.PropertyChanged += (_, e) =>

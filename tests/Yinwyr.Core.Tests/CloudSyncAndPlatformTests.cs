@@ -166,7 +166,7 @@ public sealed class CloudSyncAndPlatformTests(Xunit.Abstractions.ITestOutputHelp
         Assert.True(AccountAvailability.CanCreateAccount);
         Assert.True(AccountAvailability.CanSendMessages);
         Assert.True(AccountAvailability.CanInviteContacts);
-        Assert.True(AccountAvailability.CanSyncHistory);
+        Assert.False(AccountAvailability.CanSyncHistory);
 #endif
 
         var protector = new ExternalSecretVaultKeyProtector(_ => throw new InvalidOperationException());

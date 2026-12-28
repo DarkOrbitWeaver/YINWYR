@@ -57,6 +57,13 @@ public sealed partial class EncryptedVault
         return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
     });
 
+    public bool HasSavedDeviceLinkApproval() => RunRead(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM pending_link WHERE id=1 AND approval_return IS NOT NULL);";
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+    });
+
     internal void SavePendingDeviceLink(PendingDeviceLink pending)
     {
         RunWriteTransaction((conn, tx) =>

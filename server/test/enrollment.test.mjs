@@ -48,7 +48,7 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     const now = Math.floor(Date.now() / 1000);
     const count = async table => (await db.prepare("SELECT COUNT(*) AS n FROM " + table).first()).n;
 
-    const make = async (handle, bindingMode = "v1") => {
+    const make = async (handle, bindingMode = "v2") => {
       const account = bytes(32), device = bytes(16), cap = bytes(32), capHash = hash("sha256", cap);
       const recovery = await pq(), admin = await pq(), mls = await pq(), archive = await pq(), service = await p256();
       const salt = bytes(16), passwordKey = bytes(32);
@@ -239,6 +239,11 @@ test("password enrollment verifies genesis and device proof, retries cleanly and
     await must(await post("accounts", encodeCbor(new Map(v2user.body).set(4, bytes(32)))), 401);
     v2user.body = await v2user.makeBody();
     await must(await post("accounts", encodeCbor(v2user.body)), 200);
+
+    // Binding v1 (which does not cover the password fields) is no longer accepted.
+    const v1user = await make("v1_user", "v1");
+    v1user.body = await v1user.makeBody();
+    await must(await post("accounts", encodeCbor(v1user.body)), 401);
 
     // A released handle stays on hold at genesis until the cooldown passes.
     await db.prepare("INSERT INTO released_handles(handle,released_at) VALUES(?,?)").bind("held_handle", now).run();

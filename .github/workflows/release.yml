@@ -54,6 +54,37 @@ jobs:
           version_code=$((major * 1000000 + minor * 1000 + patch + 1))
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "android-version-code=$version_code" >> "$GITHUB_OUTPUT"
+      - name: Check release configuration
+        shell: pwsh
+        env:
+          YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
+          YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
+          YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
+          YinwyrAndroidSigningCertificateHash: ${{ vars.YINWYR_ANDROID_SIGNING_CERTIFICATE_HASH }}
+        run: |
+          function Read-Origin([string]$value, [string]$name) {
+            $uri = $null
+            if (![Uri]::TryCreate($value, [UriKind]::Absolute, [ref]$uri) -or
+                $uri.Scheme -ne 'https' -or $uri.Port -ne 443 -or $uri.IsLoopback -or
+                [Uri]::CheckHostName($uri.IdnHost) -ne [UriHostNameType]::Dns -or
+                $uri.IdnHost.EndsWith('.example', [StringComparison]::OrdinalIgnoreCase) -or
+                $uri.UserInfo -or $value -cne $uri.GetLeftPart([UriPartial]::Authority)) {
+              throw "Missing or invalid $name."
+            }
+            return $uri
+          }
+          $service = Read-Origin $env:YinwyrServiceOrigin 'YINWYR_SERVICE_ORIGIN'
+          $witness = Read-Origin $env:YinwyrWitnessOrigin 'YINWYR_WITNESS_ORIGIN'
+          if ($service.IdnHost -eq $witness.IdnHost) { throw 'Service and witness origins must differ.' }
+          try { $key = [Convert]::FromBase64String($env:YinwyrWitnessPublicKey) }
+          catch { throw 'Missing or invalid YINWYR_WITNESS_PUBLIC_KEY.' }
+          if ($key.Length -ne 1312 -or [Convert]::ToBase64String($key) -cne $env:YinwyrWitnessPublicKey -or
+              -not ($key | Where-Object { $_ -ne 0 } | Select-Object -First 1)) {
+            throw 'Missing or invalid YINWYR_WITNESS_PUBLIC_KEY.'
+          }
+          if ($env:YinwyrAndroidSigningCertificateHash -cnotmatch '\A[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z') {
+            throw 'Missing or invalid YINWYR_ANDROID_SIGNING_CERTIFICATE_HASH.'
+          }
 
   server-gate:
     needs: resolve
@@ -108,6 +139,10 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish (Release, PublishAot from project)
+        env:
+          YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
+          YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
+          YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
         run: >
           dotnet publish src/Yinwyr.Desktop -c Release -p:RuntimeIdentifier=win-x64 -p:RestoreLockedMode=true -o publish
           "-p:Version=$env:VERSION" '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
@@ -142,6 +177,10 @@ jobs:
       - name: Publish (Release, arm64, AOT)
         env:
           ANDROID_VERSION_CODE: ${{ needs.resolve.outputs.android-version-code }}
+          YinwyrServiceOrigin: ${{ vars.YINWYR_SERVICE_ORIGIN }}
+          YinwyrWitnessOrigin: ${{ vars.YINWYR_WITNESS_ORIGIN }}
+          YinwyrWitnessPublicKey: ${{ vars.YINWYR_WITNESS_PUBLIC_KEY }}
+          YinwyrAndroidSigningCertificateHash: ${{ vars.YINWYR_ANDROID_SIGNING_CERTIFICATE_HASH }}
         run: >
           dotnet publish src/Yinwyr.Android -c Release -f net10.0-android36.0
           -p:RuntimeIdentifier=android-arm64 -p:RestoreLockedMode=true

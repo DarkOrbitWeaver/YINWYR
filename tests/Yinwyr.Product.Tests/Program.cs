@@ -1255,6 +1255,10 @@ internal static partial class Program
                 case "profile-recovery":
                     await ExerciseLocalProfileAndRecoveryAsync(window);
                     return;
+                case "profile-save-state":
+                    await ExerciseProfileOverlayDismissGuardAsync(window);
+                    await ExerciseEditProfileSaveStateAsync(window);
+                    return;
                 case "enrollment-names":
                     await ExerciseEnrollmentNamesAsync(window, captures);
                     return;
@@ -1330,6 +1334,8 @@ internal static partial class Program
         await ExerciseHostLockExportAsync(window, captures);
         await ExerciseSendDraftGuardsAsync(window);
         await ExerciseLocalProfileAndRecoveryAsync(window);
+        await ExerciseProfileOverlayDismissGuardAsync(window);
+        await ExerciseEditProfileSaveStateAsync(window);
         await ExerciseMilestone1AccountLifecycleAsync(window, captures);
         await ExercisePinGateKeepsPromptsBehindItAsync(window);
         await ExerciseOpenWorkspaceEraseAsync(window);
@@ -7044,16 +7050,20 @@ internal static partial class Program
             shell.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Save profile")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            for (int i = 0; i < 60 && host.DebugVault!.ReadLocalProfile().DisplayNameOverride != "My Local Alias"; i++)
+            bool ProfileSaveConfirmed() =>
+                !shell.GetVisualDescendants().OfType<EditProfileView>().Any() &&
+                shell.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                    t.IsEffectivelyVisible && t.Text == "Profile saved on this device.");
+            for (int i = 0; i < 60 && !ProfileSaveConfirmed(); i++)
             {
-                await Task.Delay(50);
                 await SettleAsync(window);
             }
             Require(host.DebugVault!.ReadLocalProfile().DisplayNameOverride == "My Local Alias" &&
-                    host.DebugVault!.ReadLocalProfile().Visibility == ProfileVisibility.ContactsOnly,
-                "Single Save in Edit Profile atomically persists display name and visibility in the encrypted vault.");
+                    host.DebugVault!.ReadLocalProfile().Visibility == ProfileVisibility.ContactsOnly && ProfileSaveConfirmed(),
+                "Saving persists the profile and confirms the local save after the editor closes.");
 
             // Reserved name shows error and preserves the previous valid local override.
+            settingsPane = shell.GetVisualDescendants().OfType<SettingsPane>().Single();
             settingsPane.GetVisualDescendants().OfType<Button>()
                 .Single(b => AutomationProperties.GetName(b) == "Edit profile")
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -7485,25 +7495,17 @@ internal static partial class Program
                     AutomationProperties.GetName(t) == "Show username on lock screen" && t.IsChecked == false),
                 "Privacy settings offers Show username on lock screen toggle defaulting to OFF.");
 
-            // Turning Show username ON persists and creates opt-in lock display; turning OFF removes it.
+            string legacyNamePath = Path.Combine(approvingDir, "lock_screen_name.txt");
+            File.WriteAllText(legacyNamePath, "fixture_alias");
             var showNameToggle = settingsPane.GetVisualDescendants().OfType<ToggleSwitch>()
                 .Single(t => AutomationProperties.GetName(t) == "Show username on lock screen");
             showNameToggle.IsChecked = true;
-            for (int i = 0; i < 40 && !File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")); i++)
-            {
-                await Task.Delay(25);
-                await SettleAsync(window);
-            }
-            Require(File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")),
-                "Opting in to Show username on lock screen persists the handle file.");
-            showNameToggle.IsChecked = false;
-            for (int i = 0; i < 40 && File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")); i++)
-            {
-                await Task.Delay(25);
-                await SettleAsync(window);
-            }
-            Require(!File.Exists(Path.Combine(approvingDir, "lock_screen_name.txt")),
-                "Turning off Show username on lock screen removes the handle file immediately.");
+            Require(host.DebugVault!.ReadPrivacyPreferences().ShowAccountNameOnLockScreen && !File.Exists(legacyNamePath),
+                "The PIN screen preference is stored in the vault and removes the legacy plaintext name.");
+            settingsPane.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Single(t => AutomationProperties.GetName(t) == "Show username on lock screen").IsChecked = false;
+            Require(!host.DebugVault!.ReadPrivacyPreferences().ShowAccountNameOnLockScreen && !File.Exists(legacyNamePath),
+                "Turning off the PIN screen name leaves no plaintext file.");
 
             // Sign out (keep data) in Normal mode returns cleanly to hidden-username password screen.
             shell.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == "Sign out")
@@ -8457,6 +8459,99 @@ internal static partial class Program
 
         public Task<MediaLibraryThumbnail?> LoadThumbnailAsync(MediaLibraryItem item, int maxEdge, CancellationToken ct = default) =>
             Task.FromResult<MediaLibraryThumbnail?>(new MediaLibraryThumbnail(2, 2, Enumerable.Repeat((byte)255, 16).ToArray()));
+    }
+
+    private static async Task ExerciseProfileOverlayDismissGuardAsync(MainWindow window)
+    {
+        window.Width = 1120;
+        window.Height = 740;
+        var shell = PreviewWorkspace.Create();
+        window.SetView(shell);
+        await SettleAsync(window);
+        bool allowDismiss = false;
+        var overlay = shell.ShowProfileOverlayAsync<bool>((onDone, onDismiss) =>
+            new StackPanel { Children = { new TextBlock { Text = "Profile editor fixture" } } },
+            canDismiss: () => allowDismiss);
+        await SettleAsync(window);
+        Require(!overlay.IsCompleted, "The profile overlay stays open while it is shown.");
+        Require(shell.TryBack(), "Back is consumed by the open profile overlay.");
+        await SettleAsync(window);
+        Require(!overlay.IsCompleted, "Back cannot dismiss a profile overlay whose guard refuses dismissal.");
+        allowDismiss = true;
+        shell.TryBack();
+        Require(!await overlay, "Back dismisses the overlay once its guard allows it.");
+    }
+
+    private static async Task ExerciseEditProfileSaveStateAsync(MainWindow window)
+    {
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EditProfileView.ProfileEditResult? captured = null;
+        int closeCalls = 0;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var view = new EditProfileView(
+            "sample", "sample-account", "Sample Name",
+            new LocalProfile("Saved Alias", null, ProfileVisibility.ContactsOnly),
+            isOnline: false,
+            pickPhotoAsync: () => Task.FromResult<(string, byte[])?>(null),
+            cropPhotoAsync: bytes => Task.FromResult<byte[]?>(bytes),
+            saveAsync: edit => { captured = edit; return pending.Task; },
+            closeRequested: saved =>
+            {
+                if (!saved) return;
+                closeCalls++;
+                closed.TrySetResult();
+            },
+            canChangeUsername: false);
+        window.Width = 1120;
+        window.Height = 740;
+        window.SetView(view);
+        await SettleAsync(window);
+        Button Save() => view.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Save profile");
+        TextBox Name() => view.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => AutomationProperties.GetName(t) == "Display name");
+        Require(!view.IsBusy && Equals(Save().Content, "Save") && Save().IsEnabled, "Profile Save starts idle.");
+        Name().Text = "My Local Alias";
+        Save().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        Require(view.IsBusy && !Save().IsEnabled && !Name().IsEnabled && Equals(Save().Content, "Saving…"),
+            "While the local write runs, Save is disabled and reports that it is saving.");
+        Require(closeCalls == 0 && captured is { DisplayName: "My Local Alias", Visibility: ProfileVisibility.ContactsOnly },
+            "The editor stays open until the local write finishes and submits the edited fields.");
+        pending.SetResult(null);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(closeCalls == 1 && !view.IsBusy && Save().IsEnabled && Equals(Save().Content, "Save"),
+            "After the local write succeeds, the editor closes once and Save returns to idle.");
+
+        var failing = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int failedCloseCalls = 0;
+        var errorView = new EditProfileView(
+            "sample", "sample-account", "Sample Name",
+            new LocalProfile(null, null, ProfileVisibility.Everyone),
+            isOnline: false,
+            pickPhotoAsync: () => Task.FromResult<(string, byte[])?>(null),
+            cropPhotoAsync: bytes => Task.FromResult<byte[]?>(bytes),
+            saveAsync: _ => failing.Task,
+            closeRequested: _ => failedCloseCalls++,
+            canChangeUsername: false);
+        window.SetView(errorView);
+        await SettleAsync(window);
+        Button ErrorSave() => errorView.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Save profile");
+        ErrorSave().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await SettleAsync(window);
+        failing.SetResult("Choose a display name with 1 to 64 characters.");
+        for (int i = 0; i < 40 && !errorView.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                 t.IsEffectivelyVisible && t.Text == "Choose a display name with 1 to 64 characters."); i++)
+        {
+            await Task.Delay(25);
+            await SettleAsync(window);
+        }
+        var errorText = errorView.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "Choose a display name with 1 to 64 characters.");
+        Require(failedCloseCalls == 0 && ErrorSave().IsEnabled && Equals(ErrorSave().Content, "Save") &&
+                AutomationProperties.GetLiveSetting(errorText) == AutomationLiveSetting.Assertive,
+            "A failed local save keeps the editor open, restores Save, and exposes the error as a live status.");
     }
 
     private static async Task ExerciseQrProfileAndAuditAsync(MainWindow window, string? captures)

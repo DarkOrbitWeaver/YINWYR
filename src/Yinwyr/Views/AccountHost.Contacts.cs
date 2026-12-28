@@ -23,7 +23,8 @@ public sealed partial class AccountHost
     private bool HasServiceSession()=>!stopped && !stopping && locking is null && shell is not null && vault is not null &&
         lifecycle?.SessionExpiresAtUnixSeconds>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null)
+    private void BeginWorkspace(Func<CancellationToken,Task> action, Action? cleanup = null,
+        Func<Exception, string>? describeFailure = null)
     {
         if(pinLocked || platformContentHidden || !CanUseWorkspace()) { cleanup?.Invoke(); return; }
         Touch();
@@ -32,7 +33,7 @@ public sealed partial class AccountHost
         operationCancellation=cancellation;
         long generation=fence.CurrentGeneration;
         shell!.SetWorkspaceBusy(true);
-        operation=RunWorkspaceAsync(action,cancellation,generation,cleanup);
+        operation=RunWorkspaceAsync(action,cancellation,generation,cleanup,describeFailure);
     }
 
     // Keep network, secure-connection and identity failures distinguishable for the user.
@@ -54,7 +55,8 @@ public sealed partial class AccountHost
         _ => "Couldn't confirm the action. Check your connection and account before trying again."
     };
 
-    private async Task RunWorkspaceAsync(Func<CancellationToken,Task> action,CancellationTokenSource cancellation,long generation, Action? cleanup)
+    private async Task RunWorkspaceAsync(Func<CancellationToken,Task> action,CancellationTokenSource cancellation,
+        long generation, Action? cleanup, Func<Exception, string>? describeFailure)
     {
         await Task.Yield();
         try
@@ -67,6 +69,8 @@ public sealed partial class AccountHost
             InvalidOperationException or ArgumentException or InvalidDataException or LocalProfileException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
             {
+                if (!fence.IsStillValid(generation) || stopped || stopping || locking is not null ||
+                    pinLocked || platformContentHidden) return;
                 if (ex is HttpRequestException or System.Net.WebSockets.WebSocketException)
                     shell?.SetConnectionState(false);
                 ClearLinkPage();
@@ -74,7 +78,8 @@ public sealed partial class AccountHost
                 if (shell is not null)
                 {
                     try{await shell.RefreshLocalWorkspaceAsync();}catch(Exception refresh) when(refresh is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException){}
-                    shell.ShowOperationError(DescribeWorkspaceFailure(ex));
+                    if (!IsContentPrivate && fence.IsStillValid(generation))
+                        shell.ShowOperationError((describeFailure ?? DescribeWorkspaceFailure)(ex));
                 }
         }
         finally
@@ -518,10 +523,8 @@ public sealed partial class AccountHost
                 if(result.EventId.Length==0 && result.State is MessageDeliveryState.Failed) ForgetSentDraft(chatId,draftRevision);
                 return false;
             }
-            // Waiting for the other person or one of the devices is not a lost connection.
             if(result.State is MessageDeliveryState.Queued or MessageDeliveryState.Uncertain)
             {
-                workspace.SetConnectionState(false);
                 // An older message may have made the retry loop wait minutes.
                 KickPendingRetry(restart: true);
             }

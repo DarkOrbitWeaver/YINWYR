@@ -30,7 +30,7 @@ public static class AccountAvailability
     public static bool CanPreviewImages => true;
     public static bool CanUseStickers => true;
     public const bool CanInviteContacts = true;
-    public const bool CanSyncHistory = true;
+    public const bool CanSyncHistory = false;
     public static bool CanUseCalls => true;
 #endif
 }

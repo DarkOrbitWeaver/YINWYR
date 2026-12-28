@@ -245,6 +245,7 @@ public sealed partial class AccountLifecycle
         }
         foreach (byte[] peer in vault.LoadBlockedPeersWithGrant())
             await TryStepAsync("one block", () => RevokeMailboxGrantAsync(peer, token)).ConfigureAwait(false);
+        await TryStepAsync("profile", () => FlushPendingProfileUpdateAsync(own, token)).ConfigureAwait(false);
         if (requestedPeers is null) await TryStepAsync("KeyPackages", () => TopUpKeyPackagesAsync(token)).ConfigureAwait(false);
         var newMessages = vault.TakeNewMessages();
         return new InboxSyncResult(changed || newMessages.Count > 0, newMessages, busyRetryAfterSeconds);
