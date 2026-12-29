@@ -885,6 +885,23 @@ internal sealed class SettingsPane : UserControl
             list.Children.Add(new Border { Height = 1, Background = DividerBrush });
         }
 
+        var (syncOn, syncNote) = OnlineSyncState();
+        if (syncOn)
+        {
+            var syncToggle = new ToggleSwitch
+            {
+                IsChecked = true, OnContent = "", OffContent = "", IsEnabled = false
+            };
+            AutomationProperties.SetName(syncToggle, "Online sync");
+            list.Children.Add(SettingRow("Online sync", syncToggle));
+            list.Children.Add(Note(syncNote));
+        }
+        else
+        {
+            list.Children.Add(KeyValueRow("Online sync", "Off"));
+            list.Children.Add(Note(syncNote));
+        }
+
         if (AccountAvailability.CanLinkDevices && serviceAuthenticated &&
             snapshot.Devices.Any(d => d.IsCurrentDevice && d.IsApprovingDevice))
         {
@@ -899,11 +916,26 @@ internal sealed class SettingsPane : UserControl
         body.Children.Add(list);
     }
 
+    private (bool On, string Note) OnlineSyncState()
+    {
+        int activeDevices = snapshot.Devices.Count(d => !d.PendingRemoval && !d.AwaitingOwnerAdmission);
+        bool currentAwaiting = snapshot.Devices.Any(d => d.IsCurrentDevice && d.AwaitingOwnerAdmission);
+        bool on = snapshot.SyncEnabled && !currentAwaiting && activeDevices > 1;
+        string note = currentAwaiting
+            ? "Finishes when this device finishes linking."
+            : on ? "Always on with more than one device. This can't be changed here."
+            : activeDevices <= 1 ? "Turns on when you link another device."
+            : "Off for this account.";
+        return (on, note);
+    }
+
     private void BuildCloudSync()
     {
-        if (snapshot.Devices.Count <= 1)
+        var (on, note) = OnlineSyncState();
+        if (!on)
         {
             body.Children.Add(KeyValueRow("Online sync", "Off"));
+            body.Children.Add(Note(note));
             return;
         }
         var toggle = new ToggleSwitch
@@ -915,7 +947,7 @@ internal sealed class SettingsPane : UserControl
         };
         AutomationProperties.SetName(toggle, "Online sync");
         body.Children.Add(SettingRow("Online sync", toggle));
-        body.Children.Add(Note("Always on with multiple devices."));
+        body.Children.Add(Note(note));
     }
 
     private void BuildNotifications()
