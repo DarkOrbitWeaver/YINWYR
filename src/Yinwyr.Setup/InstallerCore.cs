@@ -94,16 +94,21 @@ internal static class InstallerCore
         if (IsAppRunning(paths.RunningMutex))
             throw new IOException("Close YINWYR before installing or updating.");
 
-        var manifest = ReadManifest() ?? throw new InvalidDataException("Setup payload manifest is missing.");
-        using var zipStream = typeof(InstallerCore).Assembly.GetManifestResourceStream(PayloadResource)
-            ?? throw new InvalidDataException("Setup payload archive is missing.");
-
         string appFull = Path.GetFullPath(paths.AppDir);
         string stageDir = appFull + ".staging";
         string backupDir = appFull + ".previous";
-
-        progress.Report(new("Checking files...", 0, manifest.Files.Count + 2));
         EnsureNotReparsePoint(appFull);
+        if (!Directory.Exists(appFull) && Directory.Exists(backupDir))
+        {
+            // A crash between the two renames leaves the last install here.
+            EnsureNotReparsePoint(backupDir);
+            Directory.Move(backupDir, appFull);
+        }
+
+        var manifest = ReadManifest() ?? throw new InvalidDataException("Setup payload manifest is missing.");
+        using var zipStream = typeof(InstallerCore).Assembly.GetManifestResourceStream(PayloadResource)
+            ?? throw new InvalidDataException("Setup payload archive is missing.");
+        progress.Report(new("Checking files...", 0, manifest.Files.Count + 2));
         if (Directory.Exists(stageDir)) RemoveTreeSafe(stageDir);
         Directory.CreateDirectory(stageDir);
 
