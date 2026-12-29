@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Yinwyr.Controls;
 using Yinwyr.Core;
 using Yinwyr.Core.Calls;
+using Yinwyr.Core.Encoding;
 using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
@@ -68,6 +69,7 @@ public sealed partial class AccountHost : UserControl
     private Task<bool>? autoUnlockCheck;
     private bool welcomeChecked;
     private int entryProbeVersion;
+    private string? entrySignInActionLabel;
     private Task<(bool Store, bool Administrator)>? entryQualification;
     private string? pendingChatAfterUnlock;
     private string? fullLockMessage;
@@ -329,7 +331,7 @@ public sealed partial class AccountHost : UserControl
                 return;
             }
             login.SetAvailability(true, false, false, "Checking device protection...", hasLocalVault: localPresent,
-                canRetryStorage: canRetryStorage, showRelink: deviceRemoved);
+                canRetryStorage: canRetryStorage, showRelink: deviceRemoved, signInActionLabel: entrySignInActionLabel);
             _ = CheckLocalEntryAsync(store, presence, signedOut, deviceRemoved, message, entryProbeVersion);
             return;
         }
@@ -343,13 +345,23 @@ public sealed partial class AccountHost : UserControl
         bool linkAllowed = removed && CanLinkByPolicy();
         bool canSignIn = false, canLink = false, showName = false;
         string? handle = null;
+        string? actionLabel = entrySignInActionLabel;
         try
         {
-            (canSignIn, canLink, showName, handle) = await Task.Run(() =>
+            var activeVault = vault;
+            (canSignIn, canLink, showName, handle, actionLabel) = await Task.Run(() =>
             {
                 bool name = !removed && TryReadShowAccountNameOnLockScreen();
+                string? pendingLabel = actionLabel;
+                if (pendingLabel is null && !removed && activeVault is not null)
+                {
+                    if (!activeVault.HasAccount() && activeVault.HasPendingDeviceLink())
+                        pendingLabel = "Finish linking";
+                    else if (activeVault.HasAccount() && activeVault.LoadEnrollment() is { IsConfirmed: false })
+                        pendingLabel = FinishLabelForPendingEnrollment(activeVault);
+                }
                 return ( !removed && presence == VaultPresence.Present && signInAllowed && store.CanOpenExisting,
-                    linkAllowed && store.IsProtectionQualified, name, name ? TryReadOptionalLockScreenHandle() : null);
+                    linkAllowed && store.IsProtectionQualified, name, name ? TryReadOptionalLockScreenHandle() : null, pendingLabel);
             });
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or InvalidOperationException or
@@ -358,14 +370,16 @@ public sealed partial class AccountHost : UserControl
             System.Diagnostics.Trace.TraceWarning($"Could not check local access ({ex.GetType().Name}).");
         }
         if (stopped || stopping || locking is not null || version != entryProbeVersion || !ReferenceEquals(Content, login)) return;
+        entrySignInActionLabel = null;
         string notice = message ?? (removed ? "This device was removed from your account."
             : signedOut ? canSignIn ? "" : "This device couldn't be unlocked right now. Your saved data has not been erased or replaced."
             : presence == VaultPresence.Interrupted ? "Your saved data is incomplete. Keep the existing files intact."
             : presence == VaultPresence.Unavailable ? "Can't access your saved data. Check storage access."
-            : canSignIn ? "Enter your password to unlock this device." : "Couldn't unlock your saved data.");
+            : canSignIn ? (actionLabel is null ? "Enter your password to unlock this device." : "Enter your password to finish setting up this device.")
+            : "Couldn't unlock your saved data.");
         login.SetAvailability(true, canSignIn, false, notice, canLink: canLink, hasLocalVault: presence != VaultPresence.Unavailable,
             canRetryStorage: platformReady && presence == VaultPresence.Unavailable, showAccountName: showName,
-            accountHandle: handle, showRelink: removed);
+            accountHandle: handle, showRelink: removed, signInActionLabel: actionLabel);
 #if DEBUG
         debugHooks?.OnEntryShown?.Invoke(this);
 #endif
@@ -945,11 +959,12 @@ public sealed partial class AccountHost : UserControl
     private async Task OpenAfterVaultAsync(CancellationToken ct, bool fromDeviceKey)
     {
         if (vault is not { } activeVault) throw new InvalidOperationException("No unlocked vault.");
-        var (hasAccount, pendingLink, enrollment) = await Task.Run(() =>
+        var (hasAccount, pendingLink, enrollment, finishLabel) = await Task.Run(() =>
         {
             bool hasAccount = activeVault.HasAccount();
-            return (hasAccount, !hasAccount && activeVault.HasPendingDeviceLink(),
-                hasAccount || fromDeviceKey ? activeVault.LoadEnrollment() : null);
+            var loaded = hasAccount || fromDeviceKey ? activeVault.LoadEnrollment() : null;
+            return (hasAccount, !hasAccount && activeVault.HasPendingDeviceLink(), loaded,
+                loaded is { IsConfirmed: false } ? FinishLabelForPendingEnrollment(activeVault) : null);
         }, ct);
         ct.ThrowIfCancellationRequested();
         if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
@@ -996,13 +1011,34 @@ public sealed partial class AccountHost : UserControl
             if (!ReferenceEquals(vault, activeVault)) throw new InvalidOperationException("The vault was closed.");
             vault = null;
             activeVault.Dispose();
+            entrySignInActionLabel = finishLabel;
             ShowEntry(enrollment is null
                 ? "Sign in again to refresh this device."
-                : "Enter your password to finish setting up this account.", allowAutoOpen: false);
+                : finishLabel == "Finish recovery"
+                    ? "Enter your password to finish recovery."
+                    : "Enter your password to finish setting up this account.", allowAutoOpen: false);
             return;
         }
         ct.ThrowIfCancellationRequested();
         await OpenWorkspaceAsync(ct, showPinGate: fromDeviceKey);
+    }
+    private static string FinishLabelForPendingEnrollment(EncryptedVault activeVault)
+    {
+        try
+        {
+            var log = activeVault.LoadControlLog();
+            if (log.Count > 0 &&
+                CoseControl.TryExtractUnverifiedPayload(log[^1], out _, out _, out byte[] raw, out _) &&
+                ControlRecordCodec.TryDecodePayload(raw, out var payload) &&
+                payload.Operation == ControlRecordType.RecoveryReset)
+                return "Finish recovery";
+        }
+        catch (Exception ex) when (ex is IOException or CryptographicException or InvalidDataException or InvalidOperationException or
+            Microsoft.Data.Sqlite.SqliteException)
+        {
+            Trace.TraceWarning($"Could not read pending enrollment kind ({ex.GetType().Name}).");
+        }
+        return "Finish creating account";
     }
 
     private static bool IsEntryFailure(Exception ex) =>
@@ -1031,6 +1067,24 @@ public sealed partial class AccountHost : UserControl
             else
                 await ReturnToEntryAsync("Couldn't finish creating the account.");
             return;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+            {
+                entrySignInActionLabel = "Finish creating account";
+                throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
+            }
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+            {
+                entrySignInActionLabel = "Finish creating account";
+                throw new EntryException("Account creation couldn't be confirmed. Enter your password to finish setting up this account on this device.");
+            }
+            throw;
         }
         ct.ThrowIfCancellationRequested();
         Store().SetSignedOut(false);

@@ -21,6 +21,7 @@ public sealed partial class AccountHost
     private Action? clearLinkPage;
     private CancellationTokenSource? activeLinkFlowCts;
     private LinkDropCredentials? activeApproverOfferCreds;
+    private Action? expireApproverPanel;
     private Control? deviceApprovalPage;
     private const string RequestPrefix = "YW-LINK-REQUEST-2:";
     private const string ReturnPrefix = "YW-LINK-RETURN-2:";
@@ -60,6 +61,8 @@ public sealed partial class AccountHost
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
             cts.Dispose();
         }
+        // The QR panel that owns the copy button is gone with the page.
+        expireApproverPanel = null;
         var offer = activeApproverOfferCreds;
         activeApproverOfferCreds = null;
         if (offer is not null)
@@ -77,6 +80,26 @@ public sealed partial class AccountHost
             {
                 offer.Zero();
             }
+        }
+    }
+    private async Task<byte[]> RequestForLinkAsync(AccountLifecycle activeLifecycle, byte[] accountId, string deviceLabel, CancellationToken ct)
+    {
+        if (vault is null || !vault.HasPendingDeviceLink())
+            return await activeLifecycle.BeginDeviceLinkAsync(accountId, deviceLabel, ct).ConfigureAwait(false);
+        byte[]? saved = await activeLifecycle.ReadPendingLinkRequestAsync(ct).ConfigureAwait(false);
+        if (saved is null)
+            throw new InvalidDataException("Pending link request missing.");
+        try
+        {
+            var parsed = PairingCeremony.DecodeLinkRequest(saved, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            if (!parsed.AccountId.AsSpan().SequenceEqual(accountId))
+                throw new InvalidDataException("Finish or erase the pending device link on this device first.");
+            return saved;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(saved);
+            throw;
         }
     }
 
@@ -146,8 +169,29 @@ public sealed partial class AccountHost
                 if (!CanRecover()) throw new CryptographicException("Account recovery unavailable.");
                 vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
                 lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-                await lifecycle.RecoverAccountAsync(entered, newPassword, OperatingSystem.IsAndroid() ? "Android" : "Windows",
-                    AdminProtector(), ct);
+                try
+                {
+                    await lifecycle.RecoverAccountAsync(entered, newPassword, OperatingSystem.IsAndroid() ? "Android" : "Windows",
+                        AdminProtector(), ct);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+                    {
+                        entrySignInActionLabel = "Finish recovery";
+                        throw new EntryException("Recovery couldn't be confirmed. Enter your password to finish recovery on this device.");
+                    }
+                    throw;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException)
+                {
+                    if (vault.HasAccount() && vault.LoadEnrollment() is { IsConfirmed: false })
+                    {
+                        entrySignInActionLabel = "Finish recovery";
+                        throw new EntryException("Recovery couldn't be confirmed. Enter your password to finish recovery on this device.");
+                    }
+                    throw;
+                }
                 ct.ThrowIfCancellationRequested();
                 Store().SetSignedOut(false);
                 await OpenWorkspaceAsync(ct, authenticated: true);
@@ -254,6 +298,20 @@ public sealed partial class AccountHost
                 }
             }
         };
+        bool codeHiddenForScan = CanScanQrCamera && string.IsNullOrWhiteSpace(initialError);
+        codeCard.IsVisible = !codeHiddenForScan;
+        if (codeHiddenForScan)
+        {
+            var enterCode = SecondaryActionButton("Enter code instead");
+            enterCode.HorizontalAlignment = HorizontalAlignment.Stretch;
+            enterCode.Click += (_, _) =>
+            {
+                codeCard.IsVisible = true;
+                enterCode.IsVisible = false;
+                FocusEntryPage(() => input.Focus());
+            };
+            stack.Children.Add(enterCode);
+        }
         stack.Children.Add(codeCard);
 
         var moreOptions = Link("More options");
@@ -274,6 +332,8 @@ public sealed partial class AccountHost
                 return;
             }
             input.Text = "";
+            continueBtn.IsEnabled = false;
+            continueBtn.Content = "Connecting...";
             StartNewDeviceOfferJoin(raw);
         }
 
@@ -435,8 +495,22 @@ public sealed partial class AccountHost
         {
             using var wire = CreateWire(new Uri(creds.ServiceOrigin, UriKind.Absolute));
             step = "poll";
+            byte[]? savedCommitment = null;
+            if (vault is { } existingVault && existingVault.HasPendingDeviceLink() && lifecycle is not null)
+            {
+                byte[]? savedRequest = await lifecycle.ReadPendingLinkRequestAsync(ct).ConfigureAwait(false);
+                if (savedRequest is not null)
+                    savedCommitment = PairingCeremony.ComputeRequestCommitment(savedRequest);
+            }
             var initialPoll = await AccountLifecycle.PollLinkDropAsNewDeviceAsync(
-                wire, creds, knownAccountId, null, consumeReply: false, ct).ConfigureAwait(false);
+                wire, creds, knownAccountId, savedCommitment, consumeReply: false, ct).ConfigureAwait(false);
+            if (initialPoll.State == NewDeviceDropPollState.ReplyReady && initialPoll.Reply is { } readyReply &&
+                savedCommitment is not null && initialPoll.AccountId is { Length: 32 } readyAccount)
+            {
+                step = "complete";
+                bool completed = await CompleteNewDeviceFromDropAsync(wire, creds, readyAccount, savedCommitment, readyReply, ct).ConfigureAwait(false);
+                if (completed) return;
+            }
             byte[]? accountId = knownAccountId ?? initialPoll.AccountId;
             if (accountId is not { Length: 32 })
             {
@@ -455,7 +529,7 @@ public sealed partial class AccountHost
             lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
             step = "begin";
             string deviceLabel = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-            byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(accountId, deviceLabel, ct).ConfigureAwait(false);
+            byte[] encodedRequest = await RequestForLinkAsync(lifecycle, accountId, deviceLabel, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             step = "submit";
             string safetyCode;
@@ -471,6 +545,12 @@ public sealed partial class AccountHost
                 vault.DiscardUnsubmittedPendingDeviceLink(encodedRequest);
                 throw;
             }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                // The relay already holds a request for this box, so an earlier response was lost. Resume the saved request.
+                requestCommitment = PairingCeremony.ComputeRequestCommitment(encodedRequest);
+                safetyCode = LinkDropProtocol.ComputeSafetyCode(creds.PairingSecret, creds.BoxId, requestCommitment);
+            }
             ct.ThrowIfCancellationRequested();
 
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -481,6 +561,18 @@ public sealed partial class AccountHost
                     return;
                 }
                 ShowNewDeviceWaitingApproval(creds, accountId, requestCommitment, safetyCode, scope);
+            });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // A request timeout is not a cancellation. The saved request stays on this device.
+            creds.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                    ShowNewDeviceLinkWithError(vault?.HasPendingDeviceLink() == true
+                        ? "Setup couldn't be confirmed. Reopen Link device on this device to resume the saved request."
+                        : "Couldn't reach your signed-in device. Check your connection and try again.");
             });
         }
         catch (OperationCanceledException)
@@ -589,6 +681,14 @@ public sealed partial class AccountHost
                     });
                     return;
                 }
+                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline. Will finish when connected.";
+                    });
+                }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
@@ -601,6 +701,15 @@ public sealed partial class AccountHost
                 await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ClearLinkPage();
+                ShowNewDeviceLinkWithError("Couldn't finish linking this device. Reopen Link device on this device to resume the saved request.");
+            });
+        }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
@@ -608,7 +717,7 @@ public sealed partial class AccountHost
             {
                 if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                 ClearLinkPage();
-                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device."));
+                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device. If a link request was already created on this device, reopen Link device to resume it."));
             });
         }
         finally
@@ -627,19 +736,46 @@ public sealed partial class AccountHost
         byte[] welcome = reply.OwnerGroupWelcome.ToArray();
         try
         {
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            TextBlock? stepNote = null;
+            async Task SetStepAsync(string text)
             {
-                if (ct.IsCancellationRequested || stopped || stopping) return;
-                Content = Page("Finishing setup", "Opening account...", Progress());
-                Touch();
-            });
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || stopped || stopping) return;
+                    if (stepNote is null)
+                    {
+                        stepNote = Note(text);
+                        AutomationProperties.SetLiveSetting(stepNote, AutomationLiveSetting.Polite);
+                        Content = Page("Finishing setup", "", stepNote, Progress());
+                    }
+                    else stepNote.Text = text;
+                    Touch();
+                });
+            }
 
+            await SetStepAsync("Confirming approval...");
             if (!CanLink()) throw new CryptographicException("Device linking is unavailable.");
             vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
             lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-            if (!vault.HasAccount()) await lifecycle.CompleteDeviceLinkAsync(approval, ct).ConfigureAwait(false);
+            if (!vault.HasAccount())
+            {
+                using var confirmBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                confirmBudget.CancelAfter(TimeSpan.FromSeconds(45));
+                try { await lifecycle.CompleteDeviceLinkAsync(approval, confirmBudget.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new InvalidDataException("Confirming approval timed out. Reopen Link device on this device to resume the saved approval.");
+                }
+            }
             ct.ThrowIfCancellationRequested();
-            await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, ct).ConfigureAwait(false);
+            await SetStepAsync("Opening your account...");
+            using var admissionBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            admissionBudget.CancelAfter(TimeSpan.FromSeconds(45));
+            try { await lifecycle.CompleteOwnerGroupAdmissionAsync(welcome, admissionBudget.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new InvalidDataException("Opening your account timed out. Reopen Link device on this device to resume the saved approval.");
+            }
             ct.ThrowIfCancellationRequested();
 
             try
@@ -717,7 +853,7 @@ public sealed partial class AccountHost
                     ShowNewDeviceLink();
                 };
 
-                var body = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
+                var body = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status, null);
                 Content = Page("Scan to connect",
                     "On your signed-in device, open Settings → Devices → Link a device.",
                     body, error, cancel);
@@ -777,9 +913,25 @@ public sealed partial class AccountHost
                         knownAccountId = claimedAcctId.ToArray();
                         vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
                         lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
-                        byte[] encodedRequest = await lifecycle.BeginDeviceLinkAsync(knownAccountId, deviceLabel, ct).ConfigureAwait(false);
-                        var (safetyCode, commitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
-                            wire, creds, knownAccountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+                        byte[] encodedRequest = await RequestForLinkAsync(lifecycle, knownAccountId, deviceLabel, ct).ConfigureAwait(false);
+                        string safetyCode;
+                        byte[] commitment;
+                        try
+                        {
+                            (safetyCode, commitment) = await AccountLifecycle.SubmitLinkRequestToDropAsync(
+                                wire, creds, knownAccountId, encodedRequest, deviceLabel, ct).ConfigureAwait(false);
+                        }
+                        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+                        {
+                            // The relay already holds a request for this box. Resume the saved request.
+                            commitment = PairingCeremony.ComputeRequestCommitment(encodedRequest);
+                            safetyCode = LinkDropProtocol.ComputeSafetyCode(creds.PairingSecret, creds.BoxId, commitment);
+                        }
+                        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
+                        {
+                            vault.DiscardUnsubmittedPendingDeviceLink(encodedRequest);
+                            throw;
+                        }
                         requestCommitment = commitment;
                         submitted = true;
                         byte[] capturedAccount = knownAccountId;
@@ -804,6 +956,24 @@ public sealed partial class AccountHost
                              outcome.AccountId is { Length: 32 } acctId && outcome.Reply is null)
                     {
                         if (knownAccountId is null) knownAccountId = acctId.ToArray();
+                        if (vault is not null && vault.HasPendingDeviceLink() && lifecycle is not null)
+                        {
+                            // An earlier submit landed even though its response was lost. Wait for
+                            // approval of the saved request instead of creating another one.
+                            byte[] saved = await RequestForLinkAsync(lifecycle, knownAccountId, deviceLabel, ct).ConfigureAwait(false);
+                            requestCommitment = PairingCeremony.ComputeRequestCommitment(saved);
+                            string savedSafety = LinkDropProtocol.ComputeSafetyCode(creds.PairingSecret, creds.BoxId, requestCommitment);
+                            submitted = true;
+                            byte[] capturedAccount = knownAccountId;
+                            byte[] capturedCommitment = requestCommitment;
+                            await Dispatcher.UIThread.InvokeAsync(() =>
+                            {
+                                if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope) || !CanLink())
+                                    return;
+                                ShowNewDeviceWaitingApproval(creds, capturedAccount, capturedCommitment, savedSafety, scope);
+                            });
+                            return;
+                        }
                     }
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
@@ -817,6 +987,14 @@ public sealed partial class AccountHost
                     });
                     return;
                 }
+                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline. Waiting to reconnect...";
+                    });
+                }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
@@ -829,6 +1007,15 @@ public sealed partial class AccountHost
                 await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ClearLinkPage();
+                ShowNewDeviceLinkWithError("Couldn't finish linking this device. Reopen Link device on this device to resume the saved request.");
+            });
+        }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
@@ -836,7 +1023,7 @@ public sealed partial class AccountHost
             {
                 if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                 ClearLinkPage();
-                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device."));
+                ShowNewDeviceLinkWithError(FriendlyLinkError(ex, "Couldn't finish linking this device. If a link request was already created on this device, reopen Link device to resume it."));
             });
         }
     }
@@ -891,7 +1078,7 @@ public sealed partial class AccountHost
                 AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
                 var error = ErrorNote();
 
-                var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status);
+                var card = BuildQrAndCodePanel(qrView, formattedCode, creds.ExpiresAtUnixSeconds, status, () => ShowApproveDeviceLink());
 
                 var morePanel = new StackPanel { Spacing = 8, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
                 var scanNew = SecondaryActionButton(CanScanQrCamera ? "Scan new device's QR" : "Enter new device's code");
@@ -927,7 +1114,7 @@ public sealed partial class AccountHost
 
                 clearLinkPage = () => { LeaveSensitiveSurface(); };
                 Content = Page("Connect a new device",
-                    "Scan this QR code or enter the 10-character code on your new device.",
+                    "Scan this with your other device.",
                     card, error, actions);
                 Touch();
 
@@ -976,12 +1163,7 @@ public sealed partial class AccountHost
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired.";
                         error.Text = "Generate a fresh code to link a device.";
-                        if (error.Parent is StackPanel panel && !panel.Children.OfType<Button>().Any(b => Equals(b.Content, "New code")))
-                        {
-                            var refresh = Primary("New code");
-                            refresh.Click += (_, _) => ShowApproveDeviceLink();
-                            panel.Children.Add(refresh);
-                        }
+                        expireApproverPanel?.Invoke();
                     });
                     return;
                 }
@@ -1016,14 +1198,17 @@ public sealed partial class AccountHost
                         if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
                         status.Text = "Code expired or cancelled.";
                         error.Text = "Generate a fresh code to link a device.";
-                        if (error.Parent is StackPanel panel && !panel.Children.OfType<Button>().Any(b => Equals(b.Content, "New code")))
-                        {
-                            var refresh = Primary("New code");
-                            refresh.Click += (_, _) => ShowApproveDeviceLink();
-                            panel.Children.Add(refresh);
-                        }
+                        expireApproverPanel?.Invoke();
                     });
                     return;
+                }
+                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope))
+                            status.Text = "Offline. Waiting to reconnect...";
+                    });
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
                 {
@@ -1036,6 +1221,14 @@ public sealed partial class AccountHost
 
                 await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                error.Text = "Couldn't check for the new device. Check your connection and try again.";
+            });
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1086,6 +1279,8 @@ public sealed partial class AccountHost
             string raw = input.Text?.Trim() ?? "";
             if (string.IsNullOrWhiteSpace(raw)) { error.Text = "Enter the QR code or 10-character code from the new device."; return; }
             input.Text = "";
+            connect.IsEnabled = false;
+            connect.Content = "Connecting...";
             StartApproverClaimJoinDrop(activeLifecycle, raw);
         };
         back.Click += (_, _) => ShowApproveDeviceLink();
@@ -1193,6 +1388,8 @@ public sealed partial class AccountHost
         AccountLifecycle activeLifecycle, LinkDropCredentials joinCreds, CancellationTokenSource scope)
     {
         var ct = scope.Token;
+        TextBlock? waiting = null;
+        string waitingText = "Waiting for the new device to finish connecting...";
         try
         {
             var claimed = await activeLifecycle.ClaimDeviceLinkJoinAsync(joinCreds, ct).ConfigureAwait(false);
@@ -1201,9 +1398,10 @@ public sealed partial class AccountHost
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
-                Content = Page("Confirm on your new device",
-                    $"Waiting for {claimed.Init.DeviceLabel} to finish connecting...",
-                    Progress());
+                waitingText = $"Waiting for {claimed.Init.DeviceLabel} to finish connecting...";
+                waiting = Note(waitingText);
+                AutomationProperties.SetLiveSetting(waiting, AutomationLiveSetting.Polite);
+                Content = Page("Confirm on your new device", "", waiting, Progress());
                 Touch();
             });
 
@@ -1237,6 +1435,11 @@ public sealed partial class AccountHost
                         });
                         return;
                     }
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope) && waiting is not null)
+                            waiting.Text = waitingText;
+                    });
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound ||
                                                      ex.StatusCode == System.Net.HttpStatusCode.Gone)
@@ -1249,12 +1452,35 @@ public sealed partial class AccountHost
                     });
                     return;
                 }
+                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // A per-request timeout is not a cancellation. Keep waiting and say so.
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope) && waiting is not null)
+                            waiting.Text = "Offline. Will finish when connected.";
+                    });
+                }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException)
                 {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !stopped && !stopping && ReferenceEquals(activeLinkFlowCts, scope) && waiting is not null)
+                            waiting.Text = "Offline. Will finish when connected.";
+                    });
                 }
 
                 await Task.Delay(LinkDropPollIntervalMs, ct).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            joinCreds.Zero();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (stopped || stopping || !ReferenceEquals(activeLinkFlowCts, scope)) return;
+                ShowApproverScanError(activeLifecycle, "Couldn't confirm the new device. Check your connection and try again.");
+            });
         }
         catch (OperationCanceledException)
         {
@@ -1318,6 +1544,9 @@ public sealed partial class AccountHost
             activeApproverOfferCreds = null;
             clearLinkPage = null;
             matchCheck.IsChecked = false;
+            approve.IsEnabled = false;
+            approve.Content = "Approving...";
+            deny.IsEnabled = false;
             BeginDeviceApproval(async ct =>
             {
                 if (!CanLink() || !ReferenceEquals(lifecycle, activeLifecycle))
@@ -1411,15 +1640,18 @@ public sealed partial class AccountHost
             : shortCode.Trim();
     }
 
-    private Control BuildQrAndCodePanel(QrCodeView qrView, string formattedShortCode, long expiresAtUnixSeconds, TextBlock status)
+    private Control BuildQrAndCodePanel(QrCodeView qrView, string formattedShortCode, long expiresAtUnixSeconds, TextBlock status, Action? regenerate)
     {
+        bool expiredShown = false;
+        bool forceExpired = false;
+        Button? copyButton = null;
+        expireApproverPanel = null;
         var panel = new StackPanel
         {
             Spacing = 14,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
-        // Elevated crisp white QR card
         var qrHost = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -1427,8 +1659,6 @@ public sealed partial class AccountHost
             Child = qrView
         };
         panel.Children.Add(qrHost);
-
-        // Unified horizontal code + copy card (never rendered empty)
         if (!string.IsNullOrWhiteSpace(formattedShortCode))
         {
             var codeCaption = new TextBlock
@@ -1458,14 +1688,15 @@ public sealed partial class AccountHost
             var copyBtn = new Button
             {
                 Content = copyIcon,
-                Width = 42,
-                Height = 42,
+                Width = OperatingSystem.IsAndroid() ? 48 : 42,
+                Height = OperatingSystem.IsAndroid() ? 48 : 42,
                 Padding = new Thickness(0),
                 CornerRadius = new CornerRadius(10),
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
+            copyButton = copyBtn;
             copyBtn.Classes.Add("secondary");
             ToolTip.SetTip(copyBtn, "Copy code");
             AutomationProperties.SetName(copyBtn, "Copy code");
@@ -1473,6 +1704,7 @@ public sealed partial class AccountHost
             string clipValue = formattedShortCode.Replace("-", "");
             copyBtn.Click += async (_, _) =>
             {
+                if (expiredShown) return;
                 var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
                 if (clipboard is null || string.IsNullOrEmpty(clipValue)) return;
                 await clipboard.SetTextAsync(clipValue);
@@ -1537,10 +1769,36 @@ public sealed partial class AccountHost
         void UpdateCountdown()
         {
             long remaining = Math.Max(0, expiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            countdownText.Text = remaining > 0
-                ? $"{remaining / 60}:{remaining % 60:00}"
-                : "Expired";
+            bool expired = forceExpired || remaining == 0;
+            countdownText.Text = expired
+                ? "Expired"
+                : $"{remaining / 60}:{remaining % 60:00}";
+            if (expired && !expiredShown)
+            {
+                // Same slot, same row: Copy becomes New code instead of adding a button below.
+                expiredShown = true;
+                qrView.Opacity = 0.35;
+                if (copyButton is { } staleCopy)
+                {
+                    staleCopy.IsEnabled = regenerate is not null;
+                    if (regenerate is not null)
+                    {
+                        staleCopy.Content = "New code";
+                        staleCopy.Width = double.NaN;
+                        staleCopy.MinWidth = 88;
+                        AutomationProperties.SetName(staleCopy, "Generate a new code");
+                        staleCopy.Click += (_, _) =>
+                        {
+                            staleCopy.IsEnabled = false;
+                            staleCopy.Content = "Creating...";
+                            regenerate();
+                        };
+                    }
+                }
+            }
         }
+        if (regenerate is not null)
+            expireApproverPanel = () => { forceExpired = true; UpdateCountdown(); };
         UpdateCountdown();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) =>
@@ -1666,6 +1924,8 @@ public sealed partial class AccountHost
     {
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone } =>
             "This code was not found or has expired.",
+        HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict } =>
+            "This code was already used to send a link request. Generate a new code and try again.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } =>
             "Too many active link codes. Wait a moment and try again.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden } =>
@@ -1704,7 +1964,9 @@ public sealed partial class AccountHost
                 vault ??= await Store().CreateAsync(ct, enableDeviceUnlock: Store().CanCreateDeviceUnlock);
                 lifecycle ??= CreateLifecycle(vault) ?? throw new CryptographicException("Account service unavailable.");
                 string label = OperatingSystem.IsAndroid() ? "Android" : "Windows";
-                byte[] request = await lifecycle.BeginDeviceLinkAsync(id, label, ct);
+                byte[] request;
+                try { request = await RequestForLinkAsync(lifecycle, id, label, ct); }
+                catch (InvalidDataException ex) { ShowNewDeviceLinkWithError(ex.Message); return; }
                 ct.ThrowIfCancellationRequested();
                 ShowPendingDeviceLink(request);
             });
@@ -1866,6 +2128,8 @@ public sealed partial class AccountHost
             clearLinkPage = null;
             digest.Text = "";
             check.IsChecked = false;
+            approve.IsEnabled = false;
+            approve.Content = "Approving...";
             BeginDeviceApproval(async ct =>
             {
                 if (!CanLink() || lifecycle is null) throw new CryptographicException("Device linking unavailable.");

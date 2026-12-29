@@ -58,7 +58,8 @@ public sealed partial class LoginView : UserControl
     public void SetAvailability(bool hasLocalAccount, bool canSignIn, bool canCreate, string message,
         bool canLink = false, bool canRecover = false,
         bool hasLocalVault = false, bool canRetryStorage = false,
-        bool showAccountName = false, string? accountHandle = null, bool showRelink = false)
+        bool showAccountName = false, string? accountHandle = null, bool showRelink = false,
+        string? signInActionLabel = null)
     {
         savedAccountHandle = accountHandle;
         usernameRequired = hasLocalAccount && showAccountName;
@@ -101,7 +102,7 @@ public sealed partial class LoginView : UserControl
         AccessNotice.IsVisible = !string.IsNullOrWhiteSpace(message);
 
         bool enabled = hasLocalAccount ? canSignIn : canCreate;
-        SignInButton.Content = usernameRequired ? "Sign in" : "Unlock";
+        SignInButton.Content = signInActionLabel ?? (usernameRequired ? "Sign in" : "Unlock");
         SignInButton.IsVisible = !showRelink || hasLocalAccount;
         SignInButton.IsEnabled = enabled;
         UsernameBox.IsVisible = usernameRequired;
