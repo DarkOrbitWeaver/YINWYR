@@ -3,12 +3,17 @@ param(
     [Parameter(Mandatory)] [string]$CoreAssembly,
     [Parameter(Mandatory)] [ValidateSet('win-x64', 'android-arm64')] [string]$Runtime,
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string]$Commit,
-    [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string]$Version,
+    [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$')] [string]$Version,
+    [string]$AndroidVersionCode = '',
     [Parameter(Mandatory)] [ValidatePattern('^\d+$')] [string]$RunId,
     [Parameter(Mandatory)] [ValidatePattern('^\d+$')] [string]$RunAttempt
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Version -match '(^|\.)0\d') { throw 'Version numbers must not have leading zeros.' }
+if ($Runtime -eq 'android-arm64' -and ($AndroidVersionCode -notmatch '^\d+$' -or [long]$AndroidVersionCode -le 1004)) {
+    throw 'Android version code must be above 1004, the last shipped code.'
+}
 $repository = Split-Path -Parent $PSScriptRoot
 $head = git -C $repository rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $head -cne $Commit) { throw 'The checkout does not match the reviewed commit.' }
@@ -81,9 +86,12 @@ $locks = foreach ($project in $projects) {
 
 $sdk = dotnet --version
 if ($LASTEXITCODE -ne 0) { throw 'Could not determine the .NET SDK version.' }
+$androidCode = $null
+if ($Runtime -eq 'android-arm64') { $androidCode = [long]$AndroidVersionCode }
 [ordered]@{
     commit = $Commit
     version = $Version
+    androidVersionCode = $androidCode
     runtime = $Runtime
     dotnetSdk = $sdk
     runId = $RunId

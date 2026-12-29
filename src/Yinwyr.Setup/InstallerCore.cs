@@ -35,7 +35,7 @@ internal static class InstallerCore
 {
     internal const string PayloadResource = "Yinwyr.Setup.payload.zip";
     internal const string ManifestResource = "Yinwyr.Setup.manifest.txt";
-    internal const string DefaultVersion = "0.1.0-beta.1";
+    internal const string DefaultVersion = "0.1.0-beta.2";
     private const int MaxPayloadEntries = 1024;
     private const long MaxExpandedPayloadBytes = 512L * 1024 * 1024;
 

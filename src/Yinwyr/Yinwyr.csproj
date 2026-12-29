@@ -21,15 +21,27 @@
        Release publishes pass -p:YinwyrBuildCommit=<sha> so an archive build without git
        history can still be reproduced with the same stamp. -->
   <Target Name="GenerateBuildStamp" BeforeTargets="CoreCompile">
-    <Exec Command="git rev-parse --short HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true"
-          StandardOutputImportance="low" Condition="'$(YinwyrBuildCommit)' == ''">
-      <Output TaskParameter="ConsoleOutput" PropertyName="YinwyrGitHash" />
+    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true"
+          StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="YinwyrHeadSha" />
     </Exec>
+    <Error Condition="'$(Configuration)' == 'Release' and '$(YinwyrBuildCommit)' == '' and '$(YinwyrAllowMissingBuildCommit)' != 'true'"
+           Text="Release builds must pass -p:YinwyrBuildCommit=&lt;reviewed commit sha&gt;. Local non-packaging Release compiles can pass -p:YinwyrAllowMissingBuildCommit=true." />
+    <Error Condition="'$(YinwyrBuildCommit)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrBuildCommit)', '^[0-9a-f]{7,40}$'))"
+           Text="YinwyrBuildCommit must be 7 to 40 lowercase hex characters." />
+    <Error Condition="'$(YinwyrBuildCommit)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrHeadSha)', '^[0-9a-f]{40}$')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(YinwyrHeadSha)', '^$(YinwyrBuildCommit)[0-9a-f]*$'))"
+           Text="YinwyrBuildCommit does not match this checkout. Refusing to stamp the wrong commit." />
     <PropertyGroup Condition="'$(YinwyrBuildCommit)' != ''">
       <YinwyrGitHash>$(YinwyrBuildCommit)</YinwyrGitHash>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(YinwyrBuildCommit)' == '' and '$(YinwyrHeadSha)' != ''">
+      <YinwyrGitHash>$(YinwyrHeadSha)</YinwyrGitHash>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(YinwyrGitHash)' != ''">
+      <YinwyrGitHashDisplay>$([System.String]::Copy('$(YinwyrGitHash)').Trim().Substring(0, 7))</YinwyrGitHashDisplay>
+    </PropertyGroup>
     <PropertyGroup>
-      <YinwyrBuildStampLine>namespace Yinwyr %7B internal static class BuildStamp %7B internal const string Version = &quot;$(Version)&quot;%3B internal const string Commit = &quot;$([System.String]::Copy('$(YinwyrGitHash)').Trim())&quot;%3B %7D %7D</YinwyrBuildStampLine>
+      <YinwyrBuildStampLine>namespace Yinwyr %7B internal static class BuildStamp %7B internal const string Version = &quot;$(Version)&quot;%3B internal const string Commit = &quot;$(YinwyrGitHashDisplay)&quot;%3B %7D %7D</YinwyrBuildStampLine>
     </PropertyGroup>
     <WriteLinesToFile File="$(IntermediateOutputPath)BuildStamp.g.cs" Lines="$(YinwyrBuildStampLine)" Overwrite="true" />
     <ItemGroup>
