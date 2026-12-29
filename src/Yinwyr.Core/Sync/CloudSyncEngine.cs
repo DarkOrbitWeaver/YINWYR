@@ -120,14 +120,16 @@ public static class CloudArchiveCrypto
             throw new ArgumentException("Both keys must be 256-bit.");
 
         var engine = new AesWrapEngine();
-        engine.Init(forWrapping: true, new KeyParameter(historyWrappingKey.ToArray()));
+        byte[] kek = historyWrappingKey.ToArray();
         byte[] dk = dataKey.ToArray();
         try
         {
+            engine.Init(forWrapping: true, new KeyParameter(kek));
             return engine.Wrap(dk, 0, dk.Length);
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(kek);
             CryptographicOperations.ZeroMemory(dk);
         }
     }
@@ -138,8 +140,22 @@ public static class CloudArchiveCrypto
             throw new CryptographicException("Invalid wrapped key parameters.");
 
         var engine = new AesWrapEngine();
-        engine.Init(forWrapping: false, new KeyParameter(historyWrappingKey.ToArray()));
-        return engine.Unwrap(wrappedKey.ToArray(), 0, wrappedKey.Length);
+        byte[] kek = historyWrappingKey.ToArray();
+        try
+        {
+            engine.Init(forWrapping: false, new KeyParameter(kek));
+            return engine.Unwrap(wrappedKey.ToArray(), 0, wrappedKey.Length);
+        }
+        // A wrong or retired archive key is a refusal like any other. Callers handle
+        // CryptographicException; the library's own exception type would escape them.
+        catch (Org.BouncyCastle.Crypto.InvalidCipherTextException)
+        {
+            throw new CryptographicException("Wrapped key rejected.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(kek);
+        }
     }
 
     public static (byte[] Ciphertext, byte[] WrappedDataKey, byte[] Nonce, byte[] Digest) SealChunk(
@@ -401,6 +417,15 @@ public sealed class CloudSyncEngine
         return (true, null);
     }
 
+    // Returns the plaintext of the archive head, or throws. Checks run cheapest first, and nothing is
+    // fetched or decrypted for a head this device may not open:
+    //   1. This device is on the witnessed roster and holds the key of the generation the signed policy
+    //      names. A device linked after the archive was written holds no key, and a key from a retired
+    //      generation does not count, so neither asks the service for anything.
+    //   2. The head is the one the witness confirmed, for the current generation and deletion floor, and
+    //      a device on the current roster signed it. A head signed by a removed device is refused.
+    //   3. The head is the one this device last saw, or its direct successor. Only then is its object fetched.
+    //   4. The account, the archive state and the proof are checked again after the download.
     public async Task<byte[]> DownloadVerifiedHeadAsync(
         ControlChainState chain, FreshnessDecision proof, long nowUnixSeconds, CancellationToken ct = default)
     {
@@ -409,6 +434,7 @@ public sealed class CloudSyncEngine
             account.IsFrozenEquivocation || !chain.SyncEnabled || !proof.IsCurrentFor(chain, nowUnixSeconds) ||
             !chain.IsAuthorizedMlsLeaf(account.MlsSigningPublicKey, account.OwnDeviceId))
             throw new CryptographicException("Current device authority required.");
+        ForgetKey(RequireArchiveKey(LoadSyncState(account.AccountId), chain));
 
         var head = await archiveTransport.FetchHeadAsync(account.AccountId, ct).ConfigureAwait(false)
             ?? throw new InvalidDataException("No archive head available.");
@@ -424,19 +450,22 @@ public sealed class CloudSyncEngine
                 writer.ArchiveWriterMlDsa44PublicKey, head.EncodeTbs(), head.WriterSignature))
             throw new CryptographicException("Invalid archive writer signature.");
 
+        var seen = RequireArchiveKey(LoadSyncState(account.AccountId), chain);
+        ForgetKey(seen);
+        if (!ContinuesFrom(seen, head, digest, objectLength: null))
+            throw new CryptographicException("Archive requires reconciliation.");
+
         var ciphertext = await archiveTransport.FetchObjectAsync(account.AccountId, head.ObjectId, ct).ConfigureAwait(false)
             ?? throw new InvalidDataException("Missing archive object.");
         ct.ThrowIfCancellationRequested();
-        var local = LoadSyncState(account.AccountId) ?? throw new InvalidOperationException("No sync state.");
-        if (local.HistoryWrappingKey is not { } key) throw new InvalidOperationException("No history key.");
+
+        var current = vault.LoadAccountState() ?? throw new InvalidOperationException("No local account.");
+        var local = RequireArchiveKey(LoadSyncState(account.AccountId), chain);
+        byte[] key = local.HistoryWrappingKey!;
         try
         {
-            bool same = local.HeadDigest is not null && local.HeadDigest.AsSpan().SequenceEqual(digest);
-            bool successor = head.WriterSequence == local.WriterSequence + 1 &&
-                head.ParentDigest.AsSpan().SequenceEqual(local.HeadDigest ?? []) &&
-                head.TotalArchiveBytes == local.BytesUsed + ciphertext.Length;
-            if (!local.Enabled || local.CurrentGeneration != head.Generation || local.DeletionFloor != head.DeletionFloor ||
-                !proof.ConfirmsArchive(chain, digest, nowUnixSeconds) || (!same && !successor))
+            if (current.IsRetired || current.IsFrozenEquivocation || head.Generation <= current.HighWaterDeletionFloor ||
+                !proof.ConfirmsArchive(chain, digest, nowUnixSeconds) || !ContinuesFrom(local, head, digest, ciphertext.Length))
                 throw new CryptographicException("Archive requires reconciliation.");
 
             return OpenManifestObject(head, key, ciphertext);
@@ -445,6 +474,33 @@ public sealed class CloudSyncEngine
         {
             CryptographicOperations.ZeroMemory(key);
         }
+    }
+
+    // The archive key this device holds must belong to the generation and floor the signed policy names.
+    private static StoredSyncState RequireArchiveKey(StoredSyncState? state, ControlChainState chain)
+    {
+        if (state is null) throw new InvalidOperationException("No sync state.");
+        if (state.HistoryWrappingKey is null) throw new InvalidOperationException("No history key.");
+        if (state.Enabled && state.CurrentGeneration == chain.SyncGeneration && state.DeletionFloor == chain.DeletionFloor)
+            return state;
+
+        ForgetKey(state);
+        throw new CryptographicException("Archive requires reconciliation.");
+    }
+
+    private static void ForgetKey(StoredSyncState state)
+    {
+        if (state.HistoryWrappingKey is { } key) CryptographicOperations.ZeroMemory(key);
+    }
+
+    // True when the head is the one this device last recorded, or the next commit after it.
+    // The byte total of a successor can only be checked once the length of its object is known.
+    private static bool ContinuesFrom(StoredSyncState state, ArchiveManifestCommit head, byte[] digest, int? objectLength)
+    {
+        if (state.HeadDigest is not null && state.HeadDigest.AsSpan().SequenceEqual(digest)) return true;
+        return head.WriterSequence == state.WriterSequence + 1 &&
+            head.ParentDigest.AsSpan().SequenceEqual(state.HeadDigest ?? []) &&
+            (objectLength is not int length || head.TotalArchiveBytes == state.BytesUsed + length);
     }
 
     private static byte[] OpenManifestObject(ArchiveManifestCommit head, byte[] key, byte[] ciphertext)

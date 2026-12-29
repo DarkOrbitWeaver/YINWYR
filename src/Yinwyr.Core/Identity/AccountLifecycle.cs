@@ -18,6 +18,10 @@ public sealed class SessionExpiredException : InvalidOperationException
 // The recovery key itself is wrong; the message is meant for people.
 public sealed class RecoveryKeyRefusedException(string message) : CryptographicException(message);
 
+// The saved safety code is not the one the directory publishes. Nothing is sealed to it, and the
+// person clears it by comparing the current code, which is why this is its own type.
+public sealed class ContactIdentityMismatchException(string message) : CryptographicException(message);
+
 // Owns one unlocked installation and its in-memory service session. The host must
 // drain its workspace writers and network consumers before disposing this owner.
 public sealed partial class AccountLifecycle : IAsyncDisposable
@@ -27,7 +31,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
     private readonly HttpFreshnessWitness? witness;
     private readonly string serviceOrigin;
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly SyncCoordinator sync;
+    private readonly OwnerDeviceSync sync;
     private readonly CancellationTokenSource closing = new();
     private readonly CancellationToken lifetime;
     private int closed;
@@ -46,7 +50,7 @@ public sealed partial class AccountLifecycle : IAsyncDisposable
         this.wire = wire;
         this.witness = witness;
         this.serviceOrigin = serviceOrigin;
-        sync = new SyncCoordinator(this, vault, wire);
+        sync = new OwnerDeviceSync(this, vault, wire);
         lifetime = closing.Token;
     }
 

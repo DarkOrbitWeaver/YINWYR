@@ -17,4 +17,23 @@
     <InternalsVisibleTo Include="Yinwyr.Desktop" Condition="'$(Configuration)' == 'Debug' or '$(YinwyrPerformanceTrace)' == 'true'" />
     <InternalsVisibleTo Include="Yinwyr.Android" Condition="('$(Configuration)' == 'Debug' and '$(YinwyrLocalWorker)' == 'true') or '$(YinwyrPerformanceTrace)' == 'true'" />
   </ItemGroup>
+  <!-- Settings shows which build is running, so the stamp comes from the build itself.
+       Release publishes pass -p:YinwyrBuildCommit=<sha> so an archive build without git
+       history can still be reproduced with the same stamp. -->
+  <Target Name="GenerateBuildStamp" BeforeTargets="CoreCompile">
+    <Exec Command="git rev-parse --short HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true"
+          StandardOutputImportance="low" Condition="'$(YinwyrBuildCommit)' == ''">
+      <Output TaskParameter="ConsoleOutput" PropertyName="YinwyrGitHash" />
+    </Exec>
+    <PropertyGroup Condition="'$(YinwyrBuildCommit)' != ''">
+      <YinwyrGitHash>$(YinwyrBuildCommit)</YinwyrGitHash>
+    </PropertyGroup>
+    <PropertyGroup>
+      <YinwyrBuildStampLine>namespace Yinwyr %7B internal static class BuildStamp %7B internal const string Version = &quot;$(Version)&quot;%3B internal const string Commit = &quot;$([System.String]::Copy('$(YinwyrGitHash)').Trim())&quot;%3B %7D %7D</YinwyrBuildStampLine>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)BuildStamp.g.cs" Lines="$(YinwyrBuildStampLine)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)BuildStamp.g.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

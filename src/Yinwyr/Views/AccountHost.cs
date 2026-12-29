@@ -19,6 +19,7 @@ using Yinwyr.Core.Identity;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Platform;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Sync;
 using Yinwyr.Core.Transport;
 
 namespace Yinwyr.Views;
@@ -81,14 +82,8 @@ public sealed partial class AccountHost : UserControl
     private Task? operation;
     private Task? locking;
     private Task? sessionExpiry;
-    private CancellationTokenSource? inboxSyncCancellation;
-    private Task? inboxSyncTask;
-    private readonly SemaphoreSlim inboxRetryWake = new(0, 1);
-    private volatile bool inboxWaitingForRetry;
-    private CancellationTokenSource? pendingRetryCancellation;
-    private Task? pendingRetryTask;
-    private readonly SemaphoreSlim pendingRetryWake = new(0, 1);
-    private int pendingRetryDelayMs = 1500;
+    // Owns every background sync schedule and retry for the open account. It starts with the workspace and stops with it.
+    private AccountSyncCoordinator? sync;
     // The last draft revision sent per chat, so a second tap on Send before the composer clears does not queue twice.
     private readonly Dictionary<string, long> sentDrafts = new(StringComparer.Ordinal);
     private Task lastTextWrite = Task.CompletedTask;
@@ -698,7 +693,7 @@ public sealed partial class AccountHost : UserControl
             Grid.SetColumn(shuffle, 1);
             nameRow.Children.Add(shuffle);
 
-            var hint = Note("Friends see this name once your profile is shared. Letters, numbers, spaces, or up to 3 emojis.");
+            var hint = Note("Letters, numbers, spaces, or up to 3 emojis.");
             hint.FontSize = 12.5;
             var error = ErrorNote();
             var create = Primary("Create account");
@@ -764,6 +759,46 @@ public sealed partial class AccountHost : UserControl
         long generation = fence.CurrentGeneration;
         operation = RunAsync(action, cancellation, generation, showWaitPage);
         idleTimer.Start();
+    }
+
+    // Page buttons that start network work go through here. The pressed button shows a
+    // running state and stops taking presses, so a slow request cannot be started twice
+    // and the user can see that it is working.
+    private void RunPageAction(Button button, Func<CancellationToken, Task> action)
+    {
+        if (operation is not null || locking is not null || stopped || stopping) return;
+        if (!button.IsEnabled) return;
+        object? idleContent = button.Content;
+        // The page itself goes quiet too, so a second control on it cannot start another
+        // request while this one is still working.
+        Control? pageRoot = ReferenceEquals(Content, shell) ? null : Content as Control;
+        button.Content = BusyButtonContent(idleContent);
+        button.IsEnabled = false;
+        if (pageRoot is not null) pageRoot.IsEnabled = false;
+        BeginWorkspace(action, () =>
+        {
+            button.Content = idleContent;
+            button.IsEnabled = true;
+            if (pageRoot is not null) pageRoot.IsEnabled = true;
+        });
+    }
+
+    private static Control BusyButtonContent(object? idleContent)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(new ProgressBar
+        {
+            IsIndeterminate = true, Width = 42, Height = 3, VerticalAlignment = VerticalAlignment.Center
+        });
+        if (idleContent is string label && label.Length > 0)
+            row.Children.Add(new TextBlock { Text = label + "…", VerticalAlignment = VerticalAlignment.Center });
+        return row;
     }
 
     private async Task RunAsync(Func<CancellationToken, Task> action, CancellationTokenSource cancellation, long generation, bool showWaitPage = true)
@@ -1342,146 +1377,79 @@ public sealed partial class AccountHost : UserControl
     private void StartWorkspaceServices(AppShellView workspace)
     {
         if (stopped || stopping || locking is not null || !ReferenceEquals(workspace, shell)) return;
-        StartSessionRenewal();
-        StartInboxSync();
-        KickPendingRetry();
+        StartSync();
         UpdateBackgroundDeliveryState();
     }
 
-    private void StartInboxSync()
+    // One coordinator per open account runs the wake channel, sign-in renewal and every retry.
+    // Opening local chats does not wait for it: offline leaves local history readable.
+    private void StartSync()
     {
-        if (!AccountAvailability.CanSendMessages || lifecycle is null || shell is null) return;
-        if (inboxSyncTask is { IsCompleted: false }) return;
-        var cancellation = new CancellationTokenSource();
-        inboxSyncCancellation = cancellation;
-        inboxSyncTask = RunInboxSyncAsync(lifecycle, cancellation);
+        if (!AccountAvailability.CanSendMessages || lifecycle is not { } owner || shell is null || sync is not null) return;
+        sync = new AccountSyncCoordinator(owner, new SyncHost(this, owner));
+        sync.Start();
     }
 
     public void OnNetworkAvailable()
     {
-        if (stopped || stopping || locking is not null || lifecycle is not { } owner || shell is null) return;
-        StartInboxSync();
-        if (inboxWaitingForRetry) SignalRetry(inboxRetryWake);
-        KickPendingRetry(restart: true);
-        _ = FlushGroupSendsAndRefreshAsync(owner);
+        if (stopped || stopping || locking is not null || lifecycle is null || shell is null) return;
+        ResumeSync();
     }
 
-    private static void SignalRetry(SemaphoreSlim wake)
+    // The network or the session came back: retry now instead of waiting out a local delay.
+    private void ResumeSync()
     {
-        try { wake.Release(); }
-        catch (SemaphoreFullException) { }
+        StartSync();
+        sync?.NotifyNetworkAvailable();
     }
 
-    private void KickPendingRetry(bool restart = false)
+    // Cancels the running pass and the wake channel and waits for both to end. Safe to call again.
+    private async Task StopSyncAsync()
     {
-        if (!AccountAvailability.CanSendMessages || stopped || stopping || locking is not null || lifecycle is null || vault is null) return;
-        if (pendingRetryTask is { IsCompleted: false })
+        var closing = sync;
+        sync = null;
+        if (closing is null) return;
+        try { await closing.DisposeAsync(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Trace.TraceWarning($"Sync stopped with {ex.GetType().Name}."); }
+    }
+
+    private void RequestPendingSends() => sync?.Request(SyncWork.PendingSends);
+
+    private void RequestGroupSends() => sync?.Request(SyncWork.GroupSends);
+
+    // Applies what the coordinator reports. Its calls arrive on a background thread.
+    private sealed class SyncHost(AccountHost host, AccountLifecycle owner) : IAccountSyncHost
+    {
+        // Group sends wait while the app is locked or its content is hidden.
+        public SyncWork PausedWork => host.pinLocked || host.platformContentHidden ? SyncWork.GroupSends : SyncWork.None;
+
+        public void OnConnection(bool online, bool atCapacity) => Dispatcher.UIThread.Post(() =>
         {
-            if (restart) SignalRetry(pendingRetryWake);
-            return;
-        }
-        var cancellation = new CancellationTokenSource();
-        pendingRetryCancellation = cancellation;
-        pendingRetryTask = RunPendingRetryAsync(cancellation);
-    }
+            if (Current) host.shell?.SetConnectionState(online, atCapacity: atCapacity);
+        });
 
-    private async Task RunPendingRetryAsync(CancellationTokenSource cancellation)
-    {
-        var ct = cancellation.Token;
-        int delayMilliseconds = Math.Clamp(pendingRetryDelayMs, 1500, 12000);
-        bool waitForService = false;
-        try
+        public void OnSession(bool signInNeeded)
         {
-            while (!ct.IsCancellationRequested)
+            host.signInNeeded = signInNeeded;
+            Dispatcher.UIThread.Post(() =>
             {
-                if (waitForService)
-                    await Task.Delay(delayMilliseconds, ct).ConfigureAwait(false);
-                else
-                    await pendingRetryWake.WaitAsync(TimeSpan.FromMilliseconds(delayMilliseconds), ct).ConfigureAwait(false);
-                waitForService = false;
-                if (stopped || stopping || locking is not null || lifecycle is not { } owner || vault is not { } activeVault)
-                    break;
-                bool hadPending = false;
-                try
-                {
-                    long nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    long? earliestDue = await Task.Run(() => activeVault.GetEarliestPendingRetryUnixSeconds(nowSec), ct).ConfigureAwait(false);
-                    if (earliestDue is null)
-                    {
-                        pendingRetryDelayMs = 1500;
-                        break;
-                    }
-                    if (earliestDue > nowSec)
-                    {
-                        // Nothing is due yet. Wait locally in chunks instead of
-                        // syncing against a service that told us to back off.
-                        delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(null, earliestDue, nowSec, delayMilliseconds);
-                        pendingRetryDelayMs = delayMilliseconds;
-                        continue;
-                    }
-                    hadPending = true;
-                    InboxSyncResult result = await owner.SyncPendingDirectInboxesAsync(ct).ConfigureAwait(false);
-                    bool atCapacity = result.RetryAfterSeconds is not null;
-                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(!atCapacity, atCapacity: atCapacity));
-                    if (result.Changed)
-                        Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
-                    nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    long? stillDue = await Task.Run(() => activeVault.GetEarliestPendingRetryUnixSeconds(nowSec), ct).ConfigureAwait(false);
-                    if (stillDue is null)
-                    {
-                        pendingRetryDelayMs = 1500;
-                        Dispatcher.UIThread.Post(() => RefreshWorkspaceAfterBackgroundChange());
-                        break;
-                    }
-                    // The service answered, yet something that is due can't go out, for example because its contact
-                    // fails verification. Asking again every few seconds only spends the service's daily budget.
-                    delayMilliseconds = result.RetryAfterSeconds is null && stillDue <= nowSec
-                        ? Math.Min(300_000, delayMilliseconds * 2)
-                        : MessagingEngine.ComputePendingRetryDelayMs(result.RetryAfterSeconds, stillDue, nowSec, delayMilliseconds);
-                    waitForService = result.RetryAfterSeconds is not null;
-                    pendingRetryDelayMs = delayMilliseconds;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-                catch (ServiceBusyException ex)
-                {
-                    if (ct.IsCancellationRequested) break;
-                    if (hadPending)
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false, atCapacity: true));
-                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(ex.RetryAfterSeconds, null,
-                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
-                    waitForService = true;
-                    pendingRetryDelayMs = delayMilliseconds;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or
-                    System.Net.WebSockets.WebSocketException or InvalidOperationException or InvalidDataException or CryptographicException or
-                    Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException or OperationCanceledException or
-                    TimeoutException or UnauthorizedAccessException)
-                {
-                    // Transient vault and inner-timeout failures must not kill
-                    // the loop: they back off like a network outage instead.
-                    // Cancellation of this loop itself is handled above.
-                    if (ct.IsCancellationRequested) break;
-                    if (hadPending)
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
-                    delayMilliseconds = MessagingEngine.ComputePendingRetryDelayMs(null, null,
-                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        Math.Min(12000, delayMilliseconds + Random.Shared.Next(1500, 3000)));
-                    pendingRetryDelayMs = delayMilliseconds;
-                }
-            }
+                if (!Current) return;
+                host.UpdateServiceAccess();
+                host.UpdateBackgroundDeliveryState();
+            });
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally
+
+        public async Task OnInboxSyncedAsync(InboxSyncResult result, bool fullPass, CancellationToken ct)
         {
-            if (ReferenceEquals(pendingRetryCancellation, cancellation))
-            {
-                pendingRetryCancellation = null;
-                pendingRetryTask = null;
-            }
-            cancellation.Dispose();
+            if (result.Changed) Dispatcher.UIThread.Post(() => host.RefreshAfterInboxSync(owner, result));
+            if (fullPass) await host.RefreshPendingCallsAsync(owner, ct).ConfigureAwait(false);
         }
+
+        public void OnLocalDataChanged() => Dispatcher.UIThread.Post(host.RefreshWorkspaceAfterBackgroundChange);
+
+        private bool Current => !host.stopped && !host.stopping && host.locking is null && ReferenceEquals(host.lifecycle, owner);
     }
+
     private void RefreshWorkspaceAfterBackgroundChange()
     {
         if (stopped || stopping || locking is not null || shell is null) return;
@@ -1498,118 +1466,6 @@ public sealed partial class AccountHost : UserControl
         {
             Trace.TraceWarning($"Background workspace refresh failed ({ex.GetType().Name}).");
             if (ReferenceEquals(workspace, shell)) workspace.ShowOperationError("Couldn't show the latest messages. Reopen the app if this continues.");
-        }
-    }
-
-    private async Task RunInboxSyncAsync(AccountLifecycle owner, CancellationTokenSource cancellation)
-    {
-        var ct = cancellation.Token;
-        int retrySeconds = 2;
-        int renewalDelayMs = 5000;
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                long? busyRetryAfterSeconds = null;
-                long started = Environment.TickCount64;
-                try
-                {
-                    if (owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                    {
-                        bool renewed;
-                        bool renewalAtCapacity = false;
-                        long? renewalRetryAfter = null;
-                        try
-                        {
-                            renewed = await owner.RenewSessionAsync(ct).ConfigureAwait(false);
-                            signInNeeded = !renewed;
-                        }
-                        catch (ServiceBusyException ex)
-                        {
-                            signInNeeded = false;
-                            renewalAtCapacity = true;
-                            renewalRetryAfter = ex.RetryAfterSeconds;
-                            renewed = false;
-                        }
-                        catch (HttpRequestException ex) { signInNeeded = IsRefusal(ex); renewed = false; }
-                        catch (Exception ex) when (IsLocalRefusal(ex)) { signInNeeded = true; renewed = false; }
-                        if (!renewed)
-                        {
-                            Dispatcher.UIThread.Post(UpdateServiceAccess);
-                            // A refused device is connected; the chat asks for a sign-in instead.
-                            bool connected = signInNeeded;
-                            Dispatcher.UIThread.Post(() => shell?.SetConnectionState(connected, atCapacity: renewalAtCapacity));
-                            int renewalDelay = renewalRetryAfter is null
-                                ? renewalDelayMs
-                                : MessagingEngine.ComputePendingRetryDelayMs(renewalRetryAfter, null,
-                                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(), renewalDelayMs);
-                            renewalDelayMs = renewalRetryAfter is null ? Math.Min(30_000, renewalDelayMs * 2) : 5000;
-                            await Task.Delay(TimeSpan.FromMilliseconds(renewalDelay), ct).ConfigureAwait(false);
-                            continue;
-                        }
-                        renewalDelayMs = 5000;
-                        Dispatcher.UIThread.Post(UpdateServiceAccess);
-                    }
-                    await owner.ListenForInboxWakeAsync(async token =>
-                    {
-                        InboxSyncResult result = await owner.SyncDirectInboxesAsync(token).ConfigureAwait(false);
-                        bool atCapacity = result.RetryAfterSeconds is not null;
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(!atCapacity, atCapacity: atCapacity));
-                        if (result.Changed) Dispatcher.UIThread.Post(() => RefreshAfterInboxSync(owner, result));
-                        await RefreshPendingCallsAsync(owner, token).ConfigureAwait(false);
-                    }, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-                catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
-                // The wake channel closes when its session expires. Renew at once without showing offline.
-                catch (OperationCanceledException) when (Environment.TickCount64 - started >= 30_000 &&
-                    owner.SessionExpiresAtUnixSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                {
-                    retrySeconds = 2;
-                    continue;
-                }
-                catch (ServiceBusyException ex) when (!ct.IsCancellationRequested)
-                {
-                    busyRetryAfterSeconds = ex.RetryAfterSeconds;
-                    Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
-                    Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false, atCapacity: true));
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or WebSocketException or
-                    InvalidOperationException or InvalidDataException or CryptographicException or OperationCanceledException or
-                    Microsoft.Data.Sqlite.SqliteException or TimeoutException or UnauthorizedAccessException)
-                {
-                    // A vault error must not end this loop: nothing would restart it until the network changes.
-                    if (!ct.IsCancellationRequested)
-                    {
-                        Trace.TraceWarning($"Inbox sync disconnected ({ex.GetType().Name}).");
-                        Dispatcher.UIThread.Post(() => shell?.SetConnectionState(false));
-                    }
-                }
-                if (Environment.TickCount64 - started >= 30_000) retrySeconds = 2;
-                if (busyRetryAfterSeconds is long busyRetryAfter)
-                    retrySeconds = (int)Math.Clamp(busyRetryAfter, 5, 300);
-                if (busyRetryAfterSeconds is not null)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    inboxWaitingForRetry = true;
-                    try { await inboxRetryWake.WaitAsync(TimeSpan.FromSeconds(retrySeconds), ct).ConfigureAwait(false); }
-                    finally { inboxWaitingForRetry = false; }
-                }
-                retrySeconds = Math.Min(30, retrySeconds * 2);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally
-        {
-            if (ReferenceEquals(inboxSyncCancellation, cancellation))
-            {
-                inboxSyncCancellation = null;
-                inboxSyncTask = null;
-            }
-            cancellation.Dispose();
         }
     }
 
@@ -1756,15 +1612,6 @@ public sealed partial class AccountHost : UserControl
     private static bool IsLocalRefusal(Exception ex) =>
         ex is CryptographicException or InvalidDataException or InvalidOperationException;
 
-    // Opening local chats shouldn't wait on the network. Renew the short service
-    // session after the shell is visible; offline leaves local history readable.
-    private void StartSessionRenewal()
-    {
-        if (lifecycle is not { } owner || stopped || stopping) return;
-        if (owner.SessionExpiresAtUnixSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return;
-        _ = RenewSessionAsync(owner);
-    }
-
     private async Task RenewSessionAsync(AccountLifecycle owner)
     {
         bool renewed = false;
@@ -1796,9 +1643,8 @@ public sealed partial class AccountHost : UserControl
         else if (renewed) shell?.SetConnectionState(true);
         UpdateServiceAccess();
         if (!renewed) return;
-        StartInboxSync();
+        ResumeSync();
         UpdateBackgroundDeliveryState();
-        _ = FlushGroupSendsAndRefreshAsync(owner);
     }
 
     private void RequestSignIn()
@@ -1828,7 +1674,7 @@ public sealed partial class AccountHost : UserControl
             if (networkFailed)
                 shell?.ShowOperationError("Couldn't reach YINWYR. Check your connection and try again.");
             else if (removed is null)
-                StartInboxSync();
+                ResumeSync();
             else
             {
                 deviceRemoved = true;
@@ -1985,14 +1831,10 @@ public sealed partial class AccountHost : UserControl
         lastTextWrite = Task.CompletedTask;
         if (sessionExpiry is not null) await sessionExpiry;
         sessionExpiry = null;
-        var closingSyncCancellation = inboxSyncCancellation;
-        var closingSyncTask = inboxSyncTask;
-        var closingPendingCancellation = pendingRetryCancellation;
-        var closingPendingTask = pendingRetryTask;
-        var closingGroupTask = groupFlushTask;
-        closingSyncCancellation?.Cancel();
-        closingPendingCancellation?.Cancel();
-        groupFlushCancellation?.Cancel();
+        // Cancels the wake channel and the running pass now. Awaited below, before the vault closes.
+        var closingSync = sync;
+        sync = null;
+        Task syncStopped = closingSync?.StopAsync() ?? Task.CompletedTask;
         var closingShell = shell;
         var closingLifecycle = lifecycle;
         var closingVault = vault;
@@ -2081,21 +1923,10 @@ public sealed partial class AccountHost : UserControl
         }
         finally
         {
-            if (closingSyncTask is not null)
-            {
-                try { await closingSyncTask; }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { Trace.TraceWarning($"Inbox sync stopped with {ex.GetType().Name}."); }
-            }
-            if (closingPendingTask is not null)
-            {
-                try { await closingPendingTask; }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { Trace.TraceWarning($"Pending retry stopped with {ex.GetType().Name}."); }
-            }
-            try { await closingGroupTask; }
+            try { await syncStopped; }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { Trace.TraceWarning($"Group sync stopped with {ex.GetType().Name}."); }
+            catch (Exception ex) { Trace.TraceWarning($"Sync stopped with {ex.GetType().Name}."); }
+            if (closingSync is not null) await closingSync.DisposeAsync();
             if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();
             else closingVault?.Dispose();
         }
@@ -2190,7 +2021,7 @@ public sealed partial class AccountHost : UserControl
 
         var copy = new Button { Content = $"Copy {name}", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44 };
         copy.Classes.Add("secondary");
-        var warning = Note("Copying puts this key on the clipboard. Other apps, clipboard history and sync tools can keep their own copy that YINWYR can't remove. Paste it somewhere safe, then clear the clipboard.");
+        var warning = Note("Copying puts this key on the clipboard, where other apps and sync tools can keep their own copy. Paste it somewhere safe, then clear the clipboard.");
         warning.Foreground = Palette.WarningText;
         var status = Note("");
         status.IsVisible = false;

@@ -380,7 +380,7 @@ public sealed partial class AccountHost
                 viewer.ResumeForForeground();
             Touch();
             UpdateBackgroundDeliveryState();
-            if (lifecycle is { } owner) _ = FlushGroupSendsAndRefreshAsync(owner);
+            RequestGroupSends();
             ConsumePendingChat();
             if (pendingDocumentSelection is not null || documentPickerNotice is not null)
                 Dispatcher.UIThread.Post(ResumePendingDocument);

@@ -415,6 +415,12 @@ public sealed partial class AppShellView : UserControl
 
     internal void ClearVoiceComposer() => chatPane.SetVoiceComposer(null);
 
+    // Something sent from outside the composer should still be in view when it lands.
+    internal void FollowLatestMessage(string chatId)
+    {
+        if (selectedConversationId == chatId) chatPane.JumpToLatest();
+    }
+
     internal bool SetFileThumbnail(string chatId, Guid id, Avalonia.Media.Imaging.WriteableBitmap bitmap) =>
         !closed && route == AppRoute.Messages && (!Compact || compactDetailOpen) && chatPane.SetFileThumbnail(chatId, id, bitmap);
 
@@ -1144,6 +1150,8 @@ public sealed partial class AppShellView : UserControl
     {
         SizeChanged += (_, _) => ProjectLayout();
         KeyDown += OnShellKeyDown;
+        if (!OperatingSystem.IsAndroid()) AttachDesktopChatShortcuts();
+        chatPane.LatestRequested += LoadLatestMessages;
 
         chatPane.BackRequested += () => Back();
         chatPane.TouchActionsRequested += ShowTouchActions;
@@ -1264,6 +1272,10 @@ public sealed partial class AppShellView : UserControl
         chatPane.WithdrawMessageRequested += ShowMessageWithdrawal;
         chatPane.CancelPendingSendRequested += (chat, msg) => CancelPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
         chatPane.RetryPendingSendRequested += (chat, msg) => RetryPendingSendRequested?.Invoke(chat.Id, chat.PeerAccountId, msg.Id);
+        chatPane.CompareCodesRequested += chat =>
+        {
+            if (chat.PeerAccountId is { Length: > 0 } id) CompareCodesRequested?.Invoke(id);
+        };
 
         chatPane.DeleteUploadRequested += ShowDeleteUpload;
 
@@ -1859,6 +1871,8 @@ public sealed partial class AppShellView : UserControl
         if (inspectorOpen) { CloseProfile(); return true; }
         if (route == AppRoute.Messages && chatPane.CloseTransientSearch()) return true;
         if (route == AppRoute.Messages && chatPane.IsEditingMessage) { chatPane.CancelMessageEdit(); return true; }
+        // Escape drops a reply first on desktop. Android Back keeps leaving the chat.
+        if (!OperatingSystem.IsAndroid() && ChatVisible && chatPane.CancelReply()) return true;
 
         if (Compact && compactDetailOpen)
         {
@@ -2203,9 +2217,11 @@ public sealed partial class AppShellView : UserControl
             }
             else if (e.Key == Key.Down)
             {
-                if (listSearchQueued) RefreshList(searchOnly: true);
+                if (listSearchQueued || page.State?.Term != searchBox.Text?.Trim()) RefreshList(searchOnly: true);
                 e.Handled = FocusFirstRow();
             }
+            else if (e.Key == Key.Enter && !OperatingSystem.IsAndroid() && !string.IsNullOrWhiteSpace(searchBox.Text))
+                e.Handled = OpenFirstSearchResult();
         };
 
         var clearSearchButton = new Button
@@ -2304,6 +2320,7 @@ public sealed partial class AppShellView : UserControl
     {
         listSearchQueued = false;
         listSearchVersion++;
+        UpdateUnreadBadges();
         string term = route == AppRoute.Settings ? "" : searchBox.Text?.Trim() ?? "";
         if (selectionOnly && RefreshSelectedRows(term)) return;
         PopulatePage(page, route, term, searchOnly);
@@ -2679,12 +2696,18 @@ public sealed partial class AppShellView : UserControl
             : chat.Trust == FriendTrustState.IdentityChanged ? WarningText : SecondaryBrush;
     }
 
+    // Says which previews are yours. Skipped when the loaded window doesn't reach the newest message.
+    private static string OwnPreview(ConversationEntry chat) =>
+        !chat.IsSelfConversation && !chat.HasNewerMessages && chat.Messages.Count > 0 &&
+        chat.Messages[^1] is { IsOwn: true, IsWithdrawn: false }
+            ? $"You: {chat.LastPreview}" : chat.LastPreview;
+
     private static string ChatRowPreview(ConversationEntry chat, string draft) =>
         draft.Length > 0 ? $"Draft: {ChatPane.TextExcerpt(draft)}" : chat.StagedFiles.Count switch
         {
             0 => string.IsNullOrEmpty(chat.LastPreview)
                 ? chat.IsSelfConversation ? "Private notes and saved messages" : "No messages yet"
-                : chat.LastPreview,
+                : OwnPreview(chat),
             1 => "Draft · 1 attachment",
             _ => $"Draft · {chat.StagedFiles.Count} attachments"
         };
@@ -4045,7 +4068,8 @@ public sealed partial class AppShellView : UserControl
         {
             Orientation = desktopTab ? Orientation.Horizontal : Orientation.Vertical,
             Spacing = desktopTab ? 7 : 3, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, Children = { icon, label }
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { targetRoute == AppRoute.Messages ? WithUnreadBadge(icon, desktopTab) : icon, label }
         };
         var btn = new Button
         {
@@ -4061,6 +4085,7 @@ public sealed partial class AppShellView : UserControl
         AutomationProperties.SetName(btn, labelText);
         ToolTip.SetTip(btn, labelText);
         btn.Click += (_, _) => SelectTab(targetRoute);
+        if (targetRoute == AppRoute.Messages) messagesNavButtons.Add(btn);
         if (labelBrush is not null && iconBrush is not null)
             compactTabItems[targetRoute] = (btn, icon, label, labelBrush, iconBrush);
         navItems.Add((btn, targetRoute, icon, label, vertical));

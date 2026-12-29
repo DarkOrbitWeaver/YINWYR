@@ -33,7 +33,11 @@ internal static class DesktopPreferencesStore
         {
             closeToTray = true;
         }
-        return new DesktopPreferences(closeToTray, ReadStartupEnabled());
+        bool startWithWindows = ReadStartupEnabled();
+        // The Run value holds a full exe path. Re-point it at this build so an install
+        // that moved does not leave startup silently broken.
+        if (startWithWindows) ApplyStartupEnabled(true);
+        return new DesktopPreferences(closeToTray, startWithWindows);
     }
 
     internal static void Save(DesktopPreferences prefs)
@@ -101,6 +105,7 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
     private const int CmdExit = 2;
 
     private static WindowsTrayIcon? active;
+    private static uint taskbarCreatedMessage;
     private readonly Action onOpen;
     private readonly Action onExit;
     private readonly string tooltip;
@@ -117,10 +122,19 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
         this.onOpen = onOpen;
         this.onExit = onExit;
         active = this;
+        taskbarCreatedMessage = RegisterTaskbarMessage();
         thread = new Thread(MessageLoop) { IsBackground = true, Name = "YinwyrTray" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         ready.Wait(TimeSpan.FromSeconds(2));
+    }
+
+    // Explorer broadcasts this when it restarts. If the call is unavailable the icon still
+    // works, it just cannot come back on a shell restart.
+    private static uint RegisterTaskbarMessage()
+    {
+        try { return RegisterWindowMessageW("TaskbarCreated"); }
+        catch (EntryPointNotFoundException) { return 0; }
     }
 
     private void MessageLoop()
@@ -152,21 +166,7 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
                 }
             }
             if (iconHandle == 0) iconHandle = LoadIconW(0, 32512);
-
-            var data = new NotifyIconDataW
-            {
-                CbSize = (uint)sizeof(NotifyIconDataW),
-                HWnd = hwnd,
-                UId = 1,
-                UFlags = NifMessage | NifIcon | NifTip,
-                UCallbackMessage = WmAppTray,
-                HIcon = iconHandle
-            };
-            int len = Math.Min(tooltip.Length, 127);
-            for (int i = 0; i < len; i++) data.SzTip[i] = tooltip[i];
-            data.SzTip[len] = '\0';
-
-            added = Shell_NotifyIconW(NimAdd, in data) != 0;
+            AddIcon();
         }
         finally
         {
@@ -179,6 +179,25 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
             TranslateMessage(in msg);
             DispatchMessageW(in msg);
         }
+    }
+
+    // Explorer drops every tray icon when it restarts, so this runs again from WndProc.
+    private void AddIcon()
+    {
+        if (hwnd == 0 || iconHandle == 0) return;
+        var data = new NotifyIconDataW
+        {
+            CbSize = (uint)sizeof(NotifyIconDataW),
+            HWnd = hwnd,
+            UId = 1,
+            UFlags = NifMessage | NifIcon | NifTip,
+            UCallbackMessage = WmAppTray,
+            HIcon = iconHandle
+        };
+        int length = Math.Min(tooltip.Length, 127);
+        for (int i = 0; i < length; i++) data.SzTip[i] = tooltip[i];
+        data.SzTip[length] = '\0';
+        added = Shell_NotifyIconW(NimAdd, in data) != 0;
     }
 
     private void ShowContextMenu()
@@ -209,6 +228,11 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
     private static nint WndProc(nint hWnd, uint msg, nint wp, nint lp)
     {
+        if (taskbarCreatedMessage != 0 && msg == taskbarCreatedMessage && active is { disposed: false } restarted)
+        {
+            restarted.AddIcon();
+            return 0;
+        }
         if (msg == WmAppTray && active is { disposed: false } self)
         {
             uint mouse = (uint)(lp & 0xFFFF);
@@ -304,6 +328,7 @@ internal sealed unsafe class WindowsTrayIcon : IDisposable
     [DllImport("user32.dll")] private static extern int PostMessageW(nint hwnd, uint msg, nint wp, nint lp);
     [DllImport("user32.dll")] private static extern void PostQuitMessage(int code);
     [DllImport("user32.dll")] private static extern nint LoadIconW(nint inst, nint name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessageW(string name);
     [DllImport("user32.dll")] private static extern int DestroyIcon(nint hIcon);
     [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int AppendMenuW(nint menu, uint flags, nuint id, char* text);

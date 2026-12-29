@@ -125,7 +125,7 @@ internal sealed class AddFriendView : StackPanel
             return;
         }
         bool changed = person.Trust == FriendTrustState.IdentityChanged;
-        if (changed) ShowStatus($"{name}'s identity changed. Compare your safety codes before you message them again.");
+        if (changed) ShowStatus($"{name} recovered their account, which replaces their devices. Compare your safety codes to message them again.");
         var action = new Button
         {
             Content = changed ? "Compare safety codes" : "Send message", MinHeight = 44,

@@ -574,6 +574,16 @@ internal sealed class SettingsPane : UserControl
         return btn;
     }
 
+    // Answers "which build is this" inside the app. Both values are baked in at compile time.
+    private static string BuildIdentity()
+    {
+        string version = BuildStamp.Version;
+        if (version.Length == 0) version = "0.1.0";
+        string commit = BuildStamp.Commit;
+        if (commit.Length == 0) return version;
+        return $"{version} ({commit})";
+    }
+
     private Button ActionButton(string text, Action action, bool primary = false, bool danger = false)
     {
         var button = new Button
@@ -1187,14 +1197,12 @@ internal sealed class SettingsPane : UserControl
     {
         body.Children.Add(new WolfMark { Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(new TextBlock { Text = "YINWYR", FontSize = 23, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        string? appVersion = (System.Reflection.Assembly.GetEntryAssembly() ?? typeof(SettingsPane).Assembly).GetName().Version?.ToString(3);
-        body.Children.Add(Note($"Version {appVersion ?? "0.1.0"}"));
-        body.Children.Add(Note("Beta. Messaging security is awaiting independent review."));
-        body.Children.Add(Note("The service can see IP addresses, activity times and some account, device and call relationships."));
+        body.Children.Add(Note(BuildIdentity()));
+        body.Children.Add(Note("The service sees your IP address and when you are active."));
 
         body.Children.Add(new Border { Height = 1, Background = DividerBrush, Margin = new Thickness(0, 6, 0, 4) });
         body.Children.Add(new TextBlock { Text = "Updates", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = PrimaryBrush });
-        body.Children.Add(Note("Install updates manually from GitHub. Verify the publisher signature when available."));
+        body.Children.Add(Note("Updates are manual: grab the installer from GitHub."));
 
         var updateStatus = Note("");
         updateStatus.IsVisible = false;

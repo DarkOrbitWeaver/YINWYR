@@ -186,13 +186,13 @@ jobs:
           global-json-file: global.json
       - name: Android workload
         run: dotnet workload install android --version 10.0.404
-      - name: Publish (Release, arm64, AOT)
+      - name: Publish (Release, arm64, NativeAOT)
         env:
           ANDROID_VERSION_CODE: ${{ needs.resolve.outputs.android-version-code }}
         run: >
           dotnet publish src/Yinwyr.Android -c Release -f net10.0-android36.0
           -p:RuntimeIdentifier=android-arm64 -p:RestoreLockedMode=true
-          -p:RunAOTCompilation=true -p:AndroidPackageFormats=apk -o publish
+          -p:PublishAot=true -p:RunAOTCompilation=false -p:AndroidPackageFormats=apk -o publish
           "-p:Version=$VERSION" "-p:ApplicationDisplayVersion=$VERSION" "-p:ApplicationVersion=$ANDROID_VERSION_CODE"
           -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905
       - name: Collect APK for signing

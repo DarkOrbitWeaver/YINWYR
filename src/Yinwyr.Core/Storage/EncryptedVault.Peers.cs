@@ -27,6 +27,19 @@ public sealed partial class EncryptedVault
         return records;
     });
 
+    // Marks a contact whose published safety code no longer matches the saved one. Sending stops
+    // until the codes are compared again, which is the only state the chat can recover from.
+    public void MarkContactIdentityChanged(byte[] accountId)=>RunWriteTransaction((conn,tx)=>
+    {
+        using var cmd=conn.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="UPDATE contacts SET trust_state=$changed WHERE account_id=$id AND trust_state<>$blocked;";
+        cmd.Parameters.AddWithValue("$id",accountId);
+        cmd.Parameters.AddWithValue("$changed",(int)FriendTrustState.IdentityChanged);
+        cmd.Parameters.AddWithValue("$blocked",(int)FriendTrustState.Blocked);
+        cmd.ExecuteNonQuery();
+    });
+
     internal bool SaveWitnessedPeerDirectory(byte[] expectedFingerprint,IReadOnlyList<byte[]> log,
         FreshnessDecision proof,long now,bool allowNewPin,bool allowBlockedRefresh=false,bool newPersonPin=false)
     {
@@ -61,8 +74,13 @@ public sealed partial class EncryptedVault
             var trust=existing?(FriendTrustState)row.GetInt64(1):FriendTrustState.Verified;
             bool refreshable=trust is FriendTrustState.Verified or FriendTrustState.Pinned ||
                 (newPersonPin && trust==FriendTrustState.PendingVerification);
-            if(existing && (!((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey) ||
-                (!refreshable && !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
+            // The saved safety code no longer describes the directory. Replacing it is allowed only
+            // through an explicit comparison, which is what allowNewPin marks. Every other refresh
+            // path leaves the contact alone instead of silently adopting a new identity.
+            bool rootRotated=existing && !((byte[])row[0]).AsSpan().SequenceEqual(chain.RecoveryPublicKey);
+            if(existing && ((rootRotated && !allowNewPin) ||
+                (!refreshable && !(allowNewPin && (trust==FriendTrustState.IdentityChanged || rootRotated)) &&
+                    !((allowNewPin || chain.IsRetired) && trust==FriendTrustState.IdentityChanged) &&
                     !(allowBlockedRefresh && trust==FriendTrustState.Blocked))))
                 throw new CryptographicException("Contact requires explicit identity resolution.");
             if(!existing && chain.IsRetired)throw new CryptographicException("This contact's account has been closed.");
@@ -126,12 +144,28 @@ public sealed partial class EncryptedVault
                 oldHead=(byte[])checkpoint[0];
                 ulong generation=checked((ulong)checkpoint.GetInt64(1)),sequence=checked((ulong)checkpoint.GetInt64(2));
                 oldPeerGen=generation;
-                reset=chain.RecoveryGeneration>generation;
-                if(chain.RecoveryGeneration<generation || (chain.RecoveryGeneration==generation && chain.Sequence<sequence) ||
-                    chain.DeletionFloor<checked((ulong)checkpoint.GetInt64(3)) || proof.WitnessTimestamp<checkpoint.GetInt64(4))
+                reset=rootRotated || chain.RecoveryGeneration>generation;
+                // A different root is a different identity, so the old generations and floors say
+                // nothing about this one and only the comparison above authorizes the change.
+                if(!rootRotated && (chain.RecoveryGeneration<generation ||
+                    (chain.RecoveryGeneration==generation && chain.Sequence<sequence) ||
+                    chain.DeletionFloor<checked((ulong)checkpoint.GetInt64(3)) || proof.WitnessTimestamp<checkpoint.GetInt64(4)))
                     throw new InvalidDataException("Peer authority rollback rejected.");
             }
             checkpoint.Close();
+            if(rootRotated)
+            {
+                // The stored chain describes the identity that was replaced, so it is dropped rather
+                // than extended. Anything sealed to it stays unusable, which is why the invalidation
+                // below also expires the outbox and the group material for this contact.
+                using var wipe=conn.CreateCommand();
+                wipe.Transaction=tx;
+                wipe.CommandText="DELETE FROM peer_control_log WHERE account_id=$id; DELETE FROM peer_authority WHERE account_id=$id;";
+                wipe.Parameters.AddWithValue("$id",chain.AccountId);
+                wipe.ExecuteNonQuery();
+                oldHead=null;
+                reset=true;
+            }
             using var prefix=conn.CreateCommand();
             prefix.Transaction=tx;
             prefix.CommandText="SELECT record FROM peer_control_log WHERE account_id=$id ORDER BY position;";
@@ -205,6 +239,23 @@ public sealed partial class EncryptedVault
                 invalidate.ExecuteNonQuery();
                 foreach(var eventId in eventIds)RecomputeEventDeliveryStateInternal(conn,tx,eventId);
             }
+            if(rootRotated)
+            {
+                // The person compared the full codes out of band, so the new root becomes the saved
+                // one and the contact is usable again without a second confirmation.
+                using var repin=conn.CreateCommand();
+                repin.Transaction=tx;
+                repin.CommandText="""
+                    UPDATE contacts SET recovery_pub=$root,fingerprint=$fp,trust_state=$verified,
+                        is_new_person=0,updated_at=$now WHERE account_id=$id;
+                    """;
+                repin.Parameters.AddWithValue("$id",chain.AccountId);
+                repin.Parameters.AddWithValue("$root",chain.RecoveryPublicKey);
+                repin.Parameters.AddWithValue("$fp",RecoveryKeyCodec.FormatFingerprintGroups(chain.RecoveryPublicKey));
+                repin.Parameters.AddWithValue("$verified",(int)FriendTrustState.Verified);
+                repin.Parameters.AddWithValue("$now",now);
+                repin.ExecuteNonQuery();
+            }
             else if(allowNewPin && trust==FriendTrustState.IdentityChanged)
             {
                 using var reverify=conn.CreateCommand();reverify.Transaction=tx;
@@ -243,7 +294,9 @@ public sealed partial class EncryptedVault
             if(peerDeviceRemoved)
                 DeletePreviousReceiveForPeerInternal(conn,tx,chain.AccountId,Math.Max(now,proof.WitnessTimestamp),chain.RecoveryGeneration);
             PurgeExpiredPreviousReceiveStatesInternal(conn,tx,Math.Max(now,proof.WitnessTimestamp),observeLocalNow:now);
-            return !reset && !chain.IsRetired;
+            // A rotated root is only reachable through the comparison above, so the contact is live
+            // again even though the reset invalidated everything sealed to the old identity.
+            return !chain.IsRetired && (!reset || rootRotated);
         });
     }
 }

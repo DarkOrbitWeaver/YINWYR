@@ -16,7 +16,9 @@ public sealed partial class AccountLifecycle
         return await sync.SynchronizeAsync(view,token).ConfigureAwait(false);
     },ct);
 
-    private sealed class SyncCoordinator(AccountLifecycle lifecycle, EncryptedVault vault, YinwyrWireClient wire)
+    // Exchanges grants and saved events with this account's other devices over the owner group.
+    // When it runs is decided by AccountSyncCoordinator.
+    private sealed class OwnerDeviceSync(AccountLifecycle lifecycle, EncryptedVault vault, YinwyrWireClient wire)
     {
         private const int OwnerRetryDelaySeconds = 60;
 

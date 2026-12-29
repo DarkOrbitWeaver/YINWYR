@@ -13,6 +13,8 @@ public sealed partial class AppShellView
     private sealed record HistoryCacheEntry(MessageWindow Window, MessageEntry Latest, long Revision, long MutationStamp);
     private readonly Dictionary<string, HistoryCacheEntry> historyCache = new(StringComparer.Ordinal);
     private bool readCheckQueued;
+    // Counts window replacements, so a page read against a window that is gone is dropped.
+    private int historyWindowGeneration;
     private readonly HashSet<string> readInCurrentWindow = new(StringComparer.Ordinal);
 
     internal void ClearHistoryCache()
@@ -157,6 +159,7 @@ public sealed partial class AppShellView
             if (latest is null || window.Messages.Any(message => message.Id == latest.Id))
                 StoreHistoryCache(chatId, window, latest ?? window.Messages[^1], loaded.revisionBefore, loaded.MutationStamp);
             readInCurrentWindow.Clear();
+            historyWindowGeneration++;
             ChatPane.HistoryPosition? position = savedPosition;
             if (loaded.firstUnread is { } firstUnread)
                 position = new ChatPane.HistoryPosition(firstUnread.EventId, 32, false, default);
@@ -183,6 +186,17 @@ public sealed partial class AppShellView
             if (ReferenceEquals(historyOpenCancellation, cancellation)) historyOpenCancellation = null;
             cancellation.Dispose();
         }
+    }
+
+    // Replaces a historical window with the newest page and follows its end.
+    private void LoadLatestMessages(string chatId)
+    {
+        if (localVault is not { } vault || selectedConversationId != chatId) return;
+        CancelHistoryOpen();
+        scrolls.Remove(chatId);
+        var cancellation = new CancellationTokenSource();
+        historyOpenCancellation = cancellation;
+        _ = LoadOpenedConversationAsync(vault, chatId, readFirstUnread: false, savedPosition: null, cancellation, cached: null);
     }
 
     private void QueueVisibleRead()
@@ -229,6 +243,7 @@ public sealed partial class AppShellView
         // Keep the displayed message objects and entry divider stable while the badge changes.
         var chat = conversations[index];
         conversations[index] = chat with { UnreadCount = remaining };
+        chatPane.SetUnreadBelow(chatId, remaining);
         RefreshList();
     }
     private void CancelHistorySearch()
@@ -275,6 +290,7 @@ public sealed partial class AppShellView
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0 || window.Messages.Count == 0) return false;
         readInCurrentWindow.Clear();
+        historyWindowGeneration++;
         conversations[index] = conversations[index] with
         {
             Messages = window.Messages, HasOlderMessages = window.HasOlder, HasNewerMessages = window.HasNewer
@@ -295,6 +311,7 @@ public sealed partial class AppShellView
         if (closed || workspaceBusy || selectedConversationId != chatId || localVault is not { } vault) return;
         int index = conversations.FindIndex(c => c.Id == chatId);
         if (index < 0) return;
+        int generation = historyWindowGeneration;
         try
         {
             var page = await Task.Run(() => vault.ReadConversationWindow(chatId, cursor, before: older));
@@ -309,7 +326,7 @@ public sealed partial class AppShellView
                 ShowLocalError("Couldn't load this part of the conversation.");
                 return;
             }
-            if (workspaceBusy)
+            if (workspaceBusy || generation != historyWindowGeneration)
             {
                 chatPane.FailHistoryPage(chatId);
                 return;

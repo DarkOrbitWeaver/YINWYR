@@ -834,6 +834,16 @@ public sealed partial class EncryptedVault
         return list;
     });
 
+    // Earliest time a queued group send wants another try, or null when none is queued. The sync
+    // coordinator reads this, so a deferred row is retried on time without waiting for a user action.
+    public long? GetEarliestPendingGroupSendUnixSeconds() => RunRead<long?>(conn =>
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT MIN(next_retry_at) FROM pending_group_sends;";
+        object? due = cmd.ExecuteScalar();
+        return due is null || due == DBNull.Value ? null : Convert.ToInt64(due);
+    });
+
     public void DeletePendingGroupSend(string queueId) => RunWriteTransaction((conn, tx) =>
     {
         using var cmd = conn.CreateCommand();
@@ -859,23 +869,33 @@ public sealed partial class EncryptedVault
             cmd.CommandText = "DELETE FROM pending_group_sends WHERE queue_id = $id;";
             cmd.Parameters.AddWithValue("$id", pending.QueueId);
             if (cmd.ExecuteNonQuery() == 0 || message?.Action != GroupMessageAction.Text) return;
-
-            cmd.CommandText = """
-                UPDATE events SET delivery_state = $state
-                WHERE chat_id = $chat AND event_id = $event AND delivery_state = $queued
-                    AND author_account_id = (SELECT account_id FROM account_meta WHERE id=1)
-                    AND ($accepted = 0 OR NOT EXISTS (
-                        SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind AND payload = $payload));
-                """;
-            cmd.Parameters.AddWithValue("$state", (int)(accepted ? MessageDeliveryState.Sent : MessageDeliveryState.Uncertain));
-            cmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
-            cmd.Parameters.AddWithValue("$chat", pending.ChatId);
-            cmd.Parameters.AddWithValue("$event", message.EventId);
-            cmd.Parameters.AddWithValue("$accepted", accepted ? 1 : 0);
-            cmd.Parameters.AddWithValue("$kind", pending.EventKind);
-            cmd.Parameters.AddWithValue("$payload", pending.Payload);
-            cmd.ExecuteNonQuery();
+            SettleGroupTextDeliveryInTx(conn, tx, pending.ChatId, message.EventId, pending.EventKind, pending.Payload, accepted);
         });
+    }
+
+    // A fan-out row that will not be delivered again still has to settle the visible
+    // event. The last row for a text marks it Sent/Uncertain; while siblings wait it
+    // stays Queued. Shared so no removal path can silently drop a pending text.
+    private static void SettleGroupTextDeliveryInTx(Microsoft.Data.Sqlite.SqliteConnection conn,
+        Microsoft.Data.Sqlite.SqliteTransaction tx, string chatId, string eventId, int eventKind, byte[] payload, bool accepted)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE events SET delivery_state = $state
+            WHERE chat_id = $chat AND event_id = $event AND delivery_state = $queued
+                AND author_account_id = (SELECT account_id FROM account_meta WHERE id=1)
+                AND ($accepted = 0 OR NOT EXISTS (
+                    SELECT 1 FROM pending_group_sends WHERE chat_id = $chat AND event_kind = $kind AND payload = $payload));
+            """;
+        cmd.Parameters.AddWithValue("$state", (int)(accepted ? MessageDeliveryState.Sent : MessageDeliveryState.Uncertain));
+        cmd.Parameters.AddWithValue("$queued", (int)MessageDeliveryState.Queued);
+        cmd.Parameters.AddWithValue("$chat", chatId);
+        cmd.Parameters.AddWithValue("$event", eventId);
+        cmd.Parameters.AddWithValue("$accepted", accepted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$kind", eventKind);
+        cmd.Parameters.AddWithValue("$payload", payload);
+        cmd.ExecuteNonQuery();
     }
 
     public void ReschedulePendingGroupSend(string queueId, int currentAttempts, long nowUnixSeconds) => RunWriteTransaction((conn, tx) =>
@@ -885,17 +905,26 @@ public sealed partial class EncryptedVault
         cmd.Transaction = tx;
         if (next > MaxPendingGroupSendAttempts)
         {
+            // Exhaustion settles the event rather than silently dropping the work.
+            string? chatId = null; int eventKind = 0; byte[]? payload = null;
+            cmd.CommandText = "SELECT chat_id, event_kind, payload FROM pending_group_sends WHERE queue_id = $id;";
+            cmd.Parameters.AddWithValue("$id", queueId);
+            using (var row = cmd.ExecuteReader())
+                if (row.Read()) { chatId = row.GetString(0); eventKind = row.GetInt32(1); payload = row.GetFieldValue<byte[]>(2); }
             cmd.CommandText = "DELETE FROM pending_group_sends WHERE queue_id = $id;";
-            cmd.Parameters.AddWithValue("$id", queueId);
+            cmd.ExecuteNonQuery();
+            if (chatId is null || payload is null || eventKind != (int)ApplicationEventKind.GroupMessage) return;
+            GroupMessagePayload? message = null;
+            try { message = GroupMessagePayload.Decode(payload); } catch (InvalidDataException) { }
+            if (message?.Action == GroupMessageAction.Text)
+                SettleGroupTextDeliveryInTx(conn, tx, chatId, message.EventId, eventKind, payload, accepted: false);
+            return;
         }
-        else
-        {
-            long delay = Math.Min(900L, 15L << Math.Min(6, currentAttempts));
-            cmd.CommandText = "UPDATE pending_group_sends SET attempts = $attempts, next_retry_at = $next WHERE queue_id = $id;";
-            cmd.Parameters.AddWithValue("$attempts", next);
-            cmd.Parameters.AddWithValue("$next", nowUnixSeconds + delay);
-            cmd.Parameters.AddWithValue("$id", queueId);
-        }
+        long delay = Math.Min(900L, 15L << Math.Min(6, currentAttempts));
+        cmd.CommandText = "UPDATE pending_group_sends SET attempts = $attempts, next_retry_at = $next WHERE queue_id = $id;";
+        cmd.Parameters.AddWithValue("$attempts", next);
+        cmd.Parameters.AddWithValue("$next", nowUnixSeconds + delay);
+        cmd.Parameters.AddWithValue("$id", queueId);
         cmd.ExecuteNonQuery();
     });
 

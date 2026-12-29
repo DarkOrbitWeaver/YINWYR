@@ -1904,7 +1904,7 @@ public sealed partial class AccountHost
         remove.Classes.Remove("primary");
         remove.Classes.Add("danger");
         var cancel = Link("Cancel");
-        remove.Click += (_, _) => BeginWorkspace(async ct =>
+        remove.Click += (_, _) => RunPageAction(remove, async ct =>
         {
             if (!CanLink() || lifecycle is null) throw new CryptographicException("Device removal unavailable.");
             await lifecycle.RevokeDeviceAsync(id, AdminProtector(), ct);
@@ -1960,7 +1960,7 @@ public sealed partial class AccountHost
             if (check.IsChecked != true) { error.Text = "Confirm where the code came from first."; return; }
             byte[]? record = ParseTransfer(input.Text, OwnerWelcomePrefix, 128 * 1024);
             if (record is null) { error.Text = "Enter the full connection code."; return; }
-            BeginWorkspace(async ct =>
+            RunPageAction(join, async ct =>
             {
                 await lifecycle!.CompleteOwnerGroupAdmissionAsync(record, ct);
                 bool ready = await SynchronizeOwnDevicesAsync(ct);

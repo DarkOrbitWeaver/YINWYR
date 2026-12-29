@@ -236,7 +236,7 @@ internal static class Program
         };
         var app = AppBuilder.Configure<App>().UsePlatformDetect();
         if (OperatingSystem.IsWindows())
-            App.UseAndroidEmojiFont(app);
+            App.UseEmojiFallbacks(app);
         // Popups default to separate top-level windows. Those windows are not covered by the
         // main window's capture exclusion and can float outside a narrow window. Keep them
         // inside the window so they share its protection and bounds.

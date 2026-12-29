@@ -41,7 +41,16 @@ internal sealed class ContactServiceFixture : HttpMessageHandler
     private readonly Dictionary<string, Dictionary<long, object>> groupOrder = [];
     private long sequence;
 
-    internal ContactServiceFixture() => (witnessSeed, witnessKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+    internal ContactServiceFixture()
+    {
+        (witnessSeed, witnessKey) = SignaturePrimitives.Generate(SignatureAlgorithmKind.MlDsa44);
+#if DEBUG
+        // CI runs this suite in Release, where the account capability gates are
+        // constant-on. A Debug run must exercise the same scheduling paths (owner
+        // sync, linked-device retries), so enable the override for the fixture.
+        Yinwyr.Core.AccountAvailability.SetDebugOverride(true);
+#endif
+    }
 
     internal bool Offline { get; set; }
     internal bool GroupOrdering { get; set; } = true;

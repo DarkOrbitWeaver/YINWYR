@@ -31,7 +31,14 @@ public sealed class MessagingEngine
     // The app shows these as they are, so they say what the person can do.
     internal const string ReconnectNeeded = "Messages in this chat stopped. Open Your devices in this chat and choose Reconnect chat.";
     private const string ProofsNeeded = "Couldn't check this contact with the service yet. Try again in a moment.";
-    private const string IdentityChanged = "This contact's identity changed. Compare safety codes before sending.";
+    // A recovered account keeps the person and replaces their devices, so the code has to be
+    // compared again before anything is sealed to the new devices. The note names that cause and
+    // the one action that clears it, because the person cannot otherwise tell what happened.
+    public const string IdentityChangedNote =
+        "They recovered their account, so nothing sends until you compare the safety codes.";
+    // The stored pin no longer matches the directory at all. Only an out of band comparison fixes this.
+    public const string IdentityMismatchNote =
+        "Their safety code no longer matches the one saved here. Compare the codes to reconnect.";
     private const string UnknownDevice = "This chat holds a device that isn't yours or theirs, so sending is stopped.";
 
     // Why nothing may be sent to this contact, or null when it may.
@@ -39,7 +46,7 @@ public sealed class MessagingEngine
     {
         FriendTrustState.Verified or FriendTrustState.Pinned => null,
         FriendTrustState.Blocked => "You blocked this contact.",
-        FriendTrustState.IdentityChanged => IdentityChanged,
+        FriendTrustState.IdentityChanged => IdentityChangedNote,
         null => "This person isn't in your contacts.",
         _ => "Compare safety codes before sending."
     };
@@ -353,7 +360,7 @@ public sealed class MessagingEngine
                 return new SendOutcome("", contact is null || contact.Trust == FriendTrustState.Blocked
                     ? MessageDeliveryState.Failed : MessageDeliveryState.WaitingProof, refusal);
             if (!contact!.RecoveryPublicKey.AsSpan().SequenceEqual(peerChain.RecoveryPublicKey))
-                return new SendOutcome("", MessageDeliveryState.Failed, IdentityChanged);
+                return new SendOutcome("", MessageDeliveryState.Failed, IdentityMismatchNote);
             foreach (var device in peerChain.ActiveDevices)
             {
                 byte[]? cap = vault.ReadPeerMailboxCapability(peerAccountId, device.DeviceId, peerChain.RecoveryGeneration);
@@ -1883,20 +1890,5 @@ public sealed class MessagingEngine
         int exp = Math.Min(attempt, 8);
         int maxSec = Math.Min(300, 1 << exp);
         return RandomNumberGenerator.GetInt32(1, maxSec + 1);
-    }
-
-    // How long a pending-retry loop should wait before its next pass. A server
-    // Retry-After wins, capped at 300 seconds. Otherwise wait until the
-    // earliest pending item is due, in chunks of at most 60 seconds so the
-    // loop rechecks locally without touching the network. Work that is
-    // already due uses the caller's grown fallback delay.
-    public static int ComputePendingRetryDelayMs(long? retryAfterSeconds, long? earliestDueUnixSeconds,
-        long nowUnixSeconds, int grownDelayMs)
-    {
-        if (retryAfterSeconds is long retryAfter)
-            return (int)Math.Clamp(retryAfter, 2, 300) * 1000;
-        if (earliestDueUnixSeconds is long due && due > nowUnixSeconds)
-            return (int)Math.Clamp(due - nowUnixSeconds, 2, 60) * 1000;
-        return Math.Clamp(grownDelayMs, 1500, 12000);
     }
 }

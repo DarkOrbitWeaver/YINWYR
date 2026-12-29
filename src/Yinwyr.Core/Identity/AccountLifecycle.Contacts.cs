@@ -21,13 +21,40 @@ public sealed partial class AccountLifecycle
         },ct);
     }
 
+    // The root the directory publishes for a contact right now, without saving anything. It exists
+    // so a person can compare the code their contact advertises after the saved one stopped matching.
+    // It is not trusted until VerifyContactAsync confirms it against the witness.
+    public Task<byte[]> ReadCurrentContactRootAsync(byte[] accountId,CancellationToken ct=default)
+    {
+        byte[] id=accountId.ToArray();
+        return RunAsync(async token=>
+        {
+            var log=await wire.LookupControlLogAsync(id,null,token).ConfigureAwait(false);
+            var chain=ControlChainState.ReplayLog(log);
+            if(!chain.AccountId.AsSpan().SequenceEqual(id))
+                throw new CryptographicException("The directory returned a different account.");
+            return RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey);
+        },ct);
+    }
+
     private async Task<WitnessedContact> RefreshPeerDirectoryAsync(byte[] peerId,CancellationToken ct)
     {
         var contact=vault.FindContact(peerId)??throw new InvalidOperationException("Unknown contact.");
         if(contact.Trust is not (FriendTrustState.Verified or FriendTrustState.Pinned))
             throw new CryptographicException("Contact is not independently verified.");
-        return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct)
-            .ConfigureAwait(false);
+        try
+        {
+            return await FetchPeerDirectoryAsync(peerId,RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey),false,ct)
+                .ConfigureAwait(false);
+        }
+        catch(ContactIdentityMismatchException)
+        {
+            // Recorded here so the chat itself says what happened and offers the comparison, instead
+            // of failing every send with an error the person cannot act on.
+            vault.MarkContactIdentityChanged(peerId);
+            throw new ContactIdentityMismatchException(
+                "Their safety code no longer matches the one saved here. Compare the codes to connect this chat again.");
+        }
     }
 
     private async Task<WitnessedContact> FetchPeerDirectoryAsync(byte[] peerId,byte[] fingerprint,bool allowNewPin,CancellationToken ct,
@@ -74,7 +101,7 @@ public sealed partial class AccountLifecycle
         var chain=ControlChainState.ReplayLog(log);
         if(!chain.AccountId.AsSpan().SequenceEqual(peerId) ||
             !CryptographicOperations.FixedTimeEquals(RecoveryKeyCodec.ComputeRootFingerprint(chain.RecoveryPublicKey),fingerprint))
-            throw new CryptographicException("Contact identity does not match the verified fingerprint.");
+            throw new ContactIdentityMismatchException("Contact identity does not match the verified fingerprint.");
         byte[] nonce=RandomNumberGenerator.GetBytes(16);
         var commitment=await verifier.FetchFreshCommitmentAsync(peerId,chain.HeadDigest,nonce,ct).ConfigureAwait(false);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();

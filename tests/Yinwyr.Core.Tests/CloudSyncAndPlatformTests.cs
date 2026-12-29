@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Yinwyr.Core.Crypto;
 using Yinwyr.Core.Identity;
@@ -156,11 +156,18 @@ public sealed class CloudSyncAndPlatformTests(Xunit.Abstractions.ITestOutputHelp
     {
         // In Release, the owner explicitly enabled the beta capability flags.
 #if DEBUG
-        Assert.False(AccountAvailability.CanSignIn);
-        Assert.False(AccountAvailability.CanCreateAccount);
-        Assert.False(AccountAvailability.CanSendMessages);
-        Assert.False(AccountAvailability.CanInviteContacts);
-        Assert.False(AccountAvailability.CanSyncHistory);
+        // Other fixtures enable the override process-wide, so establish the
+        // fail-closed default here instead of assuming ambient state, then restore.
+        AccountAvailability.SetDebugOverride(false);
+        try
+        {
+            Assert.False(AccountAvailability.CanSignIn);
+            Assert.False(AccountAvailability.CanCreateAccount);
+            Assert.False(AccountAvailability.CanSendMessages);
+            Assert.False(AccountAvailability.CanInviteContacts);
+            Assert.False(AccountAvailability.CanSyncHistory);
+        }
+        finally { AccountAvailability.SetDebugOverride(true); }
 #else
         Assert.True(AccountAvailability.CanSignIn);
         Assert.True(AccountAvailability.CanCreateAccount);

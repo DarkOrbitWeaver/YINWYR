@@ -1213,6 +1213,9 @@ internal static partial class Program
                     await ExerciseSwipeDismissalAsync(window);
                     await ExerciseHistoryTouchAsync(window);
                     return;
+                case "chat-navigation":
+                    await ExerciseChatNavigationAsync(window, captures);
+                    return;
                 case "expired-session":
                     await ExerciseExpiredSessionAsync(window);
                     return;
@@ -1328,6 +1331,7 @@ internal static partial class Program
         await ExerciseMobileMixedReviewPagingAsync(window, captures);
         await ExerciseAlbumAudioOrderingAsync(window, captures);
         await ExerciseLazyHistoryAsync(window, captures);
+        await ExerciseChatNavigationAsync(window, captures);
         await ExerciseAttachmentPreviewsAsync(window, captures);
         await ExerciseAttachmentSendBridgeAsync(window);
         await ExerciseMediaLibraryAsync(window, captures);
@@ -1487,6 +1491,14 @@ internal static partial class Program
         smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(composer.Text == "hello 😀😀" && picker.IsOpen && composer.IsFocused,
             "Repeated emoji insertion keeps the picker open and the composer focused.");
+        // The glyph goes in exactly where the caret is, and typing continues after it.
+        composer.CaretIndex = 5;
+        composer.SelectionStart = composer.SelectionEnd = 5;
+        await SettleAsync(window);
+        smile.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(composer.Text == "hello\U0001F600 \U0001F600\U0001F600" && composer.CaretIndex == 7,
+            $"An emoji lands at the caret. Draft was '{composer.Text}', caret {composer.CaretIndex}.");
+        Require(composer.IsFocused && picker.IsOpen, "Inserting at the caret leaves the picker open with the composer focused.");
         media.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Recent")
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         await SettleAsync(window);
@@ -1506,7 +1518,7 @@ internal static partial class Program
         pane.SendRequested += (_, text, _) => sentEmojiDraft = text;
         picker.ShowAt(emojiButton);
         composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
-        Require(sentEmojiDraft == "Send 😀" && !picker.IsOpen, "Enter sends the draft while the picker is open.");
+        Require(sentEmojiDraft == "Send 😀" && picker.IsOpen && composer.IsFocused, "Enter sends the draft and keeps the picker open with the caret in the input.");
         pane.ClearPrivateText();
 
         var states = other with { Messages =
@@ -1894,6 +1906,13 @@ internal static partial class Program
         captionEmoji.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Require(captionPicker.IsOpen && captionBox.IsFocused && captionBox.Text == originalCaption + "😀😀",
             "Picking consecutive emoji keeps the caption editor focused and its picker open.");
+        // A caption emoji goes in at the caret too, not at the end of the caption.
+        captionBox.CaretIndex = 0;
+        captionBox.SelectionStart = captionBox.SelectionEnd = 0;
+        captionEmoji.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(captionBox.Text == "\U0001F600" + (originalCaption ?? "") + "\U0001F600\U0001F600" && captionBox.CaretIndex == 2,
+            $"A caption emoji lands at the caret. Caption was '{captionBox.Text}', caret {captionBox.CaretIndex}.");
+        Require(captionPicker.IsOpen && captionBox.IsFocused, "A caption emoji leaves the picker open with the caption focused.");
         captionBox.Text = originalCaption;
         captionPicker.Hide();
         IReadOnlyList<AttachmentDraft>? sentFiles = null;
@@ -4784,21 +4803,23 @@ internal static partial class Program
                 Cursor: new MessageCursor(100, 1, "p1"), IsPendingSend: true),
             new MessageEntry("p2", "You", "Failed offline message", "12:31", true, false, MessageDeliveryState.Failed,
                 Cursor: new MessageCursor(101, 1, "p2"), IsPendingSend: true,
-                DeliveryNote: "This contact's identity changed. Compare safety codes before sending."),
+                DeliveryNote: "They recovered their account, so nothing sends until you compare the safety codes."),
             new MessageEntry("r1", "Mira", "Thanks", "12:31", false, false, MessageDeliveryState.Delivered,
                 Cursor: new MessageCursor(103, 1, "r1")),
             new MessageEntry("pa", "You", "Weekend photo", "12:32", true, false, MessageDeliveryState.Failed,
                 Cursor: new MessageCursor(102, 1, "pa"),
                 Attachment: new AttachmentInfo("photo.png", AttachmentKind.Image, 2048, "Weekend photo"),
-                IsPendingSend: true, DeliveryNote: "Compare safety codes before sending.")
+                IsPendingSend: true,
+                DeliveryNote: "Their safety code no longer matches the one saved here. Compare the codes to reconnect.")
         ]) with { PeerAccountId = new string('a', 64) };
         var pane = new ChatPane();
         pane.SetMessagingAccess(true, false, true);
         pane.MessageDetailsReader = (_, _) => null;
-        ConversationEntry? cancelledChat = null, retriedChat = null;
+        ConversationEntry? cancelledChat = null, retriedChat = null, comparedChat = null;
         MessageEntry? cancelledMessage = null, retriedMessage = null;
         pane.CancelPendingSendRequested += (c, m) => { cancelledChat = c; cancelledMessage = m; };
         pane.RetryPendingSendRequested += (c, m) => { retriedChat = c; retriedMessage = m; };
+        pane.CompareCodesRequested += c => comparedChat = c;
         window.Width = 1120;
         window.Height = 740;
         window.SetView(pane);
@@ -4823,6 +4844,11 @@ internal static partial class Program
         var failedMenu = failedBubble.ContextMenu!;
         Require(failedMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")),
             "Failed pending message offers Retry send.");
+        var identityAction = failedBubble.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "CompareCodes");
+        Require(identityAction.IsVisible && Equals(identityAction.Content, "Compare safety codes"),
+            "A failed send that names the safety codes offers the comparison in the bubble.");
+        identityAction.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Require(comparedChat?.Id == "mira", "The bubble opens the safety code comparison for that chat.");
 
         failedMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Retry send"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
@@ -4842,12 +4868,12 @@ internal static partial class Program
         failedBubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Info"))
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         await SettleAsync(window);
-        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "This contact's identity changed. Compare safety codes before sending."),
+        Require(pane.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "They recovered their account, so nothing sends until you compare the safety codes."),
             "Failed pending message info shows the failure reason.");
         var pendingAttachment = Bubble("pa");
         Require(pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Weekend photo") &&
                 pendingAttachment.GetVisualDescendants().OfType<TextBlock>().Any(t =>
-                    t.Text == "Compare safety codes before sending."),
+                    t.Text == "Their safety code no longer matches the one saved here. Compare the codes to reconnect."),
             "A pending attachment bubble shows its caption and preserved failure reason.");
         Require(pendingAttachment.ContextMenu!.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Retry send")) &&
                 pendingAttachment.ContextMenu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, "Cancel send")),
@@ -6851,11 +6877,9 @@ internal static partial class Program
             // Keep background refreshes from replacing the injected service state.
             var idleTimer = GetIdleTimer(host);
             idleTimer.Stop();
-            Task? inboxSync = GetInboxSyncTask(host);
-            if (inboxSync is not null && GetInboxSyncCancellation(host) is { } inboxCancellation)
+            if (GetSync(host) is { } backgroundSync)
             {
-                await inboxCancellation.CancelAsync();
-                await inboxSync;
+                await backgroundSync.StopAsync();
                 await SettleAsync(window);
             }
 
@@ -6941,11 +6965,8 @@ internal static partial class Program
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "idleTimer")]
     private static extern ref DispatcherTimer GetIdleTimer(AccountHost host);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "inboxSyncTask")]
-    private static extern ref Task? GetInboxSyncTask(AccountHost host);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "inboxSyncCancellation")]
-    private static extern ref CancellationTokenSource? GetInboxSyncCancellation(AccountHost host);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sync")]
+    private static extern ref Yinwyr.Core.Sync.AccountSyncCoordinator? GetSync(AccountHost host);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sessionExpiry")]
     private static extern ref long GetSessionExpiry(AccountLifecycle lifecycle);

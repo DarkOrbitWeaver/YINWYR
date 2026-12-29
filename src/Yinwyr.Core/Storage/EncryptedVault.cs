@@ -14,6 +14,12 @@ public sealed partial class EncryptedVault : IDisposable
     // KeyPackage material). Older vaults run the full EnsureSchema migration
     // once on open.
     internal const int CurrentSchemaVersion = 16;
+
+    // The oldest vault schema a supported release wrote: v0.1.0-beta.1. EnsureSchema must keep every step a
+    // vault of this version needs, and OldestSupportedVaultTests opens one directly on the current version.
+    // Raise this only when that release leaves the supported upgrade window, and replace the test fixture in
+    // the same change. Steps needed only below it may be removed then. Older vaults are still upgraded today.
+    internal const int OldestSupportedSchemaVersion = 11;
     private static readonly Lazy<bool> SqliteReady = new(() =>
     {
         SQLitePCL.Batteries_V2.Init();

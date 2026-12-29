@@ -514,7 +514,8 @@ public sealed partial class EncryptedVault
                 OR EXISTS(
                     SELECT 1 FROM outbox_attempts o JOIN events e ON e.event_id=o.event_id
                     WHERE ($chat IS NULL OR e.chat_id=$chat)
-                      AND o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain'));
+                      AND o.status NOT IN ('Accepted','Delivered','RevokedTarget','Expired','ExpiredUncertain'))
+                OR EXISTS(SELECT 1 FROM pending_group_sends WHERE ($chat IS NULL OR chat_id=$chat));
             """;
         cmd.Parameters.AddWithValue("$chat", (object?)chatId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$failed", (int)MessageDeliveryState.Failed);
@@ -555,6 +556,8 @@ public sealed partial class EncryptedVault
                     WHERE $ownerSync AND o.accepted=0 AND d.pending_removal=0
                 UNION ALL
                 SELECT MAX($now,profile_retry_at) FROM local_profile WHERE profile_retry_at IS NOT NULL
+                UNION ALL
+                SELECT next_retry_at FROM pending_group_sends
             );
             """;
         cmd.Parameters.AddWithValue("$verified", (int)FriendTrustState.Verified);

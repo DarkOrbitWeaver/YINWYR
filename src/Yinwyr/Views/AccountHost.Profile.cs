@@ -154,7 +154,7 @@ public sealed partial class AccountHost
             {
                 activeShell.SetLocalProfile(updated);
                 activeShell.RefreshAccountSummary();
-                KickPendingRetry(restart: true);
+                RequestPendingSends();
             }
             else if (updated.AvatarImage is { } image) CryptographicOperations.ZeroMemory(image);
             return null;

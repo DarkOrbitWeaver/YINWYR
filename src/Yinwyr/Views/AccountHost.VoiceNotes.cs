@@ -98,6 +98,7 @@ public sealed partial class AccountHost
                 // Voice notes send straight through. Do not surface the internal draft as
                 // a generic attachment tile with a cancel-upload button above the composer.
                 shell.ClearVoiceComposer();
+                shell.FollowLatestMessage(chatId);
                 if (conversation.Kind == ConversationKind.SavedMessages)
                 {
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using Yinwyr.Core.Messaging;
 using Yinwyr.Core.Storage;
+using Yinwyr.Core.Sync;
 using Yinwyr.Core.Transport;
 using Xunit;
 
@@ -11,18 +12,15 @@ namespace Yinwyr.Core.Tests;
 public sealed class PendingRetrySchedulingTests
 {
     [Fact]
-    public void RetryDelayPrefersRetryAfterThenEarliestDueThenGrownFallback()
+    public void ServiceWaitHonoursRetryAfterWithinBounds()
     {
-        Assert.Equal(120_000, MessagingEngine.ComputePendingRetryDelayMs(120, null, 1000, 1500));
-        Assert.Equal(300_000, MessagingEngine.ComputePendingRetryDelayMs(10_000, 9999, 1000, 1500));
-        Assert.Equal(2_000, MessagingEngine.ComputePendingRetryDelayMs(0, null, 1000, 1500));
+        Assert.Equal(120, AccountSyncCoordinator.ServiceWaitSeconds(120, 2));
+        Assert.Equal(300, AccountSyncCoordinator.ServiceWaitSeconds(10_000, 2));
+        Assert.Equal(2, AccountSyncCoordinator.ServiceWaitSeconds(0, 30));
 
-        Assert.Equal(60_000, MessagingEngine.ComputePendingRetryDelayMs(null, 1600, 1000, 1500));
-        Assert.Equal(45_000, MessagingEngine.ComputePendingRetryDelayMs(null, 1045, 1000, 1500));
-        Assert.Equal(2_000, MessagingEngine.ComputePendingRetryDelayMs(null, 1001, 1000, 1500));
-
-        Assert.Equal(1500, MessagingEngine.ComputePendingRetryDelayMs(null, 999, 1000, 1500));
-        Assert.Equal(12_000, MessagingEngine.ComputePendingRetryDelayMs(null, null, 1000, 999_999));
+        // Without a Retry-After header the caller's own backoff applies, inside the same bounds.
+        Assert.Equal(15, AccountSyncCoordinator.ServiceWaitSeconds(null, 15));
+        Assert.Equal(2, AccountSyncCoordinator.ServiceWaitSeconds(null, 0));
     }
 
     [Fact]
@@ -210,35 +208,71 @@ public sealed class PendingRetrySchedulingTests
     [Fact]
     public void SimulatedOutageBoundsRetryAttemptsPerHour()
     {
-        // Generic failures: the caller grows the delay by at least 1.5 s per
-        // pass up to the 12 s cap. Even at minimum growth a one-hour outage
-        // stays near three hundred network passes, not a spin loop.
-        int delay = 1500;
-        long elapsed = 0;
-        int attempts = 0;
-        while (elapsed < 3600)
+        // Transport failures double from 2 s to a 30 s ceiling, with jitter over the upper half.
+        // A one-hour outage stays between the fastest and slowest cadence, not a spin loop.
+        foreach (double jitter in new[] { 0.0, 0.5, 0.999 })
         {
-            elapsed += delay / 1000;
-            attempts++;
-            delay = MessagingEngine.ComputePendingRetryDelayMs(null, null, elapsed,
-                Math.Min(12000, delay + 1500));
+            var backoff = new SyncBackoff(2, 30);
+            long elapsedMs = 0;
+            int attempts = 0;
+            while (elapsedMs < 3_600_000)
+            {
+                elapsedMs += backoff.NextDelayMilliseconds(jitter);
+                attempts++;
+            }
+            Assert.InRange(attempts, 120, 245);
         }
-        Assert.InRange(attempts, 250, 330);
 
-        // A server Retry-After fully determines the cadence.
-        Assert.Equal(2000, MessagingEngine.ComputePendingRetryDelayMs(2, null, 0, 1500));
-        Assert.Equal(1800, 3600 / (MessagingEngine.ComputePendingRetryDelayMs(2, null, 0, 1500) / 1000));
-
-        // A future due time is waited out locally in chunks; no pass runs.
-        long due = 300;
-        long at = 0;
-        int localWaits = 0;
-        while (at < due)
+        // Work the service answered but would not move slows to one try in five minutes.
+        var stalled = new SyncBackoff(5, 300);
+        long last = 0;
+        for (int i = 0; i < 12; i++)
         {
-            at += MessagingEngine.ComputePendingRetryDelayMs(null, due, at, 1500) / 1000;
-            localWaits++;
+            long next = stalled.NextDelayMilliseconds(0);
+            Assert.True(next >= last);
+            last = next;
         }
-        Assert.InRange(localWaits, 5, 10);
+        Assert.Equal(150_000, last);
+        Assert.Equal(300_000, stalled.NextDelayMilliseconds(0.999999));
+
+        stalled.Reset();
+        Assert.Equal(5_000, stalled.NextDelayMilliseconds(0));
+    }
+
+    [Fact]
+    public void EarliestGroupSendTracksTheSoonestQueuedRow()
+    {
+        var directory = Directory.CreateTempSubdirectory("yinwyr-group-due-");
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        long now = 1_700_000_000;
+        try
+        {
+            using var vault = EncryptedVault.OpenOrCreate(Path.Combine(directory.FullName, "vault.db"), key);
+            Assert.Null(vault.GetEarliestPendingGroupSendUnixSeconds());
+
+            vault.RunWriteTransaction((conn, tx) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO pending_group_sends(queue_id, chat_id, target_account_id, event_kind, payload, created_at, attempts, next_retry_at)
+                    VALUES('later', 'chat', $target, 1, $payload, $now, 2, $later), ('sooner', 'chat', $target, 1, $payload, $now, 1, $sooner);
+                    """;
+                cmd.Parameters.AddWithValue("$target", new byte[32]);
+                cmd.Parameters.AddWithValue("$payload", new byte[8]);
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.Parameters.AddWithValue("$later", now + 900);
+                cmd.Parameters.AddWithValue("$sooner", now + 30);
+                cmd.ExecuteNonQuery();
+            });
+            Assert.Equal(now + 30, vault.GetEarliestPendingGroupSendUnixSeconds());
+
+            vault.DeletePendingGroupSend("sooner");
+            Assert.Equal(now + 900, vault.GetEarliestPendingGroupSendUnixSeconds());
+            vault.DeletePendingGroupSend("later");
+            Assert.Null(vault.GetEarliestPendingGroupSendUnixSeconds());
+        }
+        finally { CryptographicOperations.ZeroMemory(key); directory.Delete(true); }
     }
 
     private sealed class FixedResponseHandler(HttpStatusCode status, long? retryAfterSeconds = null,

@@ -65,6 +65,7 @@ internal sealed partial class ChatPane : UserControl
     private readonly TextBlock statusBannerText;
     private readonly ContentControl statusBannerIcon;
     private readonly Button addFriendButton;
+    private readonly Button compareCodesButton;
     private CancellationTokenSource? bannerMotion;
     private readonly ScrollViewer historyScroll;
     private readonly Image chatWallpaper = new()
@@ -205,6 +206,8 @@ internal sealed partial class ChatPane : UserControl
     public event Action<ConversationEntry, string, string>? ReactionRequested;
     internal event Action<ConversationEntry, MessageEntry>? CancelPendingSendRequested;
     internal event Action<ConversationEntry, MessageEntry>? RetryPendingSendRequested;
+    // Raised when the chat can only continue after the safety codes were compared.
+    internal event Action<ConversationEntry>? CompareCodesRequested;
     internal event Action<ConversationEntry, MessageEntry>? DeleteUploadRequested;
 
     internal string? CurrentConversationId => current?.Id;
@@ -313,6 +316,7 @@ internal sealed partial class ChatPane : UserControl
                     if (!restored) historyScroll.Offset = position.Offset;
                 }
             }
+            UpdateJumpToLatest();
             // A short window can still sit at the edge after restoring; let paging fill it.
             Dispatcher.UIThread.Post(RequestHistoryNearEdge, DispatcherPriority.Background);
         }, priority);
@@ -559,11 +563,23 @@ internal sealed partial class ChatPane : UserControl
         };
         addFriendButton.Classes.Add("secondary");
         addFriendButton.Click += (_, _) => { if (current is { } chat) AddFriendRequested?.Invoke(chat); };
-        var bannerContent = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8 };
+        compareCodesButton = new Button
+        {
+            Content = "Compare codes", IsVisible = false, FontSize = 13, Padding = new Thickness(11, 5),
+            MinHeight = OperatingSystem.IsAndroid() ? 44 : 32, VerticalAlignment = VerticalAlignment.Center
+        };
+        compareCodesButton.Classes.Add("secondary");
+        compareCodesButton.Click += (_, _) =>
+        {
+            if (current is { } chat) CompareCodesRequested?.Invoke(chat);
+        };
+        var bannerContent = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 8 };
         bannerContent.Children.Add(statusBannerIcon);
         Grid.SetColumn(statusBannerText, 1);
         bannerContent.Children.Add(statusBannerText);
-        Grid.SetColumn(addFriendButton, 2);
+        Grid.SetColumn(compareCodesButton, 2);
+        bannerContent.Children.Add(compareCodesButton);
+        Grid.SetColumn(addFriendButton, 3);
         bannerContent.Children.Add(addFriendButton);
         statusBanner = new Border
         {
@@ -602,6 +618,7 @@ internal sealed partial class ChatPane : UserControl
         {
             TimelineViewportChanged?.Invoke();
             RequestHistoryNearEdge();
+            UpdateJumpToLatest();
         };
         BindHistoryOverscroll();
 
@@ -641,6 +658,7 @@ internal sealed partial class ChatPane : UserControl
         emptyHistoryState.VerticalAlignment = VerticalAlignment.Stretch;
         historyArea.Children.Add(emptyHistoryState);
         historyArea.Children.Add(BuildPendingUploadCard());
+        historyArea.Children.Add(BuildJumpToLatest());
 
         attachButton = IconActionButton(Icons.Paperclip, "Attach file", 18);
         attachButton.IsVisible = false;
@@ -1048,6 +1066,7 @@ internal sealed partial class ChatPane : UserControl
         if (!sameChat) ClearMessageSelection();
         if (!sameChat && !IsEditingMessage) CloseMenus();
         current = entry;
+        unreadBelow = entry.UnreadCount;
         if (messagesChanged) PruneMessageSelection();
         UpdateReplyBar();
         bool emojiEnabled = current is not null;
@@ -1291,6 +1310,8 @@ internal sealed partial class ChatPane : UserControl
 
     private void CloseSearch()
     {
+        // Hiding the bar would drop keyboard focus. Android would raise the keyboard instead.
+        bool returnFocus = !OperatingSystem.IsAndroid() && searchBar.IsKeyboardFocusWithin;
         searchBar.IsVisible = false;
         chatSearchBox.Text = "";
         if (searchTerm.Length > 0)
@@ -1300,6 +1321,7 @@ internal sealed partial class ChatPane : UserControl
             RefreshRealizedSearchText();
         }
         UpdateSearchMatches(preserveMatch: false, bringIntoView: false);
+        if (returnFocus) composerBox.Focus();
     }
 
     private void UpdateResponsiveMetrics(double width)
@@ -1329,7 +1351,8 @@ internal sealed partial class ChatPane : UserControl
         string? text = entry switch
         {
             { IsSelfConversation: true } => null,
-            { Trust: FriendTrustState.IdentityChanged } => $"{entry.DisplayName}'s identity changed. Check with {entry.DisplayName} another way before sending.",
+            { Trust: FriendTrustState.IdentityChanged } =>
+                $"{entry.DisplayName} recovered their account, which replaces their devices. Nothing sends until you compare the safety codes.",
             { Trust: FriendTrustState.Blocked } => "Blocked on this device. New messages and requests are stopped.",
             { Trust: FriendTrustState.PendingVerification } => "Confirm this contact's identity before sending.",
             _ when warning => entry.StatusNote,
@@ -1338,6 +1361,7 @@ internal sealed partial class ChatPane : UserControl
             _ => null
         };
         addFriendButton.IsVisible = text is not null && !stopped && !warning && entry is { IsNewPerson: true, AwaitsFirstContact: false };
+        compareCodesButton.IsVisible = entry.Trust == FriendTrustState.IdentityChanged && entry.PeerAccountId is { Length: > 0 };
         statusBanner.IsVisible = text is not null;
         if (text is null)
         {
@@ -1846,6 +1870,31 @@ internal sealed partial class ChatPane : UserControl
                 TextWrapping = TextWrapping.Wrap, MaxWidth = maxBubbleWidth
             });
         }
+        // A retry cannot succeed while the identity is in question or the contact is blocked. Those
+        // states still get the action that clears them, so the failure never ends in a dead end.
+        if (msg.IsPendingSend && msg.Delivery == MessageDeliveryState.Failed && current?.Trust is not FriendTrustState.Blocked)
+        {
+            bool identity = current?.Trust == FriendTrustState.IdentityChanged ||
+                msg.DeliveryNote == MessagingEngine.IdentityChangedNote ||
+                msg.DeliveryNote == MessagingEngine.IdentityMismatchNote;
+            var action = new Button
+            {
+                Name = identity ? "CompareCodes" : "RetrySend", Content = identity ? "Compare safety codes" : "Retry",
+                HorizontalAlignment = HorizontalAlignment.Right,
+                MinHeight = OperatingSystem.IsAndroid() ? 48 : 28, MinWidth = OperatingSystem.IsAndroid() ? 64 : 0,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Foreground = Palette.ErrorText, FontWeight = FontWeight.SemiBold
+            };
+            action.Classes.Add("link");
+            AutomationProperties.SetName(action, identity ? "Compare safety codes" : "Retry send");
+            action.Click += (_, _) =>
+            {
+                if (workspaceBusy || selectedMessages.Count != 0 || current is not { } chat || !IsCurrentMessage(msg)) return;
+                if (identity) CompareCodesRequested?.Invoke(chat);
+                else RetryPendingSendRequested?.Invoke(chat, msg);
+            };
+            contentStack.Children.Add(action);
+        }
 
         var pressOverlay = new Border
         {
@@ -2208,13 +2257,13 @@ internal sealed partial class ChatPane : UserControl
 
     private TextBlock CreateLargeEmojiText(string text, int count)
     {
-        double size = count switch { 1 => 46d, 2 => 38d, _ => 32d };
+        double size = count switch { 1 => 46d, 2 => 38d, _ => 32d } * textScale;
         return new TextBlock
         {
             Text = text,
             FontFamily = MediaPicker.EmojiFont,
             FontSize = size,
-            LineHeight = size * 1.18 * textScale,
+            LineHeight = size * 1.18,
             Foreground = PrimaryBrush,
             TextWrapping = TextWrapping.Wrap
         };
@@ -3378,6 +3427,7 @@ internal sealed partial class ChatPane : UserControl
         if (action == StickerAction.Select)
         {
             ClosePicker();
+            JumpToLatest();
             await handler(chat.Id, action, id);
             return;
         }
@@ -3484,6 +3534,7 @@ internal sealed partial class ChatPane : UserControl
             }
             if (textFile && string.IsNullOrEmpty(text)) return;
             ClosePicker();
+            JumpToLatest();
             AttachmentSendRequested?.Invoke(current, files, textFile ? text : null,
                 !textFile && !string.IsNullOrWhiteSpace(text));
             return;
@@ -3495,8 +3546,14 @@ internal sealed partial class ChatPane : UserControl
             UpdateReplyBar();
             return;
         }
-        ClosePicker();
+        // A text send leaves the picker open with the caret in the input, so the next
+        // message can start with an emoji the way it does in Telegram. Edits and files
+        // change the composer surface and still close it.
+        if (OperatingSystem.IsAndroid()) ClosePicker();
+        // Scroll first, so the refresh that stores the message sees a reader at the end and follows it.
+        JumpToLatest();
         SendRequested?.Invoke(current, text, replyId);
+        if (!OperatingSystem.IsAndroid()) FocusEmojiInput(composerBox);
     }
 
     private bool? persistentDrafts;
@@ -3612,6 +3669,12 @@ internal sealed partial class ChatPane : UserControl
         if (e.Key == Key.Escape && emojiButton.Flyout is Flyout { IsOpen: true } picker)
         {
             picker.Hide();
+            e.Handled = true;
+            return;
+        }
+        if (!e.Handled && !OperatingSystem.IsAndroid() && e.Key == Key.Up && e.KeyModifiers == KeyModifiers.None &&
+            TryEditLastMessage())
+        {
             e.Handled = true;
             return;
         }

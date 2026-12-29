@@ -623,7 +623,7 @@ public sealed class AttachmentStagingTests
                     new MemoryStream(image), default, chatId);
                 var changed = Assert.Throws<InvalidOperationException>(() =>
                     reopened.QueuePendingAttachmentSend(peer, chatId, group, blockedId, 102));
-                Assert.Contains("Compare safety codes", changed.Message);
+                Assert.Contains("compare the safety codes", changed.Message);
                 Execute(reopened, "UPDATE contacts SET trust_state=0;");
                 Guid pasted = reopened.StagePastedTextAttachment(group, chatId, "Pasted offline", default);
                 var invalid = Assert.Throws<InvalidOperationException>(() =>

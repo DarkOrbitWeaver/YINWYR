@@ -195,6 +195,8 @@ public sealed partial class AccountHost
         bool revoked = false;
         if (activeLifecycle is not null)
         {
+            // Nothing may sync, retry or hold the account's gate while the vault is erased.
+            await StopSyncAsync();
             try
             {
                 revoked = await activeLifecycle.EraseLocalVaultAndSignOutAsync(
@@ -243,6 +245,7 @@ public sealed partial class AccountHost
             shell = null;
             lifecycle = null;
             vault = null;
+            await StopSyncAsync();
             try
             {
                 if (closingLifecycle is not null) await closingLifecycle.DisposeAsync();

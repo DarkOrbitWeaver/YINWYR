@@ -55,6 +55,6 @@ public class AndroidApp : AvaloniaAndroidApplication<App>
         };
         App.RecordStartup("android-managed-entry");
 #endif
-        return App.UseAndroidEmojiFont(builder);
+        return App.UseEmojiFallbacks(builder);
     }
 }

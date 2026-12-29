@@ -132,7 +132,7 @@ public sealed partial class AccountHost
         var now = DateTimeOffset.UtcNow;
         var snap = shell.CurrentSnapshot;
         if (!snap.IsOnline) return;
-        _ = FlushGroupSendsAndRefreshAsync(activeLifecycle);
+        RequestGroupSends();
         foreach (var friend in snap.Friends)
         {
             if (friend.Trust != FriendTrustState.Verified) continue;
@@ -184,7 +184,7 @@ public sealed partial class AccountHost
             if (ids.Count == 0) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             string chatId = await Task.Run(() => activeVault.CreateLocalGroup(title, ids, now, notifyMembers: true), ct);
-            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
+            RequestGroupSends();
             if (!ct.IsCancellationRequested && shell is not null)
             {
                 await shell.RefreshLocalWorkspaceAsync();
@@ -200,7 +200,7 @@ public sealed partial class AccountHost
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.RenameLocalGroup(chatId, newTitle, now), ct);
-            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
+            RequestGroupSends();
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -213,7 +213,7 @@ public sealed partial class AccountHost
             byte[] aid = Convert.FromHexString(memberHexId);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             await Task.Run(() => activeVault.AddLocalGroupMembers(chatId, [aid], now), ct);
-            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
+            RequestGroupSends();
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -227,7 +227,7 @@ public sealed partial class AccountHost
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             // The new roster is queued for the removed person and everyone who stays.
             await Task.Run(() => activeVault.RemoveLocalGroupMember(chatId, aid, now), ct);
-            if (lifecycle is { } lc) _ = FlushGroupSendsAndRefreshAsync(lc);
+            RequestGroupSends();
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
     }
@@ -240,64 +240,9 @@ public sealed partial class AccountHost
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             bool left = await Task.Run(() => activeVault.LeaveLocalGroup(chatId, now), ct);
             if (left && lifecycle is { } lc && !signInNeeded && !deviceRemoved)
-                _ = FlushGroupSendsAndRefreshAsync(lc);
+                RequestGroupSends();
             if (!ct.IsCancellationRequested && shell is not null) await shell.RefreshLocalWorkspaceAsync();
         });
-    }
-
-    private Task groupFlushTask = Task.CompletedTask;
-    private CancellationTokenSource? groupFlushCancellation;
-    private bool groupFlushRequested;
-
-    private Task FlushGroupSendsAndRefreshAsync(AccountLifecycle activeLifecycle)
-    {
-        if (!AccountAvailability.CanSendMessages || pinLocked || platformContentHidden || signInNeeded || deviceRemoved ||
-            !ReferenceEquals(lifecycle, activeLifecycle) || !HasServiceSession()) return Task.CompletedTask;
-        groupFlushRequested = true;
-        if (groupFlushTask.IsCompleted)
-        {
-            groupFlushCancellation = new CancellationTokenSource();
-            groupFlushTask = RunGroupFlushAsync(activeLifecycle, groupFlushCancellation);
-        }
-        return groupFlushTask;
-    }
-
-    private async Task RunGroupFlushAsync(AccountLifecycle activeLifecycle, CancellationTokenSource cancellation)
-    {
-        await Task.Yield();
-        try
-        {
-            bool changed = false;
-            while (!cancellation.IsCancellationRequested && !pinLocked && ReferenceEquals(activeLifecycle, lifecycle))
-            {
-                groupFlushRequested = false;
-                GroupSendFlushResult result;
-                do
-                {
-                    result = await Task.Run(() => activeLifecycle.FlushPendingGroupSendsWithResultAsync(cancellation.Token),
-                        cancellation.Token);
-                    changed |= result.WorkspaceChanged;
-                }
-                while (result.Processed > 0 && !cancellation.IsCancellationRequested && !pinLocked &&
-                    ReferenceEquals(activeLifecycle, lifecycle));
-                if (changed && ReferenceEquals(activeLifecycle, lifecycle) && shell is { } workspace && !pinLocked)
-                {
-                    changed = false;
-                    await workspace.RefreshLocalWorkspaceAsync();
-                }
-                if (!groupFlushRequested) break;
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Group send retry stopped ({ex.GetType().Name}).");
-        }
-        finally
-        {
-            if (ReferenceEquals(groupFlushCancellation, cancellation)) groupFlushCancellation = null;
-            cancellation.Dispose();
-        }
     }
 
     private void RequestSendTyping(string chatId, bool isTyping)

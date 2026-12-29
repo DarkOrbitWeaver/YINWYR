@@ -15,17 +15,25 @@ public sealed partial class App : Application
     internal static Action<string>? RecordStartup { get; set; }
 #endif
 
-    public static AppBuilder UseAndroidEmojiFont(AppBuilder builder) => builder.With(new FontManagerOptions
+    // Our emoji font draws the emoji on both platforms, and the system emoji font sits
+    // behind it, so a codepoint or joined sequence OpenMoji lacks still draws instead of
+    // an empty box. Only the pictographic block is redirected: the dingbats and symbols
+    // above it also appear inside ordinary words, and redirecting those breaks text.
+    public static AppBuilder UseEmojiFallbacks(AppBuilder builder)
     {
-        FontFallbacks =
-        [
-            new FontFallback
-            {
-                FontFamily = MediaPicker.EmojiFont,
-                UnicodeRange = new UnicodeRange([new UnicodeRangeSegment(0x2600, 0x27BF), new UnicodeRangeSegment(0x1F000, 0x1FAFF)])
-            }
-        ]
-    });
+        var emojiRange = new UnicodeRange([new UnicodeRangeSegment(0x1F000, 0x1FAFF)]);
+        return builder.With(new FontManagerOptions
+        {
+            FontFallbacks =
+            [
+                new FontFallback { FontFamily = MediaPicker.EmojiFont, UnicodeRange = emojiRange },
+                new FontFallback { FontFamily = new FontFamily(SystemEmojiFont), UnicodeRange = emojiRange }
+            ]
+        });
+    }
+
+    private static string SystemEmojiFont =>
+        OperatingSystem.IsWindows() ? "Segoe UI Emoji" : "Noto Color Emoji";
 
     public override void Initialize()
     {

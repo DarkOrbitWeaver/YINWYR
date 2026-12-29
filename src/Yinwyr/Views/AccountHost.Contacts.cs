@@ -106,7 +106,7 @@ public sealed partial class AccountHost
                 UpdateServiceAccess();
                 ResumePendingCallAction();
                 // Whatever the action left queued or unconfirmed is sent again from here.
-                KickPendingRetry();
+                RequestPendingSends();
                 if (refreshAfterPreview)
                 {
                     refreshAfterPreview = false;
@@ -255,12 +255,24 @@ public sealed partial class AccountHost
 
     private void ShowSafetyCodes(string contactId)
     {
-        if (TryHex(contactId, 32, out var id) && vault?.FindContact(id) is { } contact)
-            ShowSafetyCodes(new AddFriendView.Person(id, RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey), contact.Handle));
+        if (!TryHex(contactId, 32, out var id) || vault?.FindContact(id) is not { } contact) return;
+        // The page has to say why it opened. A recovered account is the only thing that pauses a
+        // chat this way, and finding out what happened is the whole question the person has.
+        string? reason = contact.Trust switch
+        {
+            FriendTrustState.IdentityChanged =>
+                "Their account was recovered, which replaces their devices and pauses this chat. Compare the full codes over a channel you already trust, and this chat works again.",
+            FriendTrustState.PendingVerification =>
+                "Compare the full codes once, and this person can message you.",
+            _ => null
+        };
+        ShowSafetyCodes(new AddFriendView.Person(id, RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey), contact.Handle), reason);
     }
 
     // After an identity change, comparing codes over another channel is the only way back to a working chat.
-    private void ShowSafetyCodes(AddFriendView.Person person)
+    private void ShowSafetyCodes(AddFriendView.Person person) => ShowSafetyCodes(person, null);
+
+    private void ShowSafetyCodes(AddFriendView.Person person, string? reason)
     {
         if (!CanUseContacts()) return;
         shell!.CloseSheet();
@@ -280,12 +292,31 @@ public sealed partial class AccountHost
             if (agreed) error.Text = "";
         };
         var back = Link("Back");
+        // When the saved code stopped matching theirs, the saved one cannot be compared with anybody.
+        // This pulls the code they publish now so there is something real to compare, and the
+        // confirmation below then pins exactly that code through the witness.
+        var current = Link("Their code changed, show the current one");
+        var target = person;
+        current.Click += (_, _) =>
+        {
+            byte[] id = person.AccountId.ToArray();
+            RunPageAction(current, async ct =>
+            {
+                byte[] fingerprint = await lifecycle!.ReadCurrentContactRootAsync(id, ct);
+                ct.ThrowIfCancellationRequested();
+                target = person with { Fingerprint = fingerprint };
+                peerCode.Text = Convert.ToHexString(fingerprint);
+                check.IsChecked = false;
+                confirm.IsEnabled = false;
+                error.Text = $"This is the code @{person.Handle} publishes now. Compare it with them before you confirm.";
+            });
+        };
         clearLinkPage = () => { ownCode.Text = peerCode.Text = ""; check.IsChecked = false; };
         confirm.Click += (_, _) =>
         {
             if (check.IsChecked != true) { error.Text = "Compare both full safety codes first."; return; }
-            byte[] id = person.AccountId.ToArray(), fingerprint = person.Fingerprint.ToArray();
-            BeginWorkspace(async ct =>
+            byte[] id = target.AccountId.ToArray(), fingerprint = target.Fingerprint.ToArray();
+            RunPageAction(confirm, async ct =>
             {
                 await lifecycle!.VerifyContactAsync(id, fingerprint, ct);
                 ct.ThrowIfCancellationRequested();
@@ -297,9 +328,9 @@ public sealed partial class AccountHost
         };
         back.Click += (_, _) => ReturnToWorkspace();
         Content = Page($"Compare codes with @{person.Handle}",
-            "Compare these full safety codes in person or over a channel you already trust.",
+            reason ?? "Compare these full safety codes in person or over a channel you already trust.",
             Note("Your safety code"), ownCode, Note($"@{person.Handle}'s safety code"), peerCode,
-            check, error, confirm, back);
+            current, check, error, confirm, back);
         Touch();
     }
 
@@ -354,7 +385,7 @@ public sealed partial class AccountHost
         };
         var repair = new Button { Content = "Reconnect chat" };
         repair.Classes.Add("secondary");
-        repair.Click += (_, _) => BeginWorkspace(async ct =>
+        repair.Click += (_, _) => RunPageAction(repair, async ct =>
         {
             await lifecycle!.RepairDirectGroupAsync(peerId, ct);
             ct.ThrowIfCancellationRequested();
@@ -436,7 +467,7 @@ public sealed partial class AccountHost
             int selected=choices.SelectedIndex;
             if(selected<0||selected>=devices.Length){error.Text="Choose the device that already has this chat.";return;}
             byte[] target=devices[selected].DeviceId.ToArray();
-            BeginWorkspace(async ct=>
+            RunPageAction(next, async ct=>
             {
                 byte[] request=await lifecycle.CreateDirectDeviceRequestAsync(peerId,target,ct);
                 ct.ThrowIfCancellationRequested();
@@ -483,7 +514,7 @@ public sealed partial class AccountHost
             if(check.IsChecked!=true){error.Text="Confirm where the code came from.";return;}
             byte[]? record=ParseTransfer(field.Text,prefix,maxBytes);
             if(record is null){error.Text="Enter the full code.";return;}
-            BeginWorkspace(async ct=>
+            RunPageAction(next, async ct=>
             {
                 try{await accept(record,ct);}
                 finally{CryptographicOperations.ZeroMemory(record);}
@@ -570,7 +601,7 @@ public sealed partial class AccountHost
                 if (Current())
                 {
                     ShowStored();
-                    _ = FlushGroupSendsAndRefreshAsync(owner);
+                    RequestGroupSends();
                 }
                 return true;
             }
@@ -597,7 +628,7 @@ public sealed partial class AccountHost
             if(result.State is MessageDeliveryState.Queued or MessageDeliveryState.Uncertain)
             {
                 // An older message may have made the retry loop wait minutes.
-                KickPendingRetry(restart: true);
+                RequestPendingSends();
             }
             else if(result.State is MessageDeliveryState.Sent or MessageDeliveryState.Delivered) workspace.SetConnectionState(true);
             RefreshWorkspaceAfterBackgroundChange();
@@ -638,7 +669,7 @@ public sealed partial class AccountHost
             if(Current())
             {
                 ClearPending();
-                KickPendingRetry();
+                RequestPendingSends();
             }
         }
     }
@@ -705,7 +736,7 @@ public sealed partial class AccountHost
         if(contact is null)return;
         var confirm=Primary("Block");
         var cancel=Link("Cancel");
-        confirm.Click+=(_,_)=>BeginWorkspace(async ct=>
+        confirm.Click+=(_,_)=>RunPageAction(confirm, async ct=>
         {
             await lifecycle!.BlockContactAsync(id,ct);
             ct.ThrowIfCancellationRequested();
@@ -724,7 +755,7 @@ public sealed partial class AccountHost
         if(contact is null||contact.Trust!=FriendTrustState.Blocked)return;
         var confirm=Primary("Unblock");
         var cancel=Link("Cancel");
-        confirm.Click+=(_,_)=>BeginWorkspace(async ct=>
+        confirm.Click+=(_,_)=>RunPageAction(confirm, async ct=>
         {
             await lifecycle!.UnblockContactAsync(id,ct);
             ct.ThrowIfCancellationRequested();

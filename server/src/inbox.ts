@@ -56,6 +56,14 @@ export class InboxMailbox extends DurableObject<Env> {
     if (!columns.some(column => column.name === "cap_hash")) {
       this.ctx.storage.sql.exec("ALTER TABLE inbox_items ADD COLUMN cap_hash TEXT");
     }
+    const dedupColumns = this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM pragma_table_info('delivery_dedup')")
+      .toArray();
+    if (!dedupColumns.some(column => column.name === "sequence")) {
+      // Older mailboxes deduped without recording the accepted sequence; those
+      // rows report 0 until they age out within the envelope TTL.
+      this.ctx.storage.sql.exec("ALTER TABLE delivery_dedup ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0");
+    }
     this.schemaReady = true;
   }
 
@@ -239,7 +247,9 @@ export class InboxMailbox extends DurableObject<Env> {
       ciphertext.length > LIMITS.maxEnvelopeBytes ||
       !(digest instanceof Uint8Array) ||
       digest.length !== 48 ||
-      typeof expiresAt !== "number"
+      typeof expiresAt !== "number" ||
+      // NaN/Infinity/fractional expiries would store NULL or a non-integer fence.
+      !Number.isSafeInteger(expiresAt)
     ) {
       throw new ApiError(400, "invalid_put", "Invalid inbox envelope fields.");
     }
@@ -262,12 +272,15 @@ export class InboxMailbox extends DurableObject<Env> {
 
     // Deduplicate against prior accepted deliveries.
     const existingDedup = this.ctx.storage.sql
-      .exec<{ digest: ArrayBuffer }>("SELECT digest FROM delivery_dedup WHERE delivery_id = ?", deliveryIdHex)
+      .exec<{ digest: ArrayBuffer; sequence: number }>(
+        "SELECT digest, sequence FROM delivery_dedup WHERE delivery_id = ?", deliveryIdHex)
       .toArray();
     if (existingDedup.length > 0) {
       const prevHex = toHex(new Uint8Array(existingDedup[0]!.digest));
       if (prevHex === toHex(digest)) {
-        return encodeCbor(new Map<number, number>([[1, 1]]));
+        // A duplicate returns the originally accepted sequence, not a fabricated
+        // one, so a sender's ordering view stays truthful (0 for legacy rows).
+        return encodeCbor(new Map<number, number>([[1, existingDedup[0]!.sequence]]));
       }
       throw new ApiError(409, "delivery_conflict", "Same delivery_id with different ciphertext digest.");
     }
@@ -317,10 +330,11 @@ export class InboxMailbox extends DurableObject<Env> {
       owner ? null : expectedCapHash
     );
     this.ctx.storage.sql.exec(
-      "INSERT INTO delivery_dedup(delivery_id, digest, expires_at) VALUES(?, ?, ?)",
+      "INSERT INTO delivery_dedup(delivery_id, digest, expires_at, sequence) VALUES(?, ?, ?, ?)",
       deliveryIdHex,
       digest,
-      nowSec + LIMITS.envelopeTtlSeconds
+      nowSec + LIMITS.envelopeTtlSeconds,
+      seq
     );
     this.ctx.storage.sql.exec(
       "UPDATE mailbox_meta SET next_sequence = ?, bytes_stored = bytes_stored + ? WHERE id = 1",

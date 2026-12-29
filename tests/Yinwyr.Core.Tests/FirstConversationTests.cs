@@ -863,6 +863,58 @@ public sealed class FirstConversationTests
             .Single(c => c.Id == chat).Messages.Select(m => m.Body));
     }
 
+    // A saved safety code can stop matching what the directory publishes without anybody doing
+    // anything wrong, for example after a restored backup or an older build wrote the pin. Comparing
+    // the code that exists now has to connect the chat again instead of leaving a failure with no way out.
+    [Fact]
+    public async Task AStaleSavedSafetyCodeIsReplacedOnceTheCurrentCodesMatch()
+    {
+        using var service = new ContactServiceFixture();
+        var (creator, requester) = await service.CreatePairAsync();
+        await using var first = creator;
+        await using var second = requester;
+        await IntroduceAsync(requester, creator, "hello");
+        await SyncAsync(creator, requester);
+
+        byte[] stranger = RandomNumberGenerator.GetBytes(32);
+        creator.Vault.RunWriteTransaction((conn, tx) =>
+        {
+            using var command = conn.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = "UPDATE contacts SET recovery_pub=$root WHERE account_id=$id;";
+            command.Parameters.AddWithValue("$root", stranger);
+            command.Parameters.AddWithValue("$id", requester.Id);
+            command.ExecuteNonQuery();
+        });
+
+        // The send cannot be sealed to an identity the device cannot account for. It says so, and the
+        // contact stops sending until somebody compares the two codes.
+        var refused = await Assert.ThrowsAsync<ContactIdentityMismatchException>(
+            () => creator.Lifecycle.SendDirectTextAsync(requester.Id, "still there?"));
+        Assert.Contains("Compare the codes", refused.Message);
+        Assert.Equal(FriendTrustState.IdentityChanged, creator.Vault.FindContact(requester.Id)!.Trust);
+
+        // The code that can be compared is the one the directory publishes now.
+        Assert.Equal(Fingerprint(requester), await creator.Lifecycle.ReadCurrentContactRootAsync(requester.Id));
+
+        await creator.Lifecycle.VerifyContactAsync(requester.Id, Fingerprint(requester));
+        var contact = creator.Vault.FindContact(requester.Id)!;
+        Assert.Equal(FriendTrustState.Verified, contact.Trust);
+        Assert.Equal(Fingerprint(requester), RecoveryKeyCodec.ComputeRootFingerprint(contact.RecoveryPublicKey));
+
+        string chat = creator.Vault.OpenDirectChat(requester.Id, Now);
+        await SyncAsync(creator, requester);
+        await requester.Lifecycle.SendDirectTextAsync(creator.Id, "it's me again");
+        await SyncAsync(creator, requester);
+        var resumed = await creator.Lifecycle.SendDirectTextAsync(requester.Id, "welcome back", expectedChatId: chat);
+        Assert.NotEqual(MessageDeliveryState.Failed, resumed.State);
+        await SyncAsync(requester, creator);
+        // The text that failed while the codes disagreed was held, not lost, so the chat keeps its order.
+        var texts = creator.ChatWith(requester)!.Messages.Select(m => m.Body).ToArray();
+        Assert.Equal("hello", texts[0]);
+        Assert.Equal("welcome back", texts[^1]);
+    }
+
     // Every device has to receive everything another device seals, receipts included.
     // Otherwise the missing steps add up until the chat stops on the device that was left out.
     [Fact]

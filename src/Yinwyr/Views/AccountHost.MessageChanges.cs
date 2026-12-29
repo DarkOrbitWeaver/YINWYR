@@ -91,7 +91,7 @@ public sealed partial class AccountHost
     private void KickOwnerSync()
     {
         if (!HasServiceSession() || shell is null || shell.CurrentSnapshot.Devices.Count <= 1) return;
-        KickPendingRetry(restart: true);
+        RequestPendingSends();
     }
 
     private void RequestMessageWithdrawal(string peerId, string chatId, string eventId)

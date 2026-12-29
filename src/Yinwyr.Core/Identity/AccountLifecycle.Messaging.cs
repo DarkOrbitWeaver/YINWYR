@@ -243,6 +243,14 @@ public sealed partial class AccountLifecycle
                 changed |= received > 0 || pending > 0 || sealedPending;
             }).ConfigureAwait(false);
         }
+        // Due group outbox work drains in the same account-scoped pass as every other
+        // outbox, so a group send queued offline retries without reopening the chat.
+        // The flush gate makes this safe alongside the UI's immediate-flush trigger.
+        if (vault.LoadDuePendingGroupSends(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 1).Count > 0)
+            await TryStepAsync("group outbox", async () =>
+            {
+                changed |= (await FlushPendingGroupSendsWithResultAsync(token).ConfigureAwait(false)).WorkspaceChanged;
+            }).ConfigureAwait(false);
         foreach (byte[] peer in vault.LoadBlockedPeersWithGrant())
             await TryStepAsync("one block", () => RevokeMailboxGrantAsync(peer, token)).ConfigureAwait(false);
         await TryStepAsync("profile", () => FlushPendingProfileUpdateAsync(own, token)).ConfigureAwait(false);
