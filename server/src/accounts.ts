@@ -205,7 +205,7 @@ export async function handleControlAdvance(env: Env, session: SessionContext, bo
       }
     }
     if (incomplete > 0)
-      console.error("account_purge_incomplete", { account: accountHex.slice(0, 8), incomplete, total: jobs.length });
+      console.error("account_purge_incomplete", { incomplete, total: jobs.length });
   }
   return encodeCbor(new Map<number,Uint8Array>([[1,digest]]));
 }

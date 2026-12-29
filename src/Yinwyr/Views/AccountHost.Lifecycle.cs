@@ -285,9 +285,13 @@ public sealed partial class AccountHost
         return cleared && store.Presence == VaultPresence.Absent;
     }
 
+    private static string ClearLocalDataStep() => OperatingSystem.IsAndroid()
+        ? "In Android Settings, open YINWYR under Apps, then Storage, then Clear storage."
+        : "Delete the YINWYR folder in your local app data (%LocalAppData%\\YINWYR).";
+
     internal static string EraseResultMessage(bool cleared, bool revoked) =>
-        !cleared && !revoked ? "Couldn't clear all local data. Clear app storage. Online removal was not confirmed."
-        : !cleared ? "Couldn't clear all local data. Clear app storage before continuing."
+        !cleared && !revoked ? $"Couldn't clear all local data. Online removal was not confirmed. {ClearLocalDataStep()}"
+        : !cleared ? $"Couldn't clear all local data. {ClearLocalDataStep()}"
         : revoked ? "Local data erased."
         : "Local data erased. The service didn't confirm that this device was removed. Remove it from your approving device.";
 
@@ -378,7 +382,7 @@ public sealed partial class AccountHost
             signInNeeded = false;
             ShowEntry(cleared
                 ? "Account deleted."
-                : "Account deleted. Clear app storage to finish erasing local data.",
+                : $"Account closed. Local data was not erased. {ClearLocalDataStep()}",
                 allowAutoOpen: false);
         }
         catch (OperationCanceledException)
@@ -419,7 +423,7 @@ public sealed partial class AccountHost
         controls.Add(error);
         controls.Add(cancel);
         controls.Add(confirm);
-        var page = Page("Delete account?", "Permanently deletes your account and local data. Cannot be undone.", controls.ToArray());
+        var page = Page("Delete account?", "Deletes your account and local data. Cannot be undone.", controls.ToArray());
 
         void ClosePrompt()
         {
